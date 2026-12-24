@@ -1332,6 +1332,14 @@ describe('ImportService', () => {
     });
   });
 
+  it('does not know the job of an export: the two share a store (#171)', async () => {
+    const { jobRepository } = importService as unknown as {
+      jobRepository: { create: (job: object) => Promise<{ id: string }> };
+    };
+    const { id } = await jobRepository.create({ type: 'export', status: 'pending', metadata: {} });
+    expect(await importService.getImportJob(id)).toBeNull();
+  });
+
   it('counts the records of a running import as they are written (#171)', async () => {
     const document = createValidExport();
     document.data.events = Array.from({ length: 60 }, (_, i) => ({
@@ -1343,10 +1351,12 @@ describe('ImportService', () => {
       conflictResolution: 'skip',
     });
     const seen = new Set<number>();
+    const counts: number[] = [];
     let ended = false;
     void done.then(() => (ended = true));
     while (!ended) {
       const job = await importService.getImportJob(jobId);
+      if (job?.records) counts.push(job.records.done);
       if (job?.status === 'processing' && job.records && job.progressMessage === 'Applying import...') {
         expect(job.records.total).toBeGreaterThanOrEqual(62);
         expect(job.progress).toBe(Math.floor(35 + (55 * job.records.done) / job.records.total));
@@ -1354,6 +1364,8 @@ describe('ImportService', () => {
       }
       await new Promise((resolve) => setImmediate(resolve));
     }
+    // The rebuild that follows does not count them again from 0.
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
     // More often than the every-5% the job's file is written.
     expect(seen.size).toBeGreaterThan(11);
     const finished = await importService.getImportJob(jobId);

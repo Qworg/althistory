@@ -485,6 +485,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'that is not in conflict takes or declines that change.',
       },
       dryRun: { type: 'boolean', description: 'Report what the merge would do, and write nothing.' },
+      afterWrites: {
+        type: 'boolean',
+        description:
+          'With `dryRun`: answer only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while ' +
+          'they are not). For a merge whose answer was lost: `upToDate` then says whether it was made.',
+      },
       expectedTargetVersion: {
         type: 'integer',
         nullable: true,

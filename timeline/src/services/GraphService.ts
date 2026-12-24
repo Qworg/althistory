@@ -33,6 +33,7 @@ import {
   NotFoundError,
   GraphBeingCopiedError,
   GraphNotDeletedError,
+  BranchInProgressError,
   IdempotencyKeyReusedError,
   DataCorruptionError,
 } from '../utils/errors';
@@ -44,7 +45,8 @@ import { gapOf, problemsMade } from './mergeExportCheck';
 import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { checkpoint, isCancellation } from '@/utils/requestBudget';
+import { checkpoint, currentBudget, isCancellation } from '@/utils/requestBudget';
+import { TaskSlots } from '@/utils/taskSlots';
 import { versionMatches } from '@/utils/versionSearch';
 import {
   type AxisTime,
@@ -64,6 +66,12 @@ import type { ChangeBody } from './ChangeFeedService';
  * forever.
  */
 const MAX_MERGE_ATTEMPTS = 5;
+
+/** A preview holds two or three whole graphs in memory: more at once would starve every other request (#171). */
+const PREVIEWS_AT_ONCE = 3;
+
+/** How soon to ask again for a branch that is still being made. */
+const BRANCH_RETRY_SECONDS = 5;
 
 /**
  * Whether a record really has a key of its own.
@@ -360,6 +368,7 @@ export class GraphService {
   private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
   private readonly removeLiveData?: GraphServiceConfig['removeLiveData'];
   private readonly logger: ILogger;
+  private readonly previews = new TaskSlots(PREVIEWS_AT_ONCE);
 
   constructor(config: GraphServiceConfig) {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
@@ -773,6 +782,8 @@ export class GraphService {
 
   /** The branches being made for a request that can be sent again, by their id. */
   private readonly branching = new Map<string, Promise<IGraph>>();
+  /** How long a request waits for an earlier one that is making the same branch. */
+  private readonly branchWaitMs: number = 60_000;
   /** Branches that are listed, but whose live store was not built: a retry builds it. */
   private readonly unbuiltBranches = new Set<string>();
 
@@ -791,7 +802,7 @@ export class GraphService {
     const id = `graph_${digest.slice(0, 32)}`;
     for (let running = this.branching.get(id); running; running = this.branching.get(id)) {
       // However that try ended, what is there now says what is left to do.
-      await running.catch(() => undefined);
+      await this.branchMade(running);
       checkpoint();
     }
     const run = this.branchAs(id, sourceGraphId, request);
@@ -800,6 +811,35 @@ export class GraphService {
       return await run;
     } finally {
       if (this.branching.get(id) === run) this.branching.delete(id);
+    }
+  }
+
+  /**
+   * Wait for the try that is making a branch. The wait is not this request's
+   * work, so its time budget stands still: a 408 ("nothing was changed") while
+   * the branch is being made would be false. Past `branchWaitMs` it says that
+   * the branch is still being made.
+   */
+  private async branchMade(running: Promise<unknown>): Promise<void> {
+    const budget = currentBudget();
+    budget?.pause();
+    let timer: NodeJS.Timeout | undefined;
+    let leave: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        running.then(
+          () => resolve(),
+          () => resolve()
+        );
+        timer = setTimeout(() => reject(new BranchInProgressError(BRANCH_RETRY_SECONDS)), this.branchWaitMs);
+        leave = () => reject(budget?.abandoned.reason);
+        if (budget?.abandoned.aborted) leave();
+        else budget?.abandoned.addEventListener('abort', leave, { once: true });
+      });
+    } finally {
+      clearTimeout(timer);
+      if (leave) budget?.abandoned.removeEventListener('abort', leave);
+      budget?.resume();
     }
   }
 
@@ -813,8 +853,10 @@ export class GraphService {
     }
     const name: unknown = request.name;
     const version: unknown = request.version;
+    const description: unknown = request.description;
     if (
       (typeof name === 'string' ? name.trim() : name) !== made.name ||
+      (typeof description === 'string' ? description.trim() : (description ?? '')) !== (made.description ?? '') ||
       (version !== undefined && version !== made.branchPoint)
     ) {
       throw new IdempotencyKeyReusedError('This Idempotency-Key was sent with another branch; send a new key');
@@ -924,8 +966,13 @@ export class GraphService {
     if (request.sourceGraphId === targetGraphId) {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
-    // A preview writes nothing, so it waits for no one.
-    if (request.dryRun) return this.mergeGraphNow(targetGraphId, request);
+    if (request.dryRun) {
+      // A preview writes nothing, so it waits for no one, unless it is asked
+      // what became of a merge that may be running: that is known only once
+      // the changes to the target that came before it are done.
+      if (request.afterWrites) await withGraphWrite(targetGraphId, async () => undefined);
+      return this.previews.run(() => this.mergeGraphNow(targetGraphId, request));
+    }
     // The only write on the target, from the head it is computed against (and
     // held to the versions expected) to the live store it leaves.
     return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));

@@ -1166,10 +1166,7 @@ describe('JobService', () => {
       }
 
       expect(unhandled).toEqual([]);
-      // Cancelling a `processing` job has always ended it as `failed` (the
-      // terminal write cannot move a cancelled job to completed); what matters
-      // here is that no progress write escaped as an unhandled rejection.
-      expect(['cancelled', 'failed']).toContain(mockJob.status);
+      expect(mockJob.status).toBe('cancelled');
     });
   });
 

@@ -379,6 +379,11 @@ export interface MergeGraphRequest {
    */
   dryRun?: boolean;
   /**
+   * With `dryRun`: wait first for the changes to the target that are running or
+   * waiting, a merge among them. Asked by a caller that lost a merge's answer.
+   */
+  afterWrites?: boolean;
+  /**
    * The versions the caller's preview compared (`targetVersion` and
    * `sourceVersion` of its answer; `null` for a graph with no version yet).
    * When either graph has moved on, nothing is merged and the answer is a

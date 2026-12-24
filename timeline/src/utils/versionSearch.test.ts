@@ -27,7 +27,18 @@ describe('versionMatches', () => {
     '1 event deleted',
   ])('finds it by %j', (query) => expect(versionMatches(version, query)).toBe(true));
 
-  it.each(['v13', 'merged', '1 link added', 'treaty'])('does not find it by %j', (query) =>
+  it.each([
+    ['Imported 4 events, 0 arcs, 2 relationships', 'imported 4 events and 2 links from a file'],
+    ['Imported 1 events, 0 arcs, 0 relationships (deleted 3 entities)', '1 event in it; 1 event removed'],
+    ['Merged from The Engine Age', 'merged “the engine age”'],
+    ['Rollback to version 3', 'restored version 3'],
+    ['create relationship local_17', 'added a link'],
+    ['', 'an earlier version'],
+  ])('finds %j by what the app shows for it', (description, query) =>
+    expect(versionMatches({ ...version, description }, query)).toBe(true)
+  );
+
+  it.each(['v13', 'merged', 'from a file', '1 link added', 'treaty'])('does not find it by %j', (query) =>
     expect(versionMatches(version, query)).toBe(false)
   );
 });

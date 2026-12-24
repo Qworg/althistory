@@ -1037,6 +1037,9 @@ graphRoutes.post(
       if (request.dryRun !== undefined && typeof request.dryRun !== 'boolean') {
         throw new ValidationError('dryRun must be a boolean', 'dryRun', request.dryRun);
       }
+      if (request.afterWrites !== undefined && typeof request.afterWrites !== 'boolean') {
+        throw new ValidationError('afterWrites must be a boolean', 'afterWrites', request.afterWrites);
+      }
 
       // The route validates the values as well as the service, because a service
       // that is only safe when its one caller validates is not safe. An invalid

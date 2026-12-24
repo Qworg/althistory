@@ -2733,7 +2733,7 @@ export class ImportService {
    */
   async getImportJob(jobId: string, requestedBy?: string): Promise<ImportJob | null> {
     const job = await this.jobRepository.findById(jobId);
-    if (!job) return null;
+    if (!job || job.type !== 'import') return null;
     if (!isRequester(importJobMetadata(job).requestedBy, requestedBy)) return null;
     const state = this.activeImports.get(jobId);
     // An end is answered once it is recorded and the import has let go of its graph.
@@ -2791,13 +2791,14 @@ export class ImportService {
     jobId: string | undefined,
     from: number,
     to: number,
-    message: string
+    message: string,
+    counted = true
   ): (done: number, total: number) => void {
     let reported = from;
     return (done, total) => {
       const progress = Math.floor(from + ((to - from) * done) / Math.max(1, total));
       const state = jobId ? this.activeImports.get(jobId) : undefined;
-      if (state) state.at = { progress, message, records: { done, total } };
+      if (state) state.at = { progress, message, ...(counted ? { records: { done, total } } : {}) };
       if (progress < reported + PROGRESS_STEP) return;
       reported = progress;
       void this.updateJobProgress(jobId, progress, message);
@@ -3399,7 +3400,8 @@ export class ImportService {
     // The import wrote the version tree only; bring the live store (what the
     // entity routes and the UI read) up to the new head.
     if (isNewGraph) {
-      const building = this.progressReporter(jobId, 90, 98, 'Building the new graph...');
+      // The records are all in: their count does not start again.
+      const building = this.progressReporter(jobId, 90, 98, 'Building the new graph...', false);
       await this.onHeadReplaced?.(graphId, 'import', {
         onProgress: (done, total) => {
           this.stopIfAsked(jobId);

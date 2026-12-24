@@ -249,6 +249,25 @@ export class GraphBusyError extends AppError {
 }
 
 /**
+ * The branch an Idempotency-Key asks for is still being made by an earlier
+ * request with that key: nobody can say yet how it ends (#171). Not a timeout:
+ * a 408 says nothing was made.
+ */
+export class BranchInProgressError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'BRANCH_IN_PROGRESS';
+  readonly passThrough = true;
+
+  constructor(
+    /** Sent as `Retry-After`. */
+    public readonly retryAfterSeconds: number
+  ) {
+    super('The branch is still being made. Send the same request again to get it; no second one is made.');
+  }
+}
+
+/**
  * A cloud graph's live data is being rebuilt from its version head, and the
  * last attempt in this process failed (#87): it may be half cleared, so it is
  * not served until a rebuild succeeds. Each request after a short wait tries
@@ -606,6 +625,8 @@ export class ErrorHandler {
       details.graphId = error.graphId;
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;
+      details.retryAfterSeconds = error.retryAfterSeconds;
+    } else if (error instanceof BranchInProgressError) {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;

@@ -285,8 +285,11 @@ A branch of thousands of events takes some seconds. If the answer gets lost on
 the way (a proxy that gave up, a dropped connection), the branch may have been
 made all the same. Send an `Idempotency-Key` header, a new UUID for each branch,
 and the request can be repeated: the same key answers with the branch it already
-made, or waits for the one still being made, and never makes a second. With
-another name or version it is a `409` `IDEMPOTENCY_KEY_REUSED`.
+made, or waits for the one still being made, and never makes a second. After a
+minute of waiting it is a `503` `BRANCH_IN_PROGRESS` with a `Retry-After`: send
+the same request again. A `408` says that nothing was made and nothing is being
+made. With another name, description or version it is a `409`
+`IDEMPOTENCY_KEY_REUSED`.
 
 ## Permissions
 
@@ -863,6 +866,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
@@ -890,7 +894,7 @@ still gets a `requestId`.
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
-| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), or one of the repair codes above. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved

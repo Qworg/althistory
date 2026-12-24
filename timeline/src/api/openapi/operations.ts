@@ -321,7 +321,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'Idempotency-Key',
         description:
           'Optional: 8 to 200 characters, new for each branch (a UUID). Sent again with the same key, the request ' +
-          'answers with the branch it already made, or waits for the one it is making, instead of making a second.',
+          'answers with the branch it already made, or waits for the one it is making (503 `BRANCH_IN_PROGRESS` past a ' +
+          'minute), instead of making a second.',
       },
     ],
     request: 'BranchGraphRequest',
@@ -334,6 +335,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       403: `The key lacks \`write:graphs\` or may not access the graph; or ${NEW_GRAPH_REFUSAL}`,
       404: 'The graph or the version does not exist.',
       409: 'The Idempotency-Key was sent with another branch, or its branch has been deleted (code `IDEMPOTENCY_KEY_REUSED`).',
+      503: 'An earlier request with this Idempotency-Key is still making the branch (code `BRANCH_IN_PROGRESS`): send the same request again after `Retry-After`.',
     },
   },
   'GET /api/graphs/:id/branches': {

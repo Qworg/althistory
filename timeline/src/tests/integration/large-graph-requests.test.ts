@@ -11,6 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { Application } from '@/index';
 import { cleanupContainer, getContainer, type Container } from '@/container';
+import { RequestBudget, runWithBudget } from '@/utils/requestBudget';
 
 const QUERY_BUDGET = 250;
 const MERGE_BUDGET = 1000;
@@ -94,6 +95,74 @@ describe('requests on a large graph (#171)', () => {
       expect(await branchesOf(source)).toHaveLength(3);
     });
 
+    /** The first try is held once its version is recorded, as a slow disk holds it. */
+    const heldBranch = () => {
+      const { graphRepository: repository } = container.graphService as unknown as {
+        graphRepository: { mutateIndex: (...args: unknown[]) => Promise<void> };
+      };
+      const mutate = repository.mutateIndex.bind(repository);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const spy = vi.spyOn(repository, 'mutateIndex').mockImplementationOnce(async (...args) => {
+        await held;
+        return mutate(...args);
+      });
+      return { release, begun: () => vi.waitFor(() => expect(spy).toHaveBeenCalled()) };
+    };
+
+    it('is waited for by a retry for longer than a request may work, which never says that nothing was made', async () => {
+      const source = await worldWithEvent('Waited for');
+      const service = container.graphService;
+      const { release, begun } = heldBranch();
+      const first = service.branchGraphOnce(source, { name: 'What if' }, 'key-0005');
+      await begun();
+      // The retry has a budget of 100 ms, and the first try takes three times that.
+      const expired = vi.fn();
+      const budget = new RequestBudget(100, expired);
+      budget.start();
+      const retry = runWithBudget(budget, () => service.branchGraphOnce(source, { name: 'What if' }, 'key-0005'));
+      await pause(300);
+      expect(expired).not.toHaveBeenCalled();
+      release();
+      expect((await retry).id).toBe((await first).id);
+      budget.dispose();
+      expect(await branchesOf(source)).toHaveLength(1);
+    });
+
+    it('is said to be still being made, not timed out, when a retry has waited long enough', async () => {
+      const source = await worldWithEvent('Still being made');
+      const service = container.graphService as unknown as { branchWaitMs: number };
+      const usual = service.branchWaitMs;
+      service.branchWaitMs = 50;
+      try {
+        const { release, begun } = heldBranch();
+        const send = () => post(`/graphs/${source}/branch`, { name: 'What if' }, { 'Idempotency-Key': 'key-0006' });
+        const first = send().then((answer) => answer);
+        await begun();
+        const early = await send();
+        expect(early.status).toBe(503);
+        expect(early.body.error.code).toBe('BRANCH_IN_PROGRESS');
+        expect(early.headers['retry-after']).toBe('5');
+        release();
+        const made = await first;
+        expect(made.status).toBe(201);
+        expect((await send()).body.data.id).toBe(made.body.data.id);
+        expect(await branchesOf(source)).toHaveLength(1);
+      } finally {
+        service.branchWaitMs = usual;
+      }
+    });
+
+    it('refuses a key that was sent with another description', async () => {
+      const source = await worldWithEvent('Described');
+      const send = (description?: string) =>
+        post(`/graphs/${source}/branch`, { name: 'What if', description }, { 'Idempotency-Key': 'key-0007' });
+      const made = await send(' The siege fails ').expect(201);
+      expect((await send('The siege fails').expect(201)).body.data.id).toBe(made.body.data.id);
+      expect((await send('The siege holds').expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect((await send().expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+    });
+
     it('refuses a key that was sent with another branch, or whose branch is deleted, and one that is no key', async () => {
       const source = await worldWithEvent('Refused');
       const send = (name: string, key = 'key-0003') =>
@@ -140,6 +209,73 @@ describe('requests on a large graph (#171)', () => {
       const answered = await post(`/graphs/${target}/merge`, preview);
       expect(answered.status).toBe(200);
       expect(answered.body.dryRun).toBe(true);
+    });
+
+    it('is found out about after its answer was lost: the preview asked for waits until it is over', async () => {
+      const target = await worldWithEvent('Lost answer');
+      const branch = await container.graphService.branchGraph(target, { name: 'Lost branch' });
+      await post(
+        '/events',
+        { description: 'The relief', actor: 'Lune', target: 'Arden', timestamp: '1421-01-01T00:00:00Z' },
+        { 'X-Graph-Id': branch.id }
+      ).expect(201);
+      const service = container.graphService as unknown as {
+        planMerge: (...args: unknown[]) => Promise<unknown>;
+      };
+      const plan = service.planMerge.bind(service);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const planned = vi.spyOn(service, 'planMerge').mockImplementationOnce(async (...args) => {
+        await held;
+        return plan(...args);
+      });
+      const merge = { sourceGraphId: branch.id, conflictResolution: 'manual' as const };
+      const running = container.graphService.mergeGraph(target, merge);
+      await vi.waitFor(() => expect(planned).toHaveBeenCalled());
+
+      // A plain preview answers at once, and sees no merge.
+      expect((await post(`/graphs/${target}/merge`, { ...merge, dryRun: true })).body.upToDate).toBe(false);
+      let answered = false;
+      const look = post(`/graphs/${target}/merge`, { ...merge, dryRun: true, afterWrites: true }).then((answer) => {
+        answered = true;
+        return answer;
+      });
+      await pause(200);
+      expect(answered).toBe(false);
+      release();
+      expect((await running).success).toBe(true);
+      expect((await look).body).toMatchObject({ upToDate: true, dryRun: true });
+
+      await post(`/graphs/${target}/merge`, { ...merge, dryRun: true, afterWrites: 'yes' }).expect(400);
+    });
+
+    it('is previewed three at a time, however many ask', async () => {
+      const target = await worldWithEvent('Previewed');
+      const branch = await container.graphService.branchGraph(target, { name: 'Preview source' });
+      const service = container.graphService as unknown as { mergeGraphNow: (...args: unknown[]) => Promise<unknown> };
+      const now = service.mergeGraphNow.bind(service);
+      let running = 0;
+      let most = 0;
+      vi.spyOn(service, 'mergeGraphNow').mockImplementation(async (...args) => {
+        most = Math.max(most, ++running);
+        await pause(20);
+        try {
+          return await now(...args);
+        } finally {
+          running--;
+        }
+      });
+      const answers = await Promise.all(
+        Array.from({ length: 10 }, () =>
+          container.graphService.mergeGraph(target, {
+            sourceGraphId: branch.id,
+            conflictResolution: 'manual',
+            dryRun: true,
+          })
+        )
+      );
+      expect(answers.every((answer) => answer.dryRun)).toBe(true);
+      expect(most).toBe(3);
     });
 
     it('is answered 408 past that budget, naming it', async () => {
