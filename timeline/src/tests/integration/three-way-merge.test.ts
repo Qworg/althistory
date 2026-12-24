@@ -700,6 +700,51 @@ describe('merging a branch', () => {
     ]);
   });
 
+  // A link gone from the target with its event, which a merge then brings back: does the link return with it?
+  // It does, unless somebody deleted it on its own. The steps: `mark:x` names the version now, `M` merges
+  // another branch, `U:x` restores a version, `D` deletes the link and `E` the event.
+  it.each<[string, 'returns' | 'stays deleted', string, boolean?]>([
+    ['only the event deleted', 'returns', 'E'],
+    ['the link deleted, then the event', 'stays deleted', 'D E'],
+    ['the link deleted, a merge undone', 'stays deleted', 'D mark:b M U:b E'],
+    ['the deletion undone with the merge before it', 'returns', 'mark:b M D U:b E'],
+    ['a merge undone, then the link deleted', 'stays deleted', 'mark:b M U:b D E'],
+    ['the deletion undone, then redone with a merge undone', 'stays deleted', 'mark:b D mark:c U:b M U:c E'],
+    ['the link deleted by a merge, undone', 'returns', 'mark:b M U:b E', true],
+    ['the link deleted by a merge, undone and redone', 'stays deleted', 'mark:b M mark:c U:b U:c E', true],
+    ['the link deleted by a merge, a later one undone', 'stays deleted', 'M mark:b M U:b E', true],
+    ['the deletion undone with the merge after it', 'returns', 'mark:b D M U:b E'],
+    ['the version from before the link restored', 'stays deleted', 'U:start E'],
+    ['the version from before the link restored, past a merge', 'stays deleted', 'M U:start E'],
+    ['the link deleted, a merge undone and made again', 'stays deleted', 'D mark:b M U:b M E'],
+    ['the link deleted, a merge undone and redone', 'stays deleted', 'D mark:b M mark:c U:b U:c E'],
+    ['the version from before the link restored after a merge undone', 'stays deleted', 'mark:b M U:b U:start E'],
+  ])('a link whose event a merge brings back, with %s, %s', async (_name, expected, steps, otherDeletesIt = false) => {
+    const target = await newGraph();
+    const [one, two] = [await addEvent(target, 'one', 1850), await addEvent(target, 'two', 1860)];
+    const version = async () => (await container.graphRepository.getLatestVersion(target))!.version;
+    const marks: Record<string, number> = { start: await version() };
+    await addLink(target, one, two);
+    const [branch, other] = [await branchOf(target), await branchOf(target)];
+    const unlink = (graph: string) => send('delete', '/causal/link', graph, { causeEventId: one, effectEventId: two });
+    if (otherDeletesIt) await unlink(other);
+    for (const step of steps.split(' ')) {
+      const [what, mark] = step.split(':');
+      if (what === 'mark') marks[mark] = await version();
+      else if (what === 'U') await send('post', `/graphs/${target}/rollback/${marks[mark]}`, target);
+      else if (what === 'D') await unlink(target);
+      else if (what === 'E') await send('delete', `/events/${one}`, target);
+      else {
+        await addEvent(other, 'on the other branch', 1845);
+        expect((await merge(target, other)).status).toBe(200);
+      }
+    }
+    await editEvent(branch, one, { description: 'one, reworded' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-source' })).status).toBe(200);
+    expect(await said(target)).toContain('one, reworded');
+    expect(Object.keys((await head(target)).relationships)).toHaveLength(expected === 'returns' ? 1 : 0);
+  });
+
   it('refuses choices made on a preview of versions that have moved on', async () => {
     const target = await newGraph();
     const event = await addEvent(target, 'first');

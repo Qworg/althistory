@@ -49,7 +49,8 @@ export type MergeBase = (
       /**
        * Each side's own versions, newest first, then those of the graph it was
        * branched from up to the branch point, and so on back. A restore that
-       * undid a merge is left out: what it took away nobody deleted.
+       * undid a merge is said not to have deleted the links that merge had
+       * brought in: nobody deleted those.
        */
       lines: Record<'target' | 'source', VersionRef[]>;
     }
@@ -65,8 +66,8 @@ interface GraphLine {
   refs: VersionRef[];
   /** For each of `refs`, the versions of this graph it follows directly. */
   follows: number[][];
-  /** The restores among `refs` that undid a merge. */
-  undoings: ReadonlySet<VersionRef>;
+  /** The restores among `refs` that undid merges, each with the links those had brought in. */
+  undoings: ReadonlyMap<VersionRef, ReadonlySet<string>>;
 }
 
 const EMPTY: ReadonlySet<number> = new Set();
@@ -97,7 +98,7 @@ function placeOf(refs: readonly VersionRef[], version: number): number {
 /** What each version of a graph follows in the graph: the one before it, and for a restore, see the file's comment. */
 function followsOf(refs: readonly VersionRef[]): Pick<GraphLine, 'follows' | 'undoings'> {
   const follows: number[][] = [];
-  const undoings = new Set<VersionRef>();
+  const undoings = new Map<VersionRef, ReadonlySet<string>>();
   // The merges each version holds, as places in `refs`. One that changes none shares the set.
   const merges: Array<ReadonlySet<number>> = [];
   refs.forEach((ref, i) => {
@@ -114,7 +115,10 @@ function followsOf(refs: readonly VersionRef[]): Pick<GraphLine, 'follows' | 'un
       if (kept(before)) {
         follows.push([i - 1, ...back]);
       } else {
-        undoings.add(ref);
+        const brought = [...before]
+          .filter((merge) => !held.has(merge))
+          .flatMap((merge) => refs[merge].changes?.added ?? []);
+        undoings.set(ref, new Set(brought.filter(({ type }) => type === 'relationship').map(({ id }) => id)));
         // Everything it followed that holds no merge this undoes.
         const verdicts = new Map<ReadonlySet<number>, boolean>();
         const seen = new Set<number>([i - 1]);
@@ -250,7 +254,13 @@ class History {
       const { graphId, version }: HistoryPoint = at;
       const { refs, undoings } = await this.line(graphId);
       for (let place = placeOf(refs, version); place >= 0; place--) {
-        if (!undoings.has(refs[place])) found.push(refs[place]);
+        const ref = refs[place];
+        const brought = undoings.get(ref);
+        if (!brought?.size) found.push(ref);
+        else {
+          const deleted = ref.changes.deleted.filter(({ type, id }) => type !== 'relationship' || !brought.has(id));
+          found.push({ ...ref, changes: { ...ref.changes, deleted } });
+        }
       }
       at = await this.fork(graphId);
     }
