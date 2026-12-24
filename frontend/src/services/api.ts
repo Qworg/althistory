@@ -1370,9 +1370,11 @@ class APIClient {
         },
 
         /** Remove a deleted graph for good. `name` must be its name, and the key an `admin` one. */
-        deletePermanently: async (id: string, name: string): Promise<void> => {
+        deletePermanently: async (id: string, name: string): Promise<boolean> => {
             try {
-                await this.client.post(`/graphs/${id}/delete-permanently`, { name })
+                const response = await this.client.post<{ data?: { complete?: boolean } }>(`/graphs/${id}/delete-permanently`, { name })
+                // False when some of its files are left for the server's next start.
+                return response.data.data?.complete !== false
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

@@ -10,6 +10,7 @@ import { noApp } from '@/test/noApp';
 import { ExitCode } from './utils/exitCodes';
 import { DirectEngine } from './engine/DirectEngine';
 import { McpServer } from './mcp/McpServer';
+import { JobService } from '@/services/JobService';
 
 /** What a command printed: `data` of its envelope, or `error`. */
 async function cli(...args: string[]): Promise<{ code: number; data: any; error?: { code: string; message: string } }> {
@@ -93,7 +94,14 @@ describe('deleting and restoring a graph from the command line', () => {
     await cli('graph', 'delete', graph);
     expect((await purge('Another')).code).toBe(ExitCode.VALIDATION_FAILED);
     expect((await cli('graph', 'purge', graph)).code).toBe(ExitCode.VALIDATION_FAILED);
-    expect((await purge('A draft')).code).toBe(ExitCode.SUCCESS);
+    // Some of its files would not go.
+    const jobs = vi.spyOn(JobService.prototype, 'removeExportsOf').mockRejectedValueOnce(new Error('EBUSY'));
+    const first = await purge('A draft');
+    expect(first.code).toBe(ExitCode.SUCCESS);
+    expect(first.data).toMatchObject({ complete: false, message: expect.stringMatching(/Run the same command again/) });
+    jobs.mockRestore();
+    expect((await purge('A draft')).data).toEqual({ success: true, permanentlyDeleted: graph, complete: true });
+    expect((await purge('A draft')).code).toBe(ExitCode.NOT_FOUND);
     expect(await listed('--deleted')).toEqual([]);
     expect((await cli('graph', 'restore', graph)).code).toBe(ExitCode.NOT_FOUND);
   });

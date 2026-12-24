@@ -265,7 +265,8 @@ describe('a removal that stops half way', () => {
     await api.container.graphRepository.beginRemoval(graph);
     expect(await deleted()).not.toContain(graph);
     expect((await restore(graph)).status).toBe(404);
-    expect((await purge(graph)).status).toBe(404);
+    // Asked for again it would be finished, but only by its name.
+    expect((await purge(graph, 'Another')).status).toBe(400);
     const { parentGraphId } = await api.container.graphService.getGraph(branch);
     expect(await api.container.graphService.deletedParentOf({ parentGraphId })).toEqual({
       id: graph,
@@ -297,9 +298,23 @@ describe('a removal that stops half way', () => {
     const answer = await purge(graph);
     expect(answer.status).toBe(200);
     expect(answer.body.message).toMatch(/when it next starts/);
+    expect(answer.body.data).toEqual({ complete: false });
     expect(await deleted()).not.toContain(graph);
     expect(await api.container.graphService.finishRemovals()).toEqual([graph]);
     expect(await leftOf(graph)).toEqual([]);
+  });
+
+  it('is finished when it is asked for again, by one call of two at once', async () => {
+    const graph = await graphOf(3);
+    await remove(graph);
+    vi.spyOn(api.container.jobService, 'removeExportsOf').mockRejectedValueOnce(new Error('EBUSY'));
+    const answers = await Promise.all([purge(graph), purge(graph)]);
+    expect(answers.map(({ status }) => status).sort()).toEqual([200, 404]);
+    expect((await leftOf(graph)).length).toBeGreaterThan(0);
+    const again = await purge(graph);
+    expect(again.body.data).toEqual({ complete: true });
+    expect(await leftOf(graph)).toEqual([]);
+    expect((await purge(graph)).status).toBe(404);
   });
 });
 

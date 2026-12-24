@@ -65,7 +65,8 @@ interface PermanentDeleteDialogProps {
   /** The graphs that are not deleted: a branch among them keeps no way back. */
   graphs: readonly Graph[]
   onClose: () => void
-  onDeleted: () => void
+  /** `complete` is false when some of its files are left for the server's next start. */
+  onDeleted: (complete: boolean) => void
 }
 
 /** A name as it can be typed: the page shows a run of spaces as one. The server compares it the same way. */
@@ -85,8 +86,7 @@ export function PermanentDeleteDialog({ graph, graphs, onClose, onDeleted }: Per
     if (!matches || deletion.isPending) return
     setError(null)
     try {
-      await deletion.mutateAsync({ id: graph.id, name: graph.name })
-      onDeleted()
+      onDeleted((await deletion.mutateAsync({ id: graph.id, name: graph.name })) !== false)
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : 'The server did not say why.')
     }

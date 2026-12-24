@@ -16,11 +16,11 @@ interface DeletedGraphsTabProps {
 const ADMIN_ONLY = 'This browser’s key can’t delete graphs permanently (it needs admin).'
 
 /** When it was deleted, in the viewer's own time (it is not historical time). */
-function deletedOn(graph: Graph): string | null {
+function deletedOn(graph: Graph, timeStyle: 'short' | 'medium' = 'short'): string | null {
   const at = new Date(graph.deleted?.at ?? NaN)
   return Number.isNaN(at.getTime())
     ? null
-    : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(at)
+    : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle }).format(at)
 }
 
 /** The deleted graphs, each with the way back and the way out for good. */
@@ -60,6 +60,9 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
         <ul className="divide-y divide-line border-y border-line">
           {data.graphs.map((graph) => {
             const when = deletedOn(graph)
+            // Two of one name are told apart by when they were deleted, to the second.
+            const twin = data.graphs.some((other) => other.id !== graph.id && other.name === graph.name)
+            const called = twin ? `${graph.name}, deleted ${deletedOn(graph, 'medium') ?? 'at an unknown time'}` : graph.name
             const restoring = restore.isPending && restore.variables === graph.id
             return (
               <li key={graph.id} data-graph-row className="px-3 py-4">
@@ -76,7 +79,7 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       type="button"
                       onClick={() => void handleRestore(graph)}
                       disabled={restore.isPending}
-                      aria-label={`Restore ${graph.name}`}
+                      aria-label={`Restore ${called}`}
                       className="rounded bg-baseline px-3 py-1 text-sm text-on-accent hover:bg-baseline/90 disabled:opacity-50"
                       {...gated(changing)}
                     >
@@ -86,7 +89,7 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       type="button"
                       onClick={() => setRemoving(graph)}
                       disabled={restoring}
-                      aria-label={`Delete ${graph.name} permanently`}
+                      aria-label={twin ? `Delete permanently: ${called}` : `Delete ${graph.name} permanently`}
                       className="rounded border border-danger/40 px-3 py-1 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
                       {...gated({ allowed: isAdmin, reason: ADMIN_ONLY })}
                     >
@@ -109,8 +112,11 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
           graph={removing}
           graphs={graphs}
           onClose={() => setRemoving(null)}
-          onDeleted={() => {
-            onDone(`${quoted(removing.name)} was permanently deleted.`)
+          onDeleted={(complete) => {
+            onDone(
+              `${quoted(removing.name)} was permanently deleted.` +
+                (complete ? '' : ' Some of its files could not be removed; the server removes them when it next starts.')
+            )
             setRemoving(null)
           }}
         />

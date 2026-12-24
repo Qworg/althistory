@@ -388,6 +388,8 @@ function RestoreVersionDialog({
   // waited for: the server refuses one whatever this finds.
   const { data: contents } = useGraphContents(graphId, target)
   const damaged = contents?.unreadable ?? []
+  // What the version cannot name, the graph as it is now may.
+  const { data: now } = useGraphContents(graphId, damaged.length > 0 ? headVersion : null)
   const kept =
     headVersion === null || headVersion <= target
       ? null
@@ -444,7 +446,7 @@ function RestoreVersionDialog({
         <p>Earlier versions are kept, so you can switch back.</p>
         {contents && damaged.length > 0 && (
           <DamagedNotice>
-            Version {target} can’t be restored: {countNoun(damaged.length, 'record')} of it can’t be read, {describeUnreadable(damaged, namesOf(contents))}.
+            Version {target} can’t be restored: {countNoun(damaged.length, 'record')} of it can’t be read, {describeUnreadable(damaged, namesOf(contents, ...(now ? [now] : [])))}.
           </DamagedNotice>
         )}
         {error && (

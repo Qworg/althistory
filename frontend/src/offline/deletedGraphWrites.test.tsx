@@ -6,7 +6,7 @@ import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 import { DeletedGraphPrompt } from './DeletedGraphPrompt'
-import { clearMutationQueue, enqueueMutation, readMutationQueue } from './mutationQueue'
+import { clearMutationQueue, enqueueMutation, readMutationQueue, wasSent } from './mutationQueue'
 import { OfflineIndicator } from './OfflineIndicator'
 import { discardHeldMutations, releaseGraphWrites, startOfflineSync, submitMutation } from './offlineSync'
 
@@ -18,6 +18,8 @@ vi.mock('./connectivity', () => ({
 type State = 'there' | 'deleted' | 'gone'
 let graphs: Record<string, State>
 let sent: string[]
+/** How the questions after a refused write are answered, when not as the server would. */
+let probeFails: ((url: string) => Response | undefined) | undefined
 let fetchMock: ReturnType<typeof vi.fn>
 let stop: () => void
 
@@ -49,7 +51,10 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     localStorage.clear()
     graphs = { engine: 'deleted', vael: 'there' }
     sent = []
+    probeFails = undefined
     fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
+      const failed = url.includes('/graphs') && probeFails?.(url)
+      if (failed) return failed
       if (url.includes('/graphs?status=deleted')) {
         const data = Object.keys(graphs).filter((id) => graphs[id] === 'deleted').map((id) => ({ id, name: `Graph ${id}` }))
         return answer(200, { data })
@@ -76,7 +81,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
   })
 
   it('stay, in order, with those of other graphs sent; and are sent once the graph is restored', async () => {
-    queueEvent('first', 'engine')
+    const { id } = queueEvent('first', 'engine')
     queueEvent('second', 'engine')
     queueEvent('elsewhere', 'vael')
     await start()
@@ -99,6 +104,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
 
     await user.click(within(prompt).getByRole('button', { name: 'Restore the graph' }))
     await waitFor(() => expect(sent).toEqual(['elsewhere', 'first', 'second']))
+    expect(wasSent(id)).toBe(true)
     await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
     expect(document.getElementById('main-view')).toHaveFocus()
     expect(waiting()).toEqual([])
@@ -124,18 +130,56 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     expect(sent).toEqual(['elsewhere', 'of a deleted graph'])
   })
 
-  it('are reported as lost once the graph is deleted permanently', async () => {
+  const html = () => new Response('<html>sign in</html>', { status: 200 })
+  it.each<[string, (url: string) => Response | undefined]>([
+    ['429', () => new Response('{}', { status: 429, headers: { 'retry-after': '0' } })],
+    ['503', () => answer(503)],
+    ['400', () => answer(400)],
+    ['401', () => answer(401)],
+    ['no answer', () => { throw new TypeError('Failed to fetch') }],
+    ['a page of something else', html],
+    ['503 for the list of deleted graphs', (url) => (url.includes('status=deleted') ? answer(503) : undefined)],
+    ['404 for the list of deleted graphs', (url) => (url.includes('status=deleted') ? answer(404) : undefined)],
+    ['no list of deleted graphs', (url) => (url.includes('status=deleted') ? answer(200) : undefined)],
+  ])('stay when asking about the graph gets %s, and are asked about again', async (_how, fails) => {
+    probeFails = fails
     queueEvent('first', 'engine')
+    queueEvent('second', 'engine')
+    await start()
+    expect(waiting()).toEqual(['first', 'second'])
+    expect(notices().join()).not.toMatch(/no longer exists|rejected/)
+
+    probeFails = undefined
+    await waitFor(() => expect(useGlobalStore.getState().deletedGraphMutations).toMatchObject([{ graphId: 'engine', count: 2 }]))
+  })
+
+  it.each([
+    ['is limited to other graphs', 'GRAPH_ACCESS_DENIED', 'Access denied', 'This browser’s key is limited to other graphs.'],
+    ['may not read graphs', 'PERMISSION_DENIED', 'Missing required permissions: read:graphs', 'read:graphs'],
+  ])('are held for another key when this one %s', async (_why, code, message, reason) => {
+    probeFails = () => answer(403, { error: { code, message } })
+    queueEvent('first', 'engine')
+    queueEvent('elsewhere', 'vael')
+    await start()
+    expect(waiting()).toEqual(['first'])
+    expect(sent).toEqual(['elsewhere'])
+    expect(useGlobalStore.getState().heldMutations).toMatchObject({ count: 1, reason: expect.stringContaining(reason) })
+  })
+
+  it('are reported as lost once the graph is deleted permanently', async () => {
+    const { id } = queueEvent('first', 'engine')
     await start()
     graphs.engine = 'gone'
     releaseGraphWrites('engine')
     await settle()
     expect(waiting()).toEqual([])
     expect(notices()).toEqual([expect.stringContaining('no longer exists')])
+    // An open form takes it for an unsaved change again.
+    expect(wasSent(id)).toBe(false)
   })
 
   it('go when the person discards them, after a second question', async () => {
-    queueEvent('first', 'engine')
+    const { id } = queueEvent('first', 'engine')
     await start()
     const user = open()
     await user.click(screen.getByRole('button', { name: 'Discard' }))
@@ -143,6 +187,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     await user.click(screen.getByRole('button', { name: 'Discard 1 change?' }))
     expect(waiting()).toEqual([])
     expect(notices()).toEqual(['Discarded 1 saved change made in “Graph engine”.'])
+    expect(wasSent(id)).toBe(false)
   })
 
   it('stay when the restore fails, which says why; and are sent when someone else restored it', async () => {

@@ -104,32 +104,26 @@ const MUTATION_REQUEST_TIMEOUT_MS = 30000
 
 /** A server from before deleted graphs answered 404 answers 200 for one, with `status: 'deleted'`. */
 async function graphIsDeleted(response: Response): Promise<boolean> {
-  try {
-    const body = (await response.json()) as { data?: { status?: string }; status?: string }
-    return (body.data?.status ?? body.status) === 'deleted'
-  } catch {
-    return false
-  }
+  // An answer that cannot be read throws: it says nothing about the graph.
+  const body = (await response.json()) as { data?: { status?: string }; status?: string }
+  return (body.data?.status ?? body.status) === 'deleted'
 }
 
 /** The most graphs the server lists at a time. */
 const GRAPHS_PAGE = 1000
 
+/** A question about a write's graph, after the write was answered 404. Resolves only to an answer that settles it. */
+type Ask = (path: string, settles?: (response: Response) => boolean) => Promise<Response>
+
 /** The name of a graph among those the server can restore; null when it is not one of them. */
-async function deletedGraphName(baseURL: string, graphId: string, headers: Record<string, string>): Promise<string | null> {
+async function deletedGraphName(ask: Ask, graphId: string): Promise<string | null> {
   for (let offset = 0; ; offset += GRAPHS_PAGE) {
-    const response = await fetch(`${baseURL}/graphs?status=deleted&limit=${GRAPHS_PAGE}&offset=${offset}`, {
-      headers,
-      cache: 'no-store',
-      signal: requestSignal(),
-    })
-    if (response.status === 404) return null
-    // Not knowing is no reason to give the write up: it is asked again later.
-    if (!response.ok) throw new Error(`The deleted graphs could not be read (status ${response.status})`)
+    const response = await ask(`/graphs?status=deleted&limit=${GRAPHS_PAGE}&offset=${offset}`)
     const { data } = (await response.json()) as { data?: Array<{ id: string; name: string }> }
-    const found = data?.find((graph) => graph.id === graphId)
+    if (!Array.isArray(data)) throw new Error('The answer holds no list of deleted graphs')
+    const found = data.find((graph) => graph.id === graphId)
     if (found) return found.name
-    if (!data || data.length < GRAPHS_PAGE) return null
+    if (data.length < GRAPHS_PAGE) return null
   }
 }
 
@@ -189,10 +183,8 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
     }
     if (mutation.graphId !== null) headers['X-Graph-Id'] = mutation.graphId
 
-    const attempt = async (method: string, init: RequestInit): Promise<Response> => {
-      const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
-      if (response.ok) return response
-
+    /** Throw what a refusal of the key (401, 403) or of the pace (429) means for the write: it stays queued. */
+    const throwIfRefused = async (response: Response, method: string, url: string): Promise<void> => {
       if (response.status === 401) {
         noticeReplayUnauthorized(token ?? '')
         // Recorded as the API client records it, so that neither offers this key again.
@@ -201,29 +193,46 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       if (response.status === 403) {
         const { code, message } = await refusalOf(response)
         // The answer is about a key this browser no longer uses: ask with the new one.
-        if (token !== currentApiKey()) throw new HttpMutationError(401, `${method} ${mutation.url} was refused to an earlier key`)
+        if (token !== currentApiKey()) throw new HttpMutationError(401, `${method} ${url} was refused to an earlier key`)
         // The key may have been narrowed: ask again what it may do, as the API client does.
         if (token && code === 'PERMISSION_DENIED') announceBrowserKey('denied')
         // "This one" would be read as the open graph, which may be another.
         const reason = code === 'GRAPH_ACCESS_DENIED' ? HELD_ELSEWHERE : keyRefusalText(403, code, message)
-        throw new HttpMutationError(403, `${method} ${mutation.url} failed with status 403`, reason ?? undefined)
-      }
-      if (response.status === 404 && mutation.graphId) {
-        // A 404 can be the item or the graph. Ask which, so the notice does not
-        // blame the wrong one.
-        const probe = await fetch(`${baseURL}/graphs/${encodeURIComponent(mutation.graphId)}`, { headers }).catch(() => null)
-        if (probe?.status === 404 || (probe?.ok && (await graphIsDeleted(probe)))) {
-          const name = probe.status === 404 ? await deletedGraphName(baseURL, mutation.graphId, headers) : null
-          if (name !== null) throw new GraphDeletedError(mutation.graphId, name)
-          throw new HttpMutationError(404, `${GRAPH_GONE_PREFIX}${mutation.graphId}`)
-        }
+        throw new HttpMutationError(403, `${method} ${url} failed with status 403`, reason ?? undefined)
       }
       if (response.status === 429) {
         // Tell the person (the same notice the API client shows), and let the
         // next retry wait at least as long as the server asked.
         const wait = retryAfterSeconds({ status: 429, headers: response.headers })
-        noticeRateLimited({ status: 429, headers: response.headers }, { method: mutation.method, url: mutation.url })
+        noticeRateLimited({ status: 429, headers: response.headers }, { method, url })
         if (wait !== null) serverRetryAfterMs = Math.max(serverRetryAfterMs, wait * 1000)
+        throw new HttpMutationError(429, `${method} ${url} failed with status 429`)
+      }
+    }
+
+    // Not knowing is no reason to give the write up: any answer but these
+    // leaves it queued, and it is asked again later.
+    const ask: Ask = async (path, settles = ({ ok }) => ok) => {
+      const response = await fetch(`${baseURL}${path}`, { headers, cache: 'no-store', signal: requestSignal() })
+      if (settles(response)) return response
+      await throwIfRefused(response, 'GET', path)
+      throw new Error(`GET ${path} failed with status ${response.status}`)
+    }
+
+    const attempt = async (method: string, init: RequestInit): Promise<Response> => {
+      const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
+      if (response.ok) return response
+
+      await throwIfRefused(response, method, mutation.url)
+      if (response.status === 404 && mutation.graphId) {
+        // A 404 can be the item or the graph. Ask which, so the notice does not
+        // blame the wrong one.
+        const probe = await ask(`/graphs/${encodeURIComponent(mutation.graphId)}`, ({ ok, status }) => ok || status === 404)
+        if (probe.status === 404 || (await graphIsDeleted(probe))) {
+          const name = probe.status === 404 ? await deletedGraphName(ask, mutation.graphId) : null
+          if (name !== null) throw new GraphDeletedError(mutation.graphId, name)
+          throw new HttpMutationError(404, `${GRAPH_GONE_PREFIX}${mutation.graphId}`)
+        }
       }
       throw new HttpMutationError(
         response.status,

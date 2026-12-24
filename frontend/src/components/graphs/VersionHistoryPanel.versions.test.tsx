@@ -161,7 +161,11 @@ describe('viewing a version (#184)', () => {
     const user = open()
     await user.click(await screen.findByRole('button', { name: /Restore.*version 3/ }))
     const dialog = screen.getByRole('dialog', { name: 'Restore version 3?' })
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Version 3 can’t be restored: 1 record of it can’t be read, the event e1.')
+    await waitFor(() =>
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Version 3 can’t be restored: 1 record of it can’t be read, the event “The engine is paid for”.'
+      )
+    )
     expect(within(dialog).getByRole('button', { name: 'Restore version 3' })).toBeDisabled()
   })
 

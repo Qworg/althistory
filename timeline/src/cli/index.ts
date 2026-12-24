@@ -485,8 +485,18 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        await engine.deleteGraphPermanently(id, cmdOpts.confirmName);
-        const output = formatOutput({ success: true, permanentlyDeleted: id }, getFormat(opts), engine.mode, {
+        const { complete } = await engine.deleteGraphPermanently(id, cmdOpts.confirmName);
+        const result = {
+          success: true,
+          permanentlyDeleted: id,
+          complete,
+          ...(complete
+            ? {}
+            : {
+                message: 'Some of its files could not be removed. Run the same command again, or start the server.',
+              }),
+        };
+        const output = formatOutput(result, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: id,
         });

@@ -83,7 +83,8 @@ export interface IEngine {
   deleteGraph(id: string): Promise<void>;
   restoreGraph(id: string): Promise<GraphSummaryDto>;
   /** Remove a deleted graph for good; `name` is its name, which guards against a wrong id. */
-  deleteGraphPermanently(id: string, name: string): Promise<void>;
+  /** `complete` is false when some of the graph's files could not be removed; the same call again tries them. */
+  deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }>;
 
   // Event CRUD
   createEvent(

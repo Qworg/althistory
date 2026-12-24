@@ -87,6 +87,7 @@ beforeEach(() => {
   })
   vi.spyOn(api, 'deletePermanently').mockImplementation(async (id) => {
     graphs = graphs.filter((each) => each.id !== id)
+    return true
   })
 })
 
@@ -213,8 +214,37 @@ describe('the Deleted section (#167)', () => {
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
     await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
     act(() => setWaitingSwitch({ id: 'clerks', name: 'Clerks Prevail' }))
-    expect(within(screen.getByRole('dialog', { name: /^Permanently delete/ })).queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
+    // Neither in the dialog nor over the list behind it.
+    expect(screen.queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('tab', { name: 'graphs' }))
+    expect(screen.getByTestId('graph-changed-notice')).toBeInTheDocument()
     act(() => setWaitingSwitch(null))
+  })
+
+  it('tells two deleted graphs of one name apart by when they were deleted', async () => {
+    graphs = [
+      ...graphs,
+      graph('vael-2', 'Vael', { status: 'deleted', deleted: { at: '2026-03-01T00:00:07Z', from: 'active' } }),
+      graph('ash', 'Ash', { status: 'deleted', deleted: { at: '2026-03-01T00:00:00Z', from: 'active' } }),
+    ]
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    const restores = await screen.findAllByRole('button', { name: /^Restore Vael, deleted .*2026/ })
+    expect(new Set(restores.map((button) => button.getAttribute('aria-label'))).size).toBe(2)
+    expect(screen.getAllByRole('button', { name: /^Delete permanently: Vael, deleted .*2026/ })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Restore Ash' })).toBeInTheDocument()
+  })
+
+  it('says when some of the files of a graph deleted for good are still there', async () => {
+    vi.mocked(apiClient.graphs.deletePermanently).mockResolvedValue(false)
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    const dialog = within(screen.getByRole('dialog', { name: /^Permanently delete/ }))
+    await user.type(dialog.getByRole('textbox'), 'Vael')
+    await user.click(dialog.getByRole('button', { name: 'Delete permanently' }))
+    expect(await screen.findByText(/^“Vael” was permanently deleted\. Some of its files could not be removed/)).toHaveFocus()
   })
 })
 

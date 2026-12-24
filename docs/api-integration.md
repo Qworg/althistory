@@ -284,8 +284,9 @@ export, a branch, a merge or a read of the whole graph is under way (a copy or
 an export job counts from its start): ask again when it is done. Deleting,
 restoring and removing a graph wait their turn as a write does, so they can
 answer `503` `GRAPH_BUSY`. A removal the server could not finish, because it was
-stopped or a file would not go, is finished when it next starts; the graph is
-gone from the first moment.
+stopped or a file would not go (`data.complete` is `false`), is finished when it
+next starts, or when the same request is sent again; the graph is gone from the
+first moment.
 
 `POST /api/graphs/:id/branch` takes an optional `version`: the branch then
 starts from the graph as it was at that version, and a merge between the two
