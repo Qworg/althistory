@@ -198,10 +198,11 @@ describe('World calendars section: editing a graph', () => {
     expect(screen.getByLabelText('Calendar name')).toHaveValue('the Reckoning of Vael')
     expect(screen.getByLabelText('Era 1 label')).toHaveValue('AR')
     expect(screen.getByText(/The history begins on/)).toHaveTextContent('The history begins on Mar 4, 312 AR')
+    await user.type(screen.getByLabelText('Graph name'), ' II')
     await user.click(screen.getByRole('button', { name: 'Save' }))
     expect(updateGraph).toHaveBeenCalledWith({
       id: 'vael',
-      data: { name: 'Vael', description: undefined, status: 'active' },
+      data: { name: 'Vael II' },
     })
   })
 

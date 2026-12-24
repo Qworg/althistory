@@ -346,7 +346,7 @@ describe('useGraphCopy', () => {
 
     // Try to create copy without name
     await act(async () => {
-      await result.current.createFullCopy()
+      await expect(result.current.createFullCopy()).rejects.toThrow('Please provide a name for the copy')
     })
 
     expect(mockAddError).toHaveBeenCalledWith({
@@ -368,7 +368,7 @@ describe('useGraphCopy', () => {
 
     // Try to create time range copy
     await act(async () => {
-      await result.current.createTimeRangeCopy()
+      await expect(result.current.createTimeRangeCopy()).rejects.toThrow('Please select a time range')
     })
 
     expect(mockAddError).toHaveBeenCalledWith({
@@ -390,7 +390,7 @@ describe('useGraphCopy', () => {
 
     // Try to create filtered copy
     await act(async () => {
-      await result.current.createFilteredCopy()
+      await expect(result.current.createFilteredCopy()).rejects.toThrow('Please configure filters')
     })
 
     expect(mockAddError).toHaveBeenCalledWith({

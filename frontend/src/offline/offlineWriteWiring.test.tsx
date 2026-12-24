@@ -160,6 +160,22 @@ describe('offline write wiring through the mutation hooks', () => {
     })
   })
 
+  it('queues the metadata keys an edit changed, not the whole metadata the form held (#158)', async () => {
+    const { result } = renderHook(() => useUpdateEvent(), { wrapper })
+    goOffline()
+
+    await result.current.mutateAsync({
+      id: 'e1',
+      data: { metadata: { evidence: 'as the form opened', confidence: 0.9 } },
+      metadataPatch: { confidence: 0.9, note: undefined },
+    })
+
+    // As stored: JSON keeps the removed key only because it is named.
+    const stored = JSON.parse(localStorage.getItem(`${MUTATION_QUEUE_ENTRY_PREFIX}${readMutationQueue()[0]?.id}`)!)
+    expect(stored.metadataPatch).toEqual({ set: { confidence: 0.9 }, remove: ['note'] })
+    expect(stored.body).toEqual({})
+  })
+
   it('still surfaces a failure that happens while online', async () => {
     vi.mocked(apiClient.events.create).mockRejectedValue(new Error('server exploded'))
     const { result } = renderHook(() => useCreateEvent(), { wrapper })

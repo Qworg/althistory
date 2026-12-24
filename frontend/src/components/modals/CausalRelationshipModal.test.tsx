@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CausalRelationshipModal } from './CausalRelationshipModal'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
+import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import { Event, CausalRelationship } from '@/types'
 
 // Mock dependencies
@@ -116,8 +117,8 @@ describe('CausalRelationshipModal', () => {
     )
     
     expect(screen.getByText('Edit Causal Relationship')).toBeInTheDocument()
-    expect(screen.getByText('Actor A → Target A')).toBeInTheDocument()
-    expect(screen.getByText('Actor B → Target B')).toBeInTheDocument()
+    expect(screen.getByText(/Actor A → Target A/)).toBeInTheDocument()
+    expect(screen.getByText(/Actor B → Target B/)).toBeInTheDocument()
     expect(screen.getByDisplayValue('Strong evidence for this relationship')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: /relationship type/i })).toHaveValue('direct')
   })
@@ -146,8 +147,8 @@ describe('CausalRelationshipModal', () => {
       />
     )
 
-    expect(screen.getByText('Clerks → Offices')).toBeInTheDocument()
-    expect(screen.getByText('Offices → Parliament')).toBeInTheDocument()
+    expect(screen.getByText('Clerks strike')).toBeInTheDocument()
+    expect(screen.getByText('Offices petition')).toBeInTheDocument()
     expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
   })
 
@@ -287,12 +288,7 @@ describe('CausalRelationshipModal', () => {
     await user.click(saveButton)
     
     await waitFor(() => {
-      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', {
-        weight: 0.6,
-        evidence: 'Strong evidence for this relationship',
-        confidence: 0.9,
-        relationship_type: 'direct'
-      }, 'rel1')
+      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', { weight: 0.6 }, 'rel1')
     })
     
     // The caller is handed the saved link, and reads its links again
@@ -434,6 +430,8 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
+    // An edit: a save with nothing changed sends nothing.
+    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
@@ -536,6 +534,8 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
+    // An edit: a save with nothing changed sends nothing.
+    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
@@ -562,6 +562,8 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
+    // An edit: a save with nothing changed sends nothing.
+    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
@@ -582,6 +584,63 @@ describe('CausalRelationshipModal', () => {
     })
   })
 
+  it('sends nothing when nothing was edited', async () => {
+    render(
+      <CausalRelationshipModal eventPool={mockEvents} relationship={mockRelationship} isOpen onClose={mockOnClose} />
+    )
+    await user.click(screen.getByText('Save Changes'))
+    expect(mockOnClose).toHaveBeenCalled()
+    expect(apiClient.causal.updateLink).not.toHaveBeenCalled()
+  })
+
+  it('reports why a save failed once, and keeps what was typed (#180)', async () => {
+    vi.mocked(apiClient.causal.updateLink).mockRejectedValue(Object.assign(new Error('Internal server error'), { status: 500 }))
+    render(
+      <CausalRelationshipModal eventPool={mockEvents} relationship={mockRelationship} isOpen onClose={mockOnClose} />
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
+    await user.click(screen.getByText('Save Changes'))
+    await waitFor(() =>
+      expect(mockGlobalStore.addError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringMatching(/^Failed to update causal relationship/) })
+      )
+    )
+    expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A letter')
+    expect(mockOnClose).not.toHaveBeenCalled()
+  })
+
+  it('asks before closing over typed evidence, and Escape on the question keeps the form (#180)', async () => {
+    render(
+      <CausalRelationshipModal eventPool={mockEvents} relationship={mockRelationship} isOpen onClose={mockOnClose} />
+    )
+    fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByText('Discard your changes?')).toBeInTheDocument()
+    expect(mockOnClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByText('Discard your changes?')).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A letter')
+    await user.click(screen.getByLabelText('Close modal'))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(mockOnClose).toHaveBeenCalledOnce()
+  })
+
+  it('sends its writes to the graph it was opened on, whatever the tab opens meanwhile (#156)', async () => {
+    setTabGraphId('graph-a')
+    render(
+      <CausalRelationshipModal eventPool={mockEvents} relationship={mockRelationship} isOpen onClose={mockOnClose} />
+    )
+    act(() => setTabGraphId('graph-b'))
+    expect(screen.getByTestId('graph-changed-notice')).toBeInTheDocument()
+    fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
+    await user.click(screen.getByText('Save Changes'))
+    await waitFor(() =>
+      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', { evidence: 'A letter' }, 'rel1', { graphId: 'graph-a' })
+    )
+    resetTabGraphForTests()
+    localStorage.clear()
+  })
+
   // A link joins two events of one graph: a graph chosen here was thrown away on save (#166).
   it('offers no other graph to link to', async () => {
     render(
@@ -597,14 +656,11 @@ describe('CausalRelationshipModal', () => {
     expect(screen.queryByText(/target graph|cross-graph/i)).not.toBeInTheDocument()
     expect(screen.getAllByRole('combobox')).toHaveLength(1)
 
+    // Only what was edited is sent, and nothing about another graph.
+    fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
     await user.click(screen.getByText('Save Changes'))
     await waitFor(() => {
-      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', {
-        weight: 0.8,
-        evidence: 'Strong evidence for this relationship',
-        confidence: 0.9,
-        relationship_type: 'direct'
-      }, 'rel1')
+      expect(apiClient.causal.updateLink).toHaveBeenCalledWith('event1', 'event2', { evidence: 'A letter' }, 'rel1')
     })
   })
 
@@ -630,7 +686,7 @@ describe('CausalRelationshipModal', () => {
 
       expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
       // The events shown are still the current ones.
-      expect(screen.getByText('Actor A, renamed → Target A')).toBeInTheDocument()
+      expect(screen.getByText(/Actor A, renamed → Target A/)).toBeInTheDocument()
     })
 
     it('starts afresh for another pair', async () => {

@@ -96,7 +96,11 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
       // or (in Chrome) the day it rolls over into.
       const startIso = dateFieldIso(startText, { calendar: worldCalendar, edge: 'start' })
       const endIso = dateFieldIso(endText, { calendar: worldCalendar, edge: 'end' })
-      if (!startIso || !endIso) return
+      // A range sent before is taken back: the copy must not use dates no longer shown.
+      if (!startIso || !endIso) {
+        send(null)
+        return
+      }
       const start = toInstant(startIso)
       const end = toInstant(endIso)
       // Each field names its own edge (a start's first moment, an end's
@@ -104,10 +108,11 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
       // part-way through typing the end.
       if (compareInstants(start, end) > 0) {
         setRangeError('The end is before the start.')
+        send(null)
         return
       }
       send({ start, end })
-    } else if (!startText && !endText) {
+    } else {
       send(null)
     }
   }, [send, worldCalendar])
@@ -219,15 +224,16 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
 
       {/* Current Selection Display */}
       {value && (
-        <div className="p-3 bg-blue-50 border border-blue-200 rounded-md">
+        <div className="p-3 bg-selected/10 border border-selected/40 rounded-md">
           <div className="flex justify-between items-center">
-            <div className="text-sm text-blue-800">
+            <div className="text-sm text-ink">
               <strong>Selected Range:</strong><br />
               {formatDateForDisplay(value.start)} → {formatDateForDisplay(value.end)}
             </div>
             <button
+              type="button"
               onClick={handleClear}
-              className="text-baseline hover:text-blue-800 text-sm underline"
+              className="text-ink-secondary hover:text-ink text-sm underline"
               disabled={disabled}
             >
               Clear
@@ -239,34 +245,38 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
       {/* Preset Buttons */}
       {showPresets && eventDateRange && (
         <div>
-          <label className="block text-sm font-medium text-ink-secondary mb-2">
-            Quick Presets
-          </label>
-          <div className="grid grid-cols-2 gap-2">
+          <p id="timeRangePresets" className="block text-sm font-medium text-ink-secondary mb-2">
+            Quick presets
+          </p>
+          <div role="group" aria-labelledby="timeRangePresets" className="grid grid-cols-2 gap-2">
             <button
+              type="button"
               onClick={() => handlePresetSelect('all_events')}
-              className="px-3 py-2 text-sm bg-subtle text-ink-secondary hover:text-ink hover:bg-line rounded-md transition-colors"
+              className="px-3 py-2 text-sm font-medium border border-line bg-card text-ink-secondary hover:text-ink hover:bg-subtle rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
               disabled={disabled}
             >
               All Events
             </button>
             <button
+              type="button"
               onClick={() => handlePresetSelect('first_half')}
-              className="px-3 py-2 text-sm bg-subtle text-ink-secondary hover:text-ink hover:bg-line rounded-md transition-colors"
+              className="px-3 py-2 text-sm font-medium border border-line bg-card text-ink-secondary hover:text-ink hover:bg-subtle rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
               disabled={disabled}
             >
               First Half
             </button>
             <button
+              type="button"
               onClick={() => handlePresetSelect('second_half')}
-              className="px-3 py-2 text-sm bg-subtle text-ink-secondary hover:text-ink hover:bg-line rounded-md transition-colors"
+              className="px-3 py-2 text-sm font-medium border border-line bg-card text-ink-secondary hover:text-ink hover:bg-subtle rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
               disabled={disabled}
             >
               Second Half
             </button>
             <button
+              type="button"
               onClick={() => handlePresetSelect('last_year')}
-              className="px-3 py-2 text-sm bg-subtle text-ink-secondary hover:text-ink hover:bg-line rounded-md transition-colors"
+              className="px-3 py-2 text-sm font-medium border border-line bg-card text-ink-secondary hover:text-ink hover:bg-subtle rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
               disabled={disabled}
               title="The year up to the graph's last event, in its own calendar"
             >

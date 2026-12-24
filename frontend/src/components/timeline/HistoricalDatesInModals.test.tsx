@@ -144,9 +144,11 @@ describe('historical dates in the arc and event dialogs', () => {
     expect(field).toHaveValue('1843-11-20')
     expect(field.closest('div')?.parentElement).not.toHaveTextContent('(UTC)')
 
+    // Only an edited date is sent (#158).
+    fireEvent.change(field, { target: { value: '1843-11-21' } })
     fireEvent.click(screen.getByRole('button', { name: /^save$/i }))
     await waitFor(() =>
-      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ timestamp: '1843-11-20T00:00:00.000Z' }))
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ timestamp: '1843-11-21T00:00:00.000Z' }), expect.anything())
     )
   })
 })

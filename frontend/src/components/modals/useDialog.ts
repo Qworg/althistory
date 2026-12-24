@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { useStackedDialogKeys } from './useStackedDialogKeys'
+import { holdGraphSwitch } from '@/services/dialogHold'
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -128,6 +129,10 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
     if (!isOpen || !lockScroll) return
     return lockPageScroll()
   }, [isOpen, lockScroll])
+
+  // The tab does not follow a switch of the active graph made elsewhere while
+  // a dialog is open: it would replace the view the dialog belongs to.
+  useEffect(() => (isOpen ? holdGraphSwitch() : undefined), [isOpen])
 
   return ref
 }

@@ -123,7 +123,7 @@ describe('ImportPreviewStep', () => {
       
       expect(screen.getByText('Import into a brand new graph (no conflicts possible)')).toBeInTheDocument()
       expect(screen.getByText('Add new entities, skip existing ones with same IDs')).toBeInTheDocument()
-      expect(screen.getByText('The graph becomes the document: whatever the document does not name is deleted')).toBeInTheDocument()
+      expect(screen.getByText('Make this graph match the file. Anything not in the file is deleted.')).toBeInTheDocument()
     })
   })
 

@@ -124,7 +124,7 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
           driven by the pressures inferred from its history.
         </p>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-4">
           <label className="text-sm text-ink-secondary flex flex-col gap-1">
             <span className="font-semibold text-ink">Steps (1-10)</span>
             <input
@@ -157,10 +157,10 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
               onChange={e => setDomain(e.target.value as DomainChoice)}
               className={FIELD}
             >
-              <option value={AUTO_DOMAIN}>The strongest one inferred</option>
+              <option value={AUTO_DOMAIN}>Strongest inferred</option>
               {SIMULATION_DOMAINS.map(option => (
                 <option key={option} value={option}>
-                  {option}
+                  {option.charAt(0).toUpperCase() + option.slice(1)}
                 </option>
               ))}
             </select>

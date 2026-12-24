@@ -31,11 +31,14 @@
  * ----------------------------
  * - It does not talk to the server and does not decide retry policy; that is
  *   `mutationReplay.ts`.
- * - It does not resolve conflicts against server state, does not use the
+ * - It does not resolve conflicts against server state (an edit of metadata
+ *   keys is stored as those keys, see `metadataPatch.ts`), does not use the
  *   Background Sync API, and does not lock the queue across tabs. Two tabs
  *   replaying at the same time can both send the same queued write; there is no
  *   lock. Writes are not lost by that, but they can be applied twice.
  */
+
+import type { MetadataPatch } from './metadataPatch'
 
 export type QueuedMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -45,6 +48,12 @@ export interface MutationRequest {
   /** Path relative to the API base URL, e.g. `/events`. */
   url: string
   body?: unknown
+  /**
+   * A change to some of the target's metadata keys. The sender reads the
+   * target, lays this over the metadata it has then and sends the result as
+   * `body.metadata` (see `metadataPatch.ts`).
+   */
+  metadataPatch?: MetadataPatch
   /**
    * Optional logical entity this write targets, e.g. `event:abc`. Used by the
    * replay pass to skip later queued writes to an entity whose earlier write was
@@ -333,6 +342,7 @@ export function enqueueMutation(input: EnqueueMutationInput): QueuedMutation {
     sequence: highestSequence + 1,
   }
   if (input.body !== undefined) mutation.body = input.body
+  if (input.metadataPatch !== undefined) mutation.metadataPatch = input.metadataPatch
   if (input.entityKey !== undefined) mutation.entityKey = input.entityKey
   if (input.graphId !== undefined) mutation.graphId = input.graphId
 

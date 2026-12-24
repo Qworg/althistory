@@ -1174,7 +1174,7 @@ export class Container implements ServiceContainer {
    */
   async getHealthStatus(): Promise<{
     status: 'healthy' | 'unhealthy';
-    checks: { database: boolean; cache: boolean; dataDirectory: boolean; apiKeys: boolean };
+    checks: { database: boolean; cache: boolean; dataDirectory: boolean; apiKeys: boolean; graphIndex: boolean };
     services: Record<string, boolean>;
     database: { neo4j: boolean; redis: boolean };
     /** Which storage the server runs on: files (`local`) or Neo4j and Redis (`cloud`). */
@@ -1204,6 +1204,8 @@ export class Container implements ServiceContainer {
       cache: local ? true : dbHealth.redis,
       dataDirectory,
       apiKeys,
+      // A damaged list of graphs: every graph is on disk, and none can be listed.
+      graphIndex: await this.graphRepository.indexIsReadable(),
     };
 
     const services = {

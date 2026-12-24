@@ -33,9 +33,10 @@ export function DateField({ value, onChange, kind, calendar: given, edge = 'star
   const [touched, setTouched] = useState(false)
   const [typed, setTyped] = useState(false)
 
-  // Without a world, the native picker holds the years 0001 to 9999. A date
-  // outside them (44 BCE is not one; nor is 300000 CE) is typed, year first, and
-  // read as every other typed date is; the field is text while it holds one.
+  // Without a world, the native picker holds the years 0001 to 9999. Any date
+  // can be typed instead, year first as in the event form (`1843`, `1843-11`),
+  // and one outside those years (44 BCE, 300000 CE) has to be: the field is
+  // text while it holds one.
   const nativeValue = value === '' || isNativeDateValue(value)
   const text = !calendar && (typed || !nativeValue)
   if (!calendar && !text) {
@@ -53,10 +54,10 @@ export function DateField({ value, onChange, kind, calendar: given, edge = 'star
         />
         <button
           type="button"
-          className="mt-1 block text-xs text-ink-muted underline"
+          className="mt-1 block text-left text-xs text-ink-muted underline"
           onClick={() => setTyped(true)}
         >
-          Type a year before 1 CE or after 9999
+          Type the date instead (1843, 44 BCE)
         </button>
       </>
     )
@@ -83,7 +84,7 @@ export function DateField({ value, onChange, kind, calendar: given, edge = 'star
         }}
         aria-invalid={error ? true : rest['aria-invalid']}
         aria-describedby={described}
-        placeholder={calendar ? undefined : '300000 BCE, 1843-11-20, 44-03-15 BCE'}
+        placeholder={calendar ? undefined : '1843, 1843-11-20, 44 BCE'}
         className={className}
       />
       {error && (

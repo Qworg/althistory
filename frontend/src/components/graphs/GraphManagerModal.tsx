@@ -15,6 +15,8 @@ import { ModalBase } from '@/components/modals/ModalBase'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { CreateGraphModal } from './CreateGraphModal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { LoadFailed } from '@/components/ui/LoadFailed'
+import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { branchLabel } from './graphTree'
 import { WorldCalendarFields } from './WorldCalendarFields'
@@ -25,6 +27,8 @@ interface GraphManagerModalProps {
   isOpen: boolean
   onClose: () => void
   initialTab?: 'graphs' | 'branches'
+  /** Open on the New Graph form, with this name in it. */
+  newGraph?: { name: string } | null
 }
 
 /**
@@ -37,12 +41,22 @@ type Tab = 'graphs' | 'branches'
 export const GraphManagerModal = memo(function GraphManagerModal({ 
   isOpen, 
   onClose,
-  initialTab = 'graphs'
+  initialTab = 'graphs',
+  newGraph = null,
 }: GraphManagerModalProps) {
   const [activeTab, setActiveTab] = useState<Tab>(initialTab)
   const [selectedGraph, setSelectedGraph] = useState<Graph | null>(null)
   const [editingGraph, setEditingGraph] = useState<Graph | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
+  useEffect(() => {
+    if (isOpen && newGraph) setShowCreateModal(true)
+  }, [isOpen, newGraph])
+  /** The graph as it was when its edit form opened: what a save compares with. */
+  const [editedFrom, setEditedFrom] = useState<Graph | null>(null)
+  /** What to do once the person agrees to lose an unsaved edit. */
+  const [leaveEdit, setLeaveEdit] = useState<(() => void) | null>(null)
+  /** The graph the branch dialog was opened on. */
+  const [branchSource, setBranchSource] = useState<{ id: string; name: string } | null>(null)
   const [showBranchDialog, setShowBranchDialog] = useState(false)
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
   const [branchName, setBranchName] = useState('')
@@ -61,6 +75,10 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     activeGraphId,
     activeGraph,
     graphs,
+    graphsUnavailable = false,
+    reloadGraphs,
+    isReloadingGraphs = false,
+    error: graphsError,
     createGraph,
     updateGraph,
     deleteGraph,
@@ -73,21 +91,47 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   // Version-history numbers (Graph.version is an internal change counter)
   const headVersion = useGraphHeadVersion(activeGraph?.id, activeGraph?.version)
 
-  const { data: branches, isLoading: isLoadingBranches } = useGraphBranches(
+  const branchesQuery = useGraphBranches(
     activeTab === 'branches' ? activeGraphId : null
   )
+  const { data: branches, isLoading: isLoadingBranches } = branchesQuery
+
+  const editDirty =
+    editingGraph !== null &&
+    editedFrom !== null &&
+    (editingGraph.name !== editedFrom.name ||
+      (editingGraph.description ?? '') !== (editedFrom.description ?? '') ||
+      editingGraph.status !== editedFrom.status ||
+      calendarDraft.dirty)
+  /** Do `next`, asking first when it would lose an unsaved edit. */
+  const leavingEdit = useCallback((next: () => void) => {
+    if (editDirty) setLeaveEdit(() => next)
+    else next()
+  }, [editDirty])
 
   // Handlers
   const handleSelectGraph = useCallback((graph: Graph) => {
-    setSelectedGraph(graph)
-    setEditingGraph(null)
-  }, [])
+    leavingEdit(() => {
+      setSelectedGraph(graph)
+      setEditingGraph(null)
+    })
+  }, [leavingEdit])
 
   const handleEditGraph = useCallback((graph: Graph) => {
-    setEditingGraph(graph)
-    setSelectedGraph(null)
-    resetCalendar(graph.calendar ?? null)
-  }, [resetCalendar])
+    leavingEdit(() => {
+      setEditingGraph(graph)
+      setEditedFrom(graph)
+      setSelectedGraph(null)
+      resetCalendar(graph.calendar ?? null)
+    })
+  }, [leavingEdit, resetCalendar])
+
+  const handleClose = useCallback(() => {
+    leavingEdit(() => {
+      setEditingGraph(null)
+      onClose()
+    })
+  }, [leavingEdit, onClose])
 
   const handleCreateGraph = useCallback(async (request: CreateGraphRequest) => {
     await createGraph(request)
@@ -102,13 +146,17 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     savingEditRef.current = true
     setIsSavingEdit(true)
     try {
-      await updateGraph({ id: editingGraph.id, data: {
-        name: editingGraph.name,
-        description: editingGraph.description,
-        status: editingGraph.status,
+      // Only what was changed: a field left alone may have been changed by
+      // someone else since the form opened.
+      const from = editedFrom ?? editingGraph
+      const data = {
+        ...(editingGraph.name !== from.name ? { name: editingGraph.name } : {}),
+        ...((editingGraph.description ?? '') !== (from.description ?? '') ? { description: editingGraph.description } : {}),
+        ...(editingGraph.status !== from.status ? { status: editingGraph.status } : {}),
         // A calendar to set, null to remove it; left out when unchanged.
         ...(calendar.calendar !== undefined ? { calendar: calendar.calendar } : {}),
-      }})
+      }
+      if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data })
       setEditingGraph(null)
     } catch (error) {
       // The form stays open with the edits in it, to try again.
@@ -117,7 +165,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       savingEditRef.current = false
       setIsSavingEdit(false)
     }
-  }, [editingGraph, updateGraph, calendarDraft])
+  }, [editingGraph, editedFrom, updateGraph, calendarDraft])
 
   const handleDeleteGraph = useCallback(async () => {
     if (!selectedGraph) return
@@ -131,21 +179,31 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     }
   }, [selectedGraph, deleteGraph])
 
-  const closeBranchDialog = useCallback(() => setShowBranchDialog(false), [])
+  const dropBranchDialog = useCallback(() => {
+    setShowBranchDialog(false)
+    setBranchName('')
+    setBranchDescription('')
+  }, [])
+  const { requestClose: closeBranchDialog, dialog: branchDiscardDialog } = useDiscardGuard(
+    branchName.trim() !== '' || branchDescription.trim() !== '',
+    dropBranchDialog
+  )
 
   const openBranchDialog = useCallback(() => {
+    if (!activeGraphId) return
     setBranchError(null)
+    setBranchSource({ id: activeGraphId, name: activeGraph?.name ?? 'the active graph' })
     setShowBranchDialog(true)
-  }, [])
+  }, [activeGraphId, activeGraph?.name])
 
   const handleBranchGraph = useCallback(async () => {
-    if (!activeGraphId || !branchName.trim()) return
+    if (!branchSource || !branchName.trim()) return
     setBranchError(null)
     try {
       const description = branchDescription.trim()
       await (description
-        ? branchGraph(activeGraphId, branchName.trim(), { description })
-        : branchGraph(activeGraphId, branchName.trim()))
+        ? branchGraph(branchSource.id, branchName.trim(), { description })
+        : branchGraph(branchSource.id, branchName.trim()))
       setBranchName('')
       setBranchDescription('')
       setShowBranchDialog(false)
@@ -153,17 +211,20 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       const message = error instanceof Error && error.message ? error.message : 'The server did not say why.'
       setBranchError(message)
     }
-  }, [activeGraphId, branchName, branchDescription, branchGraph])
+  }, [branchSource, branchName, branchDescription, branchGraph])
 
   const handleSwitchAndClose = useCallback((graphId: string) => {
-    switchGraph(graphId)
-    onClose()
-  }, [switchGraph, onClose])
+    leavingEdit(() => {
+      setEditingGraph(null)
+      switchGraph(graphId)
+      onClose()
+    })
+  }, [leavingEdit, switchGraph, onClose])
 
   return (
     <ModalBase
       isOpen={isOpen}
-      onClose={onClose}
+      onClose={handleClose}
       title="Graph Manager"
       size="4xl"
     >
@@ -189,7 +250,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           {activeGraph && (
             <span className="ml-auto self-center truncate pl-4 text-xs text-ink-muted">
               Open: <span className="font-medium text-ink-secondary">{activeGraph.name}</span>
-              {headVersion !== null && <span className="font-mono-code"> · v{headVersion}</span>}
+              {headVersion !== null && <span> · Version <span className="font-mono-code">{headVersion}</span></span>}
             </span>
           )}
         </div>
@@ -198,6 +259,15 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* Tab Content */}
           <div className="flex-1 overflow-y-auto pt-4">
+            {activeTab === 'graphs' && graphsUnavailable && (
+              <LoadFailed
+                what="the list of graphs"
+                error={graphsError}
+                onRetry={() => reloadGraphs?.()}
+                isRetrying={isReloadingGraphs}
+                className="mb-4"
+              />
+            )}
             {activeTab === 'graphs' && (
               <GraphsTab
                 graphs={graphs}
@@ -208,7 +278,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
                 onEdit={handleEditGraph}
                 onSaveEdit={handleSaveEdit}
                 isSavingEdit={isSavingEdit}
-                onCancelEdit={() => setEditingGraph(null)}
+                onCancelEdit={() => leavingEdit(() => setEditingGraph(null))}
                 onEditChange={setEditingGraph}
                 calendarDraft={calendarDraft}
                 onSwitch={handleSwitchAndClose}
@@ -218,7 +288,15 @@ export const GraphManagerModal = memo(function GraphManagerModal({
               />
             )}
 
-            {activeTab === 'branches' && (
+            {activeTab === 'branches' && branchesQuery.isError && !branches && (
+              <LoadFailed
+                what="this graph’s branches"
+                error={branchesQuery.error}
+                onRetry={() => void branchesQuery.refetch()}
+                isRetrying={branchesQuery.isFetching}
+              />
+            )}
+            {activeTab === 'branches' && !(branchesQuery.isError && !branches) && (
               <BranchesTab
                 parent={activeGraph ?? null}
                 branches={branches || []}
@@ -238,6 +316,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           back, Tab kept inside, Escape closes it -- not the manager) */}
       <ModalBase
         isOpen={showBranchDialog}
+        graphId={branchSource?.id}
         onClose={closeBranchDialog}
         title="Create branch"
         size="md"
@@ -263,6 +342,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           </div>
         }
       >
+        {branchDiscardDialog}
         <form
           id="graph-manager-branch-form"
           onSubmit={(e) => {
@@ -271,7 +351,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           }}
         >
           <p className="text-sm text-ink-secondary mb-4">
-            The branch starts as a full copy of {activeGraph?.name ?? 'the active graph'}, which stays as it is.
+            The branch starts as a full copy of {branchSource?.name ?? 'the active graph'}, which stays as it is.
             Switch to the branch to explore the what-if.
           </p>
           <label htmlFor="graph-manager-branch-name" className="block text-sm font-medium text-ink mb-1">
@@ -304,6 +384,23 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         </form>
       </ModalBase>
 
+      {/* An unsaved edit is about to be lost: closing, or going to another row. */}
+      {leaveEdit && (
+        <ConfirmDialog
+          isOpen
+          title="Discard your changes?"
+          message={`Your changes to “${editedFrom?.name ?? ''}” have not been saved.`}
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          variant="warning"
+          onConfirm={() => {
+            setLeaveEdit(null)
+            leaveEdit()
+          }}
+          onCancel={() => setLeaveEdit(null)}
+        />
+      )}
+
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog
         isOpen={showDeleteDialog && selectedGraph !== null}
@@ -332,6 +429,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           isOpen={showCreateModal}
           onClose={() => setShowCreateModal(false)}
           onCreate={handleCreateGraph}
+          initialName={newGraph?.name}
           isCreating={isCreating}
         />
       )}
@@ -685,10 +783,11 @@ function firstPosition(graph: Graph): AxisTime | undefined {
  */
 function GraphHeadVersion({ graph, prefix = '' }: { graph: Graph; prefix?: string }) {
   const head = useGraphHeadVersion(graph.id, graph.version)
+  // null: unknown, or nothing written yet. 0 is a version: all a branch or an import began with.
   if (head === null) return null
   return (
-    <span className="font-mono-code">
-      {prefix}v{head}
+    <span>
+      {prefix}Version <span className="font-mono-code">{head}</span>
     </span>
   )
 }

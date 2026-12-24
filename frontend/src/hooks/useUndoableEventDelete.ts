@@ -76,12 +76,15 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       event: Event,
       relationships: CausalRelationship[],
       /** The graph's events (the caller's query data), to name a link's other end. */
-      graphEvents: readonly Event[]
+      graphEvents: readonly Event[],
+      /** The graph the event is in: the delete, its undo and its redo all go there. */
+      graphId: string | null = getTabGraphId()
     ): Promise<void> => {
+      const scope = graphId ? { graphId } : {}
       const links = relationships.filter(
         (link) => link.cause_event_id === event.id || link.effect_event_id === event.id
       )
-      const outcome = await deleteEvent(event.id)
+      const outcome = await deleteEvent({ id: event.id, ...scope })
       if (outcome.delivery === 'queued') return
       // An earlier undo may have restored this event: it is gone again.
       restoredEvents.get(event.id)?.()
@@ -152,7 +155,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             return false
           }
           try {
-            const { lostLinks, releasedFromArc } = await restoreEvent(event.id)
+            const { lostLinks, releasedFromArc } = await restoreEvent({ id: event.id, ...scope })
             // A step that restores the event follows a delete, which already took
             // down what was said before, so there is nothing to clear here.
             restoredEvents.set(event.id, clearState)
@@ -206,7 +209,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           const graph = openGraphId()
           clearFailure()
           try {
-            const again = await deleteEvent(event.id)
+            const again = await deleteEvent({ id: event.id, ...scope })
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.
             clearState()
             restoredEvents.delete(event.id)

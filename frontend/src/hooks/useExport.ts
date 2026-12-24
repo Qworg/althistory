@@ -146,7 +146,13 @@ export function useValidateExport() {
 export function useExportManagement(graphId?: string) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   
-  const { data: jobs, isLoading: isLoadingJobs } = useExportJobs()
+  const {
+    data: jobs,
+    isLoading: isLoadingJobs,
+    error: jobsError,
+    refetch: refetchJobs,
+    isFetching: isFetchingJobs,
+  } = useExportJobs()
   const { data: activeJob, isLoading: isLoadingJob } = useExportJob(activeJobId)
   const { data: stats } = useExportStats()
   
@@ -234,6 +240,10 @@ export function useExportManagement(graphId?: string) {
     
     // Loading states
     isLoading: isLoadingJobs || isLoadingJob,
+    /** Why the earlier exports could not be listed, when they could not. */
+    jobsError: jobs === undefined ? jobsError : null,
+    reloadJobs: refetchJobs as () => unknown,
+    isReloadingJobs: isFetchingJobs,
     isCreating: createJob.isPending,
     isDownloading: downloadExport.isPending,
     isCancelling: cancelJob.isPending,
