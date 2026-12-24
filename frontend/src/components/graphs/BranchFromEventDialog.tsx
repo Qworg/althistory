@@ -2,11 +2,12 @@ import { useId, useState } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
-import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
+import { useActiveGraph, useBranchGraph, useSwitchGraph, type BranchMade } from '@/hooks/useGraphs'
 import { StillWorking } from '@/components/ui/Waiting'
-import { branchFailureText } from '@/services/failureText'
+import { BranchCreated, OpenMadeBranch } from '@/components/branch/BranchOutcome'
+import { branchFailureText, branchToOpen, type BranchMadeBefore } from '@/services/failureText'
 import { formatEventDate } from '@/utils/historicalTime'
-import type { Event, Graph } from '@/types'
+import type { Event } from '@/types'
 
 /** The API accepts 255 characters; a name this long is still readable in the graph selector. */
 const MAX_NAME_LENGTH = 100
@@ -78,7 +79,8 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
   // name if it arrives after the dialog opens, and never overwrites typing.
   const [editedName, setName] = useState<string | null>(null)
   const [editedDescription, setDescription] = useState<string | null>(null)
-  const [created, setCreated] = useState<Graph | null>(null)
+  const [created, setCreated] = useState<BranchMade | null>(null)
+  const [madeBefore, setMadeBefore] = useState<BranchMadeBefore | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const name = editedName ?? defaultBranchName(graphName, event)
@@ -91,6 +93,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
     e?.preventDefault()
     if (!activeGraph || !trimmedName) return
     setError(null)
+    setMadeBefore(null)
     try {
       const branch = await branchGraph.mutateAsync({
         id: boundGraphId ?? activeGraph.id,
@@ -101,7 +104,8 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       })
       setCreated(branch)
     } catch (err) {
-      setError(branchFailureText(err))
+      setError(branchFailureText(err, trimmedName))
+      setMadeBefore(branchToOpen(err))
     }
   }
 
@@ -109,8 +113,8 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
   const dirty = !created && (editedName !== null || editedDescription !== null)
   const { requestClose, dialog: discardDialog } = useDiscardGuard(dirty, onClose)
 
-  const handleSwitch = () => {
-    if (created) switchGraph.mutate(created.id)
+  const openBranch = (id: string) => {
+    switchGraph.mutate(id)
     onClose()
   }
 
@@ -124,7 +128,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       <button type="button" onClick={onClose} className={secondaryButton}>
         Stay on {graphName}
       </button>
-      <button type="button" onClick={handleSwitch} className={primaryButton}>
+      <button type="button" onClick={() => openBranch(created.id)} className={primaryButton}>
         Switch to branch
       </button>
     </div>
@@ -189,10 +193,10 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       {created ? (
         <div role="status" className="space-y-2 text-sm text-ink-secondary">
           <p className="text-ink">
-            Branch <span className="font-medium">{created.name}</span> created.
+            <BranchCreated branch={created} source={graphName} />
           </p>
           <p>
-            {graphName} is unchanged. Switch to the branch to change history from this
+            {created.madeFrom === undefined && `${graphName} is unchanged. `}Switch to the branch to change history from this
             event onward.
           </p>
         </div>
@@ -248,6 +252,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
               className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
             >
               {error}
+              <OpenMadeBranch branch={madeBefore} onOpen={openBranch} />
             </div>
           )}
         </form>

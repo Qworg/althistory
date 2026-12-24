@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { branchFailureText, describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
+import { branchFailureText, branchToOpen, describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -32,20 +32,34 @@ describe('what a failed request is said to be', () => {
 
   it('says that a branch may have been made whenever it may have been, and that asking again is safe (#171)', () => {
     for (const status of [0, 502, 504]) {
-      const text = branchFailureText(failed(status, 'The server did not answer in time.'))
-      expect(text).toMatch(/not known yet whether the branch was made.*never a second/)
+      const text = branchFailureText(failed(status, 'The server did not answer in time.'), 'What if')
+      expect(text).toMatch(/not known yet whether the branch was made.*no second unless the graph has changed since/)
       expect(text).not.toMatch(/nothing was changed/i)
     }
-    expect(branchFailureText(failed(500, 'The disk is full'))).toBe(
+    expect(branchFailureText(failed(500, 'The disk is full'), 'What if')).toBe(
       "Couldn't create the branch: The disk is full. Try again; it never makes a second one."
     )
-    expect(branchFailureText(Object.assign(failed(503, 'x'), { code: 'BRANCH_IN_PROGRESS' }))).toMatch(
+    expect(branchFailureText(Object.assign(failed(503, 'x'), { code: 'BRANCH_IN_PROGRESS' }), 'What if')).toMatch(
       /^The branch is still being made\. .*never a second\.$/
     )
-    expect(branchFailureText(failed(404, 'Graph not found'))).toBe(
+    expect(branchFailureText(failed(404, 'Graph not found'), 'What if')).toBe(
       "Couldn't create the branch: Graph not found. Nothing was changed; try again."
     )
-    expect(branchFailureText(failed(408, outOfTimeText(60000)))).toMatch(/Nothing was changed\. Try again\.$/)
+    expect(branchFailureText(failed(408, outOfTimeText(60000)), 'What if')).toMatch(/Nothing was changed\. Try again\.$/)
+  })
+
+  it('says what became of a branch that was made and then renamed or deleted, and which one can be opened (#171)', () => {
+    const reused = (branch: object) => Object.assign(failed(409, 'x'), { code: 'IDEMPOTENCY_KEY_REUSED', details: { branch } })
+    const renamed = reused({ id: 'b1', name: 'The relief', deleted: false })
+    expect(branchFailureText(renamed, 'What if')).toBe(
+      'It was made and has been renamed since, to “The relief”. Open that one, or create it again to make another.'
+    )
+    expect(branchFailureText(renamed, ' The relief ')).toMatch(/^It was made and has been changed since\./)
+    expect(branchToOpen(renamed)).toEqual({ id: 'b1', name: 'The relief' })
+    const deleted = reused({ id: 'b1', name: 'What if', deleted: true })
+    expect(branchFailureText(deleted, 'What if')).toBe('It was made, and deleted since. Create it again to make a new one.')
+    expect(branchToOpen(deleted)).toBeNull()
+    expect(branchToOpen(failed(404, 'x'))).toBeNull()
   })
 
   it('gives a form whole sentences for why its write failed, and nothing for a 429 its notice tells', () => {

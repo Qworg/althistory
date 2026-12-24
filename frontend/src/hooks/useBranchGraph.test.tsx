@@ -9,10 +9,15 @@ const failed = (status: number) => Object.assign(new Error('failed'), { status }
 
 describe('useBranchGraph: asking for the same branch again (#171)', () => {
   const branch = vi.spyOn(apiClient.graphs, 'branch')
+  const versions = vi.spyOn(apiClient.graphs, 'getVersions')
+  /** The newest version of the graph, as the server says it. */
+  const headIs = (version: number) => versions.mockResolvedValue([{ version }] as never)
   const keys = () => branch.mock.calls.map((call) => call[2])
 
   beforeEach(() => {
     branch.mockReset()
+    versions.mockReset()
+    headIs(5)
   })
 
   const setup = () => {
@@ -56,6 +61,45 @@ describe('useBranchGraph: asking for the same branch again (#171)', () => {
     cleanup()
     await setup()('Asked twice')
     expect(keys()[1]).toBe(keys()[0])
+  })
+
+  describe('once the graph has changed since', () => {
+    const ask = async (data: { branchName: string; version?: number }) => {
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={new QueryClient()}>{children}</QueryClientProvider>
+      )
+      const { result } = renderHook(() => useBranchGraph(), { wrapper })
+      let made: unknown = null
+      await act(async () => {
+        made = await result.current.mutateAsync({ id: 'g1', data }).catch(() => null)
+      })
+      return made
+    }
+
+    it('makes another branch, with what was changed', async () => {
+      branch.mockRejectedValueOnce(failed(0)).mockResolvedValue({ id: 'b2', branchPoint: 6 } as never)
+      await ask({ branchName: 'Changed since' })
+      headIs(6)
+      expect(await ask({ branchName: 'Changed since' })).toEqual({ id: 'b2', branchPoint: 6 })
+      expect(keys()[1]).not.toBe(keys()[0])
+    })
+
+    it('says so of the branch it gets, when it could not know what the first one was made from', async () => {
+      versions.mockRejectedValueOnce(failed(0))
+      branch.mockRejectedValueOnce(failed(0)).mockResolvedValue({ id: 'b1', branchPoint: 5 } as never)
+      await ask({ branchName: 'Not known' })
+      headIs(7)
+      expect(await ask({ branchName: 'Not known' })).toEqual({ id: 'b1', branchPoint: 5, madeFrom: 5 })
+      expect(keys()[1]).toBe(keys()[0])
+    })
+
+    it('keeps the key of a branch from a past version, which does not change', async () => {
+      branch.mockRejectedValueOnce(failed(0)).mockResolvedValue({ id: 'b1', branchPoint: 3 } as never)
+      await ask({ branchName: 'From three', version: 3 })
+      headIs(9)
+      expect(await ask({ branchName: 'From three', version: 3 })).toEqual({ id: 'b1', branchPoint: 3 })
+      expect(keys()[1]).toBe(keys()[0])
+    })
   })
 
   it('sends a new key for another branch, and after a refusal', async () => {

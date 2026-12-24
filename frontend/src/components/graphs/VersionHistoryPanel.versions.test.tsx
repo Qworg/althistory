@@ -224,6 +224,23 @@ describe('branching from a version (#184)', () => {
     expect(view).toHaveFocus()
   })
 
+  it('says that the branch was deleted since, then makes a new one with a new key (#171)', async () => {
+    const deleted = new APIError('x', 409, 'IDEMPOTENCY_KEY_REUSED', { branch: { id: 'b0', name: 'What if', deleted: true } })
+    const send = vi
+      .spyOn(apiClient.graphs, 'branch')
+      .mockRejectedValueOnce(deleted)
+      .mockResolvedValue({ ...engine, id: 'b1', name: 'What if', branchPoint: 3 } as Graph)
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'Branch from version 3…' }))
+    const dialog = screen.getByRole('dialog', { name: 'Branch from version 3' })
+    await user.click(within(dialog).getByRole('button', { name: 'Create branch' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('It was made, and deleted since. Create it again to make a new one.')
+    expect(within(dialog).queryByRole('button', { name: /^Open/ })).not.toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Create branch' }))
+    expect(await within(dialog).findByRole('status')).toHaveTextContent('Branch What if created. The Engine Age is unchanged.')
+    expect(send.mock.calls[1]![2]).not.toBe(send.mock.calls[0]![2])
+  })
+
   it('sends the version, and opens the branch when asked', async () => {
     const branch = { ...engine, id: 'b1', name: 'What if', parentGraphId: 'engine', branchPoint: 3 } as Graph
     const send = vi.spyOn(apiClient.graphs, 'branch').mockResolvedValue(branch)

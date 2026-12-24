@@ -19,7 +19,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { reportApiError } from '@/services/rateLimitNotice'
-import { branchFailureText } from '@/services/failureText'
+import { OpenMadeBranch } from '@/components/branch/BranchOutcome'
+import { branchFailureText, branchToOpen, type BranchMadeBefore } from '@/services/failureText'
 import { StillWorking } from '@/components/ui/Waiting'
 import { branchLabel, deletedParentText } from './graphTree'
 import { DeleteGraphDialog } from './DeleteGraphDialog'
@@ -88,6 +89,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const [branchName, setBranchName] = useState('')
   const [branchDescription, setBranchDescription] = useState('')
   const [branchError, setBranchError] = useState<string | null>(null)
+  const [madeBefore, setMadeBefore] = useState<BranchMadeBefore | null>(null)
   const [comparingBranchId, setComparingBranchId] = useState<string | null>(null)
   // An edit being saved: the form stays open, with its edits, until the
   // server has it, and a second Save does not send it again.
@@ -223,6 +225,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const openBranchDialog = useCallback(() => {
     if (!activeGraphId) return
     setBranchError(null)
+    setMadeBefore(null)
     setBranchSource({ id: activeGraphId, name: activeGraph?.name ?? 'the active graph' })
     setShowBranchDialog(true)
   }, [activeGraphId, activeGraph?.name])
@@ -230,16 +233,24 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const handleBranchGraph = useCallback(async () => {
     if (!branchSource || !branchName.trim()) return
     setBranchError(null)
+    setMadeBefore(null)
     try {
       const description = branchDescription.trim()
-      await (description
+      const made = await (description
         ? branchGraph(branchSource.id, branchName.trim(), { description })
         : branchGraph(branchSource.id, branchName.trim()))
       setBranchName('')
       setBranchDescription('')
       setShowBranchDialog(false)
+      if (made?.madeFrom !== undefined) {
+        setOutcome(
+          `Branch ${quoted(made.name)} had been made already, from version ${made.madeFrom} of ${branchSource.name}. ` +
+            `What was changed in ${branchSource.name} since then is not in it; branch again to have that too.`
+        )
+      }
     } catch (error) {
-      setBranchError(branchFailureText(error))
+      setBranchError(branchFailureText(error, branchName))
+      setMadeBefore(branchToOpen(error))
     }
   }, [branchSource, branchName, branchDescription, branchGraph])
 
@@ -443,9 +454,16 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           />
           {isBranching && <StillWorking late="A large graph can take a minute." />}
           {branchError && (
-            <p role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
+            <div role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
               {branchError}
-            </p>
+              <OpenMadeBranch
+                branch={madeBefore}
+                onOpen={(id) => {
+                  dropBranchDialog()
+                  handleSwitchAndClose(id)
+                }}
+              />
+            </div>
           )}
         </form>
       </ModalBase>

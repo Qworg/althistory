@@ -18,6 +18,7 @@ import {
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
 import { newId } from '@/services/clientIdentity'
+import { forgetUnansweredBranch, keepUnansweredBranch, unansweredBranch } from '@/services/unansweredBranches'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
@@ -497,12 +498,23 @@ export function useGraphContents(id: string, version: number | null) {
   })
 }
 
-/**
- * The branches asked for whose outcome nobody knows yet, and the key each was
- * sent with. Not a component's own: the dialog that asked may be closed, and
- * the same branch asked for in another.
- */
-const unansweredBranches = new Map<string, string>()
+/** A branch as the server answers it. */
+export interface BranchMade extends Graph {
+  /**
+   * Set when it had been made already, by an earlier request whose answer was
+   * lost, and the graph has changed since: the version it starts from.
+   */
+  madeFrom?: number
+}
+
+/** A graph's newest version; null when it has none or cannot be asked. */
+async function newestVersion(id: string): Promise<number | null> {
+  try {
+    return (await apiClient.graphs.getVersions(id, 1))[0]?.version ?? null
+  } catch {
+    return null
+  }
+}
 
 /**
  * Hook to branch a graph: POST /graphs/:id/branch with `{ name, description? }`.
@@ -510,28 +522,44 @@ const unansweredBranches = new Map<string, string>()
  * merged back into the graph it came from. (A plain copy, `useGraphCopy`, does
  * not.)
  *
- * A branch asked for again before it is known to be made, unchanged, is sent
- * with the same key: the server answers with the one it made, and makes no
- * second. Only a 409 drops the key without one: it cannot make this branch.
+ * A branch asked for again before it is known to be made, unchanged and of the
+ * graph as it was, is sent with the same key: the server answers with the one
+ * it made, and makes no second. Of a graph known to have changed since, it is
+ * another branch. A 409 drops the key too: it cannot make this branch.
  */
 export function useBranchGraph() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ id, data }: { id: string; data: BranchGraphRequest }) => {
+    mutationFn: async ({ id, data }: { id: string; data: BranchGraphRequest }): Promise<BranchMade> => {
       const asked = JSON.stringify([id, data.branchName, data.description, data.version])
-      const key = unansweredBranches.get(asked) ?? newId()
-      unansweredBranches.set(asked, key)
+      const before = unansweredBranch(asked)
+      // A past version stays what it is; the newest one moves on.
+      const fromNewest = data.version === undefined
+      const head = before && fromNewest ? await newestVersion(id) : null
+      const again = before !== null && (before.head === null || head === null || before.head === head)
+      const key = again ? before.key : newId()
+      keepUnansweredBranch(asked, { key, head: again ? before.head : head })
+      if (!before && fromNewest) {
+        // Asked beside the branch, which does not wait for it.
+        void newestVersion(id).then((now) => {
+          if (unansweredBranch(asked)?.key === key) keepUnansweredBranch(asked, { key, head: now })
+        })
+      }
       try {
         const branch = await apiClient.graphs.branch(id, data, key)
-        unansweredBranches.delete(asked)
-        return branch
+        forgetUnansweredBranch(asked)
+        const from = branch.branchPoint
+        return again && head !== null && typeof from === 'number' && from < head ? { ...branch, madeFrom: from } : branch
       } catch (error) {
-        if ((error as { status?: unknown } | null)?.status === 409) unansweredBranches.delete(asked)
+        if ((error as { status?: unknown } | null)?.status === 409) forgetUnansweredBranch(asked)
         throw error
       }
     },
-    onSuccess: (newBranch, { id }) => {
+    onSuccess: (made, { id }) => {
+      // The graph as every other reader knows it.
+      const newBranch: BranchMade = { ...made }
+      delete newBranch.madeFrom
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
       queryClient.invalidateQueries({ queryKey: graphKeys.branches(id) })
       queryClient.setQueryData(graphKeys.detail(newBranch.id), newBranch)

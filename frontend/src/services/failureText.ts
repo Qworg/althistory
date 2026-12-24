@@ -43,15 +43,41 @@ export function mayBeDone(error: unknown): boolean {
   return outcomeUnknown(error) || (status !== undefined && status >= 500)
 }
 
+/** The branch an earlier request with the same Idempotency-Key made, as it is now. */
+export interface BranchMadeBefore {
+  id: string
+  name: string
+}
+
+function madeBefore(error: unknown): (BranchMadeBefore & { deleted: boolean }) | null {
+  const { code, details } = (error ?? {}) as { code?: unknown; details?: { branch?: Partial<BranchMadeBefore> & { deleted?: unknown } } }
+  const branch = code === 'IDEMPOTENCY_KEY_REUSED' ? details?.branch : undefined
+  if (typeof branch?.id !== 'string' || typeof branch.name !== 'string') return null
+  return { id: branch.id, name: branch.name, deleted: branch.deleted === true }
+}
+
+/** The branch that can be opened instead of the one that was refused, because it is that one under another name. */
+export function branchToOpen(error: unknown): BranchMadeBefore | null {
+  const branch = madeBefore(error)
+  return branch && !branch.deleted ? { id: branch.id, name: branch.name } : null
+}
+
 /**
- * Why a branch was not made, or that nobody knows whether it was. Its request
- * carries an Idempotency-Key (`useBranchGraph`), so sending it again is safe.
+ * Why the branch `name` was not made, or that nobody knows whether it was. Its
+ * request carries an Idempotency-Key (`useBranchGraph`), so sending it again is
+ * safe.
  */
-export function branchFailureText(error: unknown): string {
+export function branchFailureText(error: unknown, name: string): string {
+  const before = madeBefore(error)
+  if (before?.deleted) return 'It was made, and deleted since. Create it again to make a new one.'
+  if (before) {
+    const since = before.name === name.trim() ? 'It was made and has been changed since.' : `It was made and has been renamed since, to “${before.name}”.`
+    return `${since} Open that one, or create it again to make another.`
+  }
   if (outcomeUnknown(error)) {
     return (
       'The server didn’t answer, so it is not known yet whether the branch was made: it may still be working on it. ' +
-      'Create it again as it is: if it was made you get that one, never a second.'
+      'Create it again as it is: if it was made you get that one, and no second unless the graph has changed since.'
     )
   }
   if ((error as { code?: unknown } | null)?.code === 'BRANCH_IN_PROGRESS') {
