@@ -73,7 +73,10 @@ describe('the toolbar’s create forms', () => {
     vi.spyOn(apiClient.events, 'create').mockRejectedValue(Object.assign(new Error('The disk is full'), { status: 500 }))
     const dialog = await fillEvent(user)
     await user.click(submit(dialog))
-    expect(await screen.findByTestId('dialog-notices')).toHaveTextContent('Failed to create event: The disk is full')
+    // Once: in the form, with no notice above it as well.
+    expect(await screen.findByText('The event could not be saved: The disk is full. Your changes are still here.')).toBeInTheDocument()
+    expect(screen.queryByTestId('dialog-notices')).not.toBeInTheDocument()
+    expect(useGlobalStore.getState().errors).toEqual([])
     expect(screen.getByLabelText(/^description/i)).toHaveValue('x')
   })
 })

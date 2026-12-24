@@ -94,7 +94,7 @@ describe('GraphRepository Unit Tests', () => {
     vi.mocked(fs.promises.rename).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.unlink).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.rm).mockClear().mockResolvedValue(undefined);
-    vi.mocked(fs.promises.readdir).mockClear();
+    vi.mocked(fs.promises.readdir).mockClear().mockResolvedValue([]);
     vi.mocked(fs.promises.stat).mockClear();
 
     // Reset version repository mocks with default implementations
@@ -581,6 +581,8 @@ describe('GraphRepository Unit Tests', () => {
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
 
       vi.mocked(fs.promises.readFile)
+        // The index is read first, so nothing is written over one that cannot be.
+        .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
 
@@ -592,7 +594,9 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should return false if graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
+      vi.mocked(fs.promises.readFile)
+        .mockResolvedValueOnce(JSON.stringify({ graphs: [], activeGraphId: null }))
+        .mockRejectedValueOnce(enoent());
 
       const result = await repository.delete('non-existent');
 
@@ -656,6 +660,8 @@ describe('GraphRepository Unit Tests', () => {
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
 
       vi.mocked(fs.promises.readFile)
+        // The index is read first, so nothing is written over one that cannot be.
+        .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
 
@@ -667,7 +673,9 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should return false if graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
+      vi.mocked(fs.promises.readFile)
+        .mockResolvedValueOnce(JSON.stringify({ graphs: [], activeGraphId: null }))
+        .mockRejectedValueOnce(enoent());
 
       const result = await repository.hardDelete('non-existent');
 
@@ -687,6 +695,8 @@ describe('GraphRepository Unit Tests', () => {
       const indexData = { graphs: ['test-id', 'other-id'], activeGraphId: 'other-id' };
 
       vi.mocked(fs.promises.readFile)
+        // The index is read first, so nothing is written over one that cannot be.
+        .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(graphData))
         .mockResolvedValueOnce(JSON.stringify(indexData));
 
@@ -795,6 +805,8 @@ describe('GraphRepository Unit Tests', () => {
       const indexData = { graphs: ['source-id'], activeGraphId: 'source-id' };
 
       vi.mocked(fs.promises.readFile)
+        // The index is read first, so nothing is written over one that cannot be.
+        .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
         // The branch's own metadata, read back to store its counts.
@@ -831,7 +843,9 @@ describe('GraphRepository Unit Tests', () => {
     });
 
     it('should throw error if source graph not found', async () => {
-      vi.mocked(fs.promises.readFile).mockRejectedValueOnce(enoent());
+      vi.mocked(fs.promises.readFile)
+        .mockResolvedValueOnce(JSON.stringify({ graphs: [], activeGraphId: null }))
+        .mockRejectedValueOnce(enoent());
 
       await expect(repository.branch('non-existent', 'Branch Name')).rejects.toThrow('Source graph not found');
     });
@@ -849,6 +863,8 @@ describe('GraphRepository Unit Tests', () => {
       const indexData = { graphs: ['source-id'], activeGraphId: 'source-id' };
 
       vi.mocked(fs.promises.readFile)
+        // The index is read first, so nothing is written over one that cannot be.
+        .mockResolvedValueOnce(JSON.stringify(indexData))
         .mockResolvedValueOnce(JSON.stringify(sourceGraphData))
         .mockResolvedValueOnce(JSON.stringify(indexData))
         // The branch's own metadata, read back to store its counts.

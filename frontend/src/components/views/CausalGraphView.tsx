@@ -1,4 +1,3 @@
-import { reportApiError } from '@/services/rateLimitNotice'
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -14,6 +13,7 @@ import { Event, CausalRelationship } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { filterCausalRelationships, filterEvents } from '@/components/filters/filterUtils'
 import { VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
+import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
@@ -192,6 +192,10 @@ export function CausalGraphView() {
     : capped && partQuery.isError
     ? { what: 'this part of the causal graph', error: partQuery.error }
     : null
+  const shownFailure = useShownLoadFailure(
+    loadFailure,
+    eventsQuery.data !== undefined && (capped ? part !== undefined : relationshipsQuery.data !== undefined)
+  )
   const retryLoad = () => {
     void eventsQuery.refetch()
     if (filteredByServer) void matchesQuery.refetch()
@@ -418,20 +422,15 @@ export function CausalGraphView() {
     setDeleteConfirm(null)
   }, [settleLinkDeleteWith])
 
-  // Save event changes
+  // Save event changes. A failure is the form's to say, here and below: it stays open.
   const handleEventSave = useCallback(async (updates: Partial<Event>, extras?: EventSaveExtras) => {
     if (editModal?.type === 'event') {
-      try {
-        await updateEventMutation.mutateAsync({
-          id: editModal.item.id,
-          ...inGraph,
-          data: updates,
-          ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
-        })
-      } catch (error) {
-        reportApiError('Failed to save event', error)
-        throw error
-      }
+      await updateEventMutation.mutateAsync({
+        id: editModal.item.id,
+        ...inGraph,
+        data: updates,
+        ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
+      })
       setEditModal(null)
     }
   }, [editModal, updateEventMutation, inGraph])
@@ -439,12 +438,7 @@ export function CausalGraphView() {
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
-      try {
-        await deleteEventMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
-      } catch (error) {
-        reportApiError('Failed to delete event', error)
-        throw error
-      }
+      await deleteEventMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
       setEditModal(null)
       if (selectedEvent?.id === editModal.item.id) {
         setSelectedEvent(null)
@@ -582,10 +576,10 @@ export function CausalGraphView() {
           canvas), with the inspector in it once an event is selected. */}
       <div className={`flex-1 grid grid-cols-1 gap-4 xl:items-start ${selectedEventNow || !filterPanelOpen ? 'xl:grid-cols-[minmax(0,1fr)_20rem]' : ''}`}>
       <div className="bg-card border border-line rounded-lg shadow-sm p-4 min-w-0">
-        {loadFailure && !isLoading ? (
+        {shownFailure && !isLoading ? (
           <ViewLoadError
-            what={loadFailure.what}
-            error={loadFailure.error}
+            what={shownFailure.what}
+            error={shownFailure.error}
             onRetry={retryLoad}
             isRetrying={eventsQuery.isFetching || relationshipsQuery.isFetching || partQuery.isFetching}
           />
@@ -704,6 +698,9 @@ export function CausalGraphView() {
           relationship={editModal.item as CausalRelationship}
           graphId={activeGraphId}
           eventPool={fetchedEvents}
+          currentLinks={fetchedRelationships}
+          // A part of a large graph leaves out links that are still there.
+          linksAreComplete={!capped && relationshipsQuery.isSuccess}
           isOpen={true}
           onClose={handleEditModalClose}
           onSave={handleRelationshipSave}

@@ -29,6 +29,27 @@ export function failureKind(error: unknown): FailureKind {
   return status === 429 ? 'refused' : 'answered'
 }
 
+/**
+ * Why a write failed, in whole sentences, for the form that made it. Empty for
+ * a 429: the API client's own notice is in the form already, counting the wait
+ * down, and saying it here too would say it twice.
+ */
+export function describeWriteFailure(error: unknown): string {
+  const kind = failureKind(error)
+  if (kind === 'refused') return ''
+  const message = error instanceof Error ? error.message.trim() : ''
+  const status = statusOf(error)
+  const said =
+    status !== undefined && status >= 500
+      ? serverErrorText(status, message)
+      : message === '' || BARE_FAILURE.test(message)
+        ? kind === 'unanswered'
+          ? 'The server didn’t answer.'
+          : `The server refused it (${status}).`
+        : message
+  return /[.!?…]["”’)]?$/.test(said) ? said : `${said}.`
+}
+
 /** One sentence for why something could not be loaded, for a place too small for the whole notice. */
 export function describeLoadFailure(error: unknown): string {
   // A hook that keeps only the message has said it already.

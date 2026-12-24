@@ -7,6 +7,7 @@ import { describedBy } from '@/utils/aria'
 import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
+import { describeWriteFailure } from '@/services/failureText'
 import { ArcEditRefused } from './arcEditRefused'
 import { arcSpanContains, parentArcRefusal, possibleParentArcs } from '@/components/views/timelineInteractionUtils'
 import { PanelBase } from './ModalBase'
@@ -376,10 +377,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       onClose()
     } catch (error) {
       // A refusal says why, where the range is edited; a retry would not help.
+      const reason = describeWriteFailure(error)
       setErrors(
         error instanceof ArcEditRefused
           ? { time_range: error.message }
-          : { general: `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
+          : reason
+            ? { general: `The arc could not be ${isCreateMode ? 'created' : 'saved'}: ${reason} Your changes are still here.` }
+            : {}
       )
     } finally {
       setIsLoading(false)
@@ -406,9 +410,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       await onDelete()
       setConfirmingDelete(false)
       onClose()
-    } catch {
+    } catch (error) {
       setConfirmingDelete(false)
-      setErrors({ general: 'Failed to delete arc. Please try again.' })
+      const reason = describeWriteFailure(error)
+      setErrors(reason ? { general: `The arc could not be deleted: ${reason}` } : {})
     } finally {
       setIsLoading(false)
     }

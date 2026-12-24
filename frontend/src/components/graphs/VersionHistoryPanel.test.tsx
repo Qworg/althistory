@@ -634,6 +634,8 @@ describe('VersionHistoryPanel', () => {
     await user.type(screen.getByLabelText(/^Name version/), 'Before the strike{Escape}')
     expect(screen.queryByLabelText(/^Name version/)).not.toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
+    // The keyboard is back where it was, not on the page.
+    expect(screen.getAllByRole('button', { name: /^Name/ })[0]).toHaveFocus()
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalledTimes(1)
   })

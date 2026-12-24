@@ -26,9 +26,11 @@ export interface TextIngestTabProps {
   formId: string
   /** Reports whether the form can be submitted as it stands. */
   onCanSubmitChange?: (canSubmit: boolean) => void
+  /** Reports whether anything was typed or pasted, which closing would lose. */
+  onTypedChange?: (typed: boolean) => void
 }
 
-export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange }: TextIngestTabProps) {
+export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange, onTypedChange }: TextIngestTabProps) {
   const [text, setText] = useState('')
   const [useLLM, setUseLLM] = useState(true)
   const [defaultActors, setDefaultActors] = useState('')
@@ -41,6 +43,10 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
   useEffect(() => {
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
+  const typed = text.trim() !== '' || [defaultActors, startDate, endDate, locale].some((field) => field.trim() !== '')
+  useEffect(() => {
+    onTypedChange?.(typed)
+  }, [typed, onTypedChange])
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()

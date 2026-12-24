@@ -250,7 +250,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           {activeGraph && (
             <span className="ml-auto self-center truncate pl-4 text-xs text-ink-muted">
               Open: <span className="font-medium text-ink-secondary">{activeGraph.name}</span>
-              {headVersion !== null && headVersion > 0 && <span> · Version <span className="font-mono-code">{headVersion}</span></span>}
+              {headVersion !== null && <span> · Version <span className="font-mono-code">{headVersion}</span></span>}
             </span>
           )}
         </div>
@@ -783,8 +783,8 @@ function firstPosition(graph: Graph): AxisTime | undefined {
  */
 function GraphHeadVersion({ graph, prefix = '' }: { graph: Graph; prefix?: string }) {
   const head = useGraphHeadVersion(graph.id, graph.version)
-  // 0: nothing written yet (a new graph, or a branch no one has changed).
-  if (head === null || head === 0) return null
+  // null: unknown, or nothing written yet. 0 is a version: all a branch or an import began with.
+  if (head === null) return null
   return (
     <span>
       {prefix}Version <span className="font-mono-code">{head}</span>

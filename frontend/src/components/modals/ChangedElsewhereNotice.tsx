@@ -7,7 +7,7 @@ function listOf(names: string[]): string {
 }
 
 /** Said in an open edit form when what it edits was changed or deleted elsewhere. */
-export function ChangedElsewhereNotice({ what, change }: { what: 'event' | 'arc'; change: ElsewhereChange }) {
+export function ChangedElsewhereNotice({ what, change }: { what: 'event' | 'arc' | 'link'; change: ElsewhereChange }) {
   if (!change.deleted && change.followed.length === 0 && change.kept.length === 0) return null
   return (
     <div

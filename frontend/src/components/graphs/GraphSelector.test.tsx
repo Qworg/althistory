@@ -144,6 +144,16 @@ describe('GraphSelector', () => {
       expect(screen.getByText('Version 3')).toBeInTheDocument()
     })
 
+    it('shows version 0, the one a branch or an import starts at, and nothing while it is unknown', () => {
+      vi.mocked(useGraphHeadVersion).mockReturnValue(0)
+      const { unmount } = render(<GraphSelector />)
+      expect(screen.getByText('Version 0')).toBeInTheDocument()
+      unmount()
+      vi.mocked(useGraphHeadVersion).mockReturnValue(null)
+      render(<GraphSelector />)
+      expect(screen.queryByText(/^Version/)).not.toBeInTheDocument()
+    })
+
     it('should invite selection when no graph is active', () => {
       vi.mocked(useGraphManagement).mockReturnValue(createMockGraphManagement({
         activeGraphId: null,

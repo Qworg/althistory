@@ -573,6 +573,26 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(screen.getByRole('heading', { name: 'Selected arc' })).toBeInTheDocument()
   })
 
+  it('keeps an open form when a refetch fails, and shows the failure once it closes (#156)', async () => {
+    const user = userEvent.setup()
+    const { rerenderView } = renderView()
+    await act(async () => {
+      currentTimelineProps().onEventCreate?.(new Date('2020-06-01T10:00:00.000Z'))
+    })
+    await user.type(screen.getByLabelText(/description/i), 'A new battle')
+    vi.mocked(useEvents).mockReturnValue({
+      ...eventsResult({ data: events, isLoading: false, error: Object.assign(new Error('Graph not found'), { status: 404 }) }),
+      isError: true,
+      refetch: vi.fn(),
+    } as unknown as EventsQuery)
+    vi.mocked(useArcs).mockReturnValue({ ...arcsResult({ data: arcs, isLoading: false, error: null }), refetch: vi.fn() } as unknown as ArcsQuery)
+    rerenderView()
+    expect(screen.getByLabelText(/description/i)).toHaveValue('A new battle')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(await screen.findByText(/this graph’s events/)).toBeInTheDocument()
+  })
+
   it('surfaces a failed create request to the user', async () => {
     const user = userEvent.setup()
     mocks.createEvent.mockRejectedValueOnce(new Error('create failed'))
@@ -587,7 +607,10 @@ describe('TimelineView direct-manipulation handlers', () => {
     await user.type(screen.getByLabelText(/^target/i), 'Somewhere')
     await user.click(screen.getByRole('button', { name: 'Create Event' }))
 
-    expect(within(await screen.findByTestId('dialog-notices')).getByText(/Failed to create event: create failed/)).toBeInTheDocument()
+    // Once, in the form: no notice beside it, nor in the stack behind it.
+    expect(await screen.findByText('The event could not be saved: create failed. Your changes are still here.')).toBeInTheDocument()
+    expect(screen.queryByTestId('dialog-notices')).not.toBeInTheDocument()
+    expect(useGlobalStore.getState().errors).toEqual([])
   })
 
   describe('undo and redo', () => {

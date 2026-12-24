@@ -83,8 +83,17 @@ describe('an edit of some metadata keys', () => {
     expect(read).toHaveBeenCalledWith('e1', { graphId: 'g1' })
   })
 
-  it('sends what the form had when the event cannot be read', async () => {
-    vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('offline'))
-    expect(await edit()).toEqual(['e1', { metadata: { confidence: 0.9 } }, { graphId: 'g1' }])
+  it('is refused, with the reason, when the event cannot be read: nothing is sent', async () => {
+    vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('Internal server error'))
+    const update = vi.spyOn(apiClient.events, 'update').mockResolvedValue(stored)
+    await expect(edit()).rejects.toThrow('Internal server error')
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('is given to the queue as the keys changed, never as the metadata the form held', async () => {
+    vi.spyOn(apiClient.events, 'getById').mockResolvedValue(stored)
+    await edit()
+    expect(queue.requests[0]).toMatchObject({ body: {}, metadataPatch: { set: { confidence: 0.9 }, remove: ['note'] } })
+    expect(queue.requests[0]).not.toHaveProperty('body.metadata')
   })
 })

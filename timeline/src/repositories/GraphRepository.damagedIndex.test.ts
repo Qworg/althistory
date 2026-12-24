@@ -42,6 +42,57 @@ describe('GraphRepository with a damaged index', () => {
     }
   );
 
+  /** Everything under the data directory, by path, with what each file holds. */
+  const onDisk = async () => {
+    const names = (await fs.readdir(dataDir, { recursive: true, withFileTypes: true })) as unknown as Array<{
+      name: string;
+      parentPath: string;
+      isFile(): boolean;
+    }>;
+    const files = names.filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name));
+    return Object.fromEntries(
+      await Promise.all(files.sort().map(async (file) => [file, await fs.readFile(file, 'utf8')] as const))
+    );
+  };
+
+  it.each([
+    ['branch', (id: string) => repository.branch(id, 'Refused branch')],
+    ['delete', (id: string) => repository.delete(id)],
+    ['remove for good', (id: string) => repository.hardDelete(id)],
+  ])('refuses to %s before it writes anything, so the next start finds the graphs as they were', async (_what, act) => {
+    const first = await repository.create({ name: 'First' });
+    await repository.commitChanges(
+      first.id,
+      { added: [{ type: 'event', id: 'e1', data: { id: 'e1', description: 'x' } }], modified: [], deleted: [] },
+      'create'
+    );
+    await fs.writeFile(indexPath(), '{"graphs": ["');
+    const before = await onDisk();
+
+    await expect(act(first.id)).rejects.toThrow(/cannot be read/);
+    expect(await onDisk()).toEqual(before);
+
+    const restarted = new GraphRepository({ dataDir });
+    await restarted.initialize();
+    expect((await restarted.findAll()).graphs.map((graph) => graph.name)).toEqual(['First']);
+    expect(await restarted.getActiveGraph()).toMatchObject({ id: first.id, status: 'active' });
+  });
+
+  it('is rebuilt when it is missing beside its graphs, and is not started afresh by a create', async () => {
+    const first = await repository.create({ name: 'First' });
+    await fs.rm(indexPath());
+
+    expect(await repository.indexIsReadable()).toBe(false);
+    await expect(repository.findAll()).rejects.toThrow(/the file is missing/);
+    await expect(repository.create({ name: 'Second' })).rejects.toThrow(/the file is missing/);
+
+    const restarted = new GraphRepository({ dataDir });
+    await restarted.initialize();
+    expect((await restarted.findAll()).graphs.map((graph) => graph.id)).toEqual([first.id]);
+    expect((await restarted.getActiveGraph())?.id).toBe(first.id);
+    expect((await fs.readdir(path.join(dataDir, 'graphs'))).filter((name) => name.includes('.damaged-'))).toEqual([]);
+  });
+
   it('is rebuilt from the graphs on disk at the next start, the damaged file kept', async () => {
     const first = await repository.create({ name: 'First' });
     const second = await repository.create({ name: 'Second' });
@@ -64,5 +115,8 @@ describe('GraphRepository with a damaged index', () => {
     await fs.rm(indexPath());
     expect(await repository.indexIsReadable()).toBe(true);
     expect((await repository.findAll()).total).toBe(0);
+    // The first graph makes the index, even with no start in between.
+    const first = await repository.create({ name: 'First' });
+    expect((await repository.findAll()).graphs.map((graph) => graph.id)).toEqual([first.id]);
   });
 });

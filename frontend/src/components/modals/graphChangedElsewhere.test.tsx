@@ -73,6 +73,28 @@ describe('an outside switch while a dialog is open', () => {
     }
   })
 
+  it.each([
+    ['answers that it is deleted', () => Promise.resolve({ ...g1, status: 'deleted' as const })],
+    ['no longer has it', () => Promise.reject(Object.assign(new Error('Graph not found'), { status: 404 }))],
+  ])('says that nothing can be saved when the server %s', async (_how, answer) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(graphKeys.detail('g1'), g1)
+    render(<QueryClientProvider client={client}><Tab open /></QueryClientProvider>)
+    await waitFor(() => expect(apiClient.graphs.getActive).toHaveBeenCalled())
+    vi.mocked(apiClient.graphs.getActive).mockResolvedValue(g2)
+    vi.mocked(apiClient.graphs.getById).mockImplementation(async (id) => (id === 'g1' ? answer() : g2))
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: graphKeys.active() })
+    })
+    await waitFor(() =>
+      expect(screen.getByTestId('graph-changed-notice')).toHaveTextContent(
+        '“The Engine Age”, the graph this was opened on, is no longer available, so nothing here can be saved. Copy anything you want to keep.'
+      )
+    )
+    expect(screen.getByTestId('graph-changed-notice')).not.toHaveTextContent('still applies')
+    expect(screen.getByLabelText('Description')).toHaveValue('typed')
+  })
+
   it('leaves the dialog on its graph even when the tab itself moves', () => {
     const client = new QueryClient()
     render(<QueryClientProvider client={client}><Tab open /></QueryClientProvider>)

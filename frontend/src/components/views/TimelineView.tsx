@@ -7,6 +7,7 @@ import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
 import { usePressureStore } from '@/stores/pressureStore'
 import { PressureWithContext } from '@/types/pressure'
+import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
@@ -136,6 +137,7 @@ export function TimelineView() {
     : arcsQuery.isError
     ? { what: 'this graph’s arcs', error: arcsQuery.error }
     : null
+  const shownFailure = useShownLoadFailure(loadFailure, eventsQuery.data !== undefined && arcsQuery.data !== undefined)
   const retryLoad = () => {
     void eventsQuery.refetch()
     void arcsQuery.refetch()
@@ -538,37 +540,28 @@ export function TimelineView() {
   }, [])
 
   const handleCreateArcSave = useCallback(async (data: CreateArcRequest) => {
-    try {
-      const outcome = await createArcMutation.mutateAsync({ ...data, ...inGraph })
-      // Select the new arc: the inspector shows it, and the canvas opens the
-      // arcs above a sub-arc rather than leave it folded under its parent.
-      if (outcome.delivery === 'sent') setSelectedArc(outcome.value)
-    } catch (error) {
-      reportApiError('Failed to create arc', error)
-      throw error
-    }
+    // A failure is the panel's to say: it stays open.
+    const outcome = await createArcMutation.mutateAsync({ ...data, ...inGraph })
+    // Select the new arc: the inspector shows it, and the canvas opens the
+    // arcs above a sub-arc rather than leave it folded under its parent.
+    if (outcome.delivery === 'sent') setSelectedArc(outcome.value)
   }, [createArcMutation, setSelectedArc, inGraph])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
-    try {
-      // An offline create that had to drop its cause link says so itself.
-      await createEventWithCause(
-        {
-          description: eventData.description ?? '',
-          actor: eventData.actor ?? '',
-          target: eventData.target ?? '',
-          timestamp: eventData.timestamp ?? createTimestamp?.toISOString() ?? new Date().toISOString(),
-          ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
-        },
-        extras,
-        activeGraphId
-      )
-      setCreateTimestamp(null)
-    } catch (error) {
-      reportApiError(`Failed to create event`, error)
-      // Re-throw so the modal keeps itself open and shows its inline message.
-      throw error
-    }
+    // An offline create that had to drop its cause link says so itself; a
+    // failure is the form's to say, which stays open.
+    await createEventWithCause(
+      {
+        description: eventData.description ?? '',
+        actor: eventData.actor ?? '',
+        target: eventData.target ?? '',
+        timestamp: eventData.timestamp ?? createTimestamp?.toISOString() ?? new Date().toISOString(),
+        ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
+      },
+      extras,
+      activeGraphId
+    )
+    setCreateTimestamp(null)
   }, [createEventWithCause, createTimestamp, activeGraphId])
 
   // Guardrails, read through refs so the drag preview, the commit, and an
@@ -888,36 +881,26 @@ export function TimelineView() {
     setDeleteConfirm(null)
   }, [])
 
-  // Save event changes
+  // Save event changes. A failure is the form's to say, here and below: it stays open.
   const handleEventSave = useCallback(async (updates: Partial<Event>, extras?: EventSaveExtras) => {
     if (editModal?.type === 'event') {
-      try {
-        await updateEventMutation.mutateAsync({
-          id: editModal.item.id,
-          ...inGraph,
-          data: updates,
-          ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
-        })
-        setEditModal(null)
-      } catch (error) {
-        reportApiError(`Failed to save event`, error)
-        throw error
-      }
+      await updateEventMutation.mutateAsync({
+        id: editModal.item.id,
+        ...inGraph,
+        data: updates,
+        ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
+      })
+      setEditModal(null)
     }
   }, [editModal, updateEventMutation, inGraph])
 
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
-      try {
-        await deleteEventUndoably(editModal.item as Event, relationships, fetchedEvents, activeGraphId)
-        setEditModal(null)
-        if (selectedEvent?.id === editModal.item.id) {
-          setSelectedEvent(null)
-        }
-      } catch (error) {
-        reportApiError(`Failed to delete event`, error)
-        throw error
+      await deleteEventUndoably(editModal.item as Event, relationships, fetchedEvents, activeGraphId)
+      setEditModal(null)
+      if (selectedEvent?.id === editModal.item.id) {
+        setSelectedEvent(null)
       }
     }
   }, [editModal, deleteEventUndoably, relationships, fetchedEvents, selectedEvent, setSelectedEvent, activeGraphId])
@@ -964,40 +947,30 @@ export function TimelineView() {
         throw new ArcEditRefused(`Cannot move "${arc.name}" under that parent: ${reason}. The arc was left unchanged.`)
       }
     }
-    try {
-      await updateArcMutation.mutateAsync({
-        id: editModal.item.id,
-        ...inGraph,
-        data: updates
-      })
-      setEditModal(null)
-    } catch (error) {
-      reportApiError(`Failed to save arc`, error)
-      throw error
-    }
+    await updateArcMutation.mutateAsync({
+      id: editModal.item.id,
+      ...inGraph,
+      data: updates
+    })
+    setEditModal(null)
   }, [editModal, updateArcMutation, arcResizeViolation, inGraph])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
     if (editModal?.type === 'arc') {
-      try {
-        await deleteArcMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
-        setEditModal(null)
-        if (selectedArc?.id === editModal.item.id) {
-          setSelectedArc(null)
-        }
-        // The panel gives focus back to what opened it, the arc's mark or the
-        // inspector's Edit, which went with the arc: focus fell to <body>. It
-        // goes to the timeline instead, once the panel has closed.
-        setTimeout(() => {
-          const active = document.activeElement
-          if (active && active !== document.body) return
-          containerRef.current?.querySelector<HTMLElement>('[data-timeline-canvas]')?.focus({ preventScroll: true })
-        }, 0)
-      } catch (error) {
-        reportApiError(`Failed to delete arc`, error)
-        throw error
+      await deleteArcMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
+      setEditModal(null)
+      if (selectedArc?.id === editModal.item.id) {
+        setSelectedArc(null)
       }
+      // The panel gives focus back to what opened it, the arc's mark or the
+      // inspector's Edit, which went with the arc: focus fell to <body>. It
+      // goes to the timeline instead, once the panel has closed.
+      setTimeout(() => {
+        const active = document.activeElement
+        if (active && active !== document.body) return
+        containerRef.current?.querySelector<HTMLElement>('[data-timeline-canvas]')?.focus({ preventScroll: true })
+      }, 0)
     }
   }, [editModal, deleteArcMutation, selectedArc, setSelectedArc, inGraph])
 
@@ -1027,13 +1000,13 @@ export function TimelineView() {
     }
   }, [editModal, fetchedEvents, fetchedArcs])
 
-  if (loadFailure && !eventsLoading && !arcsLoading) {
+  if (shownFailure && !eventsLoading && !arcsLoading) {
     return (
       <div className="space-y-6">
         <div className="bg-card border border-line rounded-lg shadow-sm p-6">
           <ViewLoadError
-            what={loadFailure.what}
-            error={loadFailure.error}
+            what={shownFailure.what}
+            error={shownFailure.error}
             onRetry={retryLoad}
             isRetrying={eventsQuery.isFetching || arcsQuery.isFetching}
           />

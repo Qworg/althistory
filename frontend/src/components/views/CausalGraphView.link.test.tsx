@@ -76,6 +76,47 @@ describe('Causal graph view acts on the link the user picked', () => {
     expect(updateMutate).not.toHaveBeenCalled()
   })
 
+  it('follows the link while its form is open: a change made elsewhere (#158)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
+    const links = (data: CausalRelationship[]) =>
+      vi.mocked(useCausalRelationships).mockReturnValue({ data, isLoading: false, isSuccess: true, error: null } as never)
+    links(rels)
+    const { rerender } = render(tree())
+    fireEvent.click(screen.getByTestId('ctx-link_new'))
+    fireEvent.click(screen.getByText('Edit'))
+    const evidence = await screen.findByLabelText(/^Evidence/)
+    fireEvent.change(evidence, { target: { value: 'mine' } })
+
+    links([rels[0]!, { ...rels[1]!, evidence: 'theirs', weight: 0.2 }])
+    rerender(tree())
+    const notice = await screen.findByTestId('changed-elsewhere-notice')
+    expect(notice).toHaveTextContent('This link was changed elsewhere while the form was open. The form shows the new weight.')
+    expect(notice).toHaveTextContent('You edited the evidence, which is now “theirs”. Saving replaces it with yours.')
+    expect(evidence).toHaveValue('mine')
+    expect(screen.getByLabelText(/^Weight/)).toHaveValue('0.2')
+    fireEvent.click(screen.getByText('Save Changes'))
+    await waitFor(() => expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', { evidence: 'mine' }, 'link_new'))
+  })
+
+  it('says when the link was deleted elsewhere, and cannot save it (#158)', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const tree = () => <QueryClientProvider client={qc}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>
+    const links = (data: CausalRelationship[]) =>
+      vi.mocked(useCausalRelationships).mockReturnValue({ data, isLoading: false, isSuccess: true, error: null } as never)
+    links(rels)
+    const { rerender } = render(tree())
+    fireEvent.click(screen.getByTestId('ctx-link_new'))
+    fireEvent.click(screen.getByText('Edit'))
+    fireEvent.change(await screen.findByLabelText(/^Evidence/), { target: { value: 'mine' } })
+    links([rels[0]!])
+    rerender(tree())
+    expect(await screen.findByTestId('changed-elsewhere-notice')).toHaveTextContent('This link was deleted elsewhere')
+    expect(screen.getByText('Save Changes')).toBeDisabled()
+    expect(screen.queryByText('Delete Relationship')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(/^Evidence/)).toHaveValue('mine')
+  })
+
   it('deletes the picked link with one request, by its id, and sends no second one by the pair', async () => {
     renderView()
     fireEvent.click(screen.getByTestId('ctx-link_new'))

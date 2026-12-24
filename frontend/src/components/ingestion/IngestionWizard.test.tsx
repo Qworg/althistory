@@ -521,6 +521,25 @@ describe('IngestionWizard', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('asks before Escape drops pasted text, and keeps it (#180)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderWithProviders(<IngestionWizard isOpen onClose={onClose} />)
+    await user.click(screen.getByRole('tab', { name: 'Text' }))
+    const text = screen.getByLabelText(/Text to extract/)
+    await user.click(text)
+    await user.paste('The Battle of Hastings was fought in 1066.')
+
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(text).toHaveValue('The Battle of Hastings was fought in 1066.')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('closes the source step without asking', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

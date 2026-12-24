@@ -344,6 +344,31 @@ describe('EventDetailModal', () => {
       expect(screen.getByText('Creating…')).toBeInTheDocument()
     })
 
+    it('cannot be cancelled while a save is on its way', async () => {
+      const user = userEvent.setup()
+      let finish = () => {}
+      const onSave = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)))
+      render(<EventDetailModal {...defaultProps} event={createMockEvent()} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), ' more')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      const cancel = screen.getByRole('button', { name: 'Cancel' })
+      expect(cancel).toBeDisabled()
+      fireEvent.click(cancel)
+      expect(screen.queryByText('Discard your changes?')).not.toBeInTheDocument()
+      await act(async () => finish())
+      expect(defaultProps.onClose).toHaveBeenCalled()
+    })
+
+    it('says once that the event is gone when a save finds it deleted', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error('Event not found'), { status: 404 }))
+      render(<EventDetailModal {...defaultProps} event={createMockEvent()} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), ' more')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByTestId('changed-elsewhere-notice')).toHaveTextContent(/deleted elsewhere/)
+      expect(screen.queryByText(/could not be saved/)).not.toBeInTheDocument()
+    })
+
     it('shows error message when save fails', async () => {
       const user = userEvent.setup()
       const onSave = vi.fn().mockRejectedValue(new Error('Save failed'))
@@ -359,7 +384,7 @@ describe('EventDetailModal', () => {
       await user.click(saveButton)
 
       await waitFor(() => {
-        expect(screen.getByText(/could not be saved\. Your changes are still here/)).toBeInTheDocument()
+        expect(screen.getByText('The event could not be saved: Save failed. Your changes are still here.')).toBeInTheDocument()
       })
     })
 

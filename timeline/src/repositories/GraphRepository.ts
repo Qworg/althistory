@@ -68,14 +68,24 @@ export class GraphRepository {
     const graphsDir = path.join(this.dataDir, 'graphs');
     await fs.promises.mkdir(graphsDir, { recursive: true });
 
-    // Create index file if it doesn't exist. Under the index lock, which reads
-    // the index again first: another repository may have just created a graph.
+    await this.rebuildDamagedIndex();
+    if (await this.indexIsReadable()) await this.requireIndex();
+  }
+
+  /**
+   * The index can take a change: call it before writing anything the index has
+   * to agree with. A write refused only at its index step leaves a graph on
+   * disk that nothing lists, and the next rebuild would bring it back. Makes
+   * the first index if there is none, under the index lock, which reads it
+   * again first: another repository may have just created a graph.
+   */
+  private async requireIndex(): Promise<void> {
+    await this.loadIndex();
     try {
       await fs.promises.access(this.graphsIndexPath);
     } catch {
       await this.mutateIndex(() => undefined);
     }
-    await this.rebuildDamagedIndex();
   }
 
   /** Whether the graph index can be read (or there is none yet): false when it is damaged. For the health check. */
@@ -87,9 +97,9 @@ export class GraphRepository {
   }
 
   /**
-   * An index that is there but is not one (cut short, edited by hand) is made
-   * again from the graphs' own files, which hold all it lists. The damaged
-   * file is kept beside it. Which graph was active is lost, so the one last
+   * An index that is there but is not one (cut short, edited by hand), or is
+   * missing while graphs are on disk, is made again from the graphs' own
+   * files, which hold all it lists. A damaged file is kept beside it. Which graph was active is lost, so the one last
    * changed is opened. Anything but damage (a folder that cannot be read) is
    * left for the reads to report.
    */
@@ -119,12 +129,18 @@ export class GraphRepository {
         .filter(({ graph }) => graph?.status === 'active')
         .sort((a, b) => time(b.graph?.updatedAt) - time(a.graph?.updatedAt))[0];
       const kept = `${this.graphsIndexPath}.damaged-${Date.now()}`;
-      await fs.promises.copyFile(this.graphsIndexPath, kept);
+      const missing = await fs.promises.copyFile(this.graphsIndexPath, kept).then(
+        () => false,
+        (error: unknown) => {
+          if (isMissingFile(error)) return true;
+          throw error;
+        }
+      );
       await this.saveIndex({ graphs: found.map(({ id }) => id), activeGraphId: active?.id ?? null });
       logger.warn(
-        `The graph index ${this.graphsIndexPath} was damaged. It was rebuilt from the graphs on disk: ` +
-          `${found.length} found, ${active ? `"${active.graph?.name}" (${active.id}) made the active one` : 'none active'}. ` +
-          `The damaged file was kept as ${kept}.`
+        `The graph index ${this.graphsIndexPath} was ${missing ? 'missing' : 'damaged'}. It was rebuilt from the graphs on disk: ` +
+          `${found.length} found, ${active ? `"${active.graph?.name}" (${active.id}) made the active one` : 'none active'}.` +
+          (missing ? '' : ` The damaged file was kept as ${kept}.`)
       );
     });
   }
@@ -137,7 +153,7 @@ export class GraphRepository {
     beginCommit();
     const graph = new Graph(data);
     // Refused before anything is written: a graph the index cannot take in would be left as a folder nothing lists.
-    await this.loadIndex();
+    await this.requireIndex();
 
     // Initialize version storage for this graph
     await this.versionRepository.initializeGraph(graph.id);
@@ -253,6 +269,7 @@ export class GraphRepository {
    * Soft delete a graph
    */
   async delete(id: string): Promise<boolean> {
+    await this.requireIndex();
     const existing = await this.findById(id);
     if (!existing) {
       return false;
@@ -279,6 +296,7 @@ export class GraphRepository {
    * Permanently delete a graph and all its data
    */
   async hardDelete(id: string): Promise<boolean> {
+    await this.requireIndex();
     beginCommit();
     const existing = await this.findById(id);
     if (!existing) {
@@ -636,6 +654,7 @@ export class GraphRepository {
    * Branch a graph
    */
   async branch(sourceGraphId: string, name: string, description?: string): Promise<Graph> {
+    await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
       throw new Error(`Source graph not found: ${sourceGraphId}`);
@@ -807,9 +826,29 @@ export class GraphRepository {
     await writeFileAtomically(metadataPath, JSON.stringify(graph.toStoredJSON(), null, 2));
   }
 
+  /** Whether any graph's own file is on disk, listed or not. */
+  private async hasGraphsOnDisk(): Promise<boolean> {
+    const entries = await fs.promises
+      .readdir(path.dirname(this.graphsIndexPath), { withFileTypes: true })
+      .catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const found = await fs.promises.access(this.getGraphMetadataPath(entry.name)).then(
+        () => true,
+        () => false
+      );
+      if (found) return true;
+    }
+    return false;
+  }
+
   /**
-   * The index, or an empty one when there is none yet. A failure to read or
-   * parse it is thrown, never read as an empty one: a reader would say there
+   * The index, or an empty one when there is none yet (no index and no graphs:
+   * one missing beside graphs was lost). A lost one, and a failure to read or
+   * parse it, is thrown, never read as an empty one: a reader would say there
    * are no graphs while every one is on disk, and a change made on top would
    * write back an index holding only that change.
    */
@@ -819,7 +858,8 @@ export class GraphRepository {
       content = await fs.promises.readFile(this.graphsIndexPath, 'utf-8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      return { graphs: [], activeGraphId: null };
+      if (!(await this.hasGraphsOnDisk())) return { graphs: [], activeGraphId: null };
+      throw this.indexUnusable('the file is missing');
     }
     // Only `saveIndex` writes the index, atomically, so an unreadable one was
     // damaged by hand or by the disk.
@@ -832,7 +872,11 @@ export class GraphRepository {
     } catch (error) {
       reason = (error as Error).message;
     }
-    throw new DataCorruptionError(
+    throw this.indexUnusable(reason);
+  }
+
+  private indexUnusable(reason: string): DataCorruptionError {
+    return new DataCorruptionError(
       `The graph index ${this.graphsIndexPath} cannot be read: ${reason}. The graphs are still on disk; restart the server to rebuild the index from them.`,
       this.graphsIndexPath,
       'graph-index'

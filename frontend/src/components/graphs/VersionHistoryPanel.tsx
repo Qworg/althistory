@@ -9,7 +9,7 @@
  * "Current version v52" over a list whose newest entry was version 48.
  */
 
-import { useState, useCallback, useMemo, memo, useId, type FormEvent } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
   useGraphVersions,
   useRollbackGraph,
@@ -435,6 +435,16 @@ const VersionItem = memo(function VersionItem({
   const [draft, setDraft] = useState(version.label ?? '')
   const [nameError, setNameError] = useState<string | null>(null)
   const nameId = useId()
+  // The name field goes with the focus in it: it returns to the button that opened the field.
+  const nameButton = useRef<HTMLButtonElement>(null)
+  const wasNaming = useRef(false)
+  useEffect(() => {
+    if (wasNaming.current && !naming) {
+      const active = document.activeElement
+      if (!active || active === document.body) nameButton.current?.focus()
+    }
+    wasNaming.current = naming
+  }, [naming])
   const submitName = async (event: FormEvent) => {
     event.preventDefault()
     setNameError(null)
@@ -531,6 +541,7 @@ const VersionItem = memo(function VersionItem({
       <div className="mt-2 flex flex-wrap items-center gap-2">
       {!naming && (
         <button
+          ref={nameButton}
           type="button"
           onClick={(e) => {
             e.stopPropagation()

@@ -297,6 +297,12 @@ describe('GraphManagerModal', () => {
       expect(screen.getByText(/^Open:/)).toHaveTextContent(/Version 3/)
     })
 
+    it('shows version 0, which a branch or an import starts at', () => {
+      vi.mocked(useGraphHeadVersion).mockReturnValue(0)
+      render(<GraphManagerModal isOpen={true} onClose={mockOnClose} />)
+      expect(screen.getByText(/^Open:/)).toHaveTextContent(/Version 0/)
+    })
+
     it('should start on specified initial tab', () => {
       render(
         <GraphManagerModal isOpen={true} onClose={mockOnClose} initialTab="branches" />

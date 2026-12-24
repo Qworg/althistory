@@ -19,6 +19,8 @@ export interface WikipediaIngestTabProps {
   formId: string
   /** Reports whether the form can be submitted as it stands. */
   onCanSubmitChange?: (canSubmit: boolean) => void
+  /** Reports whether anything was typed or pasted, which closing would lose. */
+  onTypedChange?: (typed: boolean) => void
 }
 
 const WIKIPEDIA_URL_PATTERN = /^https?:\/\/([a-z0-9-]+\.)?wikipedia\.org\/wiki\/.+/i
@@ -27,7 +29,7 @@ function isValidWikipediaUrl(value: string): boolean {
   return WIKIPEDIA_URL_PATTERN.test(value.trim())
 }
 
-export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange }: WikipediaIngestTabProps) {
+export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChange, onTypedChange }: WikipediaIngestTabProps) {
   const [url, setUrl] = useState('')
   const [followLinks, setFollowLinks] = useState(false)
   const [linkDepth, setLinkDepth] = useState(1)
@@ -40,6 +42,10 @@ export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmit
   useEffect(() => {
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
+  const typed = [url, linkFilter].some((field) => field.trim() !== '')
+  useEffect(() => {
+    onTypedChange?.(typed)
+  }, [typed, onTypedChange])
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()

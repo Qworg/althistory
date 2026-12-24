@@ -16,6 +16,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { EntityReviewTable } from './EntityReviewTable'
 import { describeIngestError, type IngestErrorView, type IngestSource } from './ingestErrors'
 import { applyReviewDefaults, historySpan } from './reviewDefaults'
@@ -150,6 +151,7 @@ export function IngestionWizard({
     wikidata: true,
     text: false,
   })
+  const [typedSource, setTypedSource] = useState<Record<SourceTab, boolean>>({ wikipedia: false, wikidata: false, text: false })
   const discardMessageId = useId()
 
   const ingestWikipedia = useIngestWikipedia()
@@ -420,13 +422,20 @@ export function IngestionWizard({
       Object.keys(edits).length > 0)
   const hasEdits = Object.keys(edits).length > 0
 
+  // So does a source form with something typed or pasted in it.
+  const { requestClose: closeSource, dialog: discardSourceDialog } = useDiscardGuard(
+    isOpen && step === 'source' && Object.values(typedSource).some(Boolean),
+    handleClose,
+    'What you entered has not been extracted yet.'
+  )
+
   const requestClose = useCallback(() => {
     if (hasReviewWork) {
       setConfirmingDiscard(true)
       return
     }
-    handleClose()
-  }, [hasReviewWork, handleClose])
+    closeSource()
+  }, [hasReviewWork, closeSource])
 
   const reportCanSubmit = useCallback((tab: SourceTab, canSubmit: boolean) => {
     setCanSubmitSource((previous) => (previous[tab] === canSubmit ? previous : { ...previous, [tab]: canSubmit }))
@@ -434,6 +443,11 @@ export function IngestionWizard({
   const reportWikipedia = useCallback((can: boolean) => reportCanSubmit('wikipedia', can), [reportCanSubmit])
   const reportWikidata = useCallback((can: boolean) => reportCanSubmit('wikidata', can), [reportCanSubmit])
   const reportText = useCallback((can: boolean) => reportCanSubmit('text', can), [reportCanSubmit])
+  const reportTyped = useMemo(() => {
+    const reporter = (tab: SourceTab) => (typed: boolean) =>
+      setTypedSource((previous) => (previous[tab] === typed ? previous : { ...previous, [tab]: typed }))
+    return { wikipedia: reporter('wikipedia'), wikidata: reporter('wikidata'), text: reporter('text') }
+  }, [])
 
   const handleDiscard = useCallback(async () => {
     if (jobId) {
@@ -625,6 +639,7 @@ export function IngestionWizard({
                 isSubmitting={isSubmitting}
                 formId={sourceFormId('wikipedia')}
                 onCanSubmitChange={reportWikipedia}
+                onTypedChange={reportTyped.wikipedia}
               />
             </div>
             <div
@@ -638,6 +653,7 @@ export function IngestionWizard({
                 isSubmitting={isSubmitting}
                 formId={sourceFormId('wikidata')}
                 onCanSubmitChange={reportWikidata}
+                onTypedChange={reportTyped.wikidata}
               />
             </div>
             <div
@@ -651,6 +667,7 @@ export function IngestionWizard({
                 isSubmitting={isSubmitting}
                 formId={sourceFormId('text')}
                 onCanSubmitChange={reportText}
+                onTypedChange={reportTyped.text}
               />
             </div>
           </div>
@@ -811,6 +828,8 @@ export function IngestionWizard({
         </div>
       )}
     </ModalBase>
+
+    {discardSourceDialog}
 
     {/* Stacked on the wizard: Escape here closes only this question. */}
     {isOpen && confirmingDiscard && extraction && (

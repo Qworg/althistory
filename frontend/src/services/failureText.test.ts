@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeLoadFailure, failureKind, serverErrorText } from './failureText'
+import { describeLoadFailure, describeWriteFailure, failureKind, serverErrorText } from './failureText'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -19,5 +19,14 @@ describe('what a failed request is said to be', () => {
     expect(describeLoadFailure(failed(429, 'x'))).toMatch(/^Too many requests/)
     expect(describeLoadFailure(failed(0, 'Network error'))).toBe('The server didn’t answer.')
     expect(describeLoadFailure('already in words')).toBe('already in words')
+  })
+
+  it('gives a form whole sentences for why its write failed, and nothing for a 429 its notice tells', () => {
+    expect(describeWriteFailure(failed(500, 'The disk is full'))).toBe('The disk is full.')
+    expect(describeWriteFailure(failed(500, 'Internal server error'))).toMatch(/^The server reported an error \(500\)\./)
+    expect(describeWriteFailure(failed(403, 'This key may not write.'))).toBe('This key may not write.')
+    expect(describeWriteFailure(failed(409, 'Request failed with status code 409'))).toBe('The server refused it (409).')
+    expect(describeWriteFailure(failed(0, 'Network error'))).toBe('The server didn’t answer.')
+    expect(describeWriteFailure(failed(429, 'Too many requests'))).toBe('')
   })
 })

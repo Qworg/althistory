@@ -251,9 +251,12 @@ export function useActiveGraphReconciler() {
   return {
     /**
      * True once the server has answered and no graph is active on either side,
-     * or the server's is one this key may not read and the tab has none.
+     * or the server's is one this key may not read and the tab has none. Not
+     * while a dialog holds the tab on its graph: the view (and the form in it)
+     * would be replaced under the person.
      */
-    noActiveGraph: (isSuccess && !serverActive?.id && !ownTabGraph) || (activeOutsideScope && !tabGraphId),
+    noActiveGraph:
+      (isSuccess && !serverActive?.id && !ownTabGraph && !(held && tabGraphId)) || (activeOutsideScope && !tabGraphId),
     /** Set when the server refuses this browser; the view needs a key, not a graph. */
     accessProblem: error ? apiAccessProblem(error) : null,
   }

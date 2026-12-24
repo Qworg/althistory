@@ -13,6 +13,7 @@ import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { EventLiveValues } from './EventLiveValues'
 import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal } from './eventDetailModalUtils'
+import { describeWriteFailure } from '@/services/failureText'
 
 /** The fields checked on save, in the order they appear (and are focused). */
 const VALIDATED_FIELDS = ['description', 'actor', 'target', 'timestamp', 'cause-evidence'] as const
@@ -228,7 +229,8 @@ interface EventDetailModalProps {
   isOpen: boolean
   onClose: () => void
   /**
-   * Editing, `updates` holds only the fields that were changed.
+   * Editing, `updates` holds only the fields that were changed. A failure is
+   * thrown, not reported: the form stays open and says why itself.
    * `extras.cause` is set when the user named what caused a new event.
    */
   onSave: (updates: Partial<Event>, extras?: EventSaveExtras) => Promise<void>
@@ -440,7 +442,7 @@ export function EventDetailModal({
   const dirtyFields = changedFields(formData, baseForm.current).filter(
     (field) => field !== 'causeType' || formData.causeId !== ''
   )
-  const { requestClose, dialog: discardDialog } = useDiscardGuard(dirtyFields.length > 0, onClose)
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(isOpen && dirtyFields.length > 0, onClose)
 
   const validateForm = (): boolean => {
     const newErrors: Record<string, string> = {}
@@ -544,11 +546,19 @@ export function EventDetailModal({
       // A date refused for the event's causal links says why, on the date field (#59).
       const refusal = causalOrderRefusal(error)
       const status = (error as { status?: unknown } | null)?.status
-      if (event && status === 404) markDeleted()
+      if (event && status === 404) {
+        // Its notice says so.
+        markDeleted()
+        setErrors({})
+        return
+      }
+      const reason = describeWriteFailure(error)
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : { submit: 'The event could not be saved. Your changes are still here; try again.' }
+          : reason
+            ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
+            : {}
       )
     } finally {
       setIsLoading(false)
@@ -563,7 +573,8 @@ export function EventDetailModal({
       onClose()
     } catch (error) {
       console.error('Failed to delete event:', error)
-      setErrors({ submit: 'The event could not be deleted. Try again.' })
+      const reason = describeWriteFailure(error)
+      setErrors(reason ? { submit: `The event could not be deleted: ${reason}` } : {})
     } finally {
       setIsLoading(false)
       setShowDeleteConfirm(false)
@@ -600,7 +611,8 @@ export function EventDetailModal({
           <button
             type="button"
             onClick={requestClose}
-            className="ml-auto inline-flex justify-center rounded-md border border-line bg-card px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected"
+            disabled={isLoading}
+            className="ml-auto inline-flex justify-center rounded-md border border-line bg-card px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>

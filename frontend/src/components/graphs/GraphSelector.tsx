@@ -525,7 +525,7 @@ export const GraphSelector = memo(function GraphSelector({
 
         {/* Version Badge: the Version history number, the one merge and
             restore speak in (see useGraphHeadVersion) */}
-        {activeGraph && headVersion !== null && headVersion > 0 && (
+        {activeGraph && headVersion !== null && (
           <span
             className="font-mono-code text-xs text-ink-muted bg-subtle px-1.5 py-0.5 rounded"
             title={`Version ${headVersion} in Version history`}

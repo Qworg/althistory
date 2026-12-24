@@ -29,8 +29,16 @@ describe('taking back a replace (#180)', () => {
     expect(screen.getByRole('button', { name: 'Restore version 50' })).toBeEnabled()
   })
 
+  it('restores version 0, which holds all a branch or an import began with', async () => {
+    mutateAsync.mockResolvedValue({ id: 'g1', restoredAsVersion: 2 })
+    render(<RestoreReplaced graphId="g1" version={0} />)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 0' }))
+    expect(mutateAsync).toHaveBeenCalledWith({ id: 'g1', version: 0 })
+    expect(await screen.findByRole('status')).toHaveTextContent('Restored version 0 as version 2.')
+  })
+
   it('offers nothing when the graph had no version before', () => {
-    const { container } = render(<RestoreReplaced graphId="g1" version={0} />)
+    const { container } = render(<RestoreReplaced graphId="g1" version={-1} />)
     expect(container).toBeEmptyDOMElement()
   })
 })

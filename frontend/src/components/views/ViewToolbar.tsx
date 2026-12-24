@@ -1,4 +1,3 @@
-import { reportApiError } from '@/services/rateLimitNotice'
 import React, { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -919,14 +918,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             timestamp: eventData.timestamp || new Date().toISOString(),
             ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
           }
-          // An offline create that had to drop its cause link says so itself.
-          try {
-            await createEventWithCause(createData, extras, createEventGraphId)
-          } catch (error) {
-            // Why, in a notice (the open form shows it); the form stays open.
-            reportApiError('Failed to create event', error)
-            throw error
-          }
+          // An offline create that had to drop its cause link says so itself; a
+          // failure is the form's to say, which stays open.
+          await createEventWithCause(createData, extras, createEventGraphId)
         }}
       />
 
@@ -936,12 +930,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           graphId={createArcGraphId}
           onClose={() => setShowCreateArcPanel(false)}
           onCreate={async (arcData: CreateArcRequest) => {
-            const outcome = await createArcMutation
-              .mutateAsync(createArcGraphId ? { ...arcData, graphId: createArcGraphId } : arcData)
-              .catch((error: unknown) => {
-                reportApiError('Failed to create arc', error)
-                throw error
-              })
+            const outcome = await createArcMutation.mutateAsync(
+              createArcGraphId ? { ...arcData, graphId: createArcGraphId } : arcData
+            )
             // Select the new arc (the timeline then opens the arcs above a
             // sub-arc, rather than leave it folded under its parent).
             if (outcome.delivery === 'sent') {

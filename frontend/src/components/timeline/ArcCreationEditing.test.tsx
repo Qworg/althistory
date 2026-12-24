@@ -276,7 +276,7 @@ describe('Arc Creation and Editing', () => {
       fireEvent.click(saveButton)
       
       await waitFor(() => {
-        expect(screen.getByText('Failed to save arc. Please try again.')).toBeInTheDocument()
+        expect(screen.getByText('The arc could not be saved: Save failed. Your changes are still here.')).toBeInTheDocument()
       })
     })
 

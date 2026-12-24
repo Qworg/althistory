@@ -52,7 +52,7 @@ function ReplaceWarning({ graphName, deletes, currentVersion }: NonNullable<Impo
       </p>
       <p className="mt-1 text-ink-secondary">
         What the file and “{graphName}” both hold is made as the file has it. The current state stays in Version history
-        {currentVersion !== null && currentVersion > 0 ? ` (version ${currentVersion})` : ''}.
+        {currentVersion !== null ? ` (version ${currentVersion})` : ''}.
       </p>
     </div>
   )

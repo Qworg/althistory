@@ -121,6 +121,17 @@ describe('ImportExecuteStep', () => {
       expect(mockOnExecute).toHaveBeenCalledTimes(1)
     })
 
+    it('names version 0 too: a branch or an imported graph is all in it', () => {
+      renderComponent({
+        replaces: {
+          graphName: 'The Engine Age',
+          deletes: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+          currentVersion: 0,
+        },
+      })
+      expect(screen.getByText(/The current state stays in Version history \(version 0\)\./)).toBeInTheDocument()
+    })
+
     it('should show Start Import button', () => {
       renderComponent()
       

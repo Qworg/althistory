@@ -111,7 +111,7 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   }, [name, description, validate, calendarDraft, onCreate, onClose, isCreating])
 
   const { requestClose, dialog: discardDialog } = useDiscardGuard(
-    name.trim() !== initialName.trim() || description.trim() !== '' || calendarDraft.dirty,
+    isOpen && (name.trim() !== initialName.trim() || description.trim() !== '' || calendarDraft.dirty),
     onClose
   )
 

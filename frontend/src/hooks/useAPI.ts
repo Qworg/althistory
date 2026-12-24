@@ -13,6 +13,7 @@ import { isTimelinePage, notePatchedEvent, outsideTimelinePages } from '@/servic
 import { eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
+import { applyMetadataPatch, toMetadataPatch } from '@/offline/metadataPatch'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
 import { useGlobalStore } from '@/stores/globalStore'
 import { 
@@ -441,8 +442,9 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
 /**
  * An event update. The server replaces `metadata` whole, so a change to some
  * of its keys says which in `metadataPatch` (`undefined` removes one): they
- * are put onto the metadata the event has as the write is sent. `data.metadata`
- * is then what is sent if it cannot be read (offline), made from the copy held.
+ * are put onto the metadata the event has as the write is sent, or as it is
+ * replayed if it was made offline. `data.metadata`, made from the copy held, is
+ * then never sent; an event that cannot be read refuses the write.
  */
 export interface EventUpdate extends WriteScope {
   id: string
@@ -450,31 +452,32 @@ export interface EventUpdate extends WriteScope {
   metadataPatch?: Record<string, unknown>
 }
 
-async function withFreshMetadata({ id, data, graphId, metadataPatch }: EventUpdate): Promise<UpdateEventRequest> {
-  if (!metadataPatch || (typeof navigator !== 'undefined' && navigator.onLine === false)) return data
-  let stored: Event | undefined
-  try {
-    stored = await apiClient.events.getById(id, ...scopeOf(graphId))
-  } catch {
-    // Not readable now: the write itself says why, or is queued.
-  }
-  if (!stored) return data
-  const metadata: Record<string, unknown> = { ...(stored.metadata ?? {}), ...metadataPatch }
-  for (const key of Object.keys(metadataPatch)) if (metadataPatch[key] === undefined) delete metadata[key]
-  return { ...data, metadata }
-}
-
 export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, EventUpdate>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (update: EventUpdate) => {
-      const { id, graphId } = update
-      const data = await withFreshMetadata(update)
+    mutationFn: ({ id, data: given, graphId, metadataPatch }: EventUpdate) => {
+      const patch = metadataPatch && toMetadataPatch(metadataPatch)
+      const data = { ...given }
+      if (patch) delete data.metadata
       return sentTo(graphId, () =>
         submitMutation<Event>(
-          { method: 'PUT', url: `/events/${id}`, body: data, entityKey: `event:${id}`, ...queuedFor(graphId) },
-          { send: () => apiClient.events.update(id, data, ...scopeOf(graphId)) },
+          {
+            method: 'PUT',
+            url: `/events/${id}`,
+            body: data,
+            ...(patch ? { metadataPatch: patch } : {}),
+            entityKey: `event:${id}`,
+            ...queuedFor(graphId),
+          },
+          {
+            send: async () => {
+              if (!patch) return apiClient.events.update(id, data, ...scopeOf(graphId))
+              const stored = await apiClient.events.getById(id, ...scopeOf(graphId))
+              const metadata = applyMetadataPatch(stored.metadata, patch)
+              return apiClient.events.update(id, { ...data, metadata }, ...scopeOf(graphId))
+            },
+          },
         ),
       )
     },

@@ -9,8 +9,9 @@ export function RestoreReplaced({ graphId, version }: { graphId: string; version
   const rollback = useRollbackGraph()
   const [savedAs, setSavedAs] = useState<number | null | undefined>(undefined)
   const [failure, setFailure] = useState<string | null>(null)
-  // A graph with nothing written yet had no version to go back to.
-  if (version < 1) return null
+  // Version 0 is a graph's first, which holds all a branch or an import began
+  // with. Below it, the replace made the first version: there is none before.
+  if (version < 0) return null
 
   const restore = async () => {
     setFailure(null)

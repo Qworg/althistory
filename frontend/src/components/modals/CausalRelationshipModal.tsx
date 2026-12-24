@@ -8,7 +8,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ModalBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
-import { changedFields } from './changedElsewhere'
+import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
 
 export interface CausalRelationshipModalProps {
   relationship: CausalRelationship | null
@@ -38,6 +39,10 @@ export interface CausalRelationshipModalProps {
    * while the form was open), shown in the form with its button disabled.
    */
   cannotCreateReason?: string | null
+  /** The caller's links as they are now, so the form follows one changed elsewhere while it is open. */
+  currentLinks?: readonly CausalRelationship[]
+  /** Whether `currentLinks` is every link of the graph: one missing from it was then deleted. */
+  linksAreComplete?: boolean
   /** The graph the link is in; left out, the one the tab had open as the form opened. */
   graphId?: string | null
 }
@@ -52,6 +57,28 @@ const NEW_LINK: CausalRelationshipData = {
   causeGraphId: undefined
 }
 
+/** The form as `link` fills it. */
+function formOf(link: CausalRelationship): CausalRelationshipData {
+  return {
+    weight: link.weight,
+    evidence: link.evidence,
+    confidence: link.confidence,
+    relationship_type: link.relationship_type,
+    isCrossGraph: Boolean(link.isCrossGraph || link.effectGraphId || link.causeGraphId),
+    effectGraphId: link.effectGraphId,
+    causeGraphId: link.causeGraphId
+  }
+}
+
+/** What each field is called in the notice of a change made elsewhere. */
+const FIELD_NAMES: Partial<Record<keyof CausalRelationshipData, string>> = {
+  weight: 'weight',
+  confidence: 'confidence',
+  relationship_type: 'relationship type',
+  evidence: 'evidence',
+  effectGraphId: 'target graph',
+}
+
 export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = ({
   relationship,
   isOpen,
@@ -64,6 +91,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   eventPool,
   availableGraphs,
   cannotCreateReason = null,
+  currentLinks,
+  linksAreComplete = false,
   graphId
 }) => {
   const openedOn = useBoundGraphId(isOpen)
@@ -82,6 +111,15 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   const evidenceRef = useRef<HTMLTextAreaElement>(null)
   const [causeEvent, setCauseEvent] = useState<Event | null>(null)
   const [effectEvent, setEffectEvent] = useState<Event | null>(null)
+
+  // The form as it is now, for a change made elsewhere to be laid under it.
+  const formNow = useRef(formData)
+  useEffect(() => {
+    formNow.current = formData
+  }, [formData])
+  const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
+  const graphNames = useRef(new Map<string, string>())
+  graphNames.current = new Map(graphsList.map((graph) => [graph.id, graph.name]))
 
   const addError = useGlobalStore((state) => state.addError)
 
@@ -119,16 +157,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     if (isOpen) {
       if (relationship) {
         // Edit mode
-        filledWith.current = {
-          weight: relationship.weight,
-          evidence: relationship.evidence,
-          confidence: relationship.confidence,
-          relationship_type: relationship.relationship_type,
-          isCrossGraph: Boolean(relationship.isCrossGraph || relationship.effectGraphId || relationship.causeGraphId),
-          effectGraphId: relationship.effectGraphId,
-          causeGraphId: relationship.causeGraphId
-        }
+        filledWith.current = formOf(relationship)
+        formNow.current = filledWith.current
         setFormData(filledWith.current)
+        setElsewhere(NO_CHANGE_ELSEWHERE)
       } else if (causeEventId && effectEventId) {
         // Reset form data for new relationship
         filledWith.current = NEW_LINK
@@ -136,6 +168,37 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       }
     }
   }, [relationship, isOpen, causeEventId, effectEventId])
+
+  // The link as it is now, while the form is open: a field not touched takes
+  // the new value; an edited one is kept, and the notice says what a save
+  // would replace.
+  const linkNow = relationship ? currentLinks?.find((link) => link.id === relationship.id) : undefined
+  const linkGone = Boolean(relationship) && linksAreComplete && currentLinks !== undefined && !linkNow
+  useEffect(() => {
+    if (!isOpen || !linkNow) return
+    const next = formOf(linkNow)
+    const { form, followed, kept } = followChange(formNow.current, filledWith.current, next)
+    filledWith.current = next
+    if (followed.length > 0) {
+      formNow.current = form
+      setFormData(form)
+    }
+    const said = (field: keyof CausalRelationshipData) => {
+      const value = next[field]
+      if (field === 'effectGraphId') return graphNames.current.get(String(value)) ?? (value ? 'another graph' : 'this graph')
+      return typeof value === 'number' ? value.toFixed(2) : String(value ?? '')
+    }
+    const named = (fields: Array<keyof CausalRelationshipData>) => fields.filter((field) => FIELD_NAMES[field])
+    if (named(followed).length === 0 && named(kept).length === 0) return
+    setElsewhere((before) =>
+      withChange(
+        before,
+        named(followed).map((field) => FIELD_NAMES[field]!),
+        named(kept).map((field) => ({ field: FIELD_NAMES[field]!, now: said(field) }))
+      )
+    )
+  }, [isOpen, linkNow])
+  const change: ElsewhereChange = linkGone ? { ...elsewhere, deleted: true } : elsewhere
 
   // The cause and effect shown, kept current as the events change.
   useEffect(() => {
@@ -230,6 +293,11 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       // A failure its thrower already reported (say, why the pair cannot be
       // linked) is not reported a second time as a generic one.
       if ((error as { reported?: boolean } | null)?.reported) return
+      if (relationship && (error as { status?: unknown } | null)?.status === 404) {
+        // Its notice in the form says so.
+        setElsewhere((before) => ({ ...before, deleted: true }))
+        return
+      }
       console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
       // The server's reason (a 409 or a 400 says why), under the heading its
       // status calls for: not every refusal is a network error.
@@ -299,7 +367,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         graphId={boundGraphId}
         footer={
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {!isCreateMode ? (
+            {!isCreateMode && !change.deleted ? (
               <button
                 onClick={handleDelete}
                 className="px-4 py-2 text-sm font-medium text-danger bg-card border border-danger/40 rounded-md hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 transition-colors"
@@ -327,7 +395,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
               <button
                 onClick={handleSave}
                 className="px-4 py-2 text-sm font-medium text-on-accent bg-baseline border border-transparent rounded-md hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={isLoading || (isCreateMode && Boolean(cannotCreateReason))}
+                disabled={isLoading || change.deleted || (isCreateMode && Boolean(cannotCreateReason))}
                 aria-describedby={isCreateMode && cannotCreateReason ? 'relationship-cannot-create' : undefined}
               >
                 {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Relationship' : 'Save Changes')}
@@ -336,6 +404,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           </div>
         }
       >
+          <ChangedElsewhereNotice what="link" change={change} />
           {/* Content */}
           <div className="space-y-6">
             {/* Event Information */}

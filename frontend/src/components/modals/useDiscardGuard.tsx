@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 /**
@@ -6,6 +6,9 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
  * Escape, ×, the backdrop and Cancel all call: it closes at once when nothing
  * was typed. `dialog` is the question, drawn over the form. A close after a
  * save calls the form's own `onClose`, which never asks.
+ *
+ * `dirty` is false once the form is closed: a component that stays mounted
+ * between openings would otherwise carry the question over to the next form.
  */
 export function useDiscardGuard(
   dirty: boolean,
@@ -17,9 +20,13 @@ export function useDiscardGuard(
     if (dirty) setAsking(true)
     else onClose()
   }, [dirty, onClose])
+  // Nothing left to lose (saved, or closed by its caller): the question goes too.
+  useEffect(() => {
+    if (!dirty) setAsking(false)
+  }, [dirty])
   return {
     requestClose,
-    dialog: asking ? (
+    dialog: asking && dirty ? (
       <ConfirmDialog
         isOpen
         title="Discard your changes?"
