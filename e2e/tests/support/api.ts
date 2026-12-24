@@ -250,7 +250,7 @@ export function defaultIngestResponse(): IngestResponse {
       events: [
         {
           tempId: 'evt-1',
-          description: 'Battle of Hastings',
+          description: 'Harold is killed at Hastings',
           actor: 'Harold Godwinson',
           target: 'William of Normandy',
           timestamp: '1066-10-14',
@@ -475,6 +475,11 @@ export async function installApiStub(
     // here do not exercise inference, so the graph has none.
     if (path === '/inference/pressures' && method === 'GET') {
       return json(route, 200, { success: true, data: [] })
+    }
+
+    // The ingestion wizard asks whether a language model is configured.
+    if (path === '/health' && method === 'GET') {
+      return json(route, 200, { status: 'healthy', mode: 'local', languageModel: { configured: false } })
     }
 
     // Web ingestion (Req 19)

@@ -1,3 +1,4 @@
+import type { UnreadText } from '@/services/ingestion/unread';
 /**
  * Types and interfaces for the Althistory CLI.
  */
@@ -101,6 +102,8 @@ export interface ApproveIngestionOptions {
   graphName?: string;
   /** Only these events (and the links between them); default: everything staged. */
   eventIds?: string[];
+  /** Approve a review whose earlier import a restart cut off, and which may be in the graph already. */
+  confirmReimport?: boolean;
 }
 
 export interface EventDto {
@@ -227,6 +230,8 @@ export interface IngestTextOptions {
   /** Without the app, group and infer when the two above are left out (the app does neither). */
   enrichByDefault?: boolean;
   minConfidence?: number;
+  /** Without the app: write rows whose year had no BC or AD, which are otherwise left out (no review asks). */
+  includeAssumedEra?: boolean;
   dryRun?: boolean;
   graphName?: string;
 }
@@ -242,6 +247,8 @@ export interface IngestUrlOptions {
   groupArcs?: boolean;
   inferCauses?: boolean;
   minConfidence?: number;
+  /** Without the app: write rows whose year had no BC or AD, which are otherwise left out (no review asks). */
+  includeAssumedEra?: boolean;
   dryRun?: boolean;
   graphName?: string;
 }
@@ -273,6 +280,8 @@ export interface IngestResultDto {
   arcsCreated: number;
   relationshipsCreated: number;
   dryRun: boolean;
+  /** Rows a direct ingest did not write, and why. */
+  leftOut?: { eraAssumed: number; note: string };
   /**
    * Set when the extraction was returned for review and nothing was written.
    *
@@ -307,6 +316,8 @@ export interface IngestResultDto {
    * asked for). Absent when every row was kept.
    */
   droppedRows?: DroppedRows;
+  /** Sentences that became no event, and why. Absent when every sentence was read. */
+  unread?: UnreadText;
   /**
    * Why the language model's answer was not used, or not all of it (a refused
    * request, an answer cut off at the token limit): the extraction kept the

@@ -434,25 +434,158 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['keep-target', 'keep-source', 'manual'],
         description:
-          'How to settle what differs in both graphs; `manual` when left out: a merge with conflicts that ' +
-          '`manualResolutions` does not settle is refused (409) with them, and one without any goes in.',
+          'How conflicts are settled: one side for all of them, or `manual` (when left out), each by its entry in ' +
+          '`manualResolutions` (one without an entry refuses the merge). It decides conflicts only; what one side changed ' +
+          'applies whatever it is.',
       },
-      manualResolutions: { type: 'object' },
-      dryRun: { type: 'boolean' },
+      manualResolutions: {
+        type: 'object',
+        description:
+          'By `type:id` (`event:evt_1`): `keep-source`, `keep-target`, or `{ "strategy": "merged", "value": {…} }`, the ' +
+          'fields to change on the target’s record. Dates are read as in every other request. An entry for a record ' +
+          'that is not in conflict takes or declines that change.',
+      },
+      dryRun: { type: 'boolean', description: 'Report what the merge would do, and write nothing.' },
+      expectedTargetVersion: {
+        type: 'integer',
+        nullable: true,
+        description:
+          'The `targetVersion` of the preview the choices were made on (null for a graph with no version). When the graph ' +
+          'has moved on, nothing is merged: 409 `MERGE_STALE`, with a new preview.',
+      },
+      expectedSourceVersion: { type: 'integer', nullable: true, description: 'The same, for `sourceVersion`.' },
     },
     required: ['sourceGraphId'],
   },
-  MergeResult: {
+  MergeReport: {
     type: 'object',
+    description: 'What a merge found and does; beside the merged graph in a 200, and beside the error in a 409.',
     properties: {
       success: { type: 'boolean' },
-      conflicts: { type: 'array', items: { type: 'object' } },
-      anomalies: { type: 'array', items: { type: 'object' } },
-      mergedGraph: { $ref: '#/components/schemas/Graph' },
-      newVersion: { type: 'integer' },
       dryRun: { type: 'boolean' },
+      stale: { type: 'boolean', description: 'A graph was not at the version expected; the rest is a new preview.' },
+      upToDate: { type: 'boolean', description: 'The target has merged this version of the source already.' },
+      newVersion: {
+        type: 'integer',
+        description: 'The version the merge made; absent when there was nothing to merge.',
+      },
+      mode: {
+        type: 'string',
+        enum: ['three-way', 'two-way'],
+        description:
+          '`two-way` when the graphs have no version in common: every difference is a conflict and nothing is deleted.',
+      },
+      base: {
+        type: 'array',
+        nullable: true,
+        description: 'The version both sides are compared with (seldom more than one); null for a two-way merge.',
+        items: {
+          type: 'object',
+          properties: { graphId: { type: 'string' }, version: { type: 'integer' } },
+        },
+      },
+      targetVersion: { type: 'integer', nullable: true, description: 'The target’s head, as compared.' },
+      sourceVersion: { type: 'integer', nullable: true, description: 'The source’s head, as compared.' },
+      summary: {
+        type: 'object',
+        description:
+          'How many of each kind (`event`, `arc`, `relationship`, `pressure`) are `added`, `modified` and `deleted`.',
+      },
+      changes: {
+        type: 'array',
+        description: 'Each change the merge makes to the target. An open conflict counts as keeping the target’s side.',
+        items: {
+          type: 'object',
+          properties: {
+            entityType: { type: 'string', enum: ['event', 'arc', 'relationship', 'pressure'] },
+            entityId: { type: 'string' },
+            change: { type: 'string', enum: ['added', 'modified', 'deleted'] },
+            label: { type: 'string' },
+          },
+        },
+      },
+      conflicts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            entityType: { type: 'string', enum: ['event', 'arc', 'relationship', 'pressure'] },
+            entityId: { type: 'string' },
+            reason: {
+              type: 'string',
+              enum: ['both-changed', 'both-added', 'source-deleted', 'target-deleted', 'differs'],
+            },
+            sourceVersion: { type: 'object', nullable: true, description: 'Null when the source deleted it.' },
+            targetVersion: { type: 'object', nullable: true, description: 'Null when the target deleted it.' },
+            baseVersion: {
+              type: 'object',
+              description: 'The record before either side changed it, when that is known.',
+            },
+            dependents: {
+              type: 'array',
+              description:
+                'What the other side added to a deleted event or arc since: links, or events and arcs in it.',
+              items: { type: 'object' },
+            },
+            suggestedResolution: { type: 'string' },
+          },
+        },
+      },
+      anomalies: {
+        type: 'array',
+        description:
+          'What would not hold together in the result, `invalid_export` (the importer would refuse the graph’s export) ' +
+          'among them. No choice of side overrides one; the merge is refused while there is any.',
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string' },
+            message: { type: 'string' },
+            details: { type: 'object' },
+          },
+        },
+      },
+      warnings: {
+        type: 'array',
+        description: 'What to know before merging; none stops it.',
+        items: {
+          type: 'object',
+          properties: {
+            code: {
+              type: 'string',
+              enum: ['UNRELATED_HISTORIES', 'CALENDAR_MISMATCH', 'TARGET_ALREADY_INVALID', 'HISTORY_INCOMPLETE'],
+            },
+            message: { type: 'string' },
+          },
+        },
+      },
     },
-    required: ['success'],
+  },
+  RestoredEvent: {
+    type: 'object',
+    properties: {
+      event: { $ref: '#/components/schemas/Event' },
+      links: { type: 'array', items: { type: 'string' }, description: 'The ids of the links that came back.' },
+      lostLinks: {
+        type: 'array',
+        description: 'The links that could not come back, and why.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            causeEventId: { type: 'string' },
+            effectEventId: { type: 'string' },
+            reason: { type: 'string' },
+          },
+        },
+      },
+      releasedFromArc: {
+        type: 'string',
+        description: 'The arc the event was in, when that arc is gone or no longer covers its date.',
+      },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['event', 'links', 'lostLinks', 'deletedInVersion'],
   },
   Event: {
     type: 'object',
@@ -1212,7 +1345,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       jobId: { type: 'string' },
-      status: { type: 'string' },
+      status: {
+        type: 'string',
+        description:
+          "The job's status. `imported` means the entities are in a graph already, and the extraction is empty.",
+      },
       extraction: {
         type: 'object',
         properties: {
@@ -1359,7 +1496,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       anchorEventId: { type: 'string', description: 'The event the simulation continues from.' },
-      seedContext: { type: 'string', description: 'What to steer the simulation by, in words.' },
+      seedContext: {
+        type: 'string',
+        description:
+          'Recorded on every simulated event. It does not change what is generated (no language model is used).',
+      },
       steps: { type: 'integer', minimum: 1 },
       stepDurationMs: { type: 'integer', minimum: 1, description: 'The time between steps, in milliseconds.' },
       aggressiveness: { type: 'number', minimum: 0, maximum: 1 },
@@ -1486,6 +1627,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       targetGraphId: { type: 'string' },
       mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
       conflictResolution: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+      confirmReimport: {
+        type: 'boolean',
+        description:
+          'Approve a job whose earlier import was cut off by a restart (`interrupted`) and may already be in the graph.',
+      },
     },
   },
   Suggestions: {
@@ -2050,6 +2196,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       timestamp: { type: 'string', format: 'date-time' },
       service: { type: 'string' },
+      languageModel: {
+        type: 'object',
+        properties: { configured: { type: 'boolean' } },
+        description:
+          'Whether a language model is set up. Without one, ingestion and generation use rules and templates.',
+      },
     },
     required: ['status'],
   },
@@ -2212,7 +2364,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
               Object.entries(AUTH_ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
             )
           : {}),
-        ...(spec.graphScoped && route.method.toLowerCase() !== 'get'
+        ...((spec.graphScoped && route.method.toLowerCase() !== 'get') || spec.waitsForGraph
           ? { 503: errorResponse(GRAPH_BUSY_RESPONSE) }
           : {}),
         ...Object.fromEntries(

@@ -2,7 +2,7 @@
  * Export Service for generating Althistory export files
  */
 
-import { toAxisTime } from '@althistory/calendar';
+import { formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
 import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -11,8 +11,9 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
-import { type ExportAdjustments, type SettledGraph, missingGraphs, settleGraph } from './exportable';
+import { type ExportAdjustments, type GraphProblem, type SettledGraph, missingGraphs, settleGraph } from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
+import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
@@ -429,12 +430,14 @@ export class ExportService {
     scoped: ResolvedGraphData,
     data: ResolvedGraphData,
     graphId: string,
-    calendar: WorldCalendarSet | undefined
+    calendar: WorldCalendarSet | undefined,
+    when?: (date: Date) => string
   ): Promise<SettledGraph> {
     return settleGraph(scoped, {
       graphId,
       arcs: data.arcs,
       calendar,
+      when,
       missingGraphs: await missingGraphs(scoped, graphId, (id) => this.graphIsThere(id)),
     });
   }
@@ -996,6 +999,16 @@ export class ExportService {
       return stripped;
     };
     return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
+  }
+
+  /**
+   * What an export of some contents of a graph would have to change or leave
+   * out, without reading or writing the graph: a merge asks before it commits.
+   * Said to the person merging, so its dates are as the graph shows them.
+   */
+  async problemsOf(graph: Pick<IGraph, 'id' | 'calendar'>, data: ResolvedGraphData): Promise<GraphProblem[]> {
+    const when = (date: Date): string => formatHistoricalTimestamp(date, 'en-US', graph.calendar ?? null);
+    return (await this.settle(data, data, graph.id, graph.calendar, when)).problems;
   }
 
   private convertToExportFormat(data: ResolvedGraphData): ExportData {

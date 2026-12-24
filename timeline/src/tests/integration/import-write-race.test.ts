@@ -1,6 +1,7 @@
 /**
- * Writes to a graph while an import into it, or a merge, replaces its head and
- * rebuilds its live store. A write that was answered as saved is in both
+ * Writes to a graph -- events made, edited, deleted and restored -- while an
+ * import into it, or a merge, replaces its head and rebuilds its live store. A
+ * write that was answered as saved is in both
  * stores afterwards, or (one a replace import then removed) in neither: it
  * used to be cleared from the live store while the head kept it. And a cancel
  * is answered, and obeyed, whatever holds the graph.
@@ -57,6 +58,17 @@ const stored = async (graphId: string): Promise<{ live: Map<string, string>; hea
   const byId = (events: { id: string; description: string }[]) => new Map(events.map((e) => [e.id, e.description]));
   return { live: byId(await eventRepository.findAll()), head: byId((await api.exportOf(graphId)).data.events) };
 };
+/** The ids of a graph's links, in the live store and in the head. */
+const links = async (graphId: string): Promise<{ live: string[]; head: string[] }> => {
+  const { causalService } = await api.container.graphScopedRepositories(graphId);
+  const idsOf = (list: { id?: string }[]) => list.map(({ id }) => String(id)).sort();
+  return {
+    live: idsOf(await causalService.getAllRelationships()),
+    head: idsOf((await api.exportOf(graphId)).data.causalRelationships),
+  };
+};
+const branchOf = async (graphId: string): Promise<string> =>
+  (await api.send('post', `/api/graphs/${graphId}/branch`, null, { name: 'Branch' }).expect(201)).body.data.id;
 
 type Job = { status: string; [field: string]: unknown };
 const jobOf = async (id: string): Promise<Job> => (await api.send('get', `/api/import/jobs/${id}`, null)).body as Job;
@@ -99,6 +111,20 @@ const REPLACED: [string, (graphId: string) => Promise<void>][] = [
       expect([answer.status, answer.body.success]).toEqual([200, true]);
     },
   ],
+  [
+    'a three-way merge of a branch',
+    async (graphId) => {
+      const branch = await branchOf(graphId);
+      expect((await ended(await startImport(branch, 'merge'))).status).toBe('completed');
+      await api.send('delete', '/api/events/old-9', branch).expect(200);
+      const answer = await api.send('post', `/api/graphs/${graphId}/merge`, null, {
+        sourceGraphId: branch,
+        conflictResolution: 'keep-source',
+      });
+      expect([answer.status, answer.body.success, answer.body.mode]).toEqual([200, true, 'three-way']);
+      expect((await stored(graphId)).head.has('old-9')).toBe(false);
+    },
+  ],
 ];
 
 describe('writes while a graph is replaced', () => {
@@ -123,6 +149,10 @@ describe('writes while a graph is replaced', () => {
         // Only a replace import removes it.
         if (put.status === 200) edited.set(id, description);
         else expect([name, put.status]).toEqual(['a replace import', 404]);
+        const taken = `old-${worker + 4}`;
+        const deleted = await api.send('delete', `/api/events/${taken}`, graphId);
+        if (deleted.status !== 200) expect([name, deleted.status]).toEqual(['a replace import', 404]);
+        else expect((await api.send('post', `/api/events/${taken}/restore`, graphId)).status).toBe(201);
       }
     };
     const writers = [0, 1, 2].map(writer);
@@ -134,10 +164,91 @@ describe('writes while a graph is replaced', () => {
 
     const { live, head } = await stored(graphId);
     expect([...live].sort()).toEqual([...head].sort());
+    const { live: liveLinks, head: headLinks } = await links(graphId);
+    expect(liveLinks).toEqual(headLinks);
     expect([...head.keys()].filter((id) => id.startsWith('new-'))).toHaveLength(EVENTS);
+    if (name !== 'a replace import')
+      expect([...head.keys()]).toEqual(expect.arrayContaining(['old-4', 'old-5', 'old-6']));
     // Answered once the import was over, or beside a merge at any time: still there.
     for (const id of name === 'a replace import' ? made.slice(before) : made) expect(live.has(id)).toBe(true);
     for (const [id, description] of edited) if (live.has(id)) expect(live.get(id)).toBe(description);
+  });
+});
+
+describe('a merge and a restore, with a write before them', () => {
+  /** What `then` answers when it is asked for while a write to the graph goes on, which `written` finishes. */
+  const behind = async <T>(
+    graphId: string,
+    written: () => Promise<unknown>,
+    then: () => PromiseLike<T>
+  ): Promise<T> => {
+    let release!: () => void;
+    const held = withGraphWrite(graphId, async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      await written();
+    });
+    const answer = Promise.resolve(then());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await held;
+    return answer;
+  };
+  const rewordInTurn = (graphId: string) => async () => {
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const event = await eventRepository.update('old-0', { description: 'before the merge' });
+    await api.container.graphWriteVersioningService.recordEvent(graphId, event!, 'update');
+  };
+
+  it('refuses the merge as stale when that write moved the graph on from its preview', async () => {
+    const graphId = await target();
+    const branch = await branchOf(graphId);
+    await api.send('put', '/api/events/old-1', branch, { description: 'the branch’s' }).expect(200);
+    const merge = (body: Record<string, unknown>) =>
+      api.send('post', `/api/graphs/${graphId}/merge`, null, { sourceGraphId: branch, ...body });
+    const { targetVersion, sourceVersion } = (await merge({ dryRun: true }).expect(200)).body;
+    const expected = { expectedTargetVersion: targetVersion, expectedSourceVersion: sourceVersion };
+    const answer = await behind(graphId, rewordInTurn(graphId), () => merge(expected));
+    expect([answer.status, answer.body.stale]).toEqual([409, true]);
+    const { live, head } = await stored(graphId);
+    expect([...live].sort()).toEqual([...head].sort());
+    expect([head.get('old-0'), head.get('old-1')]).toEqual(['before the merge', 'Event 1']);
+  });
+
+  it('answers a preview at once, whoever holds the graph', async () => {
+    const graphId = await target();
+    const branch = await branchOf(graphId);
+    let previewed = false;
+    const written = async (): Promise<void> => {
+      while (!previewed) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    const answer = await behind(graphId, written, async () => {
+      const preview = await api.send('post', `/api/graphs/${graphId}/merge`, null, {
+        sourceGraphId: branch,
+        dryRun: true,
+      });
+      previewed = true;
+      return preview;
+    });
+    expect(answer.status).toBe(200);
+  });
+
+  it('restores an event once, however many ask, and by what the graph holds by then', async () => {
+    const graphId = await target();
+    await api.send('delete', '/api/events/old-3', graphId).expect(200);
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const removeOther = async (): Promise<void> => {
+      await eventRepository.delete('old-2');
+      await api.container.graphWriteVersioningService.recordDeletion(graphId, 'event', 'old-2');
+    };
+    const answers = await behind(graphId, removeOther, () =>
+      Promise.all([1, 2, 3].map(async () => api.send('post', '/api/events/old-3/restore', graphId)))
+    );
+    expect(answers.map(({ status }) => status).sort()).toEqual([201, 409, 409]);
+    const { data } = answers.find(({ status }) => status === 201)!.body;
+    expect(data).toMatchObject({ links: ['old-link-3'], lostLinks: [{ id: 'old-link-2' }] });
+    const { live, head } = await links(graphId);
+    expect(live).toEqual(head);
+    expect(live).toContain('old-link-3');
   });
 });
 

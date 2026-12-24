@@ -6,6 +6,7 @@ import { checkTextLimits, SEARCH_TEXT_LIMIT } from '@/utils/inputLimits';
 import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
+import { restoreDeletedEvent } from '@/services/restoreDeletedEvent';
 import { createLogger } from '@/utils/logger';
 import { newDateMetadata } from '../worldDates';
 import { assertUpdateBody, graphWrite, placementReaders } from '../entityWrites';
@@ -506,5 +507,23 @@ eventRoutes.delete(
     } catch (error) {
       next(error);
     }
+  })
+);
+
+/**
+ * POST /events/:id/restore - Take back an event's deletion: the same id, with
+ * its links (see `restoreDeletedEvent`).
+ */
+eventRoutes.post(
+  '/:id/restore',
+  ...entityPermission('write:events'),
+  graphWrite(async (req: RequestWithContainer, res: Response) => {
+    const restored = await restoreDeletedEvent(req.container, requireGraphId(req), req.params.id);
+    res.status(201).json({
+      success: true,
+      data: { ...restored, event: restored.event.toJSON() },
+      message: 'Event restored successfully',
+      requestId: req.requestId,
+    });
   })
 );

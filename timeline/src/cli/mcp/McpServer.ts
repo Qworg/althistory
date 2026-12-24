@@ -15,6 +15,11 @@ function optionalString(value: unknown): string | undefined {
   return value as string | undefined;
 }
 
+/** An optional version, "v2" or 2, checked in the same way. */
+function optionalVersion(value: unknown): string | undefined {
+  return value === undefined || value === null ? undefined : String(value);
+}
+
 /** An update with nothing to change is a mistake to say, not a silent no-op. */
 function requireChange(changes: Record<string, unknown>): void {
   if (Object.values(changes).every((value) => value === undefined)) {
@@ -293,6 +298,7 @@ export class McpServer {
             groupArcs: args.groupArcs as boolean | undefined,
             inferCauses: args.inferCauses as boolean | undefined,
             enrichByDefault: true,
+            ...(args.includeAssumedEra === true ? { includeAssumedEra: true } : {}),
             dryRun: Boolean(args.dryRun),
           });
           break;
@@ -456,6 +462,24 @@ export class McpServer {
           break;
         }
 
+        case 'althistory_merge_graphs': {
+          // An empty argument is left out; one of these left out would drop the guard it was given for.
+          for (const field of ['expectedTargetVersion', 'expectedSourceVersion']) {
+            if ((params?.arguments as Record<string, unknown> | undefined)?.[field] !== '') continue;
+            throw new ValidationErrorCLI(`${field} must be a version a preview reported, such as v3 or none, not ""`);
+          }
+          toolOutput = await this.engine.mergeGraph(String(args.sourceGraphId), String(args.targetGraphId), {
+            strategy: optionalString(args.strategy),
+            dryRun: args.apply !== true,
+            allowUnrelated: args.allowUnrelated === true,
+            allowIncompleteHistory: args.allowIncompleteHistory === true,
+            expectedTargetVersion: optionalVersion(args.expectedTargetVersion),
+            expectedSourceVersion: optionalVersion(args.expectedSourceVersion),
+            caller: 'mcp',
+          });
+          break;
+        }
+
         case 'althistory_list_ingestions': {
           toolOutput = await this.engine.listIngestionJobs();
           break;
@@ -471,6 +495,7 @@ export class McpServer {
             graphId: optionalString(args.graphId),
             graphName: optionalString(args.graphName),
             eventIds: args.eventIds as string[] | undefined,
+            confirmReimport: args.confirmReimport === true,
           });
           break;
         }

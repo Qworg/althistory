@@ -381,6 +381,7 @@ describe('invented worlds', () => {
         const alternate = await engine.generateTimeline({
           premise: 'The archduke survives',
           divergencePoint: 'Sarajevo',
+          startDate: '1914-06-28',
           eventCount: 5,
           dryRun: true,
         });
@@ -961,7 +962,7 @@ describe('invented worlds', () => {
       expect(listed.body.data.map((event: { worldDate: string }) => event.worldDate)).toContain('Flooding 401 TC');
     });
 
-    it("leaves a world's prose undated when only the patterns read it, rather than store its numbers as Gregorian years", async () => {
+    it("dates a world's prose only by its own notation when the patterns read it, never as Gregorian years", async () => {
       const graph = await engine.createGraph('Vael prose', undefined, VAEL as never);
       created.push(graph.id);
       const result = await engine.ingestText(
@@ -969,8 +970,12 @@ describe('invented worlds', () => {
         'In 1312 AR the Salt Council met in Vael. On March 4, 1871 the tide turned.',
         { mode: 'pattern', dryRun: false }
       );
-      expect(result.eventsCreated).toBe(0);
-      expect(await engine.listEvents(graph.id)).toEqual([]);
+      // The world's own notation is read; the Gregorian date is not a date of this world.
+      expect(result.eventsCreated).toBe(1);
+      expect((await engine.listEvents(graph.id)).map((event) => event.description)).toEqual([
+        'In 1312 AR the Salt Council met in Vael.',
+      ]);
+      expect(result.unread).toMatchObject({ sentences: 1, reason: expect.stringContaining("world's notation") });
     });
 
     it('shows world dates in every CLI answer that carries one', async () => {

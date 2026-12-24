@@ -28,6 +28,7 @@ import {
 } from '../types';
 import { clusterEventsIntoArcs } from './arcClustering';
 import { ExtractedArc, ExtractedEvent } from '@/services/ingestion/types';
+import { findDates, firstBareYear } from '@/services/ingestion/text-patterns';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import {
   type WorldCalendarSet,
@@ -233,6 +234,24 @@ const WORLD_STYLE_RENDERERS: Record<NarrativeStyle, (milestone: string, world: s
  * as a history.
  */
 type GenerationSource = 'model' | 'template';
+
+/**
+ * When an alternate history starts: the date the point of divergence names
+ * (a whole date, or a year such as "476" or "44 BC"), else the premise's.
+ */
+function divergenceTime(divergencePoint: string, premise: string): AxisTime | null {
+  const whole = divergencePoint.trim();
+  const read = readWorldTimestamp(null, /^\d{1,3}$/.test(whole) ? whole.padStart(4, '0') : whole, 'start');
+  if (read) return read.time;
+  // A year read with an assumed era is a guess ("wins by 537"): never a start date.
+  for (const text of [divergencePoint, premise]) {
+    const date = findDates(text).dates.find((found) => !found.eraAssumed);
+    if (date) return parseAxis(date.iso);
+    const year = firstBareYear(text);
+    if (year) return parseAxis(`${year}-01-01T00:00:00Z`);
+  }
+  return null;
+}
 
 /** The narrative styles the generator can write in. */
 type NarrativeStyle = 'academic' | 'narrative' | 'concise';
@@ -452,7 +471,12 @@ export class TimelineGenerator {
           actor: e.actor,
           target: e.target,
           importance: e.importance,
-          metadata: { ...dateMetadataOf(e), importance: e.importance, ...(arcId ? { arcId } : {}) },
+          metadata: {
+            ...dateMetadataOf(e),
+            importance: e.importance,
+            generationSource: source,
+            ...(arcId ? { arcId } : {}),
+          },
         };
       });
       const arcDtos: ArcDto[] = structuredArcs.map((a, idx) => ({
@@ -587,6 +611,7 @@ export class TimelineGenerator {
         metadata: {
           ...dateMetadataOf(e),
           importance: e.importance,
+          generationSource: source,
           ...(arcIdOf(e.timestamp) ? { arcId: arcIdOf(e.timestamp) } : {}),
         },
       });
@@ -866,7 +891,7 @@ export class TimelineGenerator {
         actor: e.actor,
         target: e.target,
         importance: e.importance,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, arcId },
+        metadata: { ...dateMetadataOf(e), importance: e.importance, generationSource: source, arcId },
       }));
       const chain: IntermediateCausalLink[] = intermediateEvents.slice(1).map((_, idx) => ({
         causeIndex: idx,
@@ -1026,7 +1051,12 @@ export class TimelineGenerator {
         timestamp: toInstant(e.timestamp),
         actor: e.actor,
         target: e.target,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, ...inArc(arc, e.timestamp) },
+        metadata: {
+          ...dateMetadataOf(e),
+          importance: e.importance,
+          generationSource: source,
+          ...inArc(arc, e.timestamp),
+        },
       });
       try {
         await container.graphWriteVersioningService.recordEvent(branchedGraphId, created, 'create');
@@ -1321,6 +1351,7 @@ export class TimelineGenerator {
           actor: e.actor,
           target: e.target,
           importance: e.importance,
+          metadata: { importance: e.importance, generationSource: 'template' },
         })),
         arcs: [
           {
@@ -1413,7 +1444,12 @@ export class TimelineGenerator {
           timestamp: toInstant(e.timestamp),
           actor: e.actor,
           target: e.target,
-          metadata: { ...dateMetadataOf(e), importance: e.importance, ...(arc ? inArc(arc, e.timestamp) : {}) },
+          metadata: {
+            ...dateMetadataOf(e),
+            importance: e.importance,
+            generationSource: 'template',
+            ...(arc ? inArc(arc, e.timestamp) : {}),
+          },
         });
         try {
           await container.graphWriteVersioningService.recordEvent(options.graphId, made, 'create');
@@ -1568,9 +1604,13 @@ export class TimelineGenerator {
 
     let start = startParsed;
     if (start === null) {
-      // Try to extract 4 digit year from divergencePoint or premise
-      const yearMatch = (divergencePoint + ' ' + premise).match(/\b(1\d{3}|20\d{2})\b/);
-      start = parseAxis(yearMatch ? `${yearMatch[1]}-01-01T00:00:00Z` : '1914-06-28T10:00:00Z') ?? 0n;
+      start = divergenceTime(divergencePoint, premise);
+      if (start === null) {
+        throw new ValidationErrorCLI(
+          'No date could be read in the point of divergence (a year under 1000 needs BC or AD). ' +
+            'Give a start date (startDate, or --start-date).'
+        );
+      }
     }
 
     // Default to 15 years after start

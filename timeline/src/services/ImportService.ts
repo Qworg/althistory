@@ -150,6 +150,7 @@ export type ImportWarningCode =
   | 'ARC_LEFT_OUT'
   | 'EXPORT_ADJUSTED'
   | 'REFERENCE_NOT_FOUND'
+  | 'ALREADY_IN_GRAPH'
   | 'LIVE_STORE_NOT_REBUILT';
 
 export interface ImportSummary {

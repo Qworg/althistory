@@ -1,7 +1,8 @@
 /**
  * Any sequence of writes the app accepts -- through the API, its batches and
- * transactions, the stream, the direct engine and a rollback, some of them at
- * the same moment -- leaves a graph whose export is written unchanged and
+ * transactions, the stream, the direct engine, a rollback, an event's restore
+ * and merges with a branch that is written to as well, some of them at the same
+ * moment -- leaves a graph (and its branch) whose export is written unchanged and
  * imports, which the validation routes pass, and whose live store and history
  * hold the same records. Each run is drawn from its seed, so a failure can be
  * run again: RANDOM_WRITE_SEEDS=7 runs seed 7 alone, RANDOM_WRITE_RUNS=200 more
@@ -70,7 +71,8 @@ function writerOf(
   graphId: string,
   random: () => number,
   log: string[],
-  stream: (type: string, data: Body) => Promise<string>
+  stream?: (type: string, data: Body) => Promise<string>,
+  branch?: { id: string; write: () => Promise<void> }
 ): () => Promise<void> {
   const below = (n: number): number => Math.floor(random() * n);
   const pick = <T>(list: readonly T[]): T => list[below(list.length)]!;
@@ -212,14 +214,47 @@ function writerOf(
       return attempt(`rollback to ${version}`, () => api.container.graphService.rollbackGraph(graphId, version));
     },
   ];
-  writes.push(
-    () => stream('event', event()),
-    () => stream('arc', arc()),
-    () => {
-      const { relationship_type: _type, ...body } = link();
-      return stream('relationship', body);
-    }
-  );
+  const restore = async (): Promise<string> => {
+    const { versions } = await api.container.graphRepository.getVersionHistory(graphId, 1000, 0);
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const there = new Set((await eventRepository.findAll()).map(({ id }) => id));
+    const gone = versions
+      .flatMap(({ changes }) => changes.deleted)
+      .filter(({ type, id }) => type === 'event' && !there.has(id));
+    return send('post', `/api/events/${gone.length > 0 ? pick(gone).id : pick(EVENTS)}/restore`);
+  };
+  writes.push(restore, restore, restore);
+  if (stream)
+    writes.push(
+      () => stream('event', event()),
+      () => stream('arc', arc()),
+      () => {
+        const { relationship_type: _type, ...body } = link();
+        return stream('relationship', body);
+      }
+    );
+  if (branch) {
+    // As the route does it, which takes ten merges a minute.
+    const merge = async (target: string, sourceGraphId: string): Promise<string> => {
+      const conflictResolution = pick(['keep-source', 'keep-target', 'keep-source', 'manual'] as const);
+      const result = await api.container.graphService.mergeGraph(target, { sourceGraphId, conflictResolution });
+      expect(result.mode).toBe('three-way');
+      const why = result.success ? '' : JSON.stringify([result.anomalies, result.conflicts]).slice(0, 400);
+      return `${result.success ? 'ok' : 'refused'} merge into ${target} ${conflictResolution} ${why}`;
+    };
+    const onBranch = async (): Promise<string> => {
+      for (let writes = 1 + below(4); writes > 0; writes--) await branch.write();
+      return 'wrote to the branch';
+    };
+    writes.push(
+      onBranch,
+      onBranch,
+      onBranch,
+      () => merge(graphId, branch.id),
+      () => merge(graphId, branch.id)
+    );
+    writes.push(() => merge(branch.id, graphId));
+  }
   return async () => {
     log.push(await pick(writes)());
   };
@@ -258,7 +293,30 @@ async function openStream(
   };
 }
 
+/** The graph exports unchanged, imports, checks clean, and is the same in both stores. */
+async function expectSound(graphId: string, said: string): Promise<void> {
+  const document = await api.exportOf(graphId);
+  expect(document.metadata.adjustments, said).toBeUndefined();
+  const imported = await api.importNew(document);
+  expect(imported.errors ?? [], said).toEqual([]);
+  expect(imported.success, said).toBe(true);
+
+  const constraints = (await api.send('get', '/api/temporal/constraints', graphId)).body.data;
+  expect(constraints.violations, said).toEqual([]);
+  const { events, arcs, causalRelationships: relationships } = document.data;
+  const checked = (await api.send('post', '/api/validate/graph', graphId, { events, arcs, relationships })).body;
+  expect(checked.errors, said).toEqual({ temporal: [], causal: [], referential: [], data: [] });
+
+  const scoped = await api.container.graphScopedRepositories(graphId);
+  const idsOf = (list: Array<{ id: string }>): string[] => list.map(({ id }) => id).sort();
+  expect(idsOf(await scoped.eventRepository.findAll()), said).toEqual(idsOf(events));
+  expect(idsOf(await scoped.arcRepository.findAll()), said).toEqual(idsOf(arcs));
+  expect(idsOf(await scoped.causalService.getAllRelationships()), said).toEqual(idsOf(relationships));
+}
+
 describe('any writes the app accepts', () => {
+  /** How often a restore and a merge went through, over every seed. */
+  const did = { restored: 0, merged: 0 };
   it.each(SEEDS)(
     'leave a graph that exports, imports and checks clean (seed %i)',
     { timeout: 60_000 },
@@ -267,34 +325,29 @@ describe('any writes the app accepts', () => {
       const random = numbersOf(seed);
       const log: string[] = [];
       const stream = await openStream(graphId);
-      const write = writerOf(graphId, random, log, stream.write);
+      // Its branch starts from some writes they share.
+      const shared = writerOf(graphId, random, log);
+      for (let i = 0; i < 12; i++) await shared();
+      const { id: branchId } = await api.container.graphService.branchGraph(graphId, { name: `Branch ${seed}` });
+      const branch = { id: branchId, write: writerOf(branchId, random, log) };
+      const write = writerOf(graphId, random, log, stream.write, branch);
       for (let done = 1; done <= WRITES; done++) {
         if (random() < 0.25) await Promise.all([write(), write(), write()]);
         else await write();
         if (done % CHECK_EVERY !== 0) continue;
         const said = `seed ${seed}, after:\n${log.slice(-15).join('\n')}`;
-
-        const document = await api.exportOf(graphId);
-        expect(document.metadata.adjustments, said).toBeUndefined();
-        const imported = await api.importNew(document);
-        expect(imported.errors ?? [], said).toEqual([]);
-        expect(imported.success, said).toBe(true);
-
-        const constraints = (await api.send('get', '/api/temporal/constraints', graphId)).body.data;
-        expect(constraints.violations, said).toEqual([]);
-        const { events, arcs, causalRelationships: relationships } = document.data;
-        const checked = (await api.send('post', '/api/validate/graph', graphId, { events, arcs, relationships })).body;
-        expect(checked.errors, said).toEqual({ temporal: [], causal: [], referential: [], data: [] });
-
-        const scoped = await api.container.graphScopedRepositories(graphId);
-        const idsOf = (list: Array<{ id: string }>): string[] => list.map(({ id }) => id).sort();
-        expect(idsOf(await scoped.eventRepository.findAll()), said).toEqual(idsOf(events));
-        expect(idsOf(await scoped.arcRepository.findAll()), said).toEqual(idsOf(arcs));
-        expect(idsOf(await scoped.causalService.getAllRelationships()), said).toEqual(idsOf(relationships));
+        for (const id of [graphId, branchId]) await expectSound(id, said);
       }
       stream.close();
       // A run in which nearly everything is refused would prove nothing.
       expect(log.filter((line) => /^(2\d\d|ok)/.test(line)).length).toBeGreaterThan(WRITES / 5);
+      did.restored += log.filter((line) => /^201 .*\/restore/.test(line)).length;
+      did.merged += log.filter((line) => /^ok merge/.test(line)).length;
     }
   );
+
+  it.skipIf(SEEDS.length < 12)('restored events and merged branches among them', () => {
+    expect(did.restored, JSON.stringify(did)).toBeGreaterThan(SEEDS.length);
+    expect(did.merged).toBeGreaterThan(SEEDS.length);
+  });
 });

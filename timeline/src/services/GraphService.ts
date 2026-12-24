@@ -4,17 +4,21 @@
 
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import {
+  Graph,
   IGraph,
   CreateGraphRequest,
   UpdateGraphRequest,
   BranchGraphRequest,
   MergeGraphRequest,
+  MergeChange,
   MergeConflict,
   MergeAnomaly,
+  MergeCounts,
+  MergeMode,
   MergeResult,
+  MergeWarning,
   VersionRef,
   VersionOperation,
-  EntityType,
   ManualResolution,
   findInvalidManualResolutions,
   isManualResolution,
@@ -22,11 +26,21 @@ import {
 import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
-import { ValidationError, NotFoundError, GraphBeingCopiedError } from '../utils/errors';
-import { validateMergedEntity, describeMergedEntityProblems } from './mergedEntityValidation';
+import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
+import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
+import { findMergeBase } from './mergeHistory';
+import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
+import { problemsMade } from './mergeExportCheck';
+import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { type WorldCalendarSet, calendarSetFromInput, toAxisTime } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  calendarSetFromInput,
+  sameCalendarSet,
+  storedCalendarSet,
+  toAxisTime,
+} from '@althistory/calendar';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
@@ -62,6 +76,142 @@ export interface GraphServiceConfig {
    * deleted, for the live change feed. A failure is logged, never raised.
    */
   onGraphChanged?: (graphId: string, change: Extract<ChangeBody, { kind: 'graph' }>) => void;
+  /**
+   * The rules an import checks that these contents of a graph break (see
+   * `mergeExportCheck.ts`). A merge that would break one is refused; without
+   * the check, only the merge's own checks are made.
+   */
+  exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<GraphProblem[]>;
+}
+
+/** The merge's own anomalies that say the same as a broken rule. */
+const SAID_BY_THE_MERGE: Partial<Record<GraphRule, ReadonlyArray<MergeAnomaly['type']>>> = {
+  causal_order: ['temporal_inversion'],
+  causal_cycle: ['causal_cycle', 'temporal_inversion'],
+  link_self: ['causal_cycle'],
+  link_event_missing: ['orphan_relationship'],
+  arc_parent_missing: ['orphan_reference'],
+  pressure_reference: ['orphan_reference'],
+  arc_parent_cycle: ['arc_cycle'],
+  // No level fits an arc that is its own ancestor.
+  arc_level: ['arc_cycle'],
+};
+
+/** A merge worked out and not written (see `GraphService.planMerge`). */
+interface MergePlan {
+  targetVersion: number | null;
+  sourceVersion: number | null;
+  /** The target as it is, and as the merge leaves it. */
+  before: ResolvedGraphData;
+  merged: ResolvedGraphData;
+  changes: EntityChanges;
+  conflicts: MergeConflict[];
+  anomalies: MergeAnomaly[];
+  warnings: MergeWarning[];
+  mode: MergeMode;
+  base: Array<{ graphId: string; version: number }> | null;
+  upToDate: boolean;
+}
+
+const isEmpty = (changes: EntityChanges): boolean =>
+  changes.added.length + changes.modified.length + changes.deleted.length === 0;
+
+/** An entry of a map a request sent, by its own keys only. */
+function ownValue<T>(map: Record<string, T> | undefined, key: string): T | undefined {
+  return map && hasOwn(map, key) ? map[key] : undefined;
+}
+
+function countChanges(changes: EntityChanges): Record<MergeChange['change'], MergeCounts> {
+  const count = (list: ReadonlyArray<{ type: keyof MergeCounts }>): MergeCounts => {
+    const counts: MergeCounts = { event: 0, arc: 0, relationship: 0, pressure: 0 };
+    for (const { type } of list) counts[type] += 1;
+    return counts;
+  };
+  return { added: count(changes.added), modified: count(changes.modified), deleted: count(changes.deleted) };
+}
+
+/** A blended payload read and checked against the two records it blends. */
+function readBlend(
+  key: string,
+  payload: Record<string, unknown>,
+  conflict: MergeConflict | undefined,
+  calendar: WorldCalendarSet | undefined
+): { value: Record<string, unknown>; problems: string[] } {
+  if (!conflict) {
+    return { value: payload, problems: [`${key} is not in conflict, so there is nothing to combine; choose a side`] };
+  }
+  const { entityType, entityId, targetVersion, sourceVersion } = conflict;
+  if (!targetVersion || !sourceVersion) {
+    return {
+      value: payload,
+      problems: [`${key} was deleted on one side, so its fields cannot be combined; choose a side`],
+    };
+  }
+  const kinds = validateMergedEntity(entityType, targetVersion, payload, sourceVersion);
+  if (kinds.length > 0) {
+    return { value: payload, problems: [describeMergedEntityProblems(entityType, entityId, kinds)] };
+  }
+  const read = readMergedPayload(entityType, targetVersion, sourceVersion, payload, calendar);
+  return {
+    value: read.value,
+    problems: read.problems.length > 0 ? [describeMergedEntityProblems(entityType, entityId, read.problems)] : [],
+  };
+}
+
+/**
+ * The links of `base` a graph deleted before it deleted an event they joined.
+ * The two versions alone cannot tell them from the links the event took with
+ * it, which come back if the merge keeps the event. `line` is the graph's
+ * versions, newest first, and those of what it was branched from: the link may
+ * have been deleted before the branch was made.
+ */
+function linksDeletedAlone(
+  line: readonly VersionRef[],
+  base: ResolvedGraphData,
+  now: ResolvedGraphData
+): ReadonlySet<string> {
+  const left = new Map<string, string[]>();
+  for (const [id, link] of Object.entries(base.relationships)) {
+    if (hasOwn(now.relationships, id)) continue;
+    const ends = [String(link.cause_event_id), String(link.effect_event_id)];
+    if (ends.some((event) => hasOwn(base.events, event) && !hasOwn(now.events, event))) left.set(id, ends);
+  }
+  const alone = new Set<string>();
+  for (const { changes } of line) {
+    if (left.size === 0) break;
+    const events = new Set(changes.deleted.filter(({ type }) => type === 'event').map(({ id }) => id));
+    for (const { type, id } of changes.deleted) {
+      const ends = type === 'relationship' ? left.get(id) : undefined;
+      if (!ends) continue;
+      if (!ends.some((event) => events.has(event))) alone.add(id);
+      left.delete(id);
+    }
+  }
+  return alone;
+}
+
+function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, source: string): MergeWarning {
+  const why =
+    reason === 'unrelated'
+      ? `“${source}” and “${target}” have no version in common`
+      : `The version “${source}” and “${target}” had in common cannot be read`;
+  return {
+    code: 'UNRELATED_HISTORIES',
+    message:
+      `${why}, so the merge cannot tell what each side changed. Everything that is only in “${source}” is added, ` +
+      `even if it was once deleted from “${target}”; every record that differs needs a choice; nothing is deleted.`,
+  };
+}
+
+function calendarWarning(target: IGraph, source: IGraph): MergeWarning {
+  return {
+    code: 'CALENDAR_MISMATCH',
+    message: target.calendar
+      ? `“${source.name}” ${source.calendar ? 'counts its dates in other world calendars' : 'has no world calendar'}. ` +
+        `The merge does not change the calendar of “${target.name}”: merged dates keep their moment and are shown in it.`
+      : `“${source.name}” has world calendars and “${target.name}” has none. The merge does not bring them: merged dates ` +
+        'keep their moment and are shown as Gregorian dates. Give the graph the calendar first to keep them.',
+  };
 }
 
 /**
@@ -128,6 +278,7 @@ export class GraphService {
   private readonly dataDir: string;
   private readonly onHeadReplaced?: HeadReplacedHook;
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
+  private readonly exportProblems?: GraphServiceConfig['exportProblems'];
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -135,6 +286,7 @@ export class GraphService {
     this.dataDir = config.dataDir;
     this.onHeadReplaced = config.onHeadReplaced;
     this.onGraphChanged = config.onGraphChanged;
+    this.exportProblems = config.exportProblems;
     // Allow 10 expensive operations per minute
     this.logger = createLogger('GraphService');
   }
@@ -496,30 +648,32 @@ export class GraphService {
   /**
    * Merge a source graph into a target graph.
    *
-   * SCOPE, stated plainly: this is a TWO-WAY diff of the source tree against the
-   * target tree, not a three-way merge. There is no common-ancestor base in the
-   * diff. `branchGraph` records the fork point (`IGraph.branchPoint`, the source
-   * version a branch started from, recoverable with
-   * `checkout(parentGraphId, branchPoint)`), which is the precondition for a
-   * three-way merge, but this method does not consult it yet. The consequences,
-   * left visible in the result rather than hidden:
+   * A three-way merge: both heads are compared with the version they last had
+   * in common (`findMergeBase`: the branch point, or the version the last merge
+   * of the two took in). What one side changed, added or deleted applies by
+   * itself; only a record both changed, or one side changed and the other
+   * deleted, needs a choice (`mergeThreeWay`). Two graphs with no version in
+   * common are merged two ways, and the result says so (`mode`, `warnings`):
+   * nothing is deleted, and every difference is a conflict.
    *
-   *   * an entity changed on only ONE side differs between the two trees, so it
-   *     is reported as a conflict;
-   *   * a target-side deletion of an entity the source still has is re-added by
-   *     the merge;
-   *   * a source-side deletion does not apply, because the deleted entity is
-   *     simply absent from the source tree.
+   * Nothing is committed that would not hold together (`anomalies`), the
+   * importer's own rules for the merged graph's export among them.
    *
-   * Both parents are still recorded exactly: the first parent is the target head
-   * the diff was computed against (compare-and-swap guarded), and the second
-   * parent is the source head the diff was computed against. If the target
-   * advances between the read and the commit the commit is refused and the merge
-   * is recomputed, so the recorded parents always name the trees that were
-   * actually merged.
+   * Both parents are recorded exactly: the first parent is the target head the
+   * merge was computed against (compare-and-swap guarded), and the second is the
+   * source head it took in, which is where the next merge starts from. If the
+   * target advances between the read and the commit, the commit is refused and
+   * the merge recomputed -- or, when the caller named the versions its preview
+   * compared, answered as `stale` with a fresh preview.
    */
   async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
-    // The only write on the target, from the head it is computed against to the live store it leaves.
+    if (request.sourceGraphId === targetGraphId) {
+      throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
+    }
+    // A preview writes nothing, so it waits for no one.
+    if (request.dryRun) return this.mergeGraphNow(targetGraphId, request);
+    // The only write on the target, from the head it is computed against (and
+    // held to the versions expected) to the live store it leaves.
     return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));
   }
 
@@ -527,10 +681,8 @@ export class GraphService {
     const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
     const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
 
-    // Reject malformed manual resolutions before doing any merge work. The
-    // merge's fallback resolves anything that is not 'keep-source' as
-    // 'keep-target', so accepting an invalid value here would silently discard
-    // the source edit -- the same failure the presence check was meant to stop.
+    // Reject malformed manual resolutions before doing any merge work, rather
+    // than leave out what cannot be read and lose the choice it stood for.
     const invalidManualResolutions = findInvalidManualResolutions(request.manualResolutions);
     if (invalidManualResolutions.length > 0) {
       throw new ValidationError(
@@ -540,107 +692,66 @@ export class GraphService {
         request.manualResolutions
       );
     }
-
-    const resolution = request.conflictResolution;
+    for (const field of ['expectedTargetVersion', 'expectedSourceVersion'] as const) {
+      const expected: unknown = request[field];
+      if (
+        expected !== undefined &&
+        expected !== null &&
+        !(Number.isSafeInteger(expected) && (expected as number) >= 0)
+      ) {
+        throw new ValidationError(`${field} must be a version number, or null for a graph with none`, field, expected);
+      }
+    }
 
     for (let attempt = 0; attempt < MAX_MERGE_ATTEMPTS; attempt++) {
-      // Read both heads first, then check out exactly those versions. The
-      // versions the merge records as parents are the versions it diffed, not
-      // whatever the graphs happen to be at when the commit lands.
-      const targetHead = await this.graphRepository.getLatestVersion(targetGraphId);
-      const sourceHead = await this.graphRepository.getLatestVersion(request.sourceGraphId);
-
-      const targetData = targetHead
-        ? await this.graphRepository.checkout(targetGraphId, targetHead.version)
-        : await this.graphRepository.checkout(targetGraphId);
-      const sourceData = sourceHead
-        ? await this.graphRepository.checkout(request.sourceGraphId, sourceHead.version)
-        : await this.graphRepository.checkout(request.sourceGraphId);
-
-      // Detect conflicts
-      const conflicts = this.detectMergeConflicts(targetData, sourceData);
-
-      // A blended payload can change any field of the entity it resolves, so
-      // it is checked before it is applied: a payload that changes a field's
-      // type, drops a field, or renames the entity would otherwise be
-      // committed as a graph the rest of the system cannot read.
-      //
-      // Only a manual merge reads the map at all, so only a manual merge is
-      // checked: a leftover entry in a `keep-source` request is ignored, and
-      // refusing it would make the request fail for a reason the caller did
-      // not ask about.
-      if (resolution === 'manual') {
-        this.assertMergedPayloadsAreUsable(conflicts, request.manualResolutions);
-      }
-
-      // Compute changes for candidate merged graph
-      const candidateChanges = this.calculateMergeChanges(
-        targetData,
-        sourceData,
+      const plan = await this.planMerge(targetGraph, sourceGraph, request);
+      const { conflicts, anomalies } = plan;
+      const report: MergeResult = {
+        success: false,
         conflicts,
-        resolution,
-        request.manualResolutions
-      );
+        anomalies,
+        mode: plan.mode,
+        base: plan.base,
+        targetVersion: plan.targetVersion,
+        sourceVersion: plan.sourceVersion,
+        summary: countChanges(plan.changes),
+        changes: describeChanges(plan.changes, plan.before, plan.merged),
+        warnings: plan.warnings,
+        ...(plan.upToDate ? { upToDate: true } : {}),
+      };
 
-      // Detect causal cycle and temporal inversion anomalies on candidate graph
-      const anomalies = this.detectMergeAnomalies(targetData, sourceData, candidateChanges);
+      const moved =
+        (request.expectedTargetVersion !== undefined && request.expectedTargetVersion !== plan.targetVersion) ||
+        (request.expectedSourceVersion !== undefined && request.expectedSourceVersion !== plan.sourceVersion);
+      if (moved) return { ...report, stale: true, ...(request.dryRun ? { dryRun: true } : {}) };
 
       if (request.dryRun) {
         // Report what a real merge would find without committing anything. This
         // is checked before the manual-resolution requirement because a preview
         // resolves nothing: requiring a resolution map here would force the
         // caller to decide before it has seen the conflicts.
-        return {
-          success: conflicts.length === 0 && anomalies.length === 0,
-          conflicts,
-          anomalies,
-          mergedGraph: conflicts.length === 0 && anomalies.length === 0 ? targetGraph.toJSON() : undefined,
-          dryRun: true,
-        };
+        const clean = conflicts.length === 0 && anomalies.length === 0;
+        return { ...report, success: clean, mergedGraph: clean ? targetGraph.toJSON() : undefined, dryRun: true };
       }
 
-      if (anomalies.length > 0) {
-        return {
-          success: false,
-          conflicts,
-          anomalies,
-        };
-      }
+      if (anomalies.length > 0) return report;
 
-      if (conflicts.length > 0) {
-        if (resolution === 'manual') {
-          // A manual merge resolves nothing on its own, so it is only
-          // well-defined when every conflict has a caller-supplied resolution.
-          // The VALUE of each entry was validated above; here only its presence
-          // per conflict key matters, so a map with the right count of wrong
-          // keys is rejected too.
-          const manualResolutions = request.manualResolutions ?? {};
-          const unresolved = conflicts.filter(
-            (conflict) => !isManualResolution(manualResolutions[`${conflict.entityType}:${conflict.entityId}`])
-          );
-          if (unresolved.length > 0) {
-            return {
-              success: false,
-              conflicts,
-              anomalies,
-            };
-          }
-        } else if (resolution !== 'keep-source' && resolution !== 'keep-target') {
-          // No strategy was named. Refusing is deliberate: defaulting to either
-          // side would silently discard the other side's edits. `keep-source`
-          // and `keep-target` below resolve every conflict uniformly and need no
-          // map; a merge with no conflicts needs no strategy at all and is not
-          // refused.
-          return {
-            success: false,
-            conflicts,
-            anomalies,
-          };
-        }
-      }
+      // Every conflict needs a choice: its own under `manual`, or a strategy for
+      // all of them. With none named, defaulting to either side would silently
+      // discard the other side's edits. A merge with no conflicts needs none.
+      const strategy = request.conflictResolution;
+      const settled =
+        strategy === 'manual'
+          ? conflicts.every((conflict) =>
+              isManualResolution(ownValue(request.manualResolutions, recordKey(conflict.entityType, conflict.entityId)))
+            )
+          : strategy === 'keep-source' || strategy === 'keep-target';
+      if (conflicts.length > 0 && !settled) return report;
 
-      // Apply merge
-      const changes = candidateChanges;
+      // Everything in the source is here already: there is nothing to record.
+      if (plan.upToDate && isEmpty(plan.changes)) {
+        return { ...report, success: true, mergedGraph: targetGraph.toJSON() };
+      }
 
       try {
         // The expected parent makes the merge commit's first parent exactly the
@@ -650,20 +761,20 @@ export class GraphService {
         // repository refuses and we recompute from its new head.
         const versionRef = await this.graphRepository.commitChanges(
           targetGraphId,
-          changes,
+          plan.changes,
           'merge',
           `Merged “${sourceGraph.name}”`,
           undefined,
-          { graphId: request.sourceGraphId, version: sourceHead?.version ?? null },
-          targetHead?.version ?? null
+          { graphId: request.sourceGraphId, version: plan.sourceVersion },
+          plan.targetVersion
         );
 
         await this.onHeadReplaced?.(targetGraphId, 'merge');
         const updatedGraph = await this.graphRepository.findById(targetGraphId);
 
         return {
+          ...report,
           success: true,
-          conflicts,
           anomalies: [],
           mergedGraph: updatedGraph?.toJSON(),
           newVersion: versionRef.version,
@@ -671,7 +782,8 @@ export class GraphService {
       } catch (error) {
         if (error instanceof StaleVersionError) {
           // The target advanced after we read it. Recompute against the new
-          // head rather than recording a parent we did not diff.
+          // head rather than recording a parent we did not diff; a caller that
+          // named the version it previewed is told on the next pass.
           continue;
         }
         throw error;
@@ -682,6 +794,154 @@ export class GraphService {
       `Merge aborted: the target graph changed on every attempt (${MAX_MERGE_ATTEMPTS}); retry the merge`,
       'sourceGraphId'
     );
+  }
+
+  /** Work a merge out against both graphs as they are now, writing nothing. */
+  private async planMerge(targetGraph: Graph, sourceGraph: Graph, request: MergeGraphRequest): Promise<MergePlan> {
+    // Read both heads first, then check out exactly those versions. The
+    // versions the merge records as parents are the versions it diffed, not
+    // whatever the graphs happen to be at when the commit lands.
+    const targetHead = await this.graphRepository.getLatestVersion(targetGraph.id);
+    const sourceHead = await this.graphRepository.getLatestVersion(sourceGraph.id);
+    const targetVersion = targetHead?.version ?? null;
+    const sourceVersion = sourceHead?.version ?? null;
+
+    // Read whole and strictly: a record left out because its object cannot be
+    // read would be taken for a deleted one. What the graphs share is read once.
+    const held = new Map<string, Record<string, unknown>>();
+    const read = async (graphId: string, version: number | null): Promise<ResolvedGraphData> => {
+      if (version === null) return this.graphRepository.checkout(graphId);
+      if (!this.graphRepository.checkoutSharing) return this.graphRepository.checkout(graphId, version);
+      try {
+        return await this.graphRepository.checkoutSharing(graphId, version, held);
+      } catch (error) {
+        throw new DataCorruptionError(
+          `The merge was refused: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    };
+    const targetData = await read(targetGraph.id, targetVersion);
+    const sourceData = await read(sourceGraph.id, sourceVersion);
+
+    const found = await findMergeBase(
+      this.graphRepository,
+      { graphId: targetGraph.id, version: targetVersion ?? -1 },
+      { graphId: sourceGraph.id, version: sourceVersion ?? -1 }
+    );
+    let bases: ResolvedGraphData[] | null = null;
+    let reason = found.found ? null : found.reason;
+    if (found.found) {
+      try {
+        bases = [];
+        for (const { readFrom } of found.points) {
+          bases.push(
+            readFrom.version < 0
+              ? { events: {}, arcs: {}, relationships: {}, pressures: {} }
+              : await read(readFrom.graphId, readFrom.version)
+          );
+        }
+      } catch {
+        // The common version is damaged: nobody can say who changed what.
+        bases = null;
+        reason = 'unreadable';
+      }
+    }
+
+    // A blended payload can change any field of the record it resolves, so it
+    // is read and checked before it is applied. Only a manual merge reads the
+    // map at all: a leftover entry in a `keep-source` request is ignored.
+    const strategy = request.conflictResolution;
+    const calendar = storedCalendarSet(targetGraph.calendar) ?? undefined;
+    const problems: string[] = [];
+    const choose = (key: string, conflict: MergeConflict | undefined): ManualResolution | undefined => {
+      if (strategy === 'manual') {
+        const choice = ownValue(request.manualResolutions, key);
+        if (!isManualResolution(choice)) return undefined;
+        if (typeof choice === 'string') return choice;
+        const blended = readBlend(key, choice.value, conflict, calendar);
+        problems.push(...blended.problems);
+        return { strategy: 'merged', value: blended.value };
+      }
+      return conflict && (strategy === 'keep-source' || strategy === 'keep-target') ? strategy : undefined;
+    };
+    const result = mergeThreeWay({
+      bases,
+      ...(bases && found.found
+        ? {
+            deletedLinks: {
+              target: linksDeletedAlone(found.lines.target, bases[0], targetData),
+              source: linksDeletedAlone(found.lines.source, bases[0], sourceData),
+            },
+          }
+        : {}),
+      target: targetData,
+      source: sourceData,
+      targetGraphId: targetGraph.id,
+      sourceGraphId: sourceGraph.id,
+      choose,
+    });
+    if (problems.length > 0) {
+      throw new ValidationError(
+        `The merge was refused: ${problems.join('. ')}`,
+        'manualResolutions',
+        request.manualResolutions,
+        problems
+      );
+    }
+
+    const anomalies = this.detectMergeAnomalies(result.merged, result.changes, targetData);
+    const warnings: MergeWarning[] = [];
+    if (reason) warnings.push(twoWayWarning(reason, targetGraph.name, sourceGraph.name));
+    for (const { graphId, missing } of found.gaps) {
+      const name = [targetGraph, sourceGraph].find(({ id }) => id === graphId)?.name;
+      warnings.push({
+        code: 'HISTORY_INCOMPLETE',
+        message:
+          `${missing === 1 ? 'A version' : `${missing} versions`} of ${name ? `“${name}”` : 'a graph both were made from'} ` +
+          'cannot be read. If one of them was a merge, this merge may bring back or undo what it settled: check the ' +
+          'changes before merging.',
+      });
+    }
+    if (!sameCalendarSet(storedCalendarSet(targetGraph.calendar), storedCalendarSet(sourceGraph.calendar))) {
+      warnings.push(calendarWarning(targetGraph, sourceGraph));
+    }
+    if (this.exportProblems && !isEmpty(result.changes)) {
+      const now = await this.exportProblems(targetGraph, result.merged);
+      // A problem the target has already is not this merge's doing, and refusing
+      // every merge for it would make the graph unmergeable rather than repair it.
+      const { made, kept } = problemsMade(
+        now,
+        now.length > 0 ? await this.exportProblems(targetGraph, targetData) : []
+      );
+      const said = new Set(anomalies.map((anomaly) => anomaly.type));
+      for (const { rule, entityType, entityId, message } of made) {
+        // Named above already, in the terms of the merge.
+        if (SAID_BY_THE_MERGE[rule]?.some((type) => said.has(type))) continue;
+        anomalies.push({ type: 'invalid_export', message, details: { rule, entityType, entityId } });
+      }
+      if (kept > 0) {
+        warnings.push({
+          code: 'TARGET_ALREADY_INVALID',
+          message:
+            `“${targetGraph.name}” already has ${kept === 1 ? 'a problem' : `${kept} problems`} that its export has to ` +
+            `change or leave out ${kept === 1 ? 'a record' : 'records'} for. The merge leaves this as it is.`,
+        });
+      }
+    }
+
+    return {
+      targetVersion,
+      sourceVersion,
+      before: targetData,
+      merged: result.merged,
+      changes: result.changes,
+      conflicts: result.conflicts,
+      anomalies,
+      warnings,
+      mode: bases ? 'three-way' : 'two-way',
+      base: bases && found.found ? found.points.map(({ graphId, version }) => ({ graphId, version })) : null,
+      upToDate: found.found && found.upToDate,
+    };
   }
 
   /**
@@ -721,182 +981,37 @@ export class GraphService {
 
   // Private helper methods
 
-  private detectMergeConflicts(target: ResolvedGraphData, source: ResolvedGraphData): MergeConflict[] {
-    const conflicts: MergeConflict[] = [];
-
-    // Check for conflicts in each entity type
-    this.detectTypeConflicts('event', target.events, source.events, conflicts);
-    this.detectTypeConflicts('arc', target.arcs, source.arcs, conflicts);
-    this.detectTypeConflicts('relationship', target.relationships, source.relationships, conflicts);
-    this.detectTypeConflicts('pressure', target.pressures, source.pressures, conflicts);
-
-    return conflicts;
-  }
-
-  private detectTypeConflicts(
-    entityType: EntityType,
-    targetEntities: Record<string, Record<string, unknown>>,
-    sourceEntities: Record<string, Record<string, unknown>>,
-    conflicts: MergeConflict[]
-  ): void {
-    for (const [id, sourceData] of Object.entries(sourceEntities)) {
-      const targetData = targetEntities[id];
-
-      if (targetData && JSON.stringify(targetData) !== JSON.stringify(sourceData)) {
-        // Both have the same entity but with different data
-        conflicts.push({
-          entityType,
-          entityId: id,
-          sourceVersion: sourceData,
-          targetVersion: targetData,
-          suggestedResolution: 'keep-target',
-        });
-      }
-    }
-  }
-
   /**
-   * Refuse a merge whose blended payloads would corrupt an entity.
-   *
-   * Only conflicts that are being resolved with a blended payload are
-   * checked; `keep-target` and `keep-source` cannot corrupt anything, because
-   * they copy an entity that already exists.
+   * What would not hold together in the merged graph. Arcs and pressures are
+   * checked too, because they carry references: an arc names its parent, a
+   * pressure the events and arcs it rests on. A blended payload can move those.
    */
-  private assertMergedPayloadsAreUsable(
-    conflicts: MergeConflict[],
-    manualResolutions?: Record<string, ManualResolution>
-  ): void {
-    const problems: string[] = [];
-
-    for (const conflict of conflicts) {
-      const key = `${conflict.entityType}:${conflict.entityId}`;
-      const resolution = manualResolutions?.[key];
-      if (typeof resolution !== 'object' || resolution === null) continue;
-      if (resolution.strategy !== 'merged') continue;
-
-      const found = validateMergedEntity(
-        conflict.entityType,
-        conflict.targetVersion,
-        resolution.value,
-        conflict.sourceVersion
-      );
-      if (found.length > 0) {
-        problems.push(describeMergedEntityProblems(conflict.entityType, conflict.entityId, found));
-      }
-    }
-
-    if (problems.length > 0) {
-      throw new ValidationError(
-        `The merge was refused: ${problems.join('. ')}`,
-        'manualResolutions',
-        manualResolutions,
-        problems
-      );
-    }
-  }
-
-  private calculateMergeChanges(
-    target: ResolvedGraphData,
-    source: ResolvedGraphData,
-    conflicts: MergeConflict[],
-    resolution: 'keep-target' | 'keep-source' | 'manual' | undefined,
-    manualResolutions?: Record<string, ManualResolution>
-  ): EntityChanges {
-    const changes: EntityChanges = {
-      added: [],
-      modified: [],
-      deleted: [],
-    };
-
-    // Build conflict resolution map. Values that reach here were validated by
-    // mergeGraph; the manual branch sets an entry only for a value that is
-    // actually a resolution, so an invalid value can never be coerced into
-    // keep-target by this function.
-    const resolutionMap = new Map<string, ManualResolution>();
-    for (const conflict of conflicts) {
-      const key = `${conflict.entityType}:${conflict.entityId}`;
-      if (resolution === 'manual') {
-        const manual = manualResolutions?.[key];
-        if (isManualResolution(manual)) {
-          resolutionMap.set(key, manual);
-        }
-      } else if (resolution === 'keep-source') {
-        resolutionMap.set(key, 'keep-source');
-      }
-      // `keep-target` (and an unset strategy when there are no conflicts) leaves
-      // the target value in place, so no map entry is needed.
-    }
-
-    // Process each entity type
-    this.processMergeType('event', target.events, source.events, resolutionMap, changes);
-    this.processMergeType('arc', target.arcs, source.arcs, resolutionMap, changes);
-    this.processMergeType('relationship', target.relationships, source.relationships, resolutionMap, changes);
-    this.processMergeType('pressure', target.pressures, source.pressures, resolutionMap, changes);
-
-    return changes;
-  }
-
-  private processMergeType(
-    entityType: EntityType,
-    targetEntities: Record<string, Record<string, unknown>>,
-    sourceEntities: Record<string, Record<string, unknown>>,
-    resolutionMap: Map<string, ManualResolution>,
-    changes: EntityChanges
-  ): void {
-    for (const [id, sourceData] of Object.entries(sourceEntities)) {
-      const key = `${entityType}:${id}`;
-      const targetData = targetEntities[id];
-
-      if (!targetData) {
-        // New entity from source
-        changes.added.push({ type: entityType, id, data: sourceData });
-      } else if (JSON.stringify(targetData) !== JSON.stringify(sourceData)) {
-        // Conflict - use resolution
-        const resolution = resolutionMap.get(key);
-        if (resolution === 'keep-source') {
-          changes.modified.push({ type: entityType, id, data: sourceData });
-        } else if (typeof resolution === 'object' && resolution !== null && resolution.strategy === 'merged') {
-          // Harmonized compromise: blend fields, ensuring entity id remains intact
-          const mergedData = { ...targetData, ...resolution.value, id };
-          changes.modified.push({ type: entityType, id, data: mergedData });
-        }
-        // 'keep-target' means no change needed
-      }
-      // If identical, no change needed
-    }
-  }
-
   private detectMergeAnomalies(
-    targetData: ResolvedGraphData,
-    sourceData: ResolvedGraphData,
-    changes: EntityChanges
+    merged: ResolvedGraphData,
+    changes: EntityChanges,
+    target: ResolvedGraphData
   ): MergeAnomaly[] {
+    const found = this.findAnomalies(merged, changes, target);
+    if (found.length === 0) return found;
+    // A record the merge changes may have been wrong in the target already, and in the same way.
+    const all = (['event', 'arc', 'relationship', 'pressure'] as const).flatMap((type) =>
+      Object.entries(target[`${type}s`]).map(([id, data]) => ({ type, id, data }))
+    );
+    const nothing: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    const identity = ({ type, details }: MergeAnomaly): string => JSON.stringify([type, details]);
+    const held = new Set(
+      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => identity(each))
+    );
+    return found.filter((each) => !held.has(identity(each)));
+  }
+
+  /** The anomalies that rest on what `changes` names; a loop `before` holds as it is, is not among them. */
+  private findAnomalies(merged: ResolvedGraphData, changes: EntityChanges, before: ResolvedGraphData): MergeAnomaly[] {
     const anomalies: MergeAnomaly[] = [];
-
-    // Construct candidate state for every entity type. Arcs and pressures are
-    // included because they carry references too: an arc names its parent, a
-    // pressure names the events and arcs it rests on. A blended payload can
-    // move those references, so the candidate -- not the target -- is what has
-    // to stay consistent.
-    const candidateEvents: Record<string, Record<string, unknown>> = { ...targetData.events };
-    const candidateRels: Record<string, Record<string, unknown>> = { ...targetData.relationships };
-    const candidateArcs: Record<string, Record<string, unknown>> = { ...targetData.arcs };
-    const candidatePressures: Record<string, Record<string, unknown>> = { ...targetData.pressures };
-
-    const applyToCandidate = (type: string, id: string, data: Record<string, unknown>): void => {
-      if (type === 'event') candidateEvents[id] = data;
-      else if (type === 'relationship') candidateRels[id] = data;
-      else if (type === 'arc') candidateArcs[id] = data;
-      else if (type === 'pressure') candidatePressures[id] = data;
-    };
-
-    for (const add of changes.added) {
-      applyToCandidate(add.type, add.id, add.data);
-    }
-
-    for (const mod of changes.modified) {
-      applyToCandidate(mod.type, mod.id, mod.data);
-    }
+    const candidateEvents = merged.events;
+    const candidateRels = merged.relationships;
+    const candidateArcs = merged.arcs;
+    const candidatePressures = merged.pressures;
 
     // Which entities the merge changed. A relationship's checks below are
     // scoped to these: a causal problem that was already in the target is not
@@ -911,6 +1026,7 @@ export class GraphService {
     const changedEventIds = new Set([
       ...changes.added.filter((c) => c.type === 'event').map((c) => c.id),
       ...changes.modified.filter((c) => c.type === 'event').map((c) => c.id),
+      ...changes.deleted.filter((c) => c.type === 'event').map((c) => c.id),
     ]);
 
     // 1. Causal cycle detection on candidate relationships
@@ -986,6 +1102,12 @@ export class GraphService {
       }
     }
 
+    const edge = (causeId: unknown, effectId: unknown): string => JSON.stringify([causeId, effectId]);
+    const edgesBefore = new Set(
+      cycles.length > 0
+        ? Object.values(before.relationships).map((rel) => edge(rel.cause_event_id, rel.effect_event_id))
+        : []
+    );
     for (const cycle of cycles) {
       // A cycle that the merge did not touch is not this merge's doing.
       const involvesChange = cycle.some(
@@ -993,6 +1115,7 @@ export class GraphService {
           changedEventIds.has(eventId) || (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
       );
       if (!involvesChange) continue;
+      if (cycle.slice(1).every((effectId, at) => edgesBefore.has(edge(cycle[at], effectId)))) continue;
 
       anomalies.push({
         type: 'causal_cycle',
@@ -1139,7 +1262,7 @@ export class GraphService {
     // `ImportService` refuses a circular arc hierarchy, so a merge that
     // creates one would produce a graph that can no longer be exported and
     // re-imported.
-    const arcCycle = this.detectArcHierarchyCycle(candidateArcs, changedArcIds);
+    const arcCycle = this.detectArcHierarchyCycle(candidateArcs, changedArcIds, before.arcs);
     if (arcCycle) {
       anomalies.push({
         type: 'arc_cycle',
@@ -1154,12 +1277,16 @@ export class GraphService {
   /**
    * Find a cycle in the arc hierarchy, if the merge created one.
    *
-   * Only arcs the merge changed can start a cycle, so the walk starts there.
+   * Only arcs the merge changed can start a cycle, so the walk starts there. A
+   * loop whose arcs all have the same parents in the target is not the merge's.
    */
   private detectArcHierarchyCycle(
     candidateArcs: Record<string, Record<string, unknown>>,
-    changedArcIds: Set<string>
+    changedArcIds: Set<string>,
+    targetArcs: Record<string, Record<string, unknown>>
   ): string[] | null {
+    const parentIn = (arcs: Record<string, Record<string, unknown>>, id: string): string | null =>
+      hasOwn(arcs, id) ? parentOfArc(arcs[id]) : null;
     for (const startId of changedArcIds) {
       const path: string[] = [];
       const seen = new Set<string>();
@@ -1167,20 +1294,16 @@ export class GraphService {
 
       while (currentId !== undefined) {
         if (seen.has(currentId)) {
-          const cycleStart = path.indexOf(currentId);
-          return [...path.slice(cycleStart), currentId];
+          const loop = path.slice(path.indexOf(currentId));
+          if (loop.every((id) => parentIn(candidateArcs, id) === parentIn(targetArcs, id))) break;
+          return [...loop, currentId];
         }
         seen.add(currentId);
         path.push(currentId);
 
-        // The annotations matter: `currentId` is assigned from the arc below,
-        // so without them TypeScript cannot narrow the types and reports a
-        // circular inference.
-        const arc: Record<string, unknown> | undefined = candidateArcs[currentId];
-        if (!arc) break;
-        const parentId: unknown = arc.parent_arc_id;
-        if (typeof parentId !== 'string' || parentId.length === 0) break;
-        currentId = parentId;
+        // Its parent, however it is recorded: the app writes it in the metadata.
+        if (!hasOwn(candidateArcs, currentId)) break;
+        currentId = parentOfArc(candidateArcs[currentId]) ?? undefined;
       }
     }
 

@@ -1,6 +1,6 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { MAX_AXIS_MS, MIN_AXIS_MS, axisOf, parseIsoInstant, readDateField, readTimestamp, toInstant } from './index'
+import { MAX_AXIS_MS, MIN_AXIS_MS, axisOf, parseIsoInstant, readDateField, readTimestamp, readWorldTimestamp, toInstant } from './index'
 import * as arb from './test/arbitraries'
 
 // An oracle that does not use Date: Hinnant's days_from_civil, written out
@@ -197,6 +197,19 @@ describe('an ISO 8601 timestamp, in every time zone', () => {
         if (parsed) expect(Number.isNaN(parsed.date.getTime())).toBe(false)
       }),
       arb.runs(2000)
+    )
+  })
+})
+
+describe('AD before the year', () => {
+  it('reads as the year alone does, and never with a second era', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 9999 }), fc.constantFrom('AD ', 'A.D. ', 'ad'), (year, anno) => {
+        const plain = readWorldTimestamp(null, `${year} CE`)
+        expect(readWorldTimestamp(null, `${anno}${year}`)).toEqual(plain)
+        expect(readWorldTimestamp(null, `${anno}${year} BC`)).toBeNull()
+        expect(readWorldTimestamp(null, `${anno}-${year}`)).toBeNull()
+      })
     )
   })
 })

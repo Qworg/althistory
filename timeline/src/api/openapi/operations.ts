@@ -50,6 +50,8 @@ export interface OperationSpec {
   status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
   graphScoped?: boolean;
+  /** Whether it writes a graph named in the path or the body, and so may answer `503 GRAPH_BUSY` as a scoped write does. */
+  waitsForGraph?: boolean;
   /**
    * Request headers of the operation's own, for one that reads a header in a
    * way `graphScoped` does not describe (an optional `X-Graph-Id` with no
@@ -262,6 +264,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       "kept arcs that lie outside their parent's span or could not write an entity (absent when the graph was whole).",
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       400: 'The version is not a non-negative integer.',
       404: 'The graph or the version does not exist.',
@@ -282,15 +285,23 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/graphs/:id/merge': {
-    summary: 'Merge a source graph into this one.',
+    summary:
+      'Merge a source graph into this one: a three-way merge from the version the two last had in common. What only one ' +
+      'side changed, added or deleted applies by itself; a record both changed, or one changed and the other deleted, is ' +
+      'a conflict. `dryRun` previews it; send the versions the preview names as `expectedTargetVersion` and ' +
+      '`expectedSourceVersion` so that its choices are never applied to later edits.',
     request: 'MergeRequest',
     requestRequired: true,
     // The merged graph, with the merge result (the new version, the conflicts
     // and the anomalies) beside it.
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
-      409: 'The merge was refused: conflicts that need a resolution, or anomalies in the result.',
+      400: 'The request cannot be read, or a combined value is not one its field can hold (a date that is not a date, say).',
+      409:
+        'Nothing was merged, and the body holds the whole report (`MergeReport`). `MERGE_CONFLICTS`: conflicts that ' +
+        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected.',
       429: 'The key asked for more than 10 merges in a minute. A preview (dryRun) is not counted.',
     },
   },
@@ -390,6 +401,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+  },
+  'POST /api/events/:id/restore': {
+    summary:
+      'Take back the deletion of an event: it returns under the same id, as the version history last held it, with the ' +
+      'links its deletion took and its place in the pressures that rest on it. What the graph no longer allows is left out and listed.',
+    response: 'RestoredEvent',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'The graph’s history has no deletion of an event with this id.',
+      409: 'The event is in the graph already.',
+    },
   },
   'GET /api/events/stats/count': {
     summary: 'How many events a graph has, with the filters applied.',
@@ -1070,6 +1094,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     status: 201,
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       202: 'The import is running as a job.',
       409: 'An import is already running for this graph, or the idempotency key was used.',

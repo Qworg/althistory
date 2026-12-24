@@ -418,7 +418,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         <BranchComparisonModal
           isOpen={Boolean(comparingBranchId)}
           onClose={() => setComparingBranchId(null)}
-          initialBaselineGraphId={activeGraphId ?? undefined}
+          // The baseline is the graph the branch was made from, whichever is open.
           initialCounterfactualGraphId={comparingBranchId}
         />
       )}

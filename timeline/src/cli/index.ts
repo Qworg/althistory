@@ -241,19 +241,43 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('merge <sourceId> <targetId>')
-    .description('Merge changes from source graph into target graph')
-    .addOption(
-      new Option('--strategy <strategy>', 'Which side wins a conflict')
-        .choices(['keep-source', 'keep-target'])
-        .default('keep-source')
+    .description(
+      'Merge what the source graph changed, added and deleted since the two last had the same history into the target graph. What only one of them changed needs no choice; a record both changed is a conflict, which stops the merge unless --strategy settles it'
     )
+    .addOption(
+      new Option(
+        '--strategy <strategy>',
+        'Which side wins every conflict; without it a conflict stops the merge'
+      ).choices(['keep-source', 'keep-target'])
+    )
+    .option('--dry-run', 'Report what the merge would change, and its conflicts, and write nothing')
+    .option(
+      '--allow-unrelated',
+      'Merge graphs that have no version in common: everything in the source is added, and nothing is deleted'
+    )
+    .option(
+      '--allow-incomplete-history',
+      'Merge although versions of the history are missing: the merge may bring back or undo what one of them settled'
+    )
+    .option(
+      '--expected-target-version <version>',
+      'Merge only if the target is still at this version, as a preview reported it (v3, or none)'
+    )
+    .option('--expected-source-version <version>', 'Merge only if the source is still at this version')
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const res = await engine.mergeGraph(sourceId, targetId, cmdOpts?.strategy as string | undefined);
+        const res = await engine.mergeGraph(sourceId, targetId, {
+          strategy: cmdOpts?.strategy as string | undefined,
+          dryRun: cmdOpts?.dryRun === true,
+          allowUnrelated: cmdOpts?.allowUnrelated === true,
+          allowIncompleteHistory: cmdOpts?.allowIncompleteHistory === true,
+          expectedTargetVersion: cmdOpts?.expectedTargetVersion as string | undefined,
+          expectedSourceVersion: cmdOpts?.expectedSourceVersion as string | undefined,
+        });
         const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: targetId,
@@ -884,6 +908,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
     )
     .option('--dry-run', 'Preview extraction without saving to graph')
+    .option('--include-assumed-era', 'Also write years given with no BC or AD (without the app)')
     .action(async (inlineText?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -916,6 +941,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           inferCauses: Boolean(cmdOpts?.inferCauses),
           minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
+          ...(cmdOpts?.includeAssumedEra ? { includeAssumedEra: true } : {}),
           graphName: cmdOpts?.graphName as string | undefined,
         });
 
@@ -951,6 +977,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
     )
     .option('--dry-run', 'Preview extraction without saving to graph')
+    .option('--include-assumed-era', 'Also write years given with no BC or AD (without the app)')
     .action(async (url: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -969,6 +996,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           inferCauses: Boolean(cmdOpts?.inferCauses),
           minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
+          ...(cmdOpts?.includeAssumedEra ? { includeAssumedEra: true } : {}),
           graphName: cmdOpts?.graphName as string | undefined,
         });
 
@@ -1065,20 +1093,23 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .option('-g, --graph-id <id>', 'The graph to write into')
     .option('--graph-name <name>', 'Or the name of a new graph to create for it')
     .option('--events <ids>', 'Only these events, by id, separated by commas (default: those the review has selected)')
-    .action((jobId: string, cmdOpts: { graphId?: string; graphName?: string; events?: string }) =>
-      inEngine(async (engine) => {
-        const eventIds = cmdOpts.events
-          ?.split(',')
-          .map((id) => id.trim())
-          .filter(Boolean);
-        if (eventIds && eventIds.length === 0) throw new ValidationErrorCLI('--events names no event');
-        const result = await engine.approveIngestion(jobId, {
-          graphId: cmdOpts.graphId,
-          graphName: cmdOpts.graphName,
-          ...(eventIds ? { eventIds } : {}),
-        });
-        return { data: result, graphId: result.graphId };
-      })
+    .option('--confirm-reimport', 'Approve although an import cut off by a restart may already be in the graph')
+    .action(
+      (jobId: string, cmdOpts: { graphId?: string; graphName?: string; events?: string; confirmReimport?: boolean }) =>
+        inEngine(async (engine) => {
+          const eventIds = cmdOpts.events
+            ?.split(',')
+            .map((id) => id.trim())
+            .filter(Boolean);
+          if (eventIds && eventIds.length === 0) throw new ValidationErrorCLI('--events names no event');
+          const result = await engine.approveIngestion(jobId, {
+            graphId: cmdOpts.graphId,
+            graphName: cmdOpts.graphName,
+            ...(eventIds ? { eventIds } : {}),
+            ...(cmdOpts.confirmReimport ? { confirmReimport: true } : {}),
+          });
+          return { data: result, graphId: result.graphId };
+        })
     );
 
   // --- Generation Commands (Phase 3) ---

@@ -521,6 +521,9 @@ export type MergeAnomalyType =
   | 'orphan_relationship'
   /** A reference from an arc or a pressure to an entity the graph lacks. */
   | 'orphan_reference'
+  | 'arc_cycle'
+  /** The importer would refuse the merged graph's own export. */
+  | 'invalid_export'
 
 export interface MergeAnomaly {
   type: MergeAnomalyType
@@ -530,15 +533,40 @@ export interface MergeAnomaly {
 
 export type MergeEntityType = 'event' | 'arc' | 'relationship' | 'pressure'
 
-/** One entity that differs between the target and source graphs. */
+/**
+ * Why a record needs a choice: both sides changed it, both added it, one
+ * deleted what the other changed or built on, or (with no version in common to
+ * say who changed it) it differs.
+ */
+export type MergeConflictReason = 'both-changed' | 'both-added' | 'source-deleted' | 'target-deleted' | 'differs'
+
+/** One record the merge cannot settle by itself. */
 export interface MergeConflict {
   entityType: MergeEntityType
   entityId: string
-  sourceVersion: Record<string, unknown>
-  targetVersion: Record<string, unknown>
-  /** Reserved for a future three-way diff; not populated today. */
+  /** The branch's record; null when the branch deleted it. */
+  sourceVersion: Record<string, unknown> | null
+  /** The baseline's record; null when the baseline deleted it. */
+  targetVersion: Record<string, unknown> | null
+  /** The record before either side changed it, when that is known. */
   baseVersion?: Record<string, unknown>
+  reason?: MergeConflictReason
+  /** What the other side added to a deleted event or arc: links, or events and arcs in it. */
+  dependents?: ReadonlyArray<{ entityType: MergeEntityType; entityId: string }>
   suggestedResolution: ManualResolution
+}
+
+/** One change a merge makes to the baseline. */
+export interface MergeChange {
+  entityType: MergeEntityType
+  entityId: string
+  change: 'added' | 'modified' | 'deleted'
+  label: string
+}
+
+export interface MergeWarning {
+  code: string
+  message: string
 }
 
 /** Request shape accepted by `POST /graphs/:id/merge`. */
@@ -549,6 +577,9 @@ export interface GraphMergeRequest {
   manualResolutions?: Record<string, ManualResolution>
   /** Preview the merge without committing it. */
   dryRun?: boolean
+  /** The versions the preview compared: the merge is refused when either graph has moved on. */
+  expectedTargetVersion?: number | null
+  expectedSourceVersion?: number | null
 }
 
 /** Result of a merge attempt, including a preview that found conflicts. */
@@ -559,6 +590,30 @@ export interface GraphMergeResponse {
   conflicts?: MergeConflict[]
   anomalies?: MergeAnomaly[]
   dryRun?: boolean
+  /** `two-way`: the graphs have no version in common, so nobody can say who changed what. */
+  mode?: 'three-way' | 'two-way'
+  /** Each graph's head, as compared. */
+  targetVersion?: number | null
+  sourceVersion?: number | null
+  /** What the merge changes in the baseline; an open conflict counts as keeping the baseline's side. */
+  changes?: MergeChange[]
+  warnings?: MergeWarning[]
+  /** This version of the branch is merged already. */
+  upToDate?: boolean
+  /** A graph changed since the preview: nothing was merged, and the rest is a new preview. */
+  stale?: boolean
+  /** What the merged version holds that the app could not show, and why. */
+  rebuild?: { skipped?: Array<{ type: string; id: string; reason: string }>; warnings?: string[] }
+}
+
+/** An event whose deletion was taken back (`POST /events/:id/restore`). */
+export interface RestoredEvent {
+  event: Event
+  /** The ids of the links that came back. */
+  links: string[]
+  lostLinks: Array<{ id: string; causeEventId: string; effectEventId: string; reason: string }>
+  /** The arc it was in, when it could not go back into it. */
+  releasedFromArc?: string
 }
 
 // Export Types
@@ -989,6 +1044,8 @@ export interface ExtractedEvent {
   timestamp: string
   /** How much of the date the source stated; absent means a full date. */
   datePrecision?: 'day' | 'month' | 'year'
+  /** The year was written with no BC or AD and under four digits: the era it was read with. */
+  eraAssumed?: 'BC' | 'AD'
   /** The world calendar a month or year was given in. */
   dateCalendar?: string
   confidence: number
@@ -1043,6 +1100,8 @@ export interface ExtractionResult {
   skippedSentenceTexts?: string[]
   /** Wikidata: results that became no event, counted by reason. Absent when none were left out. */
   droppedRows?: DroppedRows
+  /** Dates written in full that do not exist, left out rather than changed. */
+  impossibleDates?: Array<{ date: string; sentence: string }>
   /**
    * Why the configured language model's reading is missing, or only partly
    * here (a refused key, a retired model, an answer cut off at its token
@@ -1114,6 +1173,7 @@ export interface WikidataIngestRequest {
   parameters?: Record<string, string>
   customQuery?: string
   limit?: number
+  context?: { defaultTimeRange?: { start: string; end: string } }
   /** The graph the extraction is bound for, sent as `X-Graph-Id` (not in the body), as for text. */
   targetGraphId?: string
 }
@@ -1144,6 +1204,8 @@ export interface ApproveIngestionRequest {
   mode?: ImportMode
   conflictResolution?: ConflictResolution
   userId?: string
+  /** Import a review again although an earlier import of it may have written. */
+  confirmReimport?: boolean
 }
 
 export interface IngestionJobStatus {

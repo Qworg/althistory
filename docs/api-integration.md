@@ -202,7 +202,7 @@ can supply it one of these ways:
 | Permission | Grants |
 | --- | --- |
 | `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
-| `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), and run `POST /api/inference/simulate`, which persists the events it infers. |
+| `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), take back a deletion (`POST /api/events/:id/restore`: the same id, with its links), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
 | `write:arcs` | Create, update and delete arcs. |
 | `read:relationships` | Read causal links and suggestions. |
@@ -752,6 +752,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
 | `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
+| `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
@@ -777,7 +778,7 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or an import already running for that graph (or an idempotency key reused). |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event that is not deleted, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |

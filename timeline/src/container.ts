@@ -679,6 +679,8 @@ export class Container implements ServiceContainer {
           this.changeFeedService.publish(graphId, change);
           if (change.operation === 'delete') this.changeFeedService.forget(graphId);
         },
+        // A merge never commits a graph whose own export would not import.
+        exportProblems: (graph, data) => this.exportService.problemsOf(graph, data),
       });
     }
     return this._graphService;

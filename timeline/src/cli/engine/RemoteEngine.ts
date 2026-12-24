@@ -1,6 +1,10 @@
+import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
+import type { MergeGraphRequest, MergeResult } from '../../models/Graph';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { randomUUID } from 'crypto';
 import axios, { AxiosInstance } from 'axios';
+import { describeUnread } from '@/services/ingestion/unread';
+import type { ExtractionResult } from '@/services/ingestion/types';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import {
   MAX_AXIS_MS,
@@ -472,25 +476,20 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async mergeGraph(
-    sourceId: string,
-    targetId: string,
-    strategy: string = 'keep-source'
-  ): Promise<{ success: boolean; version?: string }> {
-    try {
-      const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, {
-        sourceGraphId: sourceId,
-        conflictResolution: strategy === 'keep-target' ? 'keep-target' : 'keep-source',
-      });
-      const body = isRecord(res.data) ? res.data : {};
-      const newVersion = body.newVersion;
-      return {
-        success: body.success !== false,
-        version: typeof newVersion === 'number' ? `v${newVersion}` : undefined,
-      };
-    } catch (err) {
-      return this.handleError(err, `merging graphs ${sourceId} -> ${targetId}`);
-    }
+  async mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome> {
+    const merge = async (request: MergeGraphRequest): Promise<MergeResult> => {
+      try {
+        const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, request);
+        return res.data as MergeResult;
+      } catch (err) {
+        // A refused merge answers 409 with its whole report beside the error.
+        const body: unknown = axios.isAxiosError(err) && err.response?.status === 409 ? err.response.data : undefined;
+        if (isRecord(body) && Array.isArray(body.conflicts))
+          return { ...body, success: false } as unknown as MergeResult;
+        return this.handleError(err, `merging graphs ${sourceId} -> ${targetId}`);
+      }
+    };
+    return mergeGraphs(merge, sourceId, options);
   }
 
   /**
@@ -1002,6 +1001,7 @@ export class RemoteEngine implements IEngine {
     const arcs = Array.isArray(extraction.arcs) ? extraction.arcs : [];
     const relationships = Array.isArray(extraction.relationships) ? extraction.relationships : [];
     const resolvedGraphId = graphId || 'pending-review';
+    const unread = describeUnread(extraction as Partial<ExtractionResult>);
 
     return {
       graphId: resolvedGraphId,
@@ -1022,6 +1022,7 @@ export class RemoteEngine implements IEngine {
       ...(isRecord(extraction.droppedRows)
         ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] }
         : {}),
+      ...(unread ? { unread } : {}),
       // Why the daemon's model was not used, when it failed.
       ...(llmError ? { llmError } : {}),
       entities: {
@@ -1035,11 +1036,15 @@ export class RemoteEngine implements IEngine {
             actor: readOptionalString(event.actor),
             target: readOptionalString(event.target),
             // Its date's precision and calendar, so it is shown as the server read it (as in direct mode).
-            metadata: datePrecisionMetadata({
-              precision:
-                event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
-              calendar: typeof event.dateCalendar === 'string' ? event.dateCalendar : undefined,
-            }),
+            metadata: {
+              ...datePrecisionMetadata({
+                precision:
+                  event.datePrecision === 'month' || event.datePrecision === 'year' ? event.datePrecision : 'day',
+                calendar: typeof event.dateCalendar === 'string' ? event.dateCalendar : undefined,
+              }),
+              // A year nobody gave an era: the reviewer confirms it.
+              ...(event.eraAssumed === 'BC' || event.eraAssumed === 'AD' ? { eraAssumed: event.eraAssumed } : {}),
+            },
           };
         }),
         arcs: arcs.map((entry) => {
@@ -1103,6 +1108,7 @@ export class RemoteEngine implements IEngine {
         ['groupArcs', options.groupArcs],
         ['inferCauses', options.inferCauses],
         ['minConfidence', options.minConfidence !== undefined],
+        ['includeAssumedEra', options.includeAssumedEra],
         ['provider', options.provider !== undefined],
         ['model', options.model !== undefined],
         ['temperature', options.temperature !== undefined],
@@ -1182,6 +1188,7 @@ export class RemoteEngine implements IEngine {
         {
           ...(options.graphName ? { graphName: options.graphName } : {}),
           ...(options.eventIds ? { approvedEventIds: options.eventIds } : {}),
+          ...(options.confirmReimport ? { confirmReimport: true } : {}),
         },
         { headers: options.graphId ? this.graphHeaders(options.graphId) : {}, timeout: WRITE_TIMEOUT_MS }
       );
@@ -1200,7 +1207,9 @@ export class RemoteEngine implements IEngine {
       const body = axios.isAxiosError(err) ? (err.response?.data as unknown) : undefined;
       const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
       if (axios.isAxiosError(err) && err.response?.status === 409 && failure?.code !== 'GRAPH_BEING_COPIED') {
-        throw new ValidationErrorCLI(`Cannot approve ingestion job ${jobId}: ${readString(failure?.message)}`);
+        const reason = readString(failure?.message);
+        const how = reason.includes('confirmReimport') ? ' (--confirm-reimport on the command line)' : '';
+        throw new ValidationErrorCLI(`Cannot approve ingestion job ${jobId}: ${reason}${how}`);
       }
       return this.handleError(err, `approving ingestion job ${jobId}`);
     }

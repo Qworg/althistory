@@ -74,3 +74,11 @@ describe('knownNames', () => {
     ])
   })
 })
+
+describe('a longer name joined by "of" (#176)', () => {
+  it('is another thing, while an article is not', () => {
+    expect(matchKnownName('England', ['Bank of England'])).toBeNull()
+    expect(matchKnownName('Normans', ['The Normans'])?.kind).toBe('known')
+    expect(matchKnownName('Admiralty', ['British Admiralty'])?.kind).toBe('similar')
+  })
+})

@@ -33,9 +33,9 @@ export interface IGraph {
    * recovers the tree the branch started from. `null` means the parent had no
    * versions when the branch was created.
    *
-   * This is the merge base a three-way merge would need. The current merge is a
-   * two-way diff and does not read it yet (see `GraphService.mergeGraph`); it is
-   * recorded so that a three-way merge is possible later.
+   * It is where a merge of the two starts from: the tree both are compared
+   * with, until a later merge moves that point forward (see
+   * `services/mergeHistory.ts`).
    */
   branchPoint?: number | null;
   /** Graph status */
@@ -343,7 +343,9 @@ export interface MergeGraphRequest {
   conflictResolution?: ConflictResolution;
   /**
    * Per-conflict resolutions keyed `${entityType}:${entityId}`, consulted only
-   * when `conflictResolution === 'manual'`. Values are validated at both the
+   * when `conflictResolution === 'manual'`. An entry may also name a record that
+   * is not in conflict but differs between the two, to decline (`keep-target`)
+   * or to force (`keep-source`) a change made on one side. Values are validated at both the
    * service and route boundaries: an entry that is not exactly `keep-source` or
    * `keep-target` (`null`, `''`, any other string) is rejected with a
    * `ValidationError` rather than ignored, because ignoring it would fall
@@ -357,6 +359,15 @@ export interface MergeGraphRequest {
    * applies nothing, it is well-defined even when `manualResolutions` is empty.
    */
   dryRun?: boolean;
+  /**
+   * The versions the caller's preview compared (`targetVersion` and
+   * `sourceVersion` of its answer; `null` for a graph with no version yet).
+   * When either graph has moved on, nothing is merged and the answer is a
+   * fresh preview marked `stale`. Without them the merge runs on the two
+   * graphs as they are now.
+   */
+  expectedTargetVersion?: number | null;
+  expectedSourceVersion?: number | null;
 }
 
 /**
@@ -430,6 +441,13 @@ export interface VersionRef {
    * single-parent commit, so existing version records keep their exact shape.
    */
   mergeParent?: MergeParent;
+  /**
+   * Set only on a `rollback`: the version whose content it restored. A merge
+   * made after that version and undone by this one no longer counts as merged
+   * (see `services/mergeHistory.ts`). Versions recorded before this field say
+   * it in their description only ("Restored version 4").
+   */
+  restoredVersion?: number;
   operation: VersionOperation;
   description?: string;
   /**
@@ -460,22 +478,63 @@ export interface PackFile {
 }
 
 /**
+ * Why a record needs a choice:
+ *
+ * - `both-changed`: changed on both sides since they split, and differently.
+ * - `both-added`: added on both sides under one id, and different.
+ * - `source-deleted` / `target-deleted`: deleted on that side, and changed (or
+ *   newly built on: see `dependents`) on the other.
+ * - `differs`: the two differ and no common version says who changed it (a
+ *   two-way merge).
+ */
+export type MergeConflictReason = 'both-changed' | 'both-added' | 'source-deleted' | 'target-deleted' | 'differs';
+
+/**
  * Merge conflict types
  */
 export interface MergeConflict {
   entityType: EntityType;
   entityId: string;
-  sourceVersion: Record<string, unknown>;
-  targetVersion: Record<string, unknown>;
-  /**
-   * Reserved for a three-way diff. The current merge is a two-way diff of the
-   * source tree against the target tree and never populates this field; it is
-   * kept optional so a future three-way implementation does not change the
-   * conflict shape.
-   */
+  /** The record in the source; `null` when the source deleted it. */
+  sourceVersion: Record<string, unknown> | null;
+  /** The record in the target; `null` when the target deleted it. */
+  targetVersion: Record<string, unknown> | null;
+  /** The record as both sides had it when they split; absent when it is not known, or did not exist yet. */
   baseVersion?: Record<string, unknown>;
+  reason: MergeConflictReason;
+  /**
+   * For a deletion: what the other side added or changed that rests on the
+   * record (a link to the event, an event or arc placed in the arc). Keeping
+   * the deletion takes the links with it and lets go of the rest.
+   */
+  dependents?: Array<{ entityType: EntityType; entityId: string }>;
   suggestedResolution: ManualResolution;
 }
+
+/** How a merge compared its two graphs: from the version they last had in common, or with none. */
+export type MergeMode = 'three-way' | 'two-way';
+
+export type MergeWarningCode =
+  | 'UNRELATED_HISTORIES'
+  | 'CALENDAR_MISMATCH'
+  | 'TARGET_ALREADY_INVALID'
+  | 'HISTORY_INCOMPLETE';
+
+export interface MergeWarning {
+  code: MergeWarningCode;
+  message: string;
+}
+
+/** One record a merge writes to the target. */
+export interface MergeChange {
+  entityType: EntityType;
+  entityId: string;
+  change: 'added' | 'modified' | 'deleted';
+  /** What a person calls it: an event's description, an arc's name, a link's two events. */
+  label: string;
+}
+
+export type MergeCounts = Record<EntityType, number>;
 
 export type MergeAnomalyType =
   | 'causal_cycle'
@@ -487,7 +546,9 @@ export type MergeAnomalyType =
    */
   | 'orphan_reference'
   /** A cycle in the arc hierarchy (an arc whose ancestor chain returns to it). */
-  | 'arc_cycle';
+  | 'arc_cycle'
+  /** Anything else the importer would refuse in the merged graph's own export (an event outside its arc's span). */
+  | 'invalid_export';
 
 export interface MergeAnomaly {
   type: MergeAnomalyType;
@@ -514,4 +575,19 @@ export interface MergeResult {
    * committed merge. A successful dry run carries no `newVersion`.
    */
   dryRun?: boolean;
+  /** Whether a common version was found to compare both sides with. */
+  mode?: MergeMode;
+  /** The common version both sides were compared with; `null` in a two-way merge. A merge can have more than one. */
+  base?: Array<{ graphId: string; version: number }> | null;
+  /** The head versions that were compared (`null`: no version yet), to send back as the expected ones. */
+  targetVersion?: number | null;
+  sourceVersion?: number | null;
+  /** What the merge writes to the target, by kind and one by one. Unresolved conflicts keep the target. */
+  summary?: Record<MergeChange['change'], MergeCounts>;
+  changes?: MergeChange[];
+  warnings?: MergeWarning[];
+  /** The target already has everything in the source, so no version was made. */
+  upToDate?: boolean;
+  /** A graph moved on since the caller's preview: nothing was merged, and the rest is a fresh preview. */
+  stale?: boolean;
 }

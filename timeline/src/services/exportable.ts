@@ -203,6 +203,8 @@ export interface SettleOptions {
   calendar?: WorldCalendarSet;
   /** The other graphs its links name that do not exist ({@link missingGraphs}). */
   missingGraphs?: ReadonlySet<string>;
+  /** How a problem names a moment, in place of the API's way (a world's date, then ISO 8601). */
+  when?: (date: Date) => string;
 }
 
 export interface SettledGraph {
@@ -309,7 +311,10 @@ class Settler {
   ) {
     // A date alone where that is all there is to say.
     const when = momentText(options.calendar);
-    this.when = (date) => when(date).replace('T00:00:00.000Z', '');
+    const shown = options.when;
+    this.when = shown
+      ? (date) => (date ? shown(date) : when(date))
+      : (date) => when(date).replace('T00:00:00.000Z', '');
     const kept = (kind: Kind): Map<string, Entity> => new Map(Object.entries(data[kind] as Record<string, Entity>));
     this.now = {
       events: kept('events'),
@@ -554,7 +559,7 @@ class Settler {
         if (path.has(id)) {
           const loop = [...path].slice([...path].indexOf(id));
           const message = `Arc "${spans.get(id)!.name}" is its own ancestor (${[...loop, id].join(' under ')})`;
-          lifted.set(id, this.problem('arc_parent_cycle', 'arcs', id, message, { parentArcId: parents.get(id) }));
+          lifted.set(id, this.problem('arc_parent_cycle', 'arcs', id, message, { parentArcId: parents.get(id), loop }));
           parents.delete(id);
           break;
         }

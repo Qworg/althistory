@@ -18,6 +18,7 @@
  * versions, activate) answer for it alongside the recorded graphs. A branch's
  * parent at its branch point (`/graphs/:id/data?version=`) is a version the
  * demo holds: the recording, or one it made when it forked an edited graph.
+ * A deletion can be undone: the event comes back under its own id.
  *
  * Anything else needs the server (ingestion, export, import, copying,
  * merging, simulation, keys) and is answered with a 405 that says so, which
@@ -91,6 +92,8 @@ interface DemoState {
    * before these were kept has none.
    */
   versions?: Record<string, Record<string, GraphState>>
+  /** Events deleted here, by graph and id, with the links that went with each: what undo brings back. */
+  deleted?: Record<string, Record<string, { event: DemoEvent; links: DemoRelationship[] }>>
   nextId: number
 }
 
@@ -278,6 +281,8 @@ const madeChildren = (parent: string): Json[] =>
     .map((g) => structuredClone(g))
 
 function graphs(method: string, path: string, body: Json): Reply | undefined {
+  // The demo has no server, so no language model.
+  if (path === '/health' && method === 'GET') return { status: 200, body: { status: 'ok', languageModel: { configured: false } } }
   if (path === '/graphs' && method === 'GET') {
     const recorded = recordedReply('GET', '/graphs', '', recording.mainGraphId)
     const list = ((recorded?.body as { data?: Json[] } | undefined)?.data ?? []).concat(Object.values(state.madeGraphs))
@@ -460,7 +465,7 @@ function list<T>(items: T[], params: URLSearchParams, extra: Json = {}): Reply {
 // By the moment, not the text: "-000100…" is before "-000043…", and "+300000…" after "2000…".
 const byTime = (a: DemoEvent, b: DemoEvent) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp))
 
-function events(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState): Reply | undefined {
+function events(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState, graphId: string): Reply | undefined {
   if (path === '/events' && method === 'GET') {
     const actor = params.get('actor')
     const target = params.get('target')
@@ -496,6 +501,8 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
     graph.events.push(event)
     return ok(event, 201)
   }
+  const restore = /^\/events\/([^/]+)\/restore$/.exec(path)
+  if (restore && method === 'POST') return restoreEvent(decodeURIComponent(restore[1] ?? ''), graphId, graph)
   const match = /^\/events\/([^/]+)$/.exec(path)
   if (!match) return undefined
   const id = decodeURIComponent(match[1] ?? '')
@@ -508,11 +515,46 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
     return ok(updated)
   }
   if (method === 'DELETE') {
-    graph.events.splice(index, 1)
-    graph.relationships = graph.relationships.filter((r) => r.cause_event_id !== id && r.effect_event_id !== id)
+    const [event] = graph.events.splice(index, 1)
+    const touches = (r: DemoRelationship) => r.cause_event_id === id || r.effect_event_id === id
+    // Kept, to be taken back by the restore route.
+    ;((state.deleted ??= {})[graphId] ??= {})[id] = { event: event as DemoEvent, links: graph.relationships.filter(touches) }
+    graph.relationships = graph.relationships.filter((r) => !touches(r))
     return ok({ id, deleted: true })
   }
   return undefined
+}
+
+/** `POST /events/:id/restore`: a deleted event back under its own id, with the links it still can have. */
+function restoreEvent(id: string, graphId: string, graph: GraphState): Reply {
+  if (graph.events.some((e) => e.id === id)) return { status: 409, body: { error: `Event ${id} is in the graph: there is nothing to restore` } }
+  const deleted = state.deleted?.[graphId]?.[id]
+  if (!deleted) return notFound('Event')
+  const event = structuredClone(deleted.event)
+  const metadata = (event.metadata ?? {}) as Json
+  const arc = graph.arcs.find((a) => a.id === metadata.arcId)
+  const at = toInstant(event.timestamp)
+  const covered =
+    arc && compareInstants(toInstant(arc.start_time), at) <= 0 && compareInstants(at, toInstant(arc.end_time)) <= 0
+  const releasedFromArc = metadata.arcId && !covered ? String(metadata.arcId) : undefined
+  if (releasedFromArc) {
+    delete metadata.arcId
+    event.metadata = metadata
+  }
+  graph.events.push(event)
+  const has = (end: string) => graph.events.some((e) => e.id === end)
+  const back = deleted.links.filter((r) => has(r.cause_event_id) && has(r.effect_event_id))
+  graph.relationships.push(...structuredClone(back))
+  const lostLinks = deleted.links
+    .filter((r) => !back.includes(r))
+    .map((r) => ({
+      id: r.id,
+      causeEventId: r.cause_event_id,
+      effectEventId: r.effect_event_id,
+      reason: 'the event at the other end no longer exists',
+    }))
+  delete state.deleted?.[graphId]?.[id]
+  return ok({ event, links: back.map((r) => r.id), lostLinks, ...(releasedFromArc ? { releasedFromArc } : {}) }, 201)
 }
 
 /** The parent an arc names, however it names it (the field, or the metadata's `parentArcId`). */
@@ -829,7 +871,7 @@ function route(method: string, path: string, params: URLSearchParams, body: Json
   const live =
     graphs(method, path, body) ??
     graphData(method, path, params) ??
-    events(method, path, params, body, graph) ??
+    events(method, path, params, body, graph, graphId) ??
     arcs(method, path, params, body, graph) ??
     causal(method, path, params, body, graph)
   if (live) {
