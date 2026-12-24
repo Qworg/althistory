@@ -851,7 +851,7 @@ describe('invented worlds', () => {
       await expect(
         engine.createCausalLink(graph.id, { reasoning: 'Test evidence', causeId: later.id, effectId: earlier.id })
       ).rejects.toThrow(
-        /cause timestamp \(Seedtide 12, 152 AR, \d{4}-\d\d-\d\dT[^)]*\) must not be after effect timestamp \(Midyear's Day, 141 AR, /
+        `cause "The glassmakers join" (Seedtide 12, 152 AR) must not be after effect "The harbours close" (Midyear's Day, 141 AR)`
       );
 
       // An event outside its age is reported in the world's dates too.
@@ -986,6 +986,13 @@ describe('invented worlds', () => {
       const document = (await engine.exportGraph(world.id, 'json')).content!;
       const result = await engine.importGraph(document, { graphId: plain.id });
       expect(result.warnings?.join(' ')).toMatch(/shown as Gregorian dates/);
+      // The other way too, once (#177).
+      await engine.createEvent(plain.id, { description: 'Census', timestamp: '1871-03-01' });
+      const gregorian = (await engine.exportGraph(plain.id, 'json')).content!;
+      const back = await engine.importGraph(gregorian, { graphId: world.id });
+      expect(
+        back.warnings?.filter((warning) => /no world calendar, so its dates are Gregorian/.test(warning))
+      ).toHaveLength(1);
     });
 
     it("expands a window written in the world's calendar, naming the expansion in it", async () => {

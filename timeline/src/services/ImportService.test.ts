@@ -2635,6 +2635,35 @@ describe('ImportService', () => {
       expect(fresh.warnings.map((warning) => warning.code)).not.toContain('CALENDAR_MISMATCH');
     });
 
+    it('warns when a document without calendars goes into a world, in the preview and the result (#177)', async () => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      const warned = (result: { warnings: Array<{ code: string; message: string }> }) =>
+        result.warnings.filter((warning) => warning.code === 'CALENDAR_MISMATCH').map((warning) => warning.message);
+      for (const mode of ['merge', 'replace'] as const) {
+        const vael = await repository.create({ name: `Vael ${mode}`, calendar: VAEL as never });
+        const doc = withDates(['1843-11-20T00:00:00.000Z']);
+        const options = { mode, graphId: vael.id, conflictResolution: 'skip' as const };
+        expect(warned(await importService.preview(doc, options))).toEqual([
+          expect.stringContaining('no world calendar, so its dates are Gregorian'),
+        ]);
+        const result = await importService.executeImport(doc, options);
+        expect(result.success).toBe(true);
+        expect(warned(result)).toEqual([expect.stringContaining('Reckoning')]);
+        // Dates written as the world writes them are the world's: nothing to say.
+        const worldly = { ...options, mode: 'merge' as const };
+        expect(warned(await importService.preview(withDates(['Thaw 312 AR']), worldly))).toEqual([]);
+      }
+      // Neither has a calendar.
+      const plain = await repository.create({ name: 'Plain' });
+      const quiet = await importService.preview(withDates(['1843']), {
+        mode: 'merge',
+        graphId: plain.id,
+        conflictResolution: 'skip',
+      });
+      expect(warned(quiet)).toEqual([]);
+    });
+
     it("reads a document going into an existing graph with that graph's calendars", async () => {
       const repository = new GraphRepository({ dataDir: testDataDir });
       await repository.initialize();

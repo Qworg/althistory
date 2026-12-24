@@ -20,6 +20,7 @@ import { GraphRepository } from '../repositories/GraphRepository';
 import {
   type WorldCalendarSet,
   adoptableCalendarSet,
+  parseWorldText,
   sameCalendarSet,
   storedCalendarSet,
   toInstant,
@@ -62,6 +63,7 @@ import {
   planImport,
   planWarnings,
 } from './importPlan';
+import { momentText } from './ArcHierarchyService';
 
 // ============================================================================
 // Constants
@@ -845,15 +847,10 @@ export class ImportService {
     // Going into a graph that does not keep the document's calendars, its
     // dates keep their places on the timeline but are shown, and read, in the
     // graph's: worth saying before the import, not after.
-    if (calendar !== undefined && own && !sameCalendarSet(own, calendar)) {
-      warnings.push({
-        path: '$.metadata.calendar',
-        message: calendar
-          ? "The document's dates are in its own world calendars, which the target graph does not keep: they will be shown in the graph's calendars instead."
-          : "The document's dates are in its own world calendars, and the target graph has none: they will be shown as Gregorian dates. Import into a new graph to keep the calendars.",
-        code: 'CALENDAR_MISMATCH',
-      });
-    }
+    // So is a document without calendars going into a world: "44 BCE" is then a
+    // date of that world.
+    const mismatch = calendar === undefined ? null : calendarMismatch(own ?? null, calendar, exportData);
+    if (mismatch) warnings.push({ path: '$.metadata.calendar', message: mismatch, code: 'CALENDAR_MISMATCH' });
     // An export made in cloud mode before links had ids of their own can hold
     // two links under one `cause->effect` id: the later ones are given fresh
     // ids on import, which is said here rather than refused as a duplicate.
@@ -1736,8 +1733,11 @@ export class ImportService {
    * - Arc hierarchy consistency (parent contains child)
    * - NaN date handling (FIX B#20)
    */
-  validateTemporalConstraints(data: AlthistoryExport): ImportError[] {
+  validateTemporalConstraints(data: AlthistoryExport, calendar?: WorldCalendarSet): ImportError[] {
     const errors: ImportError[] = [];
+    // In a world, an event by what happened and its dates as the world writes them (Req 18).
+    const when = (text: string | undefined): string =>
+      calendar && text ? momentText(calendar)(toInstant(text)) : String(text);
     const exportData = data.data;
 
     // Build arc map with parsed dates
@@ -1784,7 +1784,7 @@ export class ImportService {
             const arc = arcMap.get(arcId);
             errors.push({
               path: `$.data.events[${index}]`,
-              message: `Event "${event.id}" (${event.timestamp}) is outside arc "${arc?.name || arcId}" boundaries (${arc?.start_time} to ${arc?.end_time})`,
+              message: `Event "${(calendar && event.description) || event.id}" (${when(event.timestamp)}) is outside arc "${arc?.name || arcId}" boundaries (${when(arc?.start_time)} to ${when(arc?.end_time)})`,
               code: 'TEMPORAL_VIOLATION',
             });
           }
@@ -2009,7 +2009,7 @@ export class ImportService {
     const document = readImportedDates(local, calendar);
 
     await this.updateJobProgress(jobId, 15, 'Validating temporal constraints...');
-    const temporalErrors = this.validateTemporalConstraints(document);
+    const temporalErrors = this.validateTemporalConstraints(document, calendar);
     if (temporalErrors.length > 0) return refused(temporalErrors);
     this.stopIfAsked(jobId);
 
@@ -3413,6 +3413,35 @@ function readImportedDates(data: AlthistoryExport, calendar: WorldCalendarSet | 
       )
     : data.data?.arcs;
   return { ...data, data: { ...data.data, events, arcs } };
+}
+
+/**
+ * What is said of a document whose calendars are not those of the graph it
+ * goes into (the `CALENDAR_MISMATCH` warning), or null when nothing is: they
+ * are the same, neither has any, or a document without calendars writes every
+ * date in the graph's own notation.
+ */
+function calendarMismatch(
+  own: WorldCalendarSet | null,
+  target: WorldCalendarSet | null,
+  data: { events?: unknown; arcs?: unknown }
+): string | null {
+  if (own) {
+    if (sameCalendarSet(own, target)) return null;
+    return target
+      ? "The document's dates are in its own world calendars, which the target graph does not keep: they will be shown in the graph's calendars instead."
+      : "The document's dates are in its own world calendars, and the target graph has none: they will be shown as Gregorian dates. Import into a new graph to keep the calendars.";
+  }
+  if (!target) return null;
+  const records = (value: unknown): Array<Record<string, unknown>> =>
+    (Array.isArray(value) ? value : []).filter((entity) => typeof entity === 'object' && entity !== null);
+  const inNotation = (value: unknown): boolean => typeof value !== 'string' || parseWorldText(target, value).ok;
+  const allWritten =
+    records(data.events).every((event) => inNotation(event.timestamp)) &&
+    records(data.arcs).every((arc) => inNotation(arc.start_time) && inNotation(arc.end_time));
+  if (allWritten) return null;
+  const name = target.calendars.find((calendar) => calendar.id === target.primary)?.name;
+  return `The document has no world calendar, so its dates are Gregorian, and the target graph keeps ${name ? `“${name}”` : 'world calendars'}: they will be shown as dates of that world. Import into a new graph to keep them as they are.`;
 }
 
 /** An imported calendar as a new graph stores it: what still checks out, if its dates read back. */
