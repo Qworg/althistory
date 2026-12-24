@@ -1848,7 +1848,7 @@ export class ImportService {
       }
       try {
         const graph = await this.graphRepository.findById(graphId);
-        const exists = graph !== null;
+        const exists = graph !== null && graph.status !== 'deleted';
         checkedGraphs.set(graphId, exists);
         return exists;
       } catch {

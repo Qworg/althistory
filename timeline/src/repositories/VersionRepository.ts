@@ -877,6 +877,27 @@ export class VersionRepository {
   }
 
   /**
+   * Give `toGraphId` the object files of one of `fromGraphId`'s versions, as
+   * further names (hard links) for the same files. An object file is never
+   * changed in place, only replaced or removed by name, so the two graphs stay
+   * apart; and its bytes are on disk already, so the commit that follows finds
+   * each object there instead of writing and flushing it again (thousands of
+   * flushes for a large branch). One that cannot be linked (it is in a pack,
+   * or the file system has no links) is left to that commit.
+   */
+  async shareObjects(fromGraphId: string, version: number, toGraphId: string): Promise<void> {
+    const ref = await this.getVersionRef(fromGraphId, version);
+    if (!ref) return;
+    const tree = await this.getTree(fromGraphId, ref.treeHash, { keep: false });
+    const hashes = [tree.events, tree.arcs, tree.relationships, tree.pressures].flatMap((kind) => Object.values(kind));
+    for (const hash of new Set(hashes)) {
+      await fs.promises
+        .link(this.getObjectPath(fromGraphId, hash), this.getObjectPath(toGraphId, hash))
+        .catch(() => undefined);
+    }
+  }
+
+  /**
    * Write a content-addressed file unless it already holds exactly `content`.
    *
    * The file is written atomically, so a partial one cannot be made from now

@@ -135,14 +135,15 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('list')
-    .description('List all available graphs')
-    .action(async () => {
+    .description('List the graphs')
+    .option('--deleted', 'List the deleted graphs instead: those "graph restore" can bring back')
+    .action(async (cmdOpts: { deleted?: boolean }) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const graphs = await engine.listGraphs();
+        const graphs = await engine.listGraphs({ deleted: cmdOpts.deleted === true });
         const output = formatOutput(graphs, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
         });
@@ -220,14 +221,18 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('branch <id> <name>')
-    .description('Branch an existing history graph')
-    .action(async (id: string, name: string) => {
+    .description('Branch an existing history graph, as it is now or as it was at an earlier version')
+    .option(
+      '--from-version <version>',
+      'The version the branch starts from ("2" or "v2"; see "graph versions"); the newest without it'
+    )
+    .action(async (id: string, name: string, cmdOpts: { fromVersion?: string }) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const branched = await engine.branchGraph(id, name);
+        const branched = await engine.branchGraph(id, name, cmdOpts.fromVersion);
         const output = formatOutput(branched, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: branched.id,
@@ -406,7 +411,9 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   graphCmd
     .command('delete <id>')
-    .description('Permanently delete a graph and its timeline contents')
+    .description(
+      'Delete a graph with its events, arcs, links and versions. "graph restore" brings it back, until "graph purge" removes it for good'
+    )
     .action(async (id: string) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -415,6 +422,47 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const engine = await ctx.getEngine();
         await engine.deleteGraph(id);
         const output = formatOutput({ success: true, deleted: id }, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: id,
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  graphCmd
+    .command('restore <id>')
+    .description('Bring a deleted graph back as it was, with its versions (see "graph list --deleted")')
+    .action(async (id: string) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const engine = await ctx.getEngine();
+        const graph = await engine.restoreGraph(id);
+        const output = formatOutput(graph, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: graph.id,
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  graphCmd
+    .command('purge <id>')
+    .description('Remove a deleted graph, its contents and its versions for good. This cannot be undone')
+    .requiredOption('--confirm-name <name>', "The graph's name, as it is written, to confirm it is the right one")
+    .action(async (id: string, cmdOpts: { confirmName: string }) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const engine = await ctx.getEngine();
+        await engine.deleteGraphPermanently(id, cmdOpts.confirmName);
+        const output = formatOutput({ success: true, permanentlyDeleted: id }, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: id,
         });

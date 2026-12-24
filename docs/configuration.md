@@ -51,7 +51,7 @@ and cloud mode (Neo4j and Redis).
 | `TRUST_PROXY` | `false` | API | Express `trust proxy`: `true`, a hop count such as `1`, or a list of trusted addresses or subnets. Set it only when every request arrives through that proxy, or a client can choose its own address with `X-Forwarded-For`. Compose sets `1`; `start-local.sh --tailscale` sets `loopback`. |
 | `CORS_ORIGIN` | blank: under `NODE_ENV=development` (the default), the Vite dev server's `http://localhost:5173` and `http://127.0.0.1:5173`; otherwise none, so no CORS headers | API | Browser origins, comma-separated (`*` for any), that may call the API from another origin. A listed origin may also send requests without a key where keys are optional. See [api-integration.md](api-integration.md#authenticating). |
 | `LOG_LEVEL` | `info` | API, CLI | `debug`, `info`, `warn` or `error`. |
-| `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`) and of a database query; a request over it is answered 408. At least 100. |
+| `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`, `/api/feedback`, and `/api/graphs/:id/data` and `/branch`, which read a whole graph and have at least 60 s) and of a database query; a request over it is answered 408. At least 100. |
 | `INGEST_TIMEOUT_MS` | `300000` | API | Time budget of an `/api/ingest` request. |
 | `MAX_QUERY_RESULTS` | `10000` | API | Most rows a temporal query returns. At least 1. |
 | `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. At least 1000. |

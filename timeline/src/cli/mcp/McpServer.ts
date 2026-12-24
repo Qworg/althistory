@@ -204,7 +204,7 @@ export class McpServer {
 
       switch (name) {
         case 'althistory_list_graphs': {
-          toolOutput = await this.engine.listGraphs();
+          toolOutput = await this.engine.listGraphs({ deleted: args.deleted === true });
           break;
         }
 
@@ -450,6 +450,11 @@ export class McpServer {
           await this.engine.deleteGraph(String(args.graphId));
           // Returned here: there is no graph left to read a calendar from.
           return { content: [{ type: 'text', text: JSON.stringify({ success: true, deleted: args.graphId }) }] };
+        }
+
+        case 'althistory_restore_graph': {
+          toolOutput = await this.engine.restoreGraph(String(args.graphId));
+          break;
         }
 
         case 'althistory_list_versions': {

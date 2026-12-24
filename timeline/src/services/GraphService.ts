@@ -26,7 +26,14 @@ import {
 import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
-import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
+import {
+  AppError,
+  ValidationError,
+  NotFoundError,
+  GraphBeingCopiedError,
+  GraphNotDeletedError,
+  DataCorruptionError,
+} from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
 import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
@@ -75,11 +82,28 @@ export interface GraphServiceConfig {
    */
   onGraphChanged?: (graphId: string, change: Extract<ChangeBody, { kind: 'graph' }>) => void;
   /**
+   * Called before a deleted graph is restored: checks its live store against
+   * its head, as a start does for every graph that is not deleted. A failure
+   * leaves the graph deleted.
+   */
+  beforeRestore?: (graphId: string) => Promise<void>;
+  /** Removes the live data of a graph that is being permanently deleted. */
+  removeLiveData?: (graphId: string) => Promise<void>;
+  /**
    * What the importer would refuse in the export of these contents of a graph
    * (see `mergeExportCheck.ts`). A merge that would add such a problem is
    * refused; without the check, only the merge's own checks are made.
    */
   exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<ExportProblem[]>;
+}
+
+/** The graph a branch was made from, when it is deleted. */
+export interface DeletedParent {
+  id: string;
+  /** Left out when it is gone for good, or the key may not read it. */
+  name?: string;
+  /** False when it was permanently deleted. */
+  restorable: boolean;
 }
 
 /** A merge worked out and not written (see `GraphService.planMerge`). */
@@ -264,6 +288,8 @@ export class GraphService {
   private readonly onHeadReplaced?: HeadReplacedHook;
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
+  private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
+  private readonly removeLiveData?: GraphServiceConfig['removeLiveData'];
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -272,6 +298,8 @@ export class GraphService {
     this.onHeadReplaced = config.onHeadReplaced;
     this.onGraphChanged = config.onGraphChanged;
     this.exportProblems = config.exportProblems;
+    this.beforeRestore = config.beforeRestore;
+    this.removeLiveData = config.removeLiveData;
     // Allow 10 expensive operations per minute
     this.logger = createLogger('GraphService');
   }
@@ -337,7 +365,7 @@ export class GraphService {
   }
 
   /**
-   * A graph to read or change: missing is a 404, and a copy still filling is
+   * A graph to read or change: missing or deleted is a 404, and a copy still filling is
    * a 409, since it is incomplete until the copy ends (#47).
    */
   private async usableGraph(
@@ -346,13 +374,32 @@ export class GraphService {
   ): Promise<NonNullable<Awaited<ReturnType<GraphRepository['findById']>>>> {
     assertSafeGraphId(id);
     const graph = await this.graphRepository.findById(id);
-    if (!graph) {
+    // A deleted graph is not found, as `X-Graph-Id` answers.
+    if (!graph || graph.status === 'deleted') {
       throw new NotFoundError(notFound, 'Graph', id);
     }
     if (graph.status === 'copying') {
       throw new GraphBeingCopiedError(id);
     }
     return graph;
+  }
+
+  /**
+   * Refuse a graph that cannot be read or written as an open one: one that
+   * does not exist or was deleted is not found, as `X-Graph-Id` answers, and
+   * one still being copied is refused. What opens a live store by a graph's id
+   * asks first (`Container.existingGraphRepositories`): the store is made on
+   * first use, so a mistyped id read from, and wrote to, a graph nobody could
+   * see.
+   */
+  async requireGraph(id: string): Promise<void> {
+    try {
+      assertSafeGraphId(id);
+    } catch (error) {
+      if (error instanceof ValidationError) throw new NotFoundError('Graph not found', 'Graph', id);
+      throw error;
+    }
+    await this.usableGraph(id);
   }
 
   /**
@@ -381,8 +428,19 @@ export class GraphService {
     return (await this.usableGraph(id)).toJSON();
   }
 
+  /** Whether the graph a branch was made from is deleted, and can be restored; null when it is there. */
+  async deletedParentOf(graph: Pick<IGraph, 'parentGraphId'>): Promise<DeletedParent | null> {
+    const id = graph.parentGraphId;
+    if (!id) return null;
+    const parent = await this.graphRepository.findById(id);
+    if (parent) return parent.status === 'deleted' ? { id, name: parent.name, restorable: true } : null;
+    // Listed but not readable is damaged, not deleted.
+    return (await this.graphRepository.exists(id)) ? null : { id, restorable: false };
+  }
+
   /**
-   * List all graphs
+   * List the graphs, without the deleted ones unless they are asked for
+   * (`status: 'deleted'`).
    */
   async listGraphs(options?: GraphListOptions): Promise<GraphListResult> {
     return this.graphRepository.findAll(options);
@@ -413,7 +471,20 @@ export class GraphService {
     if (description !== undefined && typeof description !== 'string') {
       throw new ValidationError('Graph description must be a string', 'description', description);
     }
-    await this.usableGraph(id);
+    try {
+      await this.usableGraph(id);
+    } catch (error) {
+      // Setting the status used to undelete a graph; a restore does more, and has its own route.
+      const restorable = status === 'active' && error instanceof NotFoundError;
+      if (restorable && (await this.graphRepository.findById(id))?.status === 'deleted') {
+        throw new NotFoundError(
+          'Graph not found: it was deleted. Restore it with POST /api/graphs/:id/restore',
+          'Graph',
+          id
+        );
+      }
+      throw error;
+    }
     const graph = await asValidationError(() =>
       this.graphRepository.update(id, {
         name: request.name?.trim(),
@@ -450,7 +521,8 @@ export class GraphService {
   }
 
   /**
-   * Delete a graph (soft delete)
+   * Delete a graph. It keeps its data and can be restored (`restoreGraph`);
+   * until then it is not found by anything but the list of deleted graphs.
    */
   async deleteGraph(id: string): Promise<void> {
     // An id is a directory name; "../x" is refused before it is looked for.
@@ -466,6 +538,9 @@ export class GraphService {
     if (before?.status === 'copying') {
       throw new GraphBeingCopiedError(id);
     }
+    if (before?.status === 'deleted') {
+      throw new NotFoundError('Graph not found', 'Graph', id);
+    }
     const success = await this.graphRepository.delete(id);
     if (!success) {
       throw new NotFoundError('Graph not found', 'Graph', id);
@@ -478,9 +553,57 @@ export class GraphService {
     });
   }
 
+  /** The deleted graph `id` names: 404 when there is no such graph, 409 when it is not deleted. */
+  private async requireDeleted(id: string, asked: 'restored' | 'permanently deleted'): Promise<Graph> {
+    assertSafeGraphId(id);
+    const graph = await this.graphRepository.findById(id);
+    if (!graph) throw new NotFoundError('Graph not found', 'Graph', id);
+    if (graph.status === 'copying') throw new GraphBeingCopiedError(id);
+    if (graph.status !== 'deleted') throw new GraphNotDeletedError(id, asked);
+    return graph;
+  }
+
   /**
-   * Remove a graph for good (a copy that failed), and tell the graph list it
-   * is gone. A graph that is not there already is no error.
+   * Bring a deleted graph back as it was: its events, arcs, links and
+   * versions, its id (so its branches and the keys limited to it find it
+   * again) and the status it had.
+   */
+  async restoreGraph(id: string): Promise<IGraph> {
+    await this.requireDeleted(id, 'restored');
+    await this.beforeRestore?.(id);
+    const graph = await this.graphRepository.restore(id);
+    // Restored, or permanently deleted, by someone else meanwhile.
+    if (!graph) throw new NotFoundError('Graph not found', 'Graph', id);
+    this.announce(id, {
+      kind: 'graph',
+      operation: 'update',
+      // `deleted` only here: what tells a restore from any other change of status.
+      fields: ['status', 'deleted'],
+      name: graph.name,
+      summary: `Restored the graph “${graph.name}”`,
+    });
+    return graph.toJSON();
+  }
+
+  /**
+   * Remove a deleted graph and everything it holds for good. Only a graph
+   * deleted before can be, and only by a caller who gives its `name`, so that
+   * a wrong id removes nothing.
+   */
+  async deleteGraphPermanently(id: string, name: unknown): Promise<void> {
+    const graph = await this.requireDeleted(id, 'permanently deleted');
+    if (typeof name !== 'string' || name.trim() !== graph.name.trim()) {
+      throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+    }
+    // First, so that what fails here leaves a graph that is still listed as deleted.
+    await this.removeLiveData?.(id);
+    await this.removeGraph(id);
+  }
+
+  /**
+   * Remove a graph for good (a copy that failed, or `deleteGraphPermanently`),
+   * and tell the graph list it is gone. A graph that is not there already is
+   * no error.
    */
   async removeGraph(id: string): Promise<void> {
     let before: { name: string } | null = null;
@@ -510,12 +633,15 @@ export class GraphService {
    * Set the active graph
    */
   async setActiveGraph(id: string): Promise<void> {
-    if ((await this.graphRepository.findById(id))?.status === 'copying') {
-      throw new GraphBeingCopiedError(id);
-    }
+    const graph = await this.usableGraph(id);
     const success = await this.graphRepository.setActiveGraph(id);
     if (!success) {
-      throw new ValidationError('Cannot activate graph - not found or not active status', 'id');
+      throw new ValidationError(
+        graph.status === 'archived'
+          ? `“${graph.name}” is archived. Change its status to active to open it`
+          : 'Cannot activate graph - not found or not active status',
+        'id'
+      );
     }
   }
 
@@ -564,7 +690,7 @@ export class GraphService {
   }
 
   /**
-   * Branch a graph
+   * Branch a graph, from its newest version or from `request.version`.
    */
   async branchGraph(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
@@ -577,13 +703,31 @@ export class GraphService {
       throw new ValidationError('Branch description must be a string', 'description', description);
     }
 
+    const version: unknown = request.version;
+    if (version !== undefined && !(Number.isSafeInteger(version) && (version as number) >= 0)) {
+      throw new ValidationError('version must be a non-negative integer', 'version', version);
+    }
+
     const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');
 
-    const branchGraph = await this.graphRepository.branch(
-      sourceGraphId,
-      request.name.trim(),
-      request.description?.trim()
-    );
+    const branchGraph = await this.graphRepository
+      .branch(
+        sourceGraphId,
+        request.name.trim(),
+        request.description?.trim(),
+        ...(version === undefined ? [] : [request.version])
+      )
+      .catch((error: unknown) => {
+        if (version === undefined || error instanceof AppError) throw error;
+        throw new DataCorruptionError(
+          `No branch was made: a record of version ${String(version)} is missing or damaged, and leaving it out would read as a deletion in a later merge`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          error instanceof Error ? error : undefined
+        );
+      });
     // The events keep their ids, so the suggestions rejected in the source
     // stay rejected in the branch. Best effort: the branch is made, and losing
     // its feedback is not a reason to say it was not.
@@ -600,7 +744,10 @@ export class GraphService {
       kind: 'graph',
       operation: 'create',
       name: branchGraph.name,
-      summary: `Branched “${sourceGraph.name}” as “${branchGraph.name}”`,
+      summary:
+        version === undefined
+          ? `Branched “${sourceGraph.name}” as “${branchGraph.name}”`
+          : `Branched version ${String(version)} of “${sourceGraph.name}” as “${branchGraph.name}”`,
     });
     await this.onHeadReplaced?.(branchGraph.id, 'branch');
 
@@ -634,11 +781,6 @@ export class GraphService {
     }
     const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
     const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
-    // A deleted graph keeps its files, and would be merged from or into unseen.
-    if (targetGraph.status === 'deleted') throw new NotFoundError('Target graph not found', 'Graph', targetGraphId);
-    if (sourceGraph.status === 'deleted') {
-      throw new NotFoundError('Source graph not found', 'Graph', request.sourceGraphId);
-    }
 
     // Reject malformed manual resolutions before doing any merge work, rather
     // than leave out what cannot be read and lose the choice it stood for.

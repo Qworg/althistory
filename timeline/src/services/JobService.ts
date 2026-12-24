@@ -289,7 +289,7 @@ export class JobService extends EventEmitter {
   async createExportJob(request: CreateExportJobRequest): Promise<CreateExportJobResponse> {
     // Validate graph exists
     const graph = await this.graphRepository.findById(request.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${request.graphId}`);
     }
 

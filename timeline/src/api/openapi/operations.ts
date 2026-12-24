@@ -184,7 +184,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'status',
         type: 'string',
         description:
-          'Only the graphs with this status. Without it, every graph but those a copy is still filling (`copying`), which are listed only when asked for.',
+          'Only the graphs with this status: `active`, `archived`, `deleted` or `copying` (a copy is still filling it). Deleted graphs and copies are listed only when asked for.',
       },
       ...LIMIT_OFFSET,
     ],
@@ -217,11 +217,39 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     request: 'GraphUpdate',
     response: 'Graph',
     auth: 'required',
+    responses: {
+      404: 'The graph does not exist or is deleted. A deleted graph is brought back by `POST /api/graphs/:id/restore`, not by its status.',
+    },
   },
   'DELETE /api/graphs/:id': {
-    summary: 'Delete a graph. The deletion is soft: the graph keeps its data and is marked deleted.',
+    summary:
+      'Delete a graph. It keeps its events, arcs, links and versions, is not found by any other route, and can be restored.',
     response: 'GenericObject',
     auth: 'required',
+  },
+  'POST /api/graphs/:id/restore': {
+    summary:
+      'Bring a deleted graph back as it was: the same id, contents, versions and status. `GET /api/graphs?status=deleted` lists the deleted graphs.',
+    response: 'Graph',
+    auth: 'required',
+    responses: {
+      404: 'The graph does not exist, or was permanently deleted.',
+      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`).',
+      503: 'Its contents could not be checked against its newest version (code `GRAPH_REPAIR_FAILED`); it stays deleted.',
+    },
+  },
+  'POST /api/graphs/:id/delete-permanently': {
+    summary:
+      'Remove a deleted graph, its contents and its versions for good. Needs `admin`, and the name of the graph in the body.',
+    request: 'PermanentDeletionRequest',
+    requestRequired: true,
+    response: 'GenericObject',
+    auth: 'required',
+    responses: {
+      400: 'The name is not the name of the graph.',
+      404: 'The graph does not exist.',
+      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first.',
+    },
   },
   'POST /api/graphs/:id/activate': {
     summary:
@@ -230,7 +258,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: 'required',
     responses: {
-      400: 'The graph does not exist.',
+      400: 'The graph is archived.',
+      404: 'The graph does not exist or is deleted.',
       403: 'The key lacks `write:graphs`, or (code `ACTIVATION_NEEDS_ALL_GRAPHS`) is limited to some graphs.',
     },
   },
@@ -264,12 +293,16 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/graphs/:id/branch': {
-    summary: 'Branch a graph: copy it at its head, under a new name.',
+    summary: 'Branch a graph: copy it at its head, or at the `version` given, under a new name.',
     request: 'BranchGraphRequest',
     requestRequired: true,
     response: 'Graph',
     status: 201,
     auth: 'required',
+    responses: {
+      400: 'The name is missing, or the version is not a non-negative integer.',
+      404: 'The graph or the version does not exist.',
+    },
   },
   'GET /api/graphs/:id/branches': {
     summary: 'The branches of a graph.',

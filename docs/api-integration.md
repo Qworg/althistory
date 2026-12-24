@@ -197,6 +197,27 @@ can supply it one of these ways:
   key-entry panel in place of the view (`ApiKeyRequired`); the key is stored in
   `localStorage` as above.
 
+## Deleting and restoring a graph
+
+`DELETE /api/graphs/:id` deletes a graph with its events, arcs, links and
+versions. From then on it is not found (`404`) by any route, CLI command or MCP
+tool, and `GET /api/graphs` leaves it out; its branches carry `deletedParent`.
+If it was the active graph, another becomes active: the graph it was branched
+from if there is one, or the graph changed last.
+
+- `GET /api/graphs?status=deleted` lists the deleted graphs, with
+  `deleted.at`.
+- `POST /api/graphs/:id/restore` (`write:graphs`) brings one back with the same
+  id, contents, versions and status, so its branches and the keys limited to it
+  find it again. It becomes active only when no graph is.
+- `POST /api/graphs/:id/delete-permanently` (`admin`) removes a deleted graph
+  for good. The body is `{"name": "..."}`, the graph's name; any other is a
+  `400`. A graph that is not deleted answers `409` `GRAPH_NOT_DELETED`.
+
+`POST /api/graphs/:id/branch` takes an optional `version`: the branch then
+starts from the graph as it was at that version, and a merge between the two
+counts from there.
+
 ## Permissions
 
 | Permission | Grants |
@@ -207,12 +228,12 @@ can supply it one of these ways:
 | `write:arcs` | Create, update and delete arcs. |
 | `read:relationships` | Read causal links and suggestions. |
 | `write:relationships` | Create, update and delete causal links; `POST /api/inference/simulate` also writes them. |
-| `read:graphs`, `write:graphs` | Read, and create/update/delete, graphs. |
+| `read:graphs`, `write:graphs` | Read, and create/update/delete/restore, graphs. |
 | `export` | Export a graph. |
 | `import` | Import a document into a graph. |
 | `ingest` | Run web/text/Wikidata ingestion. |
 | `generate` | Start generation jobs (`POST /api/generate/*`): a timeline, a branch or an expansion drafted by the app. A key without it may still generate if it holds every write permission the run uses (see [Generating a history](#generating-a-history)). |
-| `admin` | Manage API keys, including other keys' permissions. |
+| `admin` | Manage API keys, including other keys' permissions, and [remove a deleted graph for good](#deleting-and-restoring-a-graph). |
 
 A route that reads two kinds of entity asks for both permissions: the temporal
 timeline, overlap, gap, density and `validate-event` routes need
@@ -460,7 +481,8 @@ write would store:
   as an update already derived it. In a batch the parent may come later in the
   same batch. A `level` that is given must be a whole number that fits.
 - **A graph's `PUT`** takes `status` `active` or `archived` only (`deleted` is
-  `DELETE /api/graphs/:id`'s to set), and a `name` that is a non-empty string of
+  `DELETE /api/graphs/:id`'s to set, and `POST /api/graphs/:id/restore`'s to
+  undo: `active` on a deleted graph is a `404` that says so), and a `name` that is a non-empty string of
   at most 255 characters; anything else is a `400`, not a `500`. Creating or
   branching a graph likewise needs a `name` that is a non-empty string and a
   `description`, if any, that is a string.
@@ -728,8 +750,8 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, `GET /graphs/:id/data` and `POST /graphs/:id/branch` have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
@@ -1101,7 +1123,7 @@ the key is revoked or deleted.
 | --- | --- | --- |
 | `entities` | Events, arcs or links were created, updated or deleted. | `operation`, `entities: [{type, id}]`, `summary` ("Added event “Census of 1851”"). A deleted event's links are listed with it. |
 | `replaced` | A branch, rollback, merge or import replaced the graph as a whole, once the app serves the new head. | `reason`, `counts`, `summary`. Refetch everything. |
-| `graph` | A graph was made, renamed, given or stripped of a calendar, or deleted. | `operation`, `fields`, `name`, `summary`. |
+| `graph` | A graph was made, renamed, given or stripped of a calendar, deleted, or restored (`operation` `update`, `fields` `["status"]`). | `operation`, `fields`, `name`, `summary`. |
 | `generation` | A generation job moved. | `jobId`, `status`, `phase`, `progress`, `message`, `source`, `written`. |
 
 Pressures are not stored: the app infers them from the events on every read, so a

@@ -43,7 +43,12 @@ import { SuggestionFeedbackRepository } from '@/repositories/SuggestionFeedbackR
 import { GenerationJobService } from '@/services/GenerationJobService';
 import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/graphCopyJobs';
 import { recoverInterruptedImports } from '@/services/importRecovery';
-import { acquireRepairLock, repairLiveStores, type LiveOnlyPlan } from '@/services/liveStoreRepair';
+import {
+  acquireRepairLock,
+  repairLiveStores,
+  type LiveOnlyPlan,
+  type LiveStoreRepairResult,
+} from '@/services/liveStoreRepair';
 import { FileLiveRebuildMarkers } from '@/services/liveRebuildMarkers';
 import { GRAPH_SCOPED_LABELS } from '@/repositories/graphScope';
 
@@ -131,6 +136,8 @@ export interface ServiceContainer {
   // Graph-scoped repositories and the live-store registry they draw from
   graphContextStore: GraphContextStore;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
+  /** The same, refusing (`NotFoundError`) a graph that does not exist or was deleted. */
+  existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories>;
 
   // Phase 1 I/O repositories
   graphRepository: GraphRepository;
@@ -348,6 +355,15 @@ export class Container implements ServiceContainer {
       });
     }
     return this._graphContextStore;
+  }
+
+  /**
+   * The repositories of a graph that exists, for a caller that takes a graph's
+   * id from a person or a program and does not go through `graphContext`.
+   */
+  async existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories> {
+    await this.graphService.requireGraph(graphId);
+    return this.graphScopedRepositories(graphId);
   }
 
   /**
@@ -670,6 +686,8 @@ export class Container implements ServiceContainer {
           this.changeFeedService.publish(graphId, change);
           if (change.operation === 'delete') this.changeFeedService.forget(graphId);
         },
+        beforeRestore: (graphId) => this.repairDeletedGraph(graphId),
+        removeLiveData: (graphId) => this.removeLiveStore(graphId),
         // A merge never commits a graph whose own export would not import.
         exportProblems: (graph, data) => {
           this._exportCheck ??= createExportCheck(this.config.localExecution.dataDirectory);
@@ -960,13 +978,29 @@ export class Container implements ServiceContainer {
     }
   }
 
-  /** See `repairLiveStores` (`@/services/liveStoreRepair`). */
-  private async repairLiveStores(heartbeat?: () => Promise<void>): Promise<void> {
-    clearVersionWriteRefusals(this.config.localExecution.dataDirectory);
-    const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
-    const { rebuilt, adopted, versioned, failed } = await repairLiveStores({
-      // Soft-deleted graphs keep their files but are never read again.
-      graphIds: async () => graphs.filter((graph) => graph.status !== 'deleted').map((graph) => graph.id),
+  /**
+   * What a start does for every other graph, for a deleted one about to be
+   * restored: a start leaves deleted graphs alone, so one whose live store or
+   * counts a stopped process left behind its head is still as it was then.
+   */
+  private async repairDeletedGraph(graphId: string): Promise<void> {
+    if (this.config.localExecution.enabled) {
+      const { failed } = await this.checkLiveStores([graphId]);
+      if (failed.length > 0) {
+        throw new GraphRepairFailedError(
+          graphId,
+          `Graph '${graphId}' was not restored: its contents could not be checked against its newest version ` +
+            '(the server log says why). It is still listed as deleted; fix the cause and restore it again.'
+        );
+      }
+    }
+    await this.graphRepository.repairMetadata(graphId);
+  }
+
+  /** Check the live store of each graph against its head, and rebuild those behind it (`@/services/liveStoreRepair`). */
+  private checkLiveStores(graphIds: string[], heartbeat?: () => Promise<void>): Promise<LiveStoreRepairResult> {
+    return repairLiveStores({
+      graphIds: async () => graphIds,
       latestVersion: (graphId) => this.graphRepository.getLatestVersion(graphId),
       liveStoreFile: (graphId) => this.graphContextStore.getFilePath(graphId),
       backupDirectory: path.join(this.config.localExecution.dataDirectory, 'backups'),
@@ -975,6 +1009,16 @@ export class Container implements ServiceContainer {
       withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
       heartbeat,
     });
+  }
+
+  private async repairLiveStores(heartbeat?: () => Promise<void>): Promise<void> {
+    clearVersionWriteRefusals(this.config.localExecution.dataDirectory);
+    // A deleted graph is checked when it is restored (`repairDeletedGraph`).
+    const { graphs } = await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER });
+    const { rebuilt, adopted, versioned, failed } = await this.checkLiveStores(
+      graphs.map((graph) => graph.id),
+      heartbeat
+    );
     // A store that could not be repaired may be stale: this process serves
     // its reads but refuses writes to it, which would build on what the head
     // no longer holds; the next start repairs it again.

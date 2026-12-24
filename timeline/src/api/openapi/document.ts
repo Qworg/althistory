@@ -264,7 +264,17 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['active', 'archived', 'deleted', 'copying'],
         description:
-          '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
+          '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes. `deleted`: not listed unless asked for by this status, and a 404 everywhere else until it is restored.',
+      },
+      deleted: {
+        type: 'object',
+        description:
+          'On a deleted graph: when it was deleted, and the status a restore gives it back. Absent on one deleted before this was recorded, which is restored as `active`.',
+        properties: {
+          at: { type: 'string', format: 'date-time' },
+          from: { type: 'string', enum: ['active', 'archived'] },
+        },
+        required: ['at', 'from'],
       },
       version: {
         type: 'integer',
@@ -277,6 +287,22 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'The newest version of its history, as GET /api/graphs/:id/versions numbers them and a rollback takes them; null when it has none, left out when it could not be read. In the answers of the list, a read, a create, an update, a branch and a rollback.',
       },
       parentGraphId: { type: 'string' },
+      branchPoint: {
+        type: 'integer',
+        nullable: true,
+        description: 'On a branch: the version of its parent it was made from (null when the parent had none).',
+      },
+      deletedParent: {
+        type: 'object',
+        description:
+          'On a branch whose parent is deleted, in the answers of the list, a read, an update and a restore: no compare or merge with the parent until it is restored.',
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string', description: 'Left out when it is gone for good, or the key may not read it.' },
+          restorable: { type: 'boolean', description: 'False when it was permanently deleted.' },
+        },
+        required: ['id', 'restorable'],
+      },
       createdAt: { type: 'string', format: 'date-time' },
       updatedAt: { type: 'string', format: 'date-time' },
       calendar: { $ref: '#/components/schemas/WorldCalendarSet' },
@@ -313,6 +339,19 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       name: { type: 'string' },
       description: { type: 'string' },
+      version: {
+        type: 'integer',
+        minimum: 0,
+        description:
+          'The version of the graph the branch starts from, as `GET /api/graphs/:id/versions` numbers them; the newest when absent. It is recorded as the `branchPoint`, where a later merge starts.',
+      },
+    },
+    required: ['name'],
+  },
+  PermanentDeletionRequest: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: "The graph's name, as it is written, to confirm it is the right one." },
     },
     required: ['name'],
   },
