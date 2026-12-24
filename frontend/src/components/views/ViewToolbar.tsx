@@ -1140,6 +1140,7 @@ function GraphMenu({
               aria-disabled={action.disabled || undefined}
               title={action.tooltip}
               onClick={() => {
+                if (action.withheld) sayWhyNot({ allowed: false, reason: action.tooltip })
                 if (action.disabled) return
                 closeMenu(true)
                 action.onClick()

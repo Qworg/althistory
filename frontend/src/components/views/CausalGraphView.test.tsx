@@ -284,7 +284,7 @@ describe('CausalGraphView with a key that may only read (#178)', () => {
     fireEvent.click(screen.getByTestId('context-first-event'))
     for (const name of [/^Edit/, /^Delete/]) {
       expect(screen.getByRole('menuitem', { name })).toBeDisabled()
-      expect(screen.getByRole('menuitem', { name })).toHaveTextContent('it needs write:events')
     }
+    expect(screen.getByRole('menu')).toHaveAccessibleDescription('This browser’s key can’t change events (it needs write:events).')
   })
 })

@@ -468,6 +468,8 @@ describe('TimelineView with a key that may only read (#178)', () => {
     act(() => timelineProps().onEventContextMenu?.(wire, { x: 5, y: 5 }))
     const remove = screen.getByRole('menuitem', { name: /^Delete/ })
     expect(remove).toBeDisabled()
-    expect(remove).toHaveTextContent('it needs write:events')
+    // Each reason once, however many items it holds back.
+    expect(within(screen.getByRole('menu')).getAllByText(/it needs write:events/)).toHaveLength(1)
+    expect(screen.getByRole('menu')).toHaveAccessibleDescription(/it needs write:graphs/)
   })
 })

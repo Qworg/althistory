@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useCallback } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useCallback } from 'react'
 import { focusedOpener, restoreFocus } from '@/components/modals/useDialog'
 
 export interface ContextMenuItem {
@@ -6,7 +6,7 @@ export interface ContextMenuItem {
   label: string
   onClick: () => void
   disabled?: boolean
-  /** Why it is disabled, shown under the item. */
+  /** Why it is disabled, shown once at the foot of the menu. */
   reason?: string
   danger?: boolean
 }
@@ -26,6 +26,7 @@ export interface ContextMenuProps {
 
 export function ContextMenu({ isOpen, position, items, onClose, title }: ContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  const reasonsId = useId()
 
   // Focus moves into the menu when it opens (its first enabled item), so the
   // arrow keys work at once rather than after a click inside it, and goes
@@ -133,6 +134,8 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
 
   if (!isOpen) return null
 
+  const reasons = [...new Set(items.flatMap((item) => (item.disabled && item.reason ? [item.reason] : [])))]
+
   return (
     <div
       ref={menuRef}
@@ -143,6 +146,7 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
       style={{ left: position.x, top: position.y }}
       onKeyDown={handleKeyDown}
       tabIndex={-1}
+      aria-describedby={reasons.length > 0 ? reasonsId : undefined}
     >
       {title && (
         <div aria-hidden="true" className="mb-1 truncate border-b border-line px-4 pb-1.5 pt-1 text-xs font-medium text-ink-muted" title={title}>
@@ -176,12 +180,19 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
               focus:outline-none transition-colors
             `}
             tabIndex={item.disabled ? -1 : 0}
+            title={item.disabled ? item.reason : undefined}
           >
             {item.label}
-            {item.disabled && item.reason && <span className="mt-0.5 block text-xs">{item.reason}</span>}
           </button>
         </Fragment>
       ))}
+      {reasons.length > 0 && (
+        <div id={reasonsId} className="mt-1 space-y-1 border-t border-line px-4 pb-1 pt-1.5 text-xs text-ink-secondary">
+          {reasons.map((reason) => (
+            <p key={reason}>{reason}</p>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

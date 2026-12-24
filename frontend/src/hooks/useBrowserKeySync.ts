@@ -11,6 +11,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { clearTabOwnChoice } from '@/services/activeGraph'
 import { announceBrowserKey, isCurrentKeyRefused, onBrowserKeyEvent, onOtherTabsKeyChange } from '@/services/currentApiKey'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { useLiveChangesStore } from '@/stores/liveChangesStore'
 
 /** How long an answer is good for before coming back to the tab asks again. */
 const FRESH_MS = 60_000
@@ -32,10 +33,13 @@ export function useBrowserKeySync(): void {
       if (event === 'refused') useBrowserKeyStore.setState({ refused: true })
       else if (event === 'changed') {
         useBrowserKeyStore.setState({ info: null, refused: isCurrentKeyRefused() })
+        // The live feed's socket was opened with the key before.
+        useLiveChangesStore.getState().retry()
         ask()
       } else if (event === 'accepted') {
         // What was held back while the key was refused is read now.
         useBrowserKeyStore.setState({ refused: false })
+        useLiveChangesStore.getState().retry()
         void queryClient.invalidateQueries()
       } else if (Date.now() - askedAt > DENIED_PAUSE_MS) ask()
     })
