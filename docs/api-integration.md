@@ -907,7 +907,7 @@ entities, in which case only an `admin` key sees it.
 An import of more than 100 entities (or one sent with `"async": true`) is a job:
 
 ```http
-GET /api/import/jobs/:id            # status, progress, cancellable
+GET /api/import/jobs/:id            # status, progress, records { done, total }, cancellable
 POST /api/import/jobs/:id/cancel    # 200: it will stop; 409: too late
 ```
 

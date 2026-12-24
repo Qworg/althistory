@@ -7,6 +7,7 @@
  * focus handling, Escape behaviour, phone sheet and theme tokens.
  */
 
+import { useQueryClient } from '@tanstack/react-query'
 import { useReducer, useCallback, useMemo, useState, useEffect, useRef } from 'react'
 import {
   useValidateImport,
@@ -15,16 +16,19 @@ import {
   importReducer,
   initialImportState,
 } from '@/hooks/useImport'
+import { graphKeys, useGraphs, useSwitchGraph } from '@/hooks/useGraphs'
 import { ImportUploadStep } from './ImportUploadStep'
 import { ImportValidationStep } from './ImportValidationStep'
 import { ImportPreviewStep } from './ImportPreviewStep'
 import { ImportConflictStep } from './ImportConflictStep'
 import { ImportExecuteStep } from './ImportExecuteStep'
-import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, SyncImportResponse } from '@/types'
+import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, ImportJob, SyncImportResponse } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient, APIError } from '@/services/api'
+import { newGraphName } from './newGraphName'
 import { MAX_LISTED_IMPORT_ERRORS, jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
 import { resolutionDependentCheck } from './resolutionDependentCheck'
+import { describeWriteFailure } from '@/services/failureText'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
 
@@ -75,6 +79,14 @@ export function ImportWizard({
   })
 
   const [executeProgress, setExecuteProgress] = useState(0)
+  const [records, setRecords] = useState<ImportJob['records'] | null>(null)
+  const switchGraph = useSwitchGraph({ quiet: true })
+  const [openError, setOpenError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  const { data: graphs } = useGraphs()
+  // Fixed once the import starts: the graph it makes then holds the name itself.
+  const [sentName, setSentName] = useState<string | null>(null)
+  const newName = sentName ?? newGraphName(state.data?.metadata?.graphName, graphs?.graphs.map((graph) => graph.name) ?? [])
   // Each check of the file (on upload, on a change of mode) is numbered; an
   // answer to one that a later check has replaced is dropped.
   const checkSeq = useRef(0)
@@ -345,15 +357,23 @@ export function ImportWizard({
     }
 
     setExecuteProgress(0)
+    setRecords(null)
+    setOpenError(null)
     setWasCancelled(false)
     setIsTooLate(false)
     // A retry starts clean: the last failure is not this attempt's, and while
     // it shows, the step offers Retry rather than reading as busy.
     dispatch({ type: 'SET_ERROR', payload: null })
 
+    const makesNew = state.mode === 'create-new'
+    if (makesNew) setSentName(newName)
     try {
       const response = await executeMutation.mutateAsync({
-        data: state.data,
+        // The checksum is of the records alone, so another name leaves it right.
+        data:
+          makesNew && newName !== state.data.metadata.graphName
+            ? { ...state.data, metadata: { ...state.data.metadata, graphName: newName } }
+            : state.data,
         targetGraphId: state.targetGraphId,
         mode: state.mode,
         conflictResolution:
@@ -393,6 +413,7 @@ export function ImportWizard({
             if (job.progress !== undefined) {
               setExecuteProgress(job.progress)
             }
+            setRecords(job.records ?? null)
             setIsTooLate(job.cancellable === false && !job.cancelling)
             if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
               // Clear interval on completion
@@ -488,7 +509,7 @@ export function ImportWizard({
         payload: message,
       })
     }
-  }, [state.data, state.targetGraphId, state.mode, state.resolutions, executeMutation, pollingIntervalMs])
+  }, [state.data, state.targetGraphId, state.mode, state.resolutions, executeMutation, pollingIntervalMs, newName])
 
   // Handle complete
   const handleComplete = useCallback(() => {
@@ -497,6 +518,25 @@ export function ImportWizard({
     }
     onClose()
   }, [state.result, onImportComplete, onClose])
+
+  // The graph list was read before the import, and a new graph is not in it.
+  const imported = state.result?.success === true
+  useEffect(() => {
+    if (imported) void queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
+  }, [imported, queryClient])
+  // Another file is another graph.
+  useEffect(() => setSentName(null), [state.data])
+
+  const handleOpenGraph = useCallback(async () => {
+    if (!state.result) return
+    setOpenError(null)
+    try {
+      await switchGraph.mutateAsync(state.result.graphId)
+      handleComplete()
+    } catch (error) {
+      setOpenError(`Couldn’t open the imported graph: ${describeWriteFailure(error) || 'too many requests were sent; try again shortly.'}`)
+    }
+  }, [state.result, switchGraph, handleComplete])
 
   // Handle back navigation
   const handleBack = useCallback(() => {
@@ -753,6 +793,16 @@ export function ImportWizard({
               isCancelling={isCancelling}
               isTooLateToCancel={isTooLate}
               isCancelled={wasCancelled}
+              records={records}
+              newGraph={
+                state.mode === 'create-new' && state.preview
+                  ? { name: newName, counts: state.preview.toCreate }
+                  : null
+              }
+              targetName={targetGraphName}
+              onOpenGraph={() => void handleOpenGraph()}
+              isOpening={switchGraph.isPending}
+              openError={openError}
               replaces={
                 state.mode === 'replace' && state.preview
                   ? {

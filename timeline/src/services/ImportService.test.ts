@@ -1332,6 +1332,35 @@ describe('ImportService', () => {
     });
   });
 
+  it('counts the records of a running import as they are written (#171)', async () => {
+    const document = createValidExport();
+    document.data.events = Array.from({ length: 60 }, (_, i) => ({
+      ...document.data.events[0],
+      id: `event-${i + 1}`,
+    }));
+    const { jobId, done } = await importService.executeImportAsync(document, {
+      mode: 'create-new',
+      conflictResolution: 'skip',
+    });
+    const seen = new Set<number>();
+    let ended = false;
+    void done.then(() => (ended = true));
+    while (!ended) {
+      const job = await importService.getImportJob(jobId);
+      if (job?.status === 'processing' && job.records && job.progressMessage === 'Applying import...') {
+        expect(job.records.total).toBeGreaterThanOrEqual(62);
+        expect(job.progress).toBe(Math.floor(35 + (55 * job.records.done) / job.records.total));
+        seen.add(job.records.done);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // More often than the every-5% the job's file is written.
+    expect(seen.size).toBeGreaterThan(11);
+    const finished = await importService.getImportJob(jobId);
+    expect(finished).toMatchObject({ status: 'completed', progress: 100 });
+    expect(finished).not.toHaveProperty('records');
+  });
+
   describe('provenance recording', () => {
     it('should record complete provenance data', async () => {
       const validExport = createValidExport();

@@ -836,6 +836,8 @@ export interface ImportJob {
   progress: number
   /** Human-readable progress message from backend */
   progressMessage?: string
+  /** While its records are being written: how many of them are. */
+  records?: { done: number; total: number }
   createdAt: string
   startedAt?: string
   completedAt?: string

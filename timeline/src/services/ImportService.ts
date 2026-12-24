@@ -248,6 +248,8 @@ export interface ImportJob {
   status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
   progress: number;
   progressMessage?: string;
+  /** While its records are being written: how many of them are. */
+  records?: { done: number; total: number };
   createdAt: string;
   startedAt?: string;
   completedAt?: string;
@@ -280,6 +282,8 @@ interface ActiveImport {
   /** Past the point of no return: what it writes now counts. */
   tooLate: boolean;
   requestedBy?: string;
+  /** Where it is now: the job's file is brought up to date only every few percent. */
+  at?: { progress: number; message: string; records?: { done: number; total: number } };
   /** Settles when the job's end has been recorded. */
   done: Promise<void>;
 }
@@ -2707,11 +2711,13 @@ export class ImportService {
     const state = this.activeImports.get(jobId);
     // An end is answered once it is recorded and the import has let go of its graph.
     if (state && job.status !== 'pending' && job.status !== 'processing') await state.done;
+    const at = job.status === 'processing' ? state?.at : undefined;
     return {
       id: job.id,
       status: job.status,
-      progress: job.progress || 0,
-      progressMessage: job.progressMessage,
+      progress: at?.progress ?? (job.progress || 0),
+      progressMessage: at?.message ?? job.progressMessage,
+      ...(at?.records ? { records: at.records } : {}),
       createdAt: job.createdAt,
       startedAt: job.startedAt,
       completedAt: job.completedAt,
@@ -2735,6 +2741,8 @@ export class ImportService {
    */
   private async updateJobProgress(jobId: string | undefined, progress: number, message: string): Promise<void> {
     if (!jobId) return;
+    const state = this.activeImports.get(jobId);
+    if (state) state.at = { ...(state.at?.message === message ? state.at : {}), progress, message };
     try {
       const job = await this.jobRepository.findById(jobId);
       if (job) {
@@ -2747,7 +2755,11 @@ export class ImportService {
     }
   }
 
-  /** Report progress from inside a write, without waiting: every `PROGRESS_STEP` percent, between `from` and `to`. */
+  /**
+   * Report progress from inside a write, without waiting: each record to who
+   * asks about the job, and every `PROGRESS_STEP` percent, between `from` and
+   * `to`, to its file.
+   */
   private progressReporter(
     jobId: string | undefined,
     from: number,
@@ -2757,6 +2769,8 @@ export class ImportService {
     let reported = from;
     return (done, total) => {
       const progress = Math.floor(from + ((to - from) * done) / Math.max(1, total));
+      const state = jobId ? this.activeImports.get(jobId) : undefined;
+      if (state) state.at = { progress, message, records: { done, total } };
       if (progress < reported + PROGRESS_STEP) return;
       reported = progress;
       void this.updateJobProgress(jobId, progress, message);
@@ -2783,6 +2797,7 @@ export class ImportService {
     try {
       importJobMetadata(job).planned = planned;
       job.progressMessage = 'Saving. It can no longer be cancelled.';
+      if (state?.at) state.at = { progress: state.at.progress, message: job.progressMessage };
       await this.jobRepository.update(job);
     } catch (error) {
       // Nothing was recorded, so a stop is still honest.
@@ -3302,7 +3317,8 @@ export class ImportService {
     // Commit version with all changes - this is atomic
     // If it fails, no partial changes are applied
     let versionRef: VersionRef;
-    const writing = this.progressReporter(jobId, 35, isNewGraph ? 65 : 90, 'Applying import...');
+    // Nearly all of an import's time is here: each record is a file, on the disk before the next.
+    const writing = this.progressReporter(jobId, 35, 90, 'Applying import...');
     const control: CommitControl = {
       onProgress: (done, total) => {
         this.stopIfAsked(jobId);
@@ -3342,7 +3358,7 @@ export class ImportService {
     // The import wrote the version tree only; bring the live store (what the
     // entity routes and the UI read) up to the new head.
     if (isNewGraph) {
-      const building = this.progressReporter(jobId, 65, 95, 'Building the new graph...');
+      const building = this.progressReporter(jobId, 90, 98, 'Building the new graph...');
       await this.onHeadReplaced?.(graphId, 'import', {
         onProgress: (done, total) => {
           this.stopIfAsked(jobId);

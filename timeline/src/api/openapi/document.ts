@@ -987,6 +987,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       progress: { type: 'number' },
       progressMessage: { type: 'string' },
+      records: {
+        type: 'object',
+        description: 'While its records are being written: how many of them are.',
+        properties: { done: { type: 'integer' }, total: { type: 'integer' } },
+      },
       cancellable: {
         type: 'boolean',
         description:
