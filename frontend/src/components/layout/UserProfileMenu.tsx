@@ -1,8 +1,11 @@
 import { useState, useRef, useEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
+import { DEMO_MODE } from '@/demo/flag'
 import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
@@ -23,6 +26,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   const menuRef = useRef<HTMLDivElement>(null)
   const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
+  const managing = useKeyAccess('admin')
+  const setKeyDialogOpen = useBrowserKeyStore((state) => state.setDialogOpen)
 
   const { layoutMode, theme } = userPreferences
 
@@ -263,6 +268,19 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
 
           {/* Footer actions */}
           <div className="px-4 py-3 border-t border-line bg-subtle space-y-1">
+            {/* The in-browser demo has no server, so no key. */}
+            {!DEMO_MODE && (
+              <button
+                className="w-full text-left text-sm text-ink-secondary hover:text-ink transition-colors"
+                role="menuitem"
+                onClick={() => {
+                  setIsOpen(false)
+                  setKeyDialogOpen(true)
+                }}
+              >
+                This browser’s key
+              </button>
+            )}
             {/* Req 20: admin-only key management lives with the other account
                 settings rather than in the graph-scoped view chrome. */}
             <button
@@ -272,8 +290,10 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                 setIsOpen(false)
                 setShowApiKeys(true)
               }}
+              {...gated(managing)}
             >
               API Keys
+              {!managing.allowed && <span className="block text-xs text-ink-muted">Needs a key with Admin</span>}
             </button>
             <button
               className="w-full flex items-center justify-between text-left text-sm text-ink-secondary hover:text-ink transition-colors"

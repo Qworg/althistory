@@ -47,6 +47,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { getTabGraphId } from '@/services/activeGraph'
+import { currentApiKey, isCurrentKeyRefused } from '@/services/currentApiKey'
 import { API_BASE_URL } from '@/services/apiBaseUrl'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
@@ -135,14 +136,11 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       [CLIENT_ID_HEADER]: CLIENT_ID,
     }
     // The same credential the API client sends (see `services/api.ts`).
-    let token: string | null | undefined
-    try {
-      token =
-        localStorage.getItem('api_key') ||
-        localStorage.getItem('auth_token') ||
-        (import.meta.env?.VITE_API_KEY as string | undefined)
-    } catch {
-      token = (import.meta.env?.VITE_API_KEY as string | undefined) ?? null
+    const token = currentApiKey()
+    if (token && isCurrentKeyRefused()) {
+      // Not offered to the server again and again; the write waits for another key.
+      noticeReplayUnauthorized(token)
+      throw new HttpMutationError(401, `${mutation.method} ${mutation.url} was not sent: the server refused this key`)
     }
     if (token) {
       headers.Authorization = `Bearer ${token}`
@@ -313,7 +311,7 @@ function notifyQueuedWrite(isOffline: boolean): void {
 }
 
 const REPLAY_UNAUTHORIZED_MESSAGE =
-  'Saved changes could not be sent: the server refused the API key (HTTP 401). They stay on this device and are retried; set a valid API key to send them.'
+  'Saved changes could not be sent: the server refused the API key (HTTP 401). They stay on this device; use another key in Settings, under This browser’s key, to send them.'
 
 // One 401 notice per credential per session: a retry that fails the same way
 // after the person dismissed it must not bring it back every minute.

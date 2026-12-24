@@ -5,6 +5,7 @@
  * and accessing graph management features.
  */
 
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, memo, useRef, useEffect, useMemo, useId, type ReactNode } from 'react'
 import { useStackedDialogKeys } from '@/components/modals/useStackedDialogKeys'
 import {
@@ -12,7 +13,7 @@ import {
   useGraphManagement,
   useGraphHeadVersion,
 } from '@/hooks/useGraphs'
-import { useGlobalStore } from '@/stores/globalStore'
+import { reportApiError } from '@/services/rateLimitNotice'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { GraphStatus } from '@/types'
 import { RetryCountdown } from '@/components/notifications/NotificationCenter'
@@ -117,6 +118,7 @@ export const GraphSelector = memo(function GraphSelector({
   } = useGraphManagement({ quiet: true })
   const headVersion = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   const accessProblem = useApiAccess()
+  const making = useKeyAccess('write:graphs')
 
   // A refusal belongs to the moment it happened. Once the open graph changes
   // by any route (the Graph Manager, another tab, going back), "still on X"
@@ -224,11 +226,7 @@ export const GraphSelector = memo(function GraphSelector({
       setIsOpen(false)
     } catch (error) {
       console.error('Failed to create graph:', error)
-      const addError = useGlobalStore.getState?.()?.addError
-      addError?.({
-        type: 'network',
-        message: `Failed to create graph: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      })
+      reportApiError('Failed to create graph', error)
     } finally {
       creatingRef.current = false
     }
@@ -422,6 +420,7 @@ export const GraphSelector = memo(function GraphSelector({
               <div className="flex gap-2">
                 <button
                   onClick={handleStartCreate}
+                  {...gated(making)}
                   className="flex-1 flex items-center justify-center gap-2 px-3 py-2 text-sm text-baseline hover:bg-blue-50 rounded transition-colors"
                 >
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">

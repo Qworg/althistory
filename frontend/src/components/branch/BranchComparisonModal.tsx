@@ -1,3 +1,4 @@
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useEffect, useMemo, useCallback, useId, useRef } from 'react'
 import { Event, Arc, CausalRelationship } from '@/types'
 import { useGraphs, useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
@@ -450,6 +451,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
     tabRefs.current[nextTab.id]?.focus()
   }, [activeTab])
 
+  const merging = useKeyAccess('write:graphs')
+
   if (!isOpen) return null
 
   const isLoading = baselineData.isLoading || counterfactualData.isLoading
@@ -483,7 +486,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             filled button is where a curious click lands. The merge step that
             follows carries its own confirmation. */}
         {canMerge && (
-          <button ref={mergeOpenerRef} type="button" onClick={() => setStep('merge')} className={SECONDARY_BUTTON}>
+          <button ref={mergeOpenerRef} type="button" onClick={() => setStep('merge')} className={SECONDARY_BUTTON} {...gated(merging)}>
             Merge into baseline…
           </button>
         )}

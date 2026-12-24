@@ -12,7 +12,10 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
-import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
+import { OPEN_TOOLBAR_TOOL_EVENT, TOOLBAR_NEEDS, type ToolbarTool } from './toolbarTools'
+import { keyAccess, sayWhyNot, useReadOnlyKey } from '@/hooks/useKeyAccess'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { KeyStatusBadge } from '@/components/api-keys/KeyStatusBadge'
 import { useCreateArc } from '@/hooks/useAPI'
 import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
@@ -119,6 +122,9 @@ const GRAPH_TOOL_ACTION_IDS = new Set(['branch-divergence'])
  * extraction (Ingest) first, as the usual way in, then an export file.
  */
 const BRING_IN_ACTION_IDS = ['ingest-data', 'import-data'] as const
+
+/** The toolbar action each dialog opened from elsewhere belongs to. */
+const TOOL_ACTION_IDS: Record<ToolbarTool, string> = { 'create-event': 'create-event', ingest: 'ingest-data', import: 'import-data' }
 
 /** Shown only when they would do something (their shortcuts still apply). */
 const CONDITIONAL_ACTION_IDS = new Set(['clear-selection', 'clear-filters'])
@@ -507,16 +513,19 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     }
   }, [viewMode, getTimelineActions, getActorPerspectiveActions])
 
+  // What this browser's key may not do is not offered, and says why.
+  const keyInfo = useBrowserKeyStore((state) => state.info)
+  const readOnlyKey = useReadOnlyKey()
   const requireGraph = useCallback(
     (actions: ToolbarAction[]): ToolbarAction[] =>
-      activeGraphId
-        ? actions
-        : actions.map(action =>
-            NEEDS_GRAPH_ACTION_IDS.has(action.id)
-              ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
-              : action
-          ),
-    [activeGraphId]
+      actions.map(action => {
+        const access = keyAccess(keyInfo, ...(TOOLBAR_NEEDS[action.id] ?? []))
+        if (!access.allowed) return { ...action, disabled: true, tooltip: access.reason }
+        return !activeGraphId && NEEDS_GRAPH_ACTION_IDS.has(action.id)
+          ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
+          : action
+      }),
+    [activeGraphId, keyInfo]
   )
 
   const viewSpecificActions = requireGraph(getViewSpecificActions()).filter(action => !action.hidden)
@@ -554,6 +563,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   React.useEffect(() => {
     const handleOpenTool = (event: Event) => {
       const tool = (event as CustomEvent<ToolbarTool>).detail
+      const access = keyAccess(useBrowserKeyStore.getState().info, ...(TOOLBAR_NEEDS[TOOL_ACTION_IDS[tool]] ?? []))
+      if (!access.allowed) return sayWhyNot(access)
       if (tool === 'create-event') setShowCreateEventModal(true)
       else if (tool === 'ingest') setShowIngestionWizard(true)
       else if (tool === 'import') setShowImportWizard(true)
@@ -618,9 +629,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     return null
   }
 
+
   const streamingBadge = (
     <StreamingStatusBadge
       status={DEMO_MODE ? 'disconnected' : streamStatus}
+      readOnly={readOnlyKey}
       error={liveDetail}
       revokedReason={liveRevokedReason}
       // The in-browser demo has no server to hear from.
@@ -679,6 +692,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           {viewSpecificActions.map(renderButton)}
           {viewSpecificActions.length > 0 && divider}
           {viewStateActions.map(renderButton)}
+          <KeyStatusBadge className="ml-auto" />
         </div>
       ) : (
         <div className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 ${className}`} role="toolbar" aria-label="View toolbar">
@@ -712,6 +726,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           </div>
 
           {divider}
+          <KeyStatusBadge />
           {streamingBadge}
         </div>
       )}
@@ -728,7 +743,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
                 id: action.id,
                 label: action.label,
                 icon: action.icon,
-                description: withoutShortcut(action.tooltip),
+                description: action.disabled ? action.tooltip : withoutShortcut(action.tooltip),
+                disabled: action.disabled,
                 onClick: action.onClick
               }))
             },
@@ -738,7 +754,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
                 id: action.id,
                 label: action.label,
                 icon: action.icon,
-                description: withoutShortcut(action.tooltip),
+                description: action.disabled ? action.tooltip : withoutShortcut(action.tooltip),
+                disabled: action.disabled,
                 onClick: action.onClick
               }))
             },

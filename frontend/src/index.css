@@ -463,6 +463,12 @@ html.high-contrast.dark svg text {
   animation: live-fresh-pulse 1.1s ease-out 3 both;
 }
 
+/* A control this browser's key may not use (hooks/useKeyAccess.ts) */
+[data-key-gated] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
   * {

@@ -1,3 +1,5 @@
+import { useKeyAccess } from '@/hooks/useKeyAccess'
+import { refusalMessage } from '@/services/keyRefusals'
 import { useState, useEffect, useContext, useMemo, useRef } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'
@@ -261,6 +263,8 @@ export function EventDetailModal({
   initialTimestamp,
   className = ''
 }: EventDetailModalProps) {
+  // A new event's cause is a link of its own.
+  const linking = useKeyAccess('write:relationships')
   const [formData, setFormData] = useState<EventFormData>(EMPTY_FORM)
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -455,7 +459,7 @@ export function EventDetailModal({
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : { submit: 'The event could not be saved. Your changes are still here; try again.' }
+          : { submit: refusalMessage(error) ?? 'The event could not be saved. Your changes are still here; try again.' }
       )
     } finally {
       setIsLoading(false)
@@ -470,7 +474,7 @@ export function EventDetailModal({
       onClose()
     } catch (error) {
       console.error('Failed to delete event:', error)
-      setErrors({ submit: 'The event could not be deleted. Try again.' })
+      setErrors({ submit: refusalMessage(error) ?? 'The event could not be deleted. Try again.' })
     } finally {
       setIsLoading(false)
       setShowDeleteConfirm(false)
@@ -710,7 +714,7 @@ export function EventDetailModal({
                       </div>
 
                       {/* What caused it: a new event can be linked to its cause as it is made */}
-                      {!event && hasQueryClient && (
+                      {!event && hasQueryClient && linking.allowed && (
                         <CausePicker
                           causeId={formData.causeId}
                           causeType={formData.causeType}

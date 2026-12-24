@@ -1,6 +1,15 @@
 import axios from 'axios'
-import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
-import { currentApiKey } from './currentApiKey'
+import type { AxiosInstance, AxiosResponse, AxiosError, InternalAxiosRequestConfig } from 'axios'
+import {
+  announceBrowserKey,
+  currentApiKey,
+  forgetApiKey,
+  isCurrentKeyRefused,
+  noteKeyAccepted,
+  noteKeyRefused,
+  rememberApiKey,
+} from './currentApiKey'
+import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
@@ -350,12 +359,9 @@ async function everyPage<T>(fetchPage: (limit: number, offset: number) => Promis
     return { items, total: Math.max(total ?? 0, items.length) }
 }
 
-/** Set when the server refused a key this browser sent; cleared by `storeApiKey`. */
-let keyWasRejected = false
-
 /**
  * How the server is refusing this browser, or null when it is not:
- * `missing` (no key, 401), `rejected` (a stored key was refused, 401), or
+ * `missing` (no key, 401), `rejected` (its key was refused, 401), or
  * `forbidden` (the key lacks the permission, 403).
  */
 export type ApiAccessProblem = 'missing' | 'rejected' | 'forbidden'
@@ -401,17 +407,49 @@ export function apiAccessProblem(error: unknown): ApiAccessProblem | null {
   // and its own graphs can still be opened (in this tab, by X-Graph-Id).
   if (status === 403 && code === ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE) return null
   if (status === 403) return 'forbidden'
-  if (status === 401) return keyWasRejected ? 'rejected' : 'missing'
+  if (status === 401) return code === 'KEY_INVALID' || isCurrentKeyRefused() ? 'rejected' : 'missing'
   return null
 }
 
 /** Store a key for this browser; the next request sends it. */
 export function storeApiKey(key: string): void {
-  keyWasRejected = false
   // A graph this tab opened for itself was one the old key could read; with
   // another key the tab follows the server again until it chooses anew.
   clearTabOwnChoice()
-  localStorage.setItem('api_key', key)
+  rememberApiKey(key)
+}
+
+/** Forget this browser's key; the app's built-in key, if it has one, is sent from now on. */
+export function forgetStoredApiKey(): void {
+  clearTabOwnChoice()
+  forgetApiKey()
+}
+
+/** Marks an answer made here, for a request that was not sent because the key is known to be refused. */
+const NOT_SENT = 'Not sent: the server refused this key'
+
+/**
+ * Answer a request with the refusal the server gave this key, without sending
+ * it: a page's dozen requests with a dead key would use up the attempts the
+ * server allows an address, and then a good key would have to wait too.
+ */
+function answerRefused(config: InternalAxiosRequestConfig): void {
+  config.adapter = () =>
+    Promise.reject(
+      new axios.AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST', config, undefined, {
+        status: 401,
+        statusText: NOT_SENT,
+        headers: {},
+        config,
+        data: { error: { code: 'KEY_INVALID', message: 'Invalid or expired API key' } },
+      })
+    )
+}
+
+/** The key a request was sent with. */
+function sentKey(config: { headers?: unknown } | undefined): string | null {
+  const key = (config?.headers as Record<string, unknown> | undefined)?.['X-API-Key']
+  return typeof key === 'string' ? key : null
 }
 
 // Custom error class for API errors
@@ -451,6 +489,9 @@ function handleAPIError(error: AxiosError): never {
     // server's bare "Rate limit exceeded: 60/minute".
     if (status === 429) message = rateLimitedMessage(error.config ?? {})
     const code = payload?.error?.code || payload?.code
+    // A refused key, or one without the permission: what is missing, not
+    // "Missing required permissions: write:events".
+    message = keyRefusalText(status, code, message) ?? message
     const details = payload?.error?.details ?? payload?.details
     if (status === 429) {
       throw new APIError(
@@ -493,9 +534,13 @@ class APIClient {
         // Request interceptor
         this.client.interceptors.request.use(
             (config) => {
-                // Add auth token / API key if available
+                // Add auth token / API key if available. A request that
+                // brings a key of its own (`keys.check`) keeps it.
                 const token = currentApiKey()
-                if (token) {
+                if (token && !config.headers['X-API-Key']) {
+                    // `/keys/me` still goes out: it is how a key that works
+                    // again is found out.
+                    if (isCurrentKeyRefused() && config.url !== '/keys/me') answerRefused(config)
                     config.headers.Authorization = `Bearer ${token}`
                     config.headers['X-API-Key'] = token
                 }
@@ -518,22 +563,26 @@ class APIClient {
 
         // Response interceptor
         this.client.interceptors.response.use(
-            (response) => response,
+            (response) => {
+                const key = sentKey(response.config)
+                if (key) noteKeyAccepted(key)
+                return response
+            },
             (error: AxiosError) => {
+                // Not sent at all, and told to the person already.
+                if (error.response?.statusText === NOT_SENT) return Promise.reject(error)
                 // A request the app called off itself (a timeline window
                 // superseded by the next): not a failure to log or report.
                 if (axios.isCancel(error as unknown)) return Promise.reject(error)
                 // Handle common errors
-                if (error.response?.status === 401) {
-                    // Clear invalid credentials, but remember that a key was
-                    // refused so the UI can say "rejected" rather than "missing".
-                    if (localStorage.getItem('api_key') || localStorage.getItem('auth_token')) {
-                        keyWasRejected = true
-                    }
-                    localStorage.removeItem('auth_token')
-                    localStorage.removeItem('api_key')
-                }
-                
+                // A refused key is kept, and nothing is sent in its place until
+                // the person chooses: deleting it here made the build's key take
+                // over without a word (#178).
+                const answered = (error.response?.data as APIErrorPayload | undefined)?.error?.code
+                const key = sentKey(error.config)
+                if (key && error.response?.status === 401 && answered === 'KEY_INVALID') noteKeyRefused(key)
+                if (key && error.response?.status === 403 && answered === 'PERMISSION_DENIED') announceBrowserKey('denied')
+
                 // A refused request is told to the person, wherever it came from.
                 noticeRateLimited(error.response, error.config)
 
@@ -1594,9 +1643,14 @@ class APIClient {
     keys = {
         getAll: async (options?: { activeOnly?: boolean }): Promise<{ keys: ApiKey[]; total: number }> => {
             try {
-                const response: AxiosResponse<{ keys: ApiKey[]; total: number }> = 
-                    await this.client.get('/keys', { params: options })
-                return response.data
+                // The server answers in pages; the list is every key.
+                const keys: ApiKey[] = []
+                for (let page = 1; ; page++) {
+                    const { data }: AxiosResponse<{ keys: ApiKey[]; pagination?: { hasNextPage: boolean } }> =
+                        await this.client.get('/keys', { params: { ...options, page, pageSize: 100 } })
+                    keys.push(...data.keys)
+                    if (!data.pagination?.hasNextPage) return { keys, total: keys.length }
+                }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1660,6 +1714,18 @@ class APIClient {
             try {
                 const response: AxiosResponse<ApiKeyStats> = 
                     await this.client.get('/keys/stats')
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** What a key is and may do, asked with that key: whether it works, before it is kept. */
+        check: async (key: string): Promise<ApiKey> => {
+            try {
+                const response: AxiosResponse<ApiKey> = await this.client.get('/keys/me', {
+                    headers: { Authorization: `Bearer ${key}`, 'X-API-Key': key },
+                })
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)

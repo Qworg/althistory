@@ -6,6 +6,8 @@ export interface ContextMenuItem {
   label: string
   onClick: () => void
   disabled?: boolean
+  /** Why it is disabled, shown under the item. */
+  reason?: string
   danger?: boolean
 }
 
@@ -176,6 +178,7 @@ export function ContextMenu({ isOpen, position, items, onClose, title }: Context
             tabIndex={item.disabled ? -1 : 0}
           >
             {item.label}
+            {item.disabled && item.reason && <span className="mt-0.5 block text-xs">{item.reason}</span>}
           </button>
         </Fragment>
       ))}

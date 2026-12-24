@@ -1,3 +1,4 @@
+import { refusalMessage } from '@/services/keyRefusals'
 import React, { useState, useEffect, useRef, useMemo } from 'react'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
@@ -305,7 +306,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       setErrors(
         error instanceof ArcEditRefused
           ? { time_range: error.message }
-          : { general: `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
+          : { general: refusalMessage(error) ?? `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
       )
     } finally {
       setIsLoading(false)
@@ -327,9 +328,9 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       await onDelete()
       setConfirmingDelete(false)
       onClose()
-    } catch {
+    } catch (error) {
       setConfirmingDelete(false)
-      setErrors({ general: 'Failed to delete arc. Please try again.' })
+      setErrors({ general: refusalMessage(error) ?? 'Failed to delete arc. Please try again.' })
     } finally {
       setIsLoading(false)
     }

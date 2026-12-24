@@ -6,6 +6,19 @@
  * them, rather than mounting a second copy of each dialog of its own.
  */
 
+import type { Permission } from '@/types'
+
+/** What the key needs for each toolbar action that needs more than reading. */
+export const TOOLBAR_NEEDS: Record<string, readonly Permission[]> = {
+  'create-event': ['write:events'],
+  'create-arc': ['write:arcs'],
+  'copy-graph': ['write:graphs'],
+  'import-data': ['import'],
+  'ingest-data': ['ingest'],
+  'export-data': ['export'],
+  'simulate-forward': ['write:events', 'write:relationships'],
+}
+
 export type ToolbarTool = 'create-event' | 'ingest' | 'import'
 
 export const OPEN_TOOLBAR_TOOL_EVENT = 'althistory:open-toolbar-tool'

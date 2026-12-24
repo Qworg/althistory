@@ -25,10 +25,14 @@ import { useApiKeyDashboard } from './useApiKeyDashboard'
 import { CreateKeyModal } from './CreateKeyModal'
 import { KeyForm } from './KeyForm'
 import { useApiKeyUsage } from '@/hooks/useApiKeys'
-import { ownKeyRisks } from './ownKeyRisks'
+import { isOwnKey, ownKeyRisks } from './ownKeyRisks'
+import { NewKeyView } from './NewKeyView'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { KeyListItem } from './KeyListItem'
 import { KeyCountSummary } from './KeyCountSummary'
 import type { ApiKey, CreateApiKeyRequest, CreateApiKeyResponse, UpdateApiKeyRequest } from '@/types'
+
+const REVOKE_OR_DELETE = 'Revoke keeps the key and its usage history in the list; Delete removes both.'
 
 interface ApiKeyDashboardProps {
   isOpen: boolean
@@ -39,7 +43,6 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
   const [view, setView] = useState<'list' | 'create' | 'edit'>('list')
   const [editingKey, setEditingKey] = useState<ApiKey | null>(null)
   const [newKeyResponse, setNewKeyResponse] = useState<CreateApiKeyResponse | null>(null)
-  const [copiedKey, setCopiedKey] = useState(false)
   // Revoke and delete ask first, in the app's own dialog (not window.confirm).
   const [pending, setPending] = useState<{ action: 'revoke' | 'delete'; key: ApiKey } | null>(null)
 
@@ -71,14 +74,6 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
       setNewKeyResponse(response)
     }
   }, [createKey])
-
-  const handleCopyKey = useCallback(async () => {
-    if (newKeyResponse?.key) {
-      await navigator.clipboard.writeText(newKeyResponse.key)
-      setCopiedKey(true)
-      setTimeout(() => setCopiedKey(false), 2000)
-    }
-  }, [newKeyResponse])
 
   const handleCloseNewKey = useCallback(() => {
     setNewKeyResponse(null)
@@ -114,10 +109,15 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     setView('list')
   }, [])
 
+  const setKeyDialogOpen = useBrowserKeyStore((state) => state.setDialogOpen)
+  const refreshOwnKey = useBrowserKeyStore((state) => state.refresh)
+
   const sendUpdate = useCallback(async (key: ApiKey, request: UpdateApiKeyRequest) => {
     // A failure keeps the form open, with the changes in it.
-    if (await updateKey(key.id, request)) backToList()
-  }, [updateKey, backToList])
+    if (!(await updateKey(key.id, request))) return
+    if (isOwnKey(key)) void refreshOwnKey()
+    backToList()
+  }, [updateKey, backToList, refreshOwnKey])
 
   // A change that could shut this browser out: taking admin from the key it
   // is using (then it cannot manage keys) or narrowing that key's graphs
@@ -152,70 +152,19 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
   // Show new key response
   if (newKeyResponse) {
     return (
-      <ModalBase
+      <NewKeyView
         isOpen={isOpen}
-        onClose={handleCloseNewKey}
-        title="API Key Created"
-        size="lg"
-        closeOnBackdrop={false}
-      >
-        <div className="space-y-4">
-          <div className="bg-warning/10 border border-warning/30 rounded-lg p-4">
-            <div className="flex items-start">
-              <svg aria-hidden="true" className="w-5 h-5 text-warning mt-0.5 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-              </svg>
-              <div>
-                <h4 className="text-ink font-medium">Save this key now!</h4>
-                <p className="text-ink-secondary text-sm mt-1">
-                  This is the only time you'll see the full API key. Copy it and store it securely.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="new-api-key-value" className="block text-sm font-medium text-ink-secondary">API Key</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                id="new-api-key-value"
-                readOnly
-                value={newKeyResponse.key}
-                className="flex-1 px-3 py-2 bg-subtle border border-line rounded-md font-mono text-sm"
-              />
-              <button
-                onClick={handleCopyKey}
-                className="px-4 py-2 bg-baseline text-on-accent rounded-md hover:bg-baseline/90 transition-colors"
-              >
-                {copiedKey ? 'Copied!' : 'Copy'}
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4 text-sm">
-            <div>
-              <span className="text-ink-muted">Name:</span>
-              <span className="ml-2 font-medium">{newKeyResponse.name}</span>
-            </div>
-            <div>
-              <span className="text-ink-muted">Prefix:</span>
-              <span className="ml-2 font-mono">{newKeyResponse.keyPrefix}</span>
-            </div>
-          </div>
-
-          <div className="flex justify-end pt-4">
-            <button
-              onClick={handleCloseNewKey}
-              className="px-4 py-2 bg-line text-ink rounded-md hover:bg-line transition-colors"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      </ModalBase>
+        created={newKeyResponse}
+        onDone={handleCloseNewKey}
+        onUsed={() => {
+          handleCloseNewKey()
+          onClose()
+        }}
+      />
     )
   }
+
+  const pendingIsOwn = pending !== null && isOwnKey(pending.key)
 
   return (
     <ModalBase
@@ -271,6 +220,7 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
       ) : (
         <KeyList
           keys={keys}
+          graphs={graphs}
           isLoading={isLoading}
           error={error}
           onEdit={handleEdit}
@@ -282,19 +232,35 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
       )}
 
       <ConfirmDialog
-        isOpen={pending !== null}
+        isOpen={pending !== null && !pendingIsOwn}
         variant={pending?.action === 'revoke' ? 'warning' : 'danger'}
         title={pending?.action === 'revoke' ? `Revoke “${pending.key.name}”?` : `Delete “${pending?.key.name ?? ''}”?`}
         message={
           pending?.action === 'revoke'
-            ? 'Are you sure you want to revoke this API key? Requests made with it are refused from now on. This action cannot be undone.'
-            : 'Are you sure you want to permanently delete this API key? This action cannot be undone.'
+            ? `Requests made with it are refused from now on, and it can’t be brought back. ${REVOKE_OR_DELETE}`
+            : `Requests made with it are refused from now on, and this can’t be undone. ${REVOKE_OR_DELETE}`
         }
         confirmLabel={pending?.action === 'revoke' ? 'Revoke key' : 'Delete key'}
         loadingLabel={pending?.action === 'revoke' ? 'Revoking…' : 'Deleting…'}
         onConfirm={handleConfirm}
         onCancel={() => setPending(null)}
         isLoading={isRevoking || isDeleting}
+      />
+
+      {/* The server refuses this for the key that asks, so that nobody shuts themselves out. */}
+      <ConfirmDialog
+        isOpen={pendingIsOwn}
+        variant="warning"
+        title={`“${pending?.key.name ?? ''}” is the key this browser uses`}
+        message={`${pending?.action === 'revoke' ? 'Revoking' : 'Deleting'} it would stop this page from working, so the server doesn’t allow it from here. Have this browser use another key with Admin first; then come back and ${pending?.action ?? ''} this one.`}
+        confirmLabel="Use another key…"
+        cancelLabel="Keep it"
+        onConfirm={() => {
+          setPending(null)
+          onClose()
+          setKeyDialogOpen(true)
+        }}
+        onCancel={() => setPending(null)}
       />
 
       <ConfirmDialog
@@ -318,6 +284,7 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
 
 interface KeyListProps {
   keys: ApiKey[]
+  graphs: ReadonlyArray<{ id: string; name: string }>
   isLoading: boolean
   error: Error | null
   onEdit: (id: string) => void
@@ -329,6 +296,7 @@ interface KeyListProps {
 
 const KeyList: React.FC<KeyListProps> = ({
   keys,
+  graphs,
   isLoading,
   error,
   onEdit,
@@ -337,6 +305,11 @@ const KeyList: React.FC<KeyListProps> = ({
   isRevoking,
   isDeleting
 }) => {
+  const graphNames = useMemo(() => new Map(graphs.map((graph) => [graph.id, graph.name])), [graphs])
+  const keyNames = useMemo(() => new Map(keys.map((key) => [key.id, key.name])), [keys])
+  // Read again when the server has said which key this browser's is.
+  useBrowserKeyStore((state) => state.info)
+
   if (isLoading) {
     return (
       <div className="flex justify-center items-center py-12">
@@ -372,6 +345,9 @@ const KeyList: React.FC<KeyListProps> = ({
         <KeyListItem
           key={key.id}
           apiKey={key}
+          isOwn={isOwnKey(key)}
+          graphNames={graphNames}
+          madeWith={key.createdBy ? keyNames.get(key.createdBy) : undefined}
           onEdit={onEdit}
           onRevoke={onRevoke}
           onDelete={onDelete}

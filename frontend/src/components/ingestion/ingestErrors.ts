@@ -37,10 +37,9 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
   if (status === 401 || status === 403) {
     return {
       message:
-        status === 401
-          ? 'The server needs an API key for this. Add one, then try again.'
-          : 'This API key may not import history (it needs write access to events). Use a key that can.',
-      detail,
+        // The client words a refusal of the key by what it lacks; anything else
+        // refused (a graph it may not use) is in the server's own words.
+        serverText || (status === 401 ? 'The server needs an API key for this.' : 'This browser’s key may not do this.'),
       offerText: false,
     }
   }

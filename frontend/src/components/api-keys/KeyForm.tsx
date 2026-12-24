@@ -1,7 +1,7 @@
 /**
  * KeyForm -- the fields of an API key, for creating one and for editing one
  * (Req 20.3): its name, permissions, the graphs it may use and its rate
- * limits, and on create its expiry. The server checks the same rules
+ * limits, and when it expires. The server checks the same rules
  * (`apiKeyRequestError`); they are checked here first so the form can say
  * which field is wrong.
  *
@@ -79,6 +79,13 @@ function isPositiveLimit(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
+/** A stored expiry as the `datetime-local` field holds it, or '' when the field cannot. */
+function storedExpiryValue(iso: string): string {
+  const ms = Date.parse(iso)
+  const value = Number.isNaN(ms) ? '' : localDateTimeValue(ms)
+  return localDateTimeToIso(value) ? value : ''
+}
+
 /** Why a typed limit cannot be sent, or null. Blank is allowed (the server's default, or unchanged). */
 function limitProblem(text: string): string | null {
   if (text.trim() === '') return null
@@ -112,7 +119,12 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
     requestsPerHour: existing && isPositiveLimit(existing.rateLimit.requestsPerHour) ? String(existing.rateLimit.requestsPerHour) : '',
     requestsPerDay: existing && isPositiveLimit(existing.rateLimit.requestsPerDay) ? String(existing.rateLimit.requestsPerDay) : '',
   }))
-  const [expiresAt, setExpiresAt] = useState('')
+  // The stored expiry to the minute, as the field holds it; one the field cannot
+  // show (an earlier version stored any text) is left empty and named below it.
+  const [storedExpiry] = useState(() => (existing?.expiresAt ? storedExpiryValue(existing.expiresAt) : ''))
+  const [expiresAt, setExpiresAt] = useState(storedExpiry)
+  const [removeOddExpiry, setRemoveOddExpiry] = useState(false)
+  const oddExpiry = existing?.expiresAt && !storedExpiry ? existing.expiresAt : null
   const [touched, setTouched] = useState<ReadonlySet<Field>>(new Set())
   const [submitted, setSubmitted] = useState(false)
   // Counts refused saves: each one moves focus to the first field with a
@@ -149,6 +161,9 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
     if (problem) problems[key] = problem
   }
   if (expiresAt && expiry === null) problems.expires = 'Give a whole date and time.'
+  else if (expiry !== null && expiresAt !== storedExpiry && Date.parse(expiry) <= Date.now()) {
+    problems.expires = mode === 'edit' ? 'Give a time that is still to come. To stop the key now, revoke it.' : 'Give a time that is still to come.'
+  }
   // Shown once the field was changed or left, or Save was pressed. A limit
   // says at once: it is checked as it is typed.
   const shown = (field: Field): string | null =>
@@ -203,6 +218,8 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
       ...(!sameSet(permissions, key.permissions) ? { permissions: [...permissions] } : {}),
       ...(graphsChanged ? { allowedGraphs } : {}),
       ...(Object.keys(changedLimits).length > 0 ? { rateLimit: changedLimits } : {}),
+      // Emptied: the key no longer expires.
+      ...(expiresAt !== storedExpiry || removeOddExpiry ? { expiresAt: expiry } : {}),
     })
   }
 
@@ -402,32 +419,36 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
         </div>
       </fieldset>
 
-      {mode === 'create' && (
-        <div>
-          <label htmlFor={id('expires')} className="block text-sm font-medium text-ink-secondary mb-1">
-            Expiration (optional)
-          </label>
-          <input
-            id={id('expires')}
-            type="datetime-local"
-            value={expiresAt}
-            onChange={(e) => setExpiresAt(e.target.value)}
-            onBlur={() => touch('expires')}
-            min={localDateTimeValue(Date.now())}
-            aria-invalid={expiresProblem !== null}
-            aria-describedby={[id('expires-hint'), expiresProblem ? id('expires-error') : null].filter(Boolean).join(' ')}
-            className={fieldClass}
-          />
-          <p id={id('expires-hint')} className="text-xs text-ink-muted mt-1">
-            Leave empty for no expiration. In your time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
+      <div>
+        <label htmlFor={id('expires')} className="block text-sm font-medium text-ink-secondary mb-1">
+          Expiration (optional)
+        </label>
+        <input
+          id={id('expires')}
+          type="datetime-local"
+          value={expiresAt}
+          onChange={(e) => setExpiresAt(e.target.value)}
+          onBlur={() => touch('expires')}
+          min={localDateTimeValue(Date.now())}
+          aria-invalid={expiresProblem !== null}
+          aria-describedby={[id('expires-hint'), expiresProblem ? id('expires-error') : null].filter(Boolean).join(' ')}
+          className={fieldClass}
+        />
+        <p id={id('expires-hint')} className="text-xs text-ink-muted mt-1">
+          Leave empty for no expiration. In your time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone}).
+        </p>
+        {expiresProblem && (
+          <p id={id('expires-error')} className={errorClass}>
+            {expiresProblem}
           </p>
-          {expiresProblem && (
-            <p id={id('expires-error')} className={errorClass}>
-              {expiresProblem}
-            </p>
-          )}
-        </div>
-      )}
+        )}
+        {oddExpiry !== null && !expiresAt && (
+          <label className="mt-2 flex items-center gap-2 text-xs text-ink-secondary">
+            <input type="checkbox" checked={removeOddExpiry} onChange={(e) => setRemoveOddExpiry(e.target.checked)} />
+            <span className="min-w-0 break-words">Stored as “{oddExpiry}”, which this field can’t show. Remove it, so that the key doesn’t expire.</span>
+          </label>
+        )}
+      </div>
 
       <button
         type="submit"

@@ -109,8 +109,18 @@ function useServerActiveGraph() {
  * without permission). Shares the active-graph query, so it costs no request.
  */
 export function useApiAccess(): ApiAccessProblem | null {
-  const { error } = useServerActiveGraph()
-  return error ? apiAccessProblem(error) : null
+  const { error, data } = useServerActiveGraph()
+  return blockingProblem(error, data !== undefined)
+}
+
+/**
+ * The problem that stands in place of the view. A key refused while the app is
+ * in use is not one: the view and a half-filled form stay, and the layout asks
+ * for another key over them (#178).
+ */
+function blockingProblem(error: unknown, opened: boolean): ApiAccessProblem | null {
+  const problem = error ? apiAccessProblem(error) : null
+  return problem === 'rejected' && opened ? null : problem
 }
 
 export function useActiveGraphReconciler() {
@@ -238,7 +248,9 @@ export function useActiveGraphReconciler() {
      */
     noActiveGraph: (isSuccess && !serverActive?.id && !ownTabGraph) || (activeOutsideScope && !tabGraphId),
     /** Set when the server refuses this browser; the view needs a key, not a graph. */
-    accessProblem: error ? apiAccessProblem(error) : null,
+    accessProblem: blockingProblem(error, serverActive !== undefined),
+    /** Whether the server has answered this browser: the app is in use, not opening. */
+    opened: serverActive !== undefined,
   }
 }
 
