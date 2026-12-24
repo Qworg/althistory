@@ -215,9 +215,13 @@ describe('Help & reference', () => {
         'Graph', 'Event', 'Arc', 'Causal link', 'Direct link', 'Indirect link', 'Contributory link',
         'Weight', 'Confidence', 'Causal-order invariant', 'Inferred pressure', 'Point of divergence',
         'Branch', 'Version', 'Merge', 'Actor and target',
+        // #184
+        'World calendar', 'Live sync', 'Counterfactual', 'Simulate forward', 'Bring in history',
+        'Firm, probable and speculative',
       ]) {
         expect(terms).toContain(term)
       }
+      for (const word of ['extract', 'review', 'probable', 'speculative']) expect(filterGlossary(word)).not.toHaveLength(0)
       expect(filterGlossary('environmental').map((entry) => entry.id)).toContain('inferred-pressure')
     })
   })

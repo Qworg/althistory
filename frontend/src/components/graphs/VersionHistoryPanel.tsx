@@ -1,7 +1,8 @@
 /**
  * VersionHistoryPanel Component
  *
- * The current graph's Version history, newest first, with restore.
+ * The current graph's Version history, newest first: view a version, branch
+ * from it, name it or restore it.
  *
  * Every number here is a Version-history number (the head commit and the
  * versions below it), never `Graph.version`, which is an internal change
@@ -24,6 +25,8 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { GraphVersion } from '@/types'
 import { buildVersionNameLookup, describeVersionChanges, summarizeVersion } from './versionSummary'
 import { describeRestore, groupVersionSessions } from './versionSessions'
+import { VersionViewDialog } from './VersionViewDialog'
+import { BranchFromVersionDialog } from './BranchFromVersionDialog'
 
 /** Sessions longer than this show their newest edits and fold the rest. */
 const SESSION_PREVIEW = 3
@@ -44,11 +47,12 @@ interface RestoreOutcome {
   savedAs: number | null
 }
 
-/** The version to restore and the graph it is a version of, kept from when the dialog opened. */
-interface RestoreTarget {
+/** A version and the graph it is a version of, kept from when a dialog opened on it. */
+interface VersionTarget {
   graphId: string
   graphName: string | undefined
   version: number
+  label?: string
 }
 
 export const VersionHistoryPanel = memo(function VersionHistoryPanel({
@@ -59,7 +63,9 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 }: VersionHistoryPanelProps) {
   const [expandedState, setIsExpanded] = useState(true)
   const isExpanded = hideHeader || expandedState
-  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
+  const [restoreTarget, setRestoreTarget] = useState<VersionTarget | null>(null)
+  const [viewTarget, setViewTarget] = useState<VersionTarget | null>(null)
+  const [branchTarget, setBranchTarget] = useState<VersionTarget | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RestoreOutcome | null>(null)
   const [query, setQuery] = useState('')
@@ -125,11 +131,14 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
     [activeGraphId, setLabel]
   )
 
-  const openRestore = useCallback((version: number) => {
+  const targetOf = ({ version, label }: GraphVersion): VersionTarget | null =>
+    activeGraphId ? { graphId: activeGraphId, graphName, version, label } : null
+
+  const openRestore = (target: VersionTarget | null) => {
     setRestoreError(null)
     setOutcome(null)
-    if (activeGraphId) setRestoreTarget({ graphId: activeGraphId, graphName, version })
-  }, [activeGraphId, graphName])
+    setRestoreTarget(target)
+  }
 
   const closeRestore = useCallback(() => {
     if (rollbackMutation.isPending) return
@@ -274,7 +283,9 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                               summary={summaries.get(version.version) ?? ''}
                               isCurrent={version.version === headVersion}
                               onClick={() => handleVersionClick(version)}
-                              onRestoreClick={() => openRestore(version.version)}
+                              onViewClick={() => setViewTarget(targetOf(version))}
+                              onBranchClick={() => setBranchTarget(targetOf(version))}
+                              onRestoreClick={() => openRestore(targetOf(version))}
                               onSaveLabel={(label) => saveLabel(version.version, label)}
                             />
                           ))}
@@ -297,6 +308,24 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
           )}
         </div>
       )}
+
+      {viewTarget !== null && (
+        <VersionViewDialog
+          {...viewTarget}
+          headVersion={headVersion}
+          onClose={() => setViewTarget(null)}
+          onRestore={() => {
+            setViewTarget(null)
+            openRestore(viewTarget)
+          }}
+          onBranch={() => {
+            setViewTarget(null)
+            setBranchTarget(viewTarget)
+          }}
+        />
+      )}
+
+      {branchTarget !== null && <BranchFromVersionDialog {...branchTarget} onClose={() => setBranchTarget(null)} />}
 
       {restoreTarget !== null && (
         <RestoreVersionDialog
@@ -418,6 +447,8 @@ interface VersionItemProps {
   summary: string
   isCurrent: boolean
   onClick: () => void
+  onViewClick: () => void
+  onBranchClick: () => void
   onRestoreClick: () => void
   /** Save a name for this version (empty clears it); resolves to success. */
   onSaveLabel: (label: string) => Promise<boolean>
@@ -428,6 +459,8 @@ const VersionItem = memo(function VersionItem({
   summary,
   isCurrent,
   onClick,
+  onViewClick,
+  onBranchClick,
   onRestoreClick,
   onSaveLabel,
 }: VersionItemProps) {
@@ -539,6 +572,28 @@ const VersionItem = memo(function VersionItem({
       )}
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        aria-label={`View version ${version.version}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onViewClick()
+        }}
+        className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        View
+      </button>
+      <button
+        type="button"
+        aria-label={`Branch from version ${version.version}…`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onBranchClick()
+        }}
+        className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        Branch…
+      </button>
       {!naming && (
         <button
           ref={nameButton}
