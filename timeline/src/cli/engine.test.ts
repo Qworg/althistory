@@ -45,14 +45,14 @@ describe('CLI ExecutionContext and Engine Selection', () => {
     await engine.createEvent(sound.id, event);
     const damaged = await engine.createGraph('Damaged');
     await engine.createEvent(damaged.id, event);
-    const newest = (await engine.getGraph(damaged.id)).currentVersion;
+    const newest = (await engine.getGraph(damaged.id)).currentVersion.replace(/^v/, '');
     const file = path.join(process.env.LOCAL_DATA_DIR as string, 'graphs', damaged.id, 'versions', `${newest}.json`);
     expect(fs.existsSync(file)).toBe(true);
     fs.writeFileSync(file, '');
 
     const versions = new Map((await engine.listGraphs()).map((graph) => [graph.id, graph.currentVersion]));
     expect(versions.get(damaged.id)).toBe('unknown');
-    expect(versions.get(sound.id)).toMatch(/^\d+$/);
+    expect(versions.get(sound.id)).toMatch(/^v\d+$/);
     expect((await engine.getGraph(damaged.id)).name).toBe('Damaged');
   });
 

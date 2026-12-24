@@ -1,6 +1,7 @@
-import { Command } from 'commander';
+import { Command, CommanderError, Option } from 'commander';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { ExecutionContext, type ExecutionContextOptions } from './engine/ExecutionContext';
+import type { IEngine } from './engine/IEngine';
 import { cliGenerationHooks } from './utils/generationHooks';
 import { formatOutput, formatErrorJson } from './formatters';
 import { GlobalCLIOptions, OutputFormat, ExportFormat } from './types';
@@ -23,6 +24,8 @@ import { buildCommandJsonSchema } from './schema/commandSchema';
 import { readInputText } from './utils/inputText';
 import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
 import { readUserFileSync } from './utils/userPath';
+import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from './utils/causalPaths';
+import { numberArgument } from './utils/argumentChecks';
 
 /** The flags with --calendar-file read: its text is the whole calendar set ("File not found", exit 4, for a path that names none). */
 function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T & { calendar?: string } {
@@ -79,7 +82,12 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   program
     .name('althistory')
     .description('Althistory CLI: Agent-First temporal and causal history manipulation')
-    .version('1.0.0');
+    .version('1.0.0')
+    // A usage error is thrown, not exited on, so it is answered like any other
+    // error; and a word the command does not take is one. Set before the
+    // commands are made, which inherit both.
+    .exitOverride()
+    .allowExcessArguments(false);
 
   // Global options
   program
@@ -233,7 +241,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   graphCmd
     .command('merge <sourceId> <targetId>')
     .description('Merge changes from source graph into target graph')
-    .option('--strategy <strategy>', 'Conflict resolution strategy: keep-source or keep-target', 'keep-source')
+    .addOption(
+      new Option('--strategy <strategy>', 'Which side wins a conflict')
+        .choices(['keep-source', 'keep-target'])
+        .default('keep-source')
+    )
     .action(async (sourceId: string, targetId: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -271,8 +283,31 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     });
 
   graphCmd
+    .command('versions <id>')
+    .description("List a graph's versions, newest first")
+    .addOption(
+      numberArgument('--limit <limit>', 'Most versions to list', { min: 1, max: 1000, integer: true }).default('50')
+    )
+    .action(async (id: string, cmdOpts: { limit: string }) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const engine = await ctx.getEngine();
+        const res = await engine.listVersions(id, Number(cmdOpts.limit));
+        const output = formatOutput(opts.plain || opts.ndjson ? res.versions : res, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: id,
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  graphCmd
     .command('rollback <id> <version>')
-    .description('Roll back graph to a previous version')
+    .description('Roll a graph back to a version ("2" or "v2"; see "graph versions"), as a new version')
     .action(async (id: string, version: string) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -376,11 +411,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '-t, --timestamp <date>',
       'When it happened: ISO-8601, or in a graph with world calendars a date as the world writes it ("Thaw 4, 312 AR")'
     )
-    .requiredOption('-a, --actor <actor>', 'Primary actor or entity')
-    .requiredOption('--target <target>', 'Target actor or entity')
+    .option('-a, --actor <actor>', 'Primary actor or entity (default: Unknown)')
+    .option('--target <target>', 'Target actor or entity (default: None)')
     .option('-d, --description <description>', 'Event description (as event update takes it)')
     .option('--desc <description>', 'The older spelling of --description')
-    .option('--importance <val>', 'Significance weighting (0 to 1)', '1')
+    .addOption(numberArgument('--importance <val>', 'Significance weighting (0 to 1)', { min: 0, max: 1 }).default('1'))
     .action(async (inlineDesc?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -394,9 +429,9 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const event = await engine.createEvent(String(cmdOpts?.graphId), {
           description: desc,
           timestamp: String(cmdOpts?.timestamp),
-          actor: String(cmdOpts?.actor),
-          target: String(cmdOpts?.target),
-          importance: cmdOpts?.importance ? parseFloat(String(cmdOpts.importance)) : 1,
+          actor: cmdOpts?.actor as string | undefined,
+          target: cmdOpts?.target as string | undefined,
+          importance: cmdOpts?.importance ? Number(cmdOpts.importance) : 1,
         });
         const output = formatOutput(event, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -414,7 +449,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .command('list')
     .description('List events in a graph with optional filtering')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .option('-a, --actor <actor>', 'Filter events by actor name')
+    .option('-a, --actor <actor>', 'Only the events whose actor is exactly this name')
     .option('-s, --search <text>', 'Only the events whose description, actor or target holds this text (any case)')
     .option('--from <date>', "Filter events on or after a date (ISO 8601, a year first, or the world's notation)")
     .option('--to <date>', 'Filter events on or before a date (its last moment, without a time)')
@@ -610,6 +645,46 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     });
 
   arcCmd
+    .command('update <id>')
+    .description('Update an arc: its name, description, dates or parent')
+    .requiredOption('-g, --graph-id <id>', 'Target graph ID')
+    .option('-n, --name <name>', 'New name')
+    .option('-d, --description <desc>', 'New description')
+    .option('-s, --start <date>', "New start: ISO-8601, or in a graph with world calendars the world's notation")
+    .option('-e, --end <date>', 'New end; a day, month or year without a time ends at its last moment')
+    .option('-p, --parent <parentArcId>', 'New parent arc ID')
+    .option('--no-parent', 'Take the arc out of its parent, to the top level')
+    .action(async (id: string, cmdOpts: Record<string, string | undefined> & { parent?: string | false }) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const data = {
+          name: cmdOpts.name,
+          description: cmdOpts.description,
+          startTime: cmdOpts.start,
+          endTime: cmdOpts.end,
+          parentArcId: cmdOpts.parent === false ? null : cmdOpts.parent,
+        };
+        if (Object.values(data).every((value) => value === undefined)) {
+          throw new ValidationErrorCLI(
+            'Give at least one of --name, --description, --start, --end, --parent or --no-parent'
+          );
+        }
+        const engine = await ctx.getEngine();
+        const arc = await engine.updateArc(String(cmdOpts.graphId), id, data);
+        const output = formatOutput(arc, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: String(cmdOpts.graphId),
+          calendar: await graphCalendar(engine, String(cmdOpts.graphId)),
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  arcCmd
     .command('delete <id>')
     .description('Delete an arc from a graph')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
@@ -667,8 +742,12 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .requiredOption('-c, --cause <eventId>', 'Cause event ID')
     .requiredOption('-e, --effect <eventId>', 'Effect event ID')
-    .option('-w, --weight <weight>', 'Causal weight (0 to 1)', '1')
-    .option('-t, --type <type>', 'Relationship type: direct, indirect, contributory', 'direct')
+    .addOption(numberArgument('-w, --weight <weight>', 'Causal weight (0 to 1)', { min: 0, max: 1 }).default('1'))
+    .addOption(
+      new Option('-t, --type <type>', 'Relationship type')
+        .choices(['direct', 'indirect', 'contributory'])
+        .default('direct')
+    )
     .option('--evidence <text>', 'Why the cause led to the effect (required)')
     .option('-r, --reasoning <text>', 'The same as --evidence')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -684,7 +763,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const link = await engine.createCausalLink(String(cmdOpts?.graphId), {
           causeId: String(cmdOpts?.cause),
           effectId: String(cmdOpts?.effect),
-          weight: cmdOpts?.weight ? parseFloat(String(cmdOpts.weight)) : 1.0,
+          weight: cmdOpts?.weight ? Number(cmdOpts.weight) : 1.0,
           type: (cmdOpts?.type as string) || 'direct',
           reasoning: evidence,
         });
@@ -753,13 +832,25 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
     .requiredOption('--from <eventId>', 'Starting cause event ID')
     .requiredOption('--to <eventId>', 'Target effect event ID')
+    .addOption(
+      numberArgument(
+        '--max-depth <links>',
+        `Longest path to follow, in links (1 to ${MAX_PATH_DEPTH}); "truncated" says when a search stopped early`,
+        { min: 1, max: MAX_PATH_DEPTH, integer: true }
+      ).default(String(DEFAULT_PATH_DEPTH))
+    )
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const res = await engine.findCausalPaths(String(cmdOpts?.graphId), String(cmdOpts?.from), String(cmdOpts?.to));
+        const res = await engine.findCausalPaths(
+          String(cmdOpts?.graphId),
+          String(cmdOpts?.from),
+          String(cmdOpts?.to),
+          Number(cmdOpts?.maxDepth)
+        );
         const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: String(cmdOpts?.graphId),
@@ -780,16 +871,17 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .option('-f, --file <path>', 'Path to file containing source text')
     .option('-g, --graph-id <id>', 'Target graph ID (creates new if omitted)')
     .option('--graph-name <name>', 'Name for new graph if creating')
-    .option('-m, --mode <mode>', 'Extraction mode: pattern, llm, or hybrid', 'hybrid')
-    .option('--provider <provider>', 'LLM provider: openai or anthropic')
-    .option('--model <model>', 'LLM model name')
-    .option(
-      '--temperature <val>',
-      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    .addOption(
+      new Option('-m, --mode <mode>', 'Extraction mode').choices(['pattern', 'llm', 'hybrid']).default('hybrid')
     )
+    .addOption(providerOption())
+    .option('--model <model>', 'LLM model name')
+    .addOption(temperatureOption())
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
-    .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
+    .addOption(
+      numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
+    )
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (inlineText?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -810,26 +902,18 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           );
         }
 
-        const validModes = ['pattern', 'llm', 'hybrid'] as const;
-        const mode =
-          typeof cmdOpts?.mode === 'string' && (validModes as readonly string[]).includes(cmdOpts.mode)
-            ? (cmdOpts.mode as 'pattern' | 'llm' | 'hybrid')
-            : 'hybrid';
-        const validProviders = ['openai', 'anthropic'] as const;
-        const provider =
-          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-            ? (cmdOpts.provider as 'openai' | 'anthropic')
-            : undefined;
+        const mode = cmdOpts?.mode as 'pattern' | 'llm' | 'hybrid';
+        const provider = cmdOpts?.provider as 'openai' | 'anthropic' | undefined;
 
         const engine = await ctx.getEngine();
         const result = await engine.ingestText(cmdOpts?.graphId as string | undefined, text, {
           mode,
           provider,
           model: cmdOpts?.model as string | undefined,
-          temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+          temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -852,18 +936,19 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .option('-g, --graph-id <id>', 'Target graph ID (creates new if omitted)')
     .option('--graph-name <name>', 'Name for new graph if creating')
     .option('--follow-links', 'Follow internal hyperlinks to related articles')
-    .option('--depth <depth>', 'Link following traversal depth (1 to 3)')
-    .option('--max-pages <max>', 'Maximum pages to fetch')
-    .option('--filter <filter>', 'Regex filter for followed URLs')
-    .option('--provider <provider>', 'LLM provider: openai or anthropic')
-    .option('--model <model>', 'LLM model name')
-    .option(
-      '--temperature <val>',
-      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    .addOption(
+      numberArgument('--depth <depth>', 'Link following traversal depth (1 to 3)', { min: 1, max: 3, integer: true })
     )
+    .addOption(numberArgument('--max-pages <max>', 'Maximum pages to fetch', { min: 1, integer: true }))
+    .option('--filter <filter>', 'Regex filter for followed URLs')
+    .addOption(providerOption())
+    .option('--model <model>', 'LLM model name')
+    .addOption(temperatureOption())
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
-    .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
+    .addOption(
+      numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
+    )
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (url: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -873,19 +958,15 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const engine = await ctx.getEngine();
         const result = await engine.ingestUrl(cmdOpts?.graphId as string | undefined, url, {
           followLinks: Boolean(cmdOpts?.followLinks),
-          depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : undefined,
-          maxPages: cmdOpts?.maxPages ? parseInt(String(cmdOpts.maxPages), 10) : undefined,
+          depth: cmdOpts?.depth ? Number(cmdOpts.depth) : undefined,
+          maxPages: cmdOpts?.maxPages ? Number(cmdOpts.maxPages) : undefined,
           filter: cmdOpts?.filter as string | undefined,
-          provider:
-            typeof cmdOpts?.provider === 'string' &&
-            (['openai', 'anthropic'] as readonly string[]).includes(cmdOpts.provider)
-              ? (cmdOpts.provider as 'openai' | 'anthropic')
-              : undefined,
+          provider: cmdOpts?.provider as 'openai' | 'anthropic' | undefined,
           model: cmdOpts?.model as string | undefined,
-          temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+          temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -907,12 +988,18 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .description('Ingest history from Wikidata SPARQL query or preset')
     .option('-g, --graph-id <id>', 'Target graph ID (creates new if omitted)')
     .option('--graph-name <name>', 'Name for new graph if creating')
-    .option('--preset <preset>', 'Preset query (e.g. historical-events)', 'historical-events')
+    .addOption(
+      new Option('--preset <preset>', 'Preset query')
+        .choices(['historical-events', 'person-timeline'])
+        .default('historical-events')
+    )
     .option('--sparql <query>', 'Custom SPARQL query to execute')
-    .option('--limit <limit>', 'Maximum entities to fetch')
+    .addOption(numberArgument('--limit <limit>', 'Maximum entities to fetch', { min: 1, integer: true }))
     .option('--group-arcs', 'Automatically cluster extracted events into narrative arcs')
     .option('--infer-causes', 'Automatically infer cause-and-effect links')
-    .option('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)')
+    .addOption(
+      numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
+    )
     .option('--dry-run', 'Preview extraction without saving to graph')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -923,10 +1010,10 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const result = await engine.ingestWikidata(cmdOpts?.graphId as string | undefined, {
           preset: cmdOpts?.preset as string | undefined,
           sparql: cmdOpts?.sparql as string | undefined,
-          limit: cmdOpts?.limit ? parseInt(String(cmdOpts.limit), 10) : undefined,
+          limit: cmdOpts?.limit ? Number(cmdOpts.limit) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -942,6 +1029,56 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         await ctx.shutdown();
       }
     });
+
+  // With the app running, ingest stages an extraction for review; these read and write it.
+  const inEngine = async (run: (engine: IEngine) => Promise<{ data: unknown; graphId?: string }>): Promise<void> => {
+    const opts = program.opts<GlobalCLIOptions>();
+    const ctx = context(opts);
+    const start = Date.now();
+    try {
+      const engine = await ctx.getEngine();
+      const { data, graphId } = await run(engine);
+      const output = formatOutput(data, getFormat(opts), engine.mode, {
+        durationMs: Date.now() - start,
+        ...(graphId ? { graphId } : {}),
+      });
+      process.stdout.write(output + '\n');
+    } finally {
+      await ctx.shutdown();
+    }
+  };
+
+  ingestCmd
+    .command('jobs')
+    .description('List the extractions waiting in the running app for review (without it, ingest writes at once)')
+    .action(() => inEngine(async (engine) => ({ data: await engine.listIngestionJobs() })));
+
+  ingestCmd
+    .command('review <jobId>')
+    .description('Show what a staged extraction holds, with the ids "ingest approve --events" takes')
+    .action((jobId: string) => inEngine(async (engine) => ({ data: await engine.getIngestionReview(jobId) })));
+
+  ingestCmd
+    .command('approve <jobId>')
+    .description('Write a staged extraction into a graph')
+    .option('-g, --graph-id <id>', 'The graph to write into')
+    .option('--graph-name <name>', 'Or the name of a new graph to create for it')
+    .option('--events <ids>', 'Only these events, by id, separated by commas (default: those the review has selected)')
+    .action((jobId: string, cmdOpts: { graphId?: string; graphName?: string; events?: string }) =>
+      inEngine(async (engine) => {
+        const eventIds = cmdOpts.events
+          ?.split(',')
+          .map((id) => id.trim())
+          .filter(Boolean);
+        if (eventIds && eventIds.length === 0) throw new ValidationErrorCLI('--events names no event');
+        const result = await engine.approveIngestion(jobId, {
+          graphId: cmdOpts.graphId,
+          graphName: cmdOpts.graphName,
+          ...(eventIds ? { eventIds } : {}),
+        });
+        return { data: result, graphId: result.graphId };
+      })
+    );
 
   // --- Generation Commands (Phase 3) ---
   const generate = program
@@ -981,15 +1118,19 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '--end-date <date>',
       "Latest timeline date boundary (ISO-8601, or with --world a date in the world's calendar)"
     )
-    .option('-n, --event-count <count>', 'Number of pivotal events to synthesize (default: 8)', '8')
-    .option('--depth <levels>', 'Arc hierarchy depth (default: 1)', '1')
-    .option('--style <style>', 'Narrative style: academic, narrative, or concise', 'academic')
-    .option('--provider <provider>', 'LLM provider: openai or anthropic')
-    .option('--model <model>', 'LLM model name')
-    .option(
-      '--temperature <val>',
-      "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)"
+    .addOption(
+      numberArgument('-n, --event-count <count>', 'Number of pivotal events to synthesize', {
+        min: 1,
+        integer: true,
+      }).default('8')
     )
+    .addOption(numberArgument('--depth <levels>', 'Arc hierarchy depth', { min: 1, integer: true }).default('1'))
+    .addOption(
+      new Option('--style <style>', 'Narrative style').choices(['academic', 'narrative', 'concise']).default('academic')
+    )
+    .addOption(providerOption())
+    .option('--model <model>', 'LLM model name')
+    .addOption(temperatureOption())
     .option('--graph-name <name>', 'Name for generated graph')
     .option('--dry-run', 'Preview generated timeline without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -998,16 +1139,8 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const validStyles = ['academic', 'narrative', 'concise'] as const;
-        const style =
-          typeof cmdOpts?.style === 'string' && (validStyles as readonly string[]).includes(cmdOpts.style)
-            ? (cmdOpts.style as 'academic' | 'narrative' | 'concise')
-            : 'academic';
-        const validProviders = ['openai', 'anthropic'] as const;
-        const provider =
-          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-            ? (cmdOpts.provider as 'openai' | 'anthropic')
-            : undefined;
+        const style = cmdOpts?.style as 'academic' | 'narrative' | 'concise';
+        const provider = cmdOpts?.provider as 'openai' | 'anthropic' | undefined;
 
         const run = cliGenerationHooks();
         const result = await engine
@@ -1019,12 +1152,12 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               calendar: partialCalendarFrom(withCalendarFile(cmdOpts ?? {})),
               startDate: cmdOpts?.startDate as string | undefined,
               endDate: cmdOpts?.endDate as string | undefined,
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 8,
-              depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : 1,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 8,
+              depth: cmdOpts?.depth ? Number(cmdOpts.depth) : 1,
               style,
               provider,
               model: cmdOpts?.model as string | undefined,
-              temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+              temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
               graphName: cmdOpts?.graphName as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
             },
@@ -1051,8 +1184,17 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .requiredOption('-e, --diverge-at-event <id>', 'Event ID where history diverges')
     .requiredOption('-p, --counterfactual-prompt <prompt>', 'What-if divergence prompt')
     .requiredOption('-b, --branch-name <name>', 'Name for the new divergent branch')
-    .option('-n, --event-count <count>', 'Number of divergent events to synthesize', '6')
-    .option('--provider <provider>', 'LLM provider: openai or anthropic')
+    .addOption(
+      numberArgument('-n, --event-count <count>', 'Number of divergent events to synthesize', {
+        min: 1,
+        integer: true,
+      }).default('6')
+    )
+    .option(
+      '--keep-later-events',
+      "Keep the source's events after the point of divergence in the branch (left out by default)"
+    )
+    .addOption(providerOption())
     .option('--model <model>', 'LLM model name')
     .option('--dry-run', 'Preview divergent branch without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -1061,11 +1203,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const validProviders = ['openai', 'anthropic'] as const;
-        const provider =
-          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-            ? (cmdOpts.provider as 'openai' | 'anthropic')
-            : undefined;
+        const provider = cmdOpts?.provider as 'openai' | 'anthropic' | undefined;
 
         const run = cliGenerationHooks();
         const result = await engine
@@ -1075,10 +1213,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               divergeAtEventId: String(cmdOpts?.divergeAtEvent || ''),
               counterfactualPrompt: String(cmdOpts?.counterfactualPrompt || ''),
               branchName: String(cmdOpts?.branchName || ''),
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 6,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 6,
               provider,
               model: cmdOpts?.model as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
+              keepLaterEvents: Boolean(cmdOpts?.keepLaterEvents),
             },
             run.hooks
           )
@@ -1105,8 +1244,13 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '-w, --time-window <window>',
       "Time window: two dates, start/end (ISO 8601, a year first, or the world's notation)"
     )
-    .option('-n, --event-count <count>', 'Number of sub-events to generate', '3')
-    .option('--provider <provider>', 'LLM provider')
+    .addOption(
+      numberArgument('-n, --event-count <count>', 'Number of sub-events to generate', {
+        min: 1,
+        integer: true,
+      }).default('3')
+    )
+    .addOption(providerOption())
     .option('--model <model>', 'LLM model name')
     .option('--dry-run', 'Preview expansion without persisting')
     .action(async (cmdOpts?: Record<string, unknown>) => {
@@ -1115,11 +1259,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const validProviders = ['openai', 'anthropic'] as const;
-        const provider =
-          typeof cmdOpts?.provider === 'string' && (validProviders as readonly string[]).includes(cmdOpts.provider)
-            ? (cmdOpts.provider as 'openai' | 'anthropic')
-            : undefined;
+        const provider = cmdOpts?.provider as 'openai' | 'anthropic' | undefined;
 
         const run = cliGenerationHooks();
         const result = await engine
@@ -1128,7 +1268,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               graphId: String(cmdOpts?.graphId || ''),
               arcId: cmdOpts?.arc as string | undefined,
               timeWindow: cmdOpts?.timeWindow as string | undefined,
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 3,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 3,
               provider,
               model: cmdOpts?.model as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
@@ -1202,7 +1342,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         }
 
         const aggressivenessValue =
-          cmdOpts?.aggressiveness !== undefined ? parseFloat(String(cmdOpts.aggressiveness)) : undefined;
+          cmdOpts?.aggressiveness !== undefined
+            ? String(cmdOpts.aggressiveness).trim() === ''
+              ? NaN
+              : Number(cmdOpts.aggressiveness)
+            : undefined;
         if (
           aggressivenessValue !== undefined &&
           (isNaN(aggressivenessValue) || aggressivenessValue < 0 || aggressivenessValue > 1)
@@ -1268,20 +1412,23 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .command('export [graphId]')
     .description('Export graph data to JSON, Markdown, Graphviz DOT or GraphML')
     .option('-g, --graph-id <id>', 'The graph to export (or give it as the argument)')
-    .option('-f, --format <format>', 'Export format: json, markdown, dot or graphml', 'json')
+    .addOption(
+      new Option(
+        '-f, --format <format>',
+        'Export format; naming one prints the document itself (without it, or with --json, the JSON envelope)'
+      )
+        .choices(['json', 'markdown', 'dot', 'graphml'])
+        .default('json')
+    )
     .option('-o, --output <path>', 'Output file path')
-    .action(async (positional: string | undefined, cmdOpts?: Record<string, unknown>) => {
+    .action(async (positional: string | undefined, cmdOpts: Record<string, unknown>, command: Command) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
         const graphId = graphIdArgument(positional, cmdOpts);
         const engine = await ctx.getEngine();
-        const validFormats = ['json', 'markdown', 'dot', 'graphml'] as const;
-        const requestedFormat =
-          typeof cmdOpts?.format === 'string' && (validFormats as readonly string[]).includes(cmdOpts.format)
-            ? (cmdOpts.format as ExportFormat)
-            : 'json';
+        const requestedFormat = cmdOpts?.format as ExportFormat;
 
         const result = await engine.exportGraph(graphId, requestedFormat, cmdOpts?.output as string | undefined);
 
@@ -1298,7 +1445,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
             { durationMs: Date.now() - start, graphId }
           );
           process.stdout.write(output + '\n');
-        } else if (getFormat(opts) === 'json') {
+        } else if (getFormat(opts) === 'json' && (opts.json || command.getOptionValueSource('format') !== 'cli')) {
           const output = formatOutput(result, 'json', engine.mode, {
             durationMs: Date.now() - start,
             graphId,
@@ -1316,7 +1463,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   program
     .command('import <source>')
     .description('Import graph data from JSON file or string')
-    .option('-s, --strategy <strategy>', 'Conflict strategy: skip, overwrite, or rename', 'skip')
+    .addOption(
+      new Option('-s, --strategy <strategy>', 'What to do with an id the graph already holds')
+        .choices(['skip', 'overwrite', 'rename'])
+        .default('skip')
+    )
     .option('-g, --graph-id <id>', 'Target graph ID')
     .action(async (source: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
@@ -1324,11 +1475,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const validStrategies = ['skip', 'overwrite', 'rename'] as const;
-        const strategy =
-          typeof cmdOpts?.strategy === 'string' && (validStrategies as readonly string[]).includes(cmdOpts.strategy)
-            ? (cmdOpts.strategy as 'skip' | 'overwrite' | 'rename')
-            : 'skip';
+        const strategy = cmdOpts?.strategy as 'skip' | 'overwrite' | 'rename';
 
         const result = await engine.importGraph(source, {
           strategy,
@@ -1450,16 +1597,72 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       }
     });
 
+  describeUsage(program);
   return program;
 }
 
-// Redirect all internal console.log and console.info to stderr so stdout is pure JSON / data
-console.log = (...args: unknown[]) => {
-  process.stderr.write(args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ') + '\n');
+/** Examples shown by `--help`, by command path. */
+const EXAMPLES: Record<string, string[]> = {
+  '': [
+    'althistory graph create "Alt 1914" --plain',
+    'althistory event list -g <graphId> --json   # {"success":true,"data":[...],"meta":{"mode":"direct",...}}',
+    'althistory graph list --bogus               # {"success":false,"error":{"code":"VALIDATION_FAILED",...}}, exit 2',
+  ],
+  'graph rollback': ['althistory graph versions <graphId>', 'althistory graph rollback <graphId> v2'],
+  'event add': [
+    'althistory event add -g <graphId> -t 1914-06-28 -a "Gavrilo Princip" --target "Franz Ferdinand" "Shot in Sarajevo"',
+    '# data: {"id":"...","graphId":"...","description":"...","timestamp":"1914-06-28T00:00:00.000Z",...}',
+  ],
+  'causal link': ['althistory causal link -g <graphId> -c <causeId> -e <effectId> --evidence "The ultimatum followed"'],
+  'causal paths': [
+    'althistory causal paths -g <graphId> --from <eventId> --to <eventId>',
+    '# data: {"paths":[["a","b","c"]],"count":1,"truncated":false,"maxDepth":100}',
+  ],
+  'ingest approve': ['althistory ingest jobs', 'althistory ingest approve <jobId> --graph-name "Rome"'],
 };
-console.info = (...args: unknown[]) => {
-  process.stderr.write(args.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ') + '\n');
-};
+
+/** Mark required options in the help, and give the commands their examples. */
+function describeUsage(command: Command, path = ''): void {
+  for (const option of command.options) {
+    if (option.mandatory) option.description = `${option.description} (required)`;
+  }
+  const examples = EXAMPLES[path];
+  if (examples) command.addHelpText('after', `\nExamples:\n${examples.map((line) => `  ${line}`).join('\n')}`);
+  for (const sub of command.commands) describeUsage(sub, path ? `${path} ${sub.name()}` : sub.name());
+}
+
+/** An LLM provider, refused when it is not one. */
+function providerOption(): Option {
+  return new Option('--provider <provider>', 'LLM provider').choices(['openai', 'anthropic']);
+}
+
+function temperatureOption(): Option {
+  return numberArgument(
+    '--temperature <val>',
+    "LLM sampling temperature (left out: 0 for OpenAI's chat models; the API's own default for its reasoning models and for Anthropic, whose default model claude-haiku-5-5 accepts only 1)",
+    { min: 0, max: 2 }
+  );
+}
+
+/**
+ * Keep stdout for the answer, and stderr for what matters: what the services
+ * log (start-up, shutdown, each step) is shown only with --verbose, on stderr;
+ * their warnings unless --quiet. Returns what puts the console back.
+ */
+function quietConsole(args: string[]): () => void {
+  const verbose = args.includes('-v') || args.includes('--verbose');
+  const quiet = args.includes('-q') || args.includes('--quiet');
+  const original = { log: console.log, info: console.info, debug: console.debug, warn: console.warn };
+  const toStderr = (...values: unknown[]): void => {
+    process.stderr.write(values.map((a) => (typeof a === 'object' ? JSON.stringify(a) : String(a))).join(' ') + '\n');
+  };
+  const drop = (): void => undefined;
+  console.log = verbose ? toStderr : drop;
+  console.info = verbose ? toStderr : drop;
+  console.debug = verbose ? toStderr : drop;
+  if (quiet && !verbose) console.warn = drop;
+  return () => Object.assign(console, original);
+}
 
 /**
  * An error as the CLI reports it. A service's own refusal keeps its meaning
@@ -1501,15 +1704,31 @@ async function modeOfError(program: Command, cliOptions: CLIOptions): Promise<'d
 export async function runCLI(args: string[] = process.argv, cliOptions: CLIOptions = {}): Promise<number> {
   const program = createProgram(cliOptions);
   ExecutionContext.lastMode = undefined;
+  const isJson =
+    args.includes('-j') || args.includes('--json') || (!args.includes('--plain') && !args.includes('--markdown'));
+  // In JSON output a usage error is the envelope alone; otherwise commander's own text.
+  if (isJson) silenceUsageErrors(program);
+  const restoreConsole = quietConsole(args);
 
   try {
     process.exitCode = undefined;
     await program.parseAsync(args);
     return process.exitCode || ExitCode.SUCCESS;
   } catch (err: unknown) {
-    const isJson =
-      args.includes('-j') || args.includes('--json') || (!args.includes('--plain') && !args.includes('--markdown'));
-    const cliErr = asCLIError(err);
+    let cliErr: CLIError;
+    if (err instanceof CommanderError) {
+      // --help and --version have printed what was asked for.
+      if (err.exitCode === 0) return ExitCode.SUCCESS;
+      // Commander has already written its own message to stderr.
+      if (!isJson) return ExitCode.VALIDATION_FAILED;
+      cliErr = new ValidationErrorCLI(
+        err.code === 'commander.help'
+          ? 'No command was given; run with --help to list them'
+          : err.message.replace(/^error: /, '')
+      );
+    } else {
+      cliErr = asCLIError(err);
+    }
 
     if (isJson) {
       const formatted = formatErrorJson(
@@ -1524,12 +1743,27 @@ export async function runCLI(args: string[] = process.argv, cliOptions: CLIOptio
     }
 
     return cliErr.exitCode;
+  } finally {
+    restoreConsole();
   }
+}
+
+function silenceUsageErrors(command: Command): void {
+  command.configureOutput({ writeErr: () => undefined });
+  command.commands.forEach(silenceUsageErrors);
 }
 
 // When executed directly as entrypoint
 if (require.main === module || process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('althistory')) {
+  // A reader that has gone (`| head`) is not an error: what is left is dropped.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE') throw error;
+    });
+  }
   runCLI().then((code) => {
-    process.exit(code);
+    // A pipe takes stdout in pieces, and exiting drops what is still queued
+    // (output was cut at 64 KB): each stream is drained first.
+    process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
   });
 }
