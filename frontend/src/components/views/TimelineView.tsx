@@ -1311,6 +1311,7 @@ export function TimelineView() {
                 <button
                   type="button"
                   onClick={() => setDeleteConfirm({ type: 'event', item: inspectedEvent })}
+                  {...gated(editEvents)}
                   className="px-2.5 py-1 text-xs font-medium rounded-md border border-danger/40 bg-card text-danger hover:bg-danger/10"
                 >
                   Delete

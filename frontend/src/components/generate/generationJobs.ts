@@ -68,6 +68,9 @@ function refreshWhatItWrote(job: GenerationJob): void {
   if (job.graphId && job.graphId === getTabGraphId()) refreshGraphContent(queryClient)
 }
 
+/** The notices of runs that ended while no panel was open: the panel says the same. */
+const notices: string[] = []
+
 function announceEnd(run: Run): void {
   // The live feed tells whoever has the graph open how an expansion of it ended.
   const toldLive = run.job.kind === 'expand' && useLiveChangesStore.getState().status === 'live' && run.job.graphId === getTabGraphId()
@@ -76,9 +79,6 @@ function announceEnd(run: Run): void {
     useGlobalStore.getState().addError({ type: run.job.status === 'failed' ? 'server' : 'info', message: runEndNotice(run) })
   )
 }
-
-/** The notices of runs that ended while no panel was open: the panel says the same. */
-const notices: string[] = []
 
 function check(id: string, delay: number, failures = 0, checksLeft = CHECKS_AFTER_CANCEL): void {
   const waiting = timers.get(id)
@@ -184,5 +184,6 @@ export function resetRuns(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
   dismissed.clear()
+  notices.length = 0
   useRuns.setState({ runs: [], watchers: 0 })
 }

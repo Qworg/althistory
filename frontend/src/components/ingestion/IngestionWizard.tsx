@@ -31,6 +31,7 @@ import { useModelConfigured } from '@/hooks/useModelConfigured'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
+import { countsText } from '@/components/generate/generationText'
 import {
   useApproveIngestion,
   useDeleteIngestionJob,
@@ -348,6 +349,11 @@ export function IngestionWizard({
   )
   const selectedCount =
     selectedEventIds.length + selectedArcIds.length + selectedRelationshipIds.length
+  // "1 event and 1 arc", not "2": what is added, before it is.
+  const selectedText =
+    selectedCount === 0
+      ? ''
+      : ` ${countsText({ events: selectedEventIds.length, arcs: selectedArcIds.length, relationships: selectedRelationshipIds.length })}`
 
   const eventLookup = useMemo(
     () => buildEventLookup(extraction ? extraction.events : []),
@@ -497,8 +503,8 @@ export function IngestionWizard({
             {approveIngestion.isPending
               ? 'Adding…'
               : activeGraph?.name
-                ? `Add ${selectedCount} to ${activeGraph.name}`
-                : `Import selected (${selectedCount})`}
+                ? `Add${selectedText} to ${activeGraph.name}`
+                : `Import selected${selectedText && ` (${selectedText.trim()})`}`}
           </button>
         </div>
       </div>

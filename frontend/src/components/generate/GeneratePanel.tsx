@@ -419,9 +419,9 @@ function Choice({ name, checked, disabled, onChoose, label, hint }: { name: stri
   const hintId = useId()
   return (
     <label className={`flex min-h-11 items-start gap-2 px-3 py-2 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-selected ${disabled ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-subtle'}`}>
-      <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChoose} aria-describedby={hint ? hintId : undefined} className="mt-1 shrink-0" />
+      <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onChoose} aria-labelledby={`${hintId}-label`} aria-describedby={hint ? hintId : undefined} className="mt-1 shrink-0" />
       <span className="min-w-0">
-        <span className={`block font-medium ${disabled ? 'text-ink-muted' : 'text-ink'}`}>{label}</span>
+        <span id={`${hintId}-label`} className={`block font-medium ${disabled ? 'text-ink-muted' : 'text-ink'}`}>{label}</span>
         {hint && <span id={hintId} className="block text-xs text-ink-muted">{hint}</span>}
       </span>
     </label>
