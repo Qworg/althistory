@@ -137,6 +137,14 @@ describe('CausalGraphOverview', () => {
       act(() => observed.forEach((resized) => resized()))
       expect(overview.resize).toHaveBeenCalled()
       expect(overview.fit).toHaveBeenCalledWith(undefined, 10)
+
+      // Fitted at a tenth of its size, a mark is drawn ten times larger: a
+      // large graph's events were too small to see.
+      overview.zoom = vi.fn(() => 0.1) as unknown as typeof overview.zoom
+      overview.style.mockClear()
+      act(() => observed.forEach((resized) => resized()))
+      const styles = overview.style.mock.calls[overview.style.mock.calls.length - 1]?.[0] as unknown as Array<{ selector: string; style: Record<string, unknown> }>
+      expect(styles[0]!.style.width).toBeCloseTo(80)
     } finally {
       sizes.forEach((spy) => spy.mockRestore())
       globalThis.ResizeObserver = Before

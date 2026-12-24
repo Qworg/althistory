@@ -2849,7 +2849,7 @@ const Timeline = memo(function Timeline({
           // The same readout as the causal graph's: a card on the theme's
           // surfaces, not a fixed dark slab, so a hover looks the same in
           // every lens and in both themes.
-          className="timeline-tooltip pointer-events-none absolute z-10 max-w-xs rounded-md border border-line bg-card px-3 py-2 text-xs text-ink shadow-lg"
+          className="timeline-tooltip pointer-events-none absolute z-10 max-w-xs [overflow-wrap:anywhere] rounded-md border border-line bg-card px-3 py-2 text-xs text-ink shadow-lg"
           style={tooltipPlacement(
             hovered,
             margin,

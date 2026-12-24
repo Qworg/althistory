@@ -1,5 +1,5 @@
 import { useGlobalStore } from '@/stores/globalStore'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ErrorState } from '@/types'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
@@ -116,6 +116,21 @@ export function RetryCountdown({ retryAt, className }: { retryAt?: number; class
   )
 }
 
+/** How long a passing notice stays: time to read a sentence or two. */
+export const PASSING_NOTICE_MS = 8000
+
+/** Takes a passing notice away after a while, but not while it is pointed at or focused. */
+function PassingTimer({ onDone, held }: { onDone: () => void; held: boolean }) {
+  const done = useRef(onDone)
+  done.current = onDone
+  useEffect(() => {
+    if (held) return
+    const timer = setTimeout(() => done.current(), PASSING_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [held])
+  return null
+}
+
 /**
  * Non-blocking feedback surface. Renders the global store's `errors` (written
  * by `addError` from every API/validation failure handler) and any in-flight
@@ -130,6 +145,8 @@ export function NotificationCenter() {
   const loadingOperations = useGlobalStore((state) => state.loadingOperations)
   const removeError = useGlobalStore((state) => state.removeError)
   const clearErrors = useGlobalStore((state) => state.clearErrors)
+  // The notice under the pointer or holding focus: its time does not run.
+  const [heldId, setHeldId] = useState<string | null>(null)
 
   return (
     <div
@@ -168,8 +185,13 @@ export function NotificationCenter() {
             key={error.id}
             role={error.type === 'info' ? 'status' : 'alert'}
             data-testid={`notification-${error.type}`}
+            onMouseEnter={() => setHeldId(error.id)}
+            onMouseLeave={() => setHeldId(null)}
+            onFocus={() => setHeldId(error.id)}
+            onBlur={() => setHeldId(null)}
             className={`pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${style.container}`}
           >
+            {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
             {errorIcon(style.icon)}
             <div className="min-w-0 flex-1">
               <p className="text-sm font-semibold">{style.label}</p>

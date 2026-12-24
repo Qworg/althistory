@@ -203,6 +203,13 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(useGlobalStore.getState().errors).toHaveLength(0)
   })
 
+  it('opens the create form on the date picked, no more exact than the zoom could show (#179)', async () => {
+    renderView()
+    act(() => currentTimelineProps().onEventCreate?.(new Date('1066-01-01T00:00:00.000Z'), 'year'))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText(/^(Timestamp|Date)/)).toHaveValue('1066')
+  })
+
   it('drops a month or year precision when an event is dragged to an exact instant, keeping its other metadata', async () => {
     renderView()
     const monthEvent = { ...events[0]!, metadata: { datePrecision: 'month', arcId: 'a1', evidence: 'chronicle' } }

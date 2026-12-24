@@ -277,7 +277,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
       {tooltip && tooltipData && createPortal(
         <div
           role="tooltip"
-          className="pressure-tooltip pointer-events-none absolute z-20 max-w-[300px] rounded-lg bg-[#0f172a]/95 p-3 text-xs text-[#f8fafc] shadow-lg"
+          className="pressure-tooltip pointer-events-none absolute z-20 max-w-[300px] [overflow-wrap:anywhere] rounded-lg bg-[#0f172a]/95 p-3 text-xs text-[#f8fafc] shadow-lg"
           style={{ left: tooltip.left, top: tooltip.top, border: `2px solid ${tooltip.indicator.color}` }}
         >
           <div className="mb-2 flex items-center gap-2">

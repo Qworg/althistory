@@ -333,6 +333,11 @@ export interface ErrorState {
    * away a little after it.
    */
   retryAt?: number
+  /**
+   * Set on a notice that only confirms something the page also shows ("Created
+   * the graph"): it goes away by itself, so it does not stay over the page.
+   */
+  passing?: boolean
 }
 
 // User preferences that should be persisted

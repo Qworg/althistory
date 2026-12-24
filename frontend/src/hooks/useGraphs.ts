@@ -318,7 +318,7 @@ export function useGraphBranches(id: string | null | undefined) {
 
 /** A write whose dialog just closes says that it was saved. */
 function sayDone(message: string): void {
-  useGlobalStore.getState().addError({ type: 'info', message })
+  useGlobalStore.getState().addError({ type: 'info', message, passing: true })
 }
 
 /**

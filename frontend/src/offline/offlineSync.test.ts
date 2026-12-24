@@ -346,6 +346,11 @@ describe('offline sync', () => {
     expect(offlineNotice?.message).toContain('Event and arc edits are saved on this device')
     expect(offlineNotice?.message).toContain('NOT saved')
 
+    // Back online it is no longer true, so it goes (#179).
+    mockedIsOnline.mockReturnValue(true)
+    connectivityListener?.(true)
+    expect(useGlobalStore.getState().errors).toEqual([])
+
     stop()
   })
 })
