@@ -107,10 +107,11 @@ Two more items of the **Graph** menu help when a history is thin:
 - **Generate…** drafts a new history from an idea, a branch from an event, or
   events to fill a stretch. With a language model set up on the server, the
   model writes a new history or a branch, and whoever runs the server pays for
-  one request a run. Without one the events are placeholders to rewrite, and
-  the panel says so before and after. A branch leaves out the original's later
-  events unless you choose to keep them. A run can be cancelled, and goes on
-  when the panel is closed.
+  one request a run, or up to three when it fails. Without a model the events
+  are placeholders to rewrite, and the panel says so before and after. A branch
+  leaves out the original's later events unless you choose to keep them. A run
+  goes on when the panel is closed, and can be cancelled: a branch that is still
+  being copied is then removed, and anything else already written stays.
 - **Check this history…** lists what contradicts itself (an effect dated before
   its cause, a loop of causes, an event outside its arc), what is thin (long
   silences, events nothing leads to or follows from, events in no arc) and
@@ -119,8 +120,9 @@ Two more items of the **Graph** menu help when a history is thin:
 
 ## 8. The same, from a script
 
-Everything in the interface is also a CLI command and an MCP tool, so agents
-and scripts can build histories too:
+Building, generating, branching and exporting histories are also CLI commands
+and MCP tools, so agents and scripts can do them too. *Check this history…* is
+in the app and the API ([`api-integration.md`](api-integration.md#checking-a-history)):
 
 ```bash
 ./bin/althistory graph create "The Engine Age"

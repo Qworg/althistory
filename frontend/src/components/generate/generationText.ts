@@ -10,10 +10,16 @@ const KIND_NAMES: Record<GenerationKind, string> = {
   expand: 'The filled-in stretch',
 }
 
-/** What the person called a run, or what it is when its name isn't known: a heading. */
+/** Text on one line, cut at a word when it is longer than a heading ought to be. */
+export function shortened(text: string, length = 60): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > length ? `${line.slice(0, length - 1).replace(/\s+\S*$/, '')}…` : line
+}
+
+/** What the graph a run made is called, else what the person asked for, else what it is: a heading. */
 export function runTitle({ job, name }: Pick<Run, 'job' | 'name'>): string {
   // An expansion's result is named for its kind, not for the graph it went into.
-  return name ?? (job.kind === 'expand' ? undefined : job.result?.graphName) ?? KIND_NAMES[job.kind]
+  return (job.kind === 'expand' ? undefined : job.result?.graphName) ?? name ?? KIND_NAMES[job.kind]
 }
 
 /** The same in a sentence: "“Engines at sea”", "The branch". */
@@ -59,6 +65,28 @@ export function outcomeText(run: Run): string {
   const dropped = job.result?.droppedLaterEvents ?? 0
   return `Wrote ${wrote}.${dropped > 0 ? ` ${countNoun(dropped, 'later event')} of the original ${dropped === 1 ? 'was' : 'were'} left out.` : ''}`
 }
+
+/**
+ * What is known of a run the server forgot when it was restarted. A graph
+ * becomes visible once it is whole enough to be written to, so one may have
+ * appeared after the run was last heard of; a branch's copy cut short is removed.
+ */
+export function forgottenText({ job }: Pick<Run, 'job'>): string {
+  const start = 'The server no longer knows this run: it was restarted.'
+  if (wroteAnything(job.written)) return `${start} What it had written stays: ${countsText(job.written)}, or some more.`
+  if (job.kind === 'expand') return `${start} It had written nothing when last heard of; events it added since are in an arc of their own.`
+  return job.graphId
+    ? `${start} The graph it had made is there, with what the run had written by then.`
+    : `${start} It had made no graph when last heard of. If one has appeared since, it holds what the run had written by then.`
+}
+
+/** What to do about events that were added to a graph and are not wanted: the edit history doesn't hold them. */
+export function goingBackText({ job }: Pick<Run, 'job'>): string | null {
+  if (job.kind !== 'expand' || !isWritten(job)) return null
+  return 'Undo (Ctrl+Z) doesn’t take these back. To do that, open Versions and restore the version from before them, or delete them with their arc.'
+}
+
+const isWritten = ({ status, written }: Run['job']): boolean => status !== 'running' && wroteAnything(written)
 
 /** Who wrote the events, for a run that wrote any. */
 export function sourceText(run: Run): string | null {

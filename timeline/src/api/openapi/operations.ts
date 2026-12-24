@@ -1294,7 +1294,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/generate/jobs/:id/cancel': {
     summary:
       'Cancel a generation job. It stops before its next write; what it already wrote stays in the ' +
-      'graph. A job that already finished is returned as it is.',
+      'graph, except a branch that is still being copied, which is removed. `unwinding` is set until ' +
+      'the run has stopped. A job that already finished is returned as it is.',
     response: 'GenerationJob',
     envelope: 'bare',
     auth: 'required',

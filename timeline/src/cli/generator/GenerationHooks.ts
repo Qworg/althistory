@@ -9,10 +9,12 @@
  *
  * A run writes as it goes -- the graph and its calendar, then the arcs, then
  * the events, then the causal links -- so what has been written when a run is
- * cancelled stays written. The progress says what that is.
+ * cancelled stays written. The progress says what that is. The one step undone
+ * is a branch's copy of its source: until the copy is whole the branch is
+ * hidden, and a run that stops there removes it.
  */
 
-export type GenerationPhase = 'planning' | 'drafting' | 'graph' | 'arcs' | 'events' | 'links' | 'done';
+export type GenerationPhase = 'planning' | 'drafting' | 'copying' | 'graph' | 'arcs' | 'events' | 'links' | 'done';
 
 /** Who wrote the events: a model, or the template used when there was no model key or answer. */
 export type GenerationSourceKind = 'model' | 'template';
@@ -62,6 +64,8 @@ export class GenerationRun {
   readonly written: GenerationWritten = { events: 0, arcs: 0, relationships: 0 };
   private planned: GenerationWritten = { events: 0, arcs: 0, relationships: 0 };
   private graphId?: string;
+  /** How much of the source a branch has copied, from 0 to 1; undefined for a run that copies nothing. */
+  private copied?: number;
   private source?: GenerationSourceKind;
 
   constructor(private readonly hooks: GenerationHooks = {}) {}
@@ -71,6 +75,11 @@ export class GenerationRun {
     if (this.hooks.signal?.aborted) {
       throw new GenerationCancelledError({ ...this.written });
     }
+  }
+
+  /** Fires when the run is cancelled. */
+  get signal(): AbortSignal | undefined {
+    return this.hooks.signal;
   }
 
   /** What the writes will come to, so the fraction can be measured against it. */
@@ -84,14 +93,25 @@ export class GenerationRun {
     if (source !== undefined) this.source = source;
   }
 
-  /** The share of the run done: the draft is a tenth, the writes the rest. */
+  /** A branch is copying its source. Said once a percent; stops the run like a checkpoint. */
+  copying(share: number): void {
+    this.checkpoint();
+    const percent = Math.floor(share * 100);
+    if (this.copied !== undefined && percent <= Math.floor(this.copied * 100)) return;
+    this.copied = share;
+    this.report('copying', `Copying the graph (${percent}%)`);
+  }
+
+  /** The share of the run done: the draft is a tenth, a copy half, the writes the rest. */
   private fraction(phase: GenerationPhase): number {
     if (phase === 'planning') return 0;
     if (phase === 'drafting') return 0.05;
     if (phase === 'done') return 1;
+    const before = 0.1 + 0.5 * (this.copied ?? 0);
+    if (phase === 'copying') return before;
     const total = this.planned.events + this.planned.arcs + this.planned.relationships;
     const done = this.written.events + this.written.arcs + this.written.relationships;
-    return total === 0 ? 0.1 : 0.1 + 0.9 * Math.min(1, done / total);
+    return total === 0 ? before : before + (1 - before) * Math.min(1, done / total);
   }
 
   report(phase: GenerationPhase, message: string): void {

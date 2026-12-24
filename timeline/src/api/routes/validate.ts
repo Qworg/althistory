@@ -44,7 +44,7 @@ import {
 } from '@/services/entityRules';
 import { isArcLevel } from '@/models/Arc';
 import { missingGraphs } from '@/services/exportable';
-import { checkHistory } from '@/services/historyCheck';
+import { sharedHistoryCheck } from '@/services/historyCheck';
 import { stronglyConnected, successors } from '@/services/importPlan';
 import { EMPTY_GRAPH, liveGraph } from '@/services/storedGraph';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
@@ -291,19 +291,16 @@ validateRoutes.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const graphId = requireGraphId(req);
     const { graphRepository } = req.container;
-    const head = (await graphRepository.readHead(graphId))?.data ?? EMPTY_GRAPH;
-    const live = await liveGraph(await req.container.graphScopedRepositories(graphId));
+    // The feed has a number for every change it announces, to an entity or a graph: while it stands, so does the graph.
+    const state = `${graphId}@${req.container.changeFeedService.cursor}`;
+    const calendar = await requestCalendar(req);
     const exists = async (id: string): Promise<boolean> => (await graphRepository.findById(id)) !== null;
-    res.json({
-      graphId,
-      ...checkHistory({
-        graphId,
-        head,
-        live,
-        calendar: await requestCalendar(req),
-        missingGraphs: await missingGraphs(head, graphId, exists),
-      }),
+    const check = await sharedHistoryCheck(state, async () => {
+      const head = (await graphRepository.readHead(graphId))?.data ?? EMPTY_GRAPH;
+      const live = await liveGraph(await req.container.graphScopedRepositories(graphId));
+      return { graphId, head, live, calendar, missingGraphs: await missingGraphs(head, graphId, exists) };
     });
+    res.json({ graphId, ...check });
   })
 );
 

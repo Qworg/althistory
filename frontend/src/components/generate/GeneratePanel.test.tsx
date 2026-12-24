@@ -7,6 +7,7 @@ import { READS, setBrowserKey } from '@/test/browserKey'
 import { answerEmptyGraphContent, answerGraphReads } from '@/test/apiStubs'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { GenerationJob } from '@/types/generation'
 import type { Event } from '@/types'
 import { GeneratePanel } from './GeneratePanel'
@@ -73,6 +74,7 @@ describe('Generate', () => {
     resetRuns()
     resetDraft()
     setBrowserKey(null)
+    useWorldCalendarStore.setState({ calendar: null })
     useGlobalStore.setState(before, true)
   })
 
@@ -89,13 +91,86 @@ describe('Generate', () => {
       kind: 'timeline',
       body: { premise: 'The engine works', divergencePoint: 'In 1843 it runs', eventCount: 30, depth: 1, style: 'narrative' },
     })
-    expect(await screen.findByRole('progressbar', { name: 'Generating New history' })).toHaveAttribute('aria-valuenow', '25')
+    expect(await screen.findByRole('progressbar', { name: 'Generating The engine works' })).toHaveAttribute('aria-valuenow', '25')
     expect(screen.getByText('Drafting the events…')).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'New history' })).toHaveFocus()
+    expect(screen.getByRole('heading', { name: 'The engine works' })).toHaveFocus()
     expect(await axe(container)).toHaveNoViolations()
 
     await press(/^Cancel/)
     expect(await screen.findByText('Cancelled. Nothing was written.')).toBeInTheDocument()
+  })
+
+  it('stays with a cancelled run until it has stopped, and says why it still counts', async () => {
+    cancel.mockResolvedValue(job({ status: 'cancelled', unwinding: true }))
+    get.mockResolvedValue(job({ status: 'cancelled', unwinding: true }))
+    show()
+    type('What is different', 'The engine works')
+    type('Where history turns', 'In 1843')
+    await press('Generate the history')
+    await userEvent.click(await screen.findByRole('button', { name: /^Cancel/ }))
+    expect(await screen.findByText('Cancelling…')).toBeInTheDocument()
+    expect(screen.getByText(/Until then it counts as one of your runs/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Cancel/ })).toBeDisabled()
+    expect(screen.queryByText(/Nothing was written/)).not.toBeInTheDocument()
+    get.mockResolvedValue(job({ status: 'cancelled' }))
+    expect(await screen.findByText('Cancelled. Nothing was written.', undefined, { timeout: 3000 })).toBeInTheDocument()
+  })
+
+  it('takes the number of a year as the invented world’s, and shows one in its calendar', async () => {
+    useWorldCalendarStore.setState({
+      calendar: { version: 2, dayLength: 108_000, primary: 'r', calendars: [{ id: 'r', name: 'Reckoning', parts: [{ name: 'Thaw', days: 60 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }] },
+    } as never)
+    show()
+    await choose(/An invented world/)
+    expect(screen.getByLabelText('From (optional)')).toHaveAccessibleDescription('Such as 312 AR, or just 312. Left out: year 1.')
+    type('The world', 'A drowned land')
+    type('From (optional)', '312')
+    type('To (optional)', 'Thaw 4, 400 AR')
+    await press('Generate the history')
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({ startDate: '312 AR', endDate: 'Thaw 4, 400 AR' }) }))
+
+    // Without that calendar its years are numbered.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).toBeEnabled())
+    await userEvent.click(screen.getByRole('checkbox', { name: /Use the open graph’s calendar/ }))
+    type('The world', 'A drowned land')
+    type('From (optional)', '1')
+    await press('Generate the history')
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({ startDate: 'Year 1' }) }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).toBeEnabled())
+    type('The world', 'A drowned land')
+    type('From (optional)', 'long ago')
+    await press('Generate the history')
+    expect(screen.getByRole('alert')).toHaveTextContent(/^From: .*long ago/)
+    expect(start).toHaveBeenCalledTimes(2)
+  })
+
+  it('says when to try again after the key’s own rate was passed', async () => {
+    start.mockRejectedValue(
+      Object.assign(new Error('Starting a generation was refused. Try again shortly.'), { status: 429, refusal: 'Starting a generation was refused.', retryAfter: 90 })
+    )
+    show()
+    type('What is different', 'The engine works')
+    type('Where history turns', 'In 1843')
+    await press('Generate the history')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Starting a generation was refused. Try again in 2 minutes. Nothing was started.')
+  })
+
+  it('names the graph that filled-in events went to when another is open', async () => {
+    vi.spyOn(apiClient.graphs, 'getAll').mockResolvedValue({ graphs: [{ id: 'graph_9', name: 'Tide War' }], total: 1 } as never)
+    start.mockResolvedValue(
+      job({
+        kind: 'expand',
+        status: 'completed',
+        graphId: 'graph_9',
+        written: { events: 3, arcs: 1, relationships: 0 },
+        result: { graphId: 'graph_9', graphName: 'Expanded Timeline', eventCount: 3, arcCount: 1, relationshipCount: 0, arcs: [{ id: 'arc_1', name: 'New' }] },
+      })
+    )
+    show()
+    await choose(/Fill in a stretch/)
+    await press('Add the events')
+    expect(await screen.findByRole('button', { name: 'Show on the timeline in “Tide War”' })).toBeInTheDocument()
+    expect(screen.getByText(/Undo \(Ctrl\+Z\) doesn’t take these back/)).toBeInTheDocument()
   })
 
   it('asks for what is missing before it asks the server', async () => {
@@ -156,10 +231,10 @@ describe('Generate', () => {
     expect(await screen.findByText(/No language model is set up on this server, so the text comes from templates/)).toBeInTheDocument()
   })
 
-  it('says a model’s run is one request the server’s owner pays for, and that its price is not known', async () => {
+  it('says a model’s run is usually one request, that the server’s owner pays for, and that its price is not known', async () => {
     modelIs(true)
     show()
-    expect(await screen.findByText(/one request to it for each run, paid for by whoever runs the server.*doesn’t report the price/)).toBeInTheDocument()
+    expect(await screen.findByText(/usually one request to it for each run, up to three if it fails, paid for by whoever runs the server.*doesn’t report the price/)).toBeInTheDocument()
   })
 
   it.each([

@@ -17,6 +17,23 @@ export function formatInWorld(set: WorldCalendarSet, position: AxisTime | number
   return formatWorldPosition(calendarIn(set, calendarId), position, precision)
 }
 
+/**
+ * A year given by its number alone ("312"), in the notation of the world's
+ * primary calendar ("312 AR"): of its last era, which is the one that goes on.
+ * Null when the text is no such number, or the year lies past the axis. For a
+ * field that says it takes the world's years; elsewhere a bare number is
+ * refused, as it could be a Gregorian year.
+ */
+export function bareYearInWorld(set: WorldCalendarSet, text: string): string | null {
+  const trimmed = text.trim()
+  if (!/^\d{1,9}$/.test(trimmed) || Number(trimmed) === 0) return null
+  const calendar = calendarIn(set)
+  const eras = calendar.definition.eras ?? []
+  const year = (eras[eras.length - 1]?.from ?? 1) + Number(trimmed) - 1
+  const fields = { year, part: 0, day: 1, hour: 0, minute: 0, second: 0 }
+  return worldPeriod(calendar, fields, 'year') ? formatWorldFields(calendar, fields, 'year') : null
+}
+
 /** What a date read where it enters names: its instant, how much of it is known, and (a world's) the calendar it was given in. */
 export interface ReadTimestamp {
   iso: string

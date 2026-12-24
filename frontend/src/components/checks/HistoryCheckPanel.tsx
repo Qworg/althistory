@@ -6,7 +6,7 @@ import { refusalMessage } from '@/services/keyRefusals'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { SECONDARY_BUTTON, countNoun, joinList } from '@/components/branch/branchUi'
 import type { Finding, FindingItem, FindingRef, HistoryCheck } from '@/types/historyCheck'
-import { LEVELS, itemText, refDate, refName, wordsFor } from './findingText'
+import { LEVELS, itemText, notJudgedText, refDate, refName, wordsFor } from './findingText'
 import { useShowInTimeline } from './useShowInTimeline'
 
 export interface HistoryCheckPanelProps {
@@ -100,9 +100,11 @@ function Summary({ check, graphName }: { check: HistoryCheck; graphName: string 
     ...(totals.thin > 0 ? [countNoun(totals.thin, 'thin place')] : []),
     ...(totals.idea > 0 ? [countNoun(totals.idea, 'idea')] : []),
   ]
+  const unsure = notJudgedText(check)
   return (
     <>
-      {found.length === 0 ? 'Nothing found' : joinList(found)} in {name} ({what}).
+      {found.length === 0 ? (unsure ? 'Nothing found by what could be checked' : 'Nothing found') : joinList(found)} in {name} ({what}).
+      {unsure && ` ${unsure}`}
     </>
   )
 }

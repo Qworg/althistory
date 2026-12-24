@@ -2118,8 +2118,21 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           required: ['kind', 'level', 'total', 'items'],
         },
       },
+      notJudged: {
+        type: 'array',
+        description: 'The checks there was too little to make: that they found nothing says nothing.',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['long_gap', 'arc_uneven'] },
+            message: { type: 'string' },
+            count: { type: 'integer', description: 'How many arcs, for `arc_uneven`.' },
+          },
+          required: ['kind', 'message'],
+        },
+      },
     },
-    required: ['graphId', 'checked', 'totals', 'findings'],
+    required: ['graphId', 'checked', 'totals', 'findings', 'notJudged'],
   },
   GenerationJob: {
     type: 'object',
@@ -2128,10 +2141,19 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       kind: { type: 'string', enum: ['timeline', 'branch', 'expand'] },
       status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled'] },
       progress: { type: 'integer', description: '0 to 100.' },
-      phase: { type: 'string', description: 'planning, drafting, graph, arcs, events, links or done.' },
+      phase: {
+        type: 'string',
+        description: 'planning, drafting, copying (a branch), graph, arcs, events, links or done.',
+      },
       message: { type: 'string' },
+      unwinding: {
+        type: 'boolean',
+        enum: [true],
+        description:
+          'Only on a cancelled job whose run has not stopped yet: `written`, `graphId` and `message` are final once it is gone, and it counts toward the limits until then.',
+      },
       dryRun: { type: 'boolean' },
-      graphId: { type: 'string', description: 'The graph being written, once it exists.' },
+      graphId: { type: 'string', description: 'The graph being written, once it can be opened.' },
       source: {
         type: 'string',
         enum: ['model', 'template'],

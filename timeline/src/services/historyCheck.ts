@@ -14,15 +14,27 @@
  *   - `idea`: a suggestion.
  */
 
-import { type WorldCalendarSet, compareInstants, msApart, toAxisTime, toInstant } from '@althistory/calendar';
-import type { Event } from '@/models/Event';
+import {
+  type WorldCalendarSet,
+  addInstantMs,
+  calendarIn,
+  compareInstants,
+  dateAt,
+  dateCalendarOf,
+  datePrecisionOf,
+  instantOfAxisTime,
+  msApart,
+  toAxisTime,
+  toInstant,
+  worldPeriod,
+} from '@althistory/calendar';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
 import { arcsOf } from '@/services/entityRules';
-import { type GraphProblem, type GraphRule, settleGraph } from '@/services/exportable';
+import { type GraphProblem, type GraphRule, settleGraphInSteps } from '@/services/exportable';
 import { stronglyConnected, successors } from '@/services/importPlan';
 import { eachOnce, missingArcWarnings } from '@/services/storedGraph';
-import { eventGaps } from '@/services/temporalGaps';
 import { afterEvent } from '@/utils/rangeBound';
+import { currentSignal, detachedFromRequest, raceAbort } from '@/utils/requestBudget';
 
 export type FindingLevel = 'problem' | 'thin' | 'idea';
 
@@ -75,27 +87,37 @@ export interface Finding {
   items: FindingItem[];
 }
 
+/** A check there was too little to make: that it found nothing says nothing. */
+export interface NotJudged {
+  kind: 'long_gap' | 'arc_uneven';
+  message: string;
+  /** How many arcs, for `arc_uneven`. */
+  count?: number;
+}
+
 export interface HistoryCheck {
   checked: { events: number; arcs: number; relationships: number };
   /** How many findings there are at each level, those `items` leaves out included. */
   totals: Record<FindingLevel, number>;
   findings: Finding[];
+  notJudged: NotJudged[];
 }
 
 /** How many of one kind are listed. */
 export const MAX_ITEMS = 50;
 /** How many events one item names. */
 const MAX_NAMED = 12;
-/** A gap is long when it is this many times the graph's median gap... */
+/** A gap is long when it is this many times the graph's median interval between neighbours... */
 const LONG_GAP_TIMES = 5;
 /** ...and at least this part of the whole span. */
 const LONG_GAP_PART = 0.05;
-/** Fewer gaps than this have no usual length to be longer than. */
-const MIN_GAPS = 5;
-/** An arc with this many events can be uneven. */
-const MIN_ARC_EVENTS = 3;
-/** ...when one stretch without any is this part of it. */
+/** Fewer events than this have no usual interval to be longer than, and no even spread to depart from. */
+export const MIN_TO_JUDGE = 6;
+/** An arc is uneven when one stretch without an event is this part of it... */
 const UNEVEN_PART = 0.5;
+/** ...and so long that no more than this part of arcs would have one if their events fell by chance. */
+const UNEVEN_CHANCE = 0.01;
+const DAY_MS = 86_400_000n;
 /** Fewer events than this need no arc to be read. */
 const MIN_ARC_WORTHY = 3;
 /** More suggested arcs than this are no help: events further apart are then taken together. */
@@ -135,10 +157,33 @@ const own = <T>(record: Record<string, T>, id: string): T | undefined =>
   Object.prototype.hasOwnProperty.call(record, id) ? record[id] : undefined;
 const quoted = (ref: FindingRef): string => (ref.name === undefined ? `"${ref.id}"` : `"${ref.name}"`);
 
+/**
+ * How much of an arc one stretch without an event may take before it is more
+ * than chance. Of `n` events, with two at the ends (as in an arc drawn round
+ * them), the others cut it into `n - 1` stretches; the chance that one of these
+ * takes more than `x` of it is at most `(n - 1) * (1 - x) ** (n - 2)`.
+ */
+function unevenPart(events: number): number {
+  const stretches = events - 1;
+  return Math.max(UNEVEN_PART, 1 - (UNEVEN_CHANCE / stretches) ** (1 / (stretches - 1)));
+}
+
+/** A stretch without an event. `previous` and `next` are what it lies between, where it does. */
+interface Gap {
+  start: Date;
+  end: Date;
+  ms: number;
+  previous?: LiveEvent;
+  next?: LiveEvent;
+}
+
 class Checker {
   private readonly events: LiveEvent[] = [];
   private readonly arcs = new Map<string, LiveArc>();
   private readonly byKind = new Map<FindingKind, Finding>();
+  private readonly notJudged: NotJudged[] = [];
+  /** See `after`. */
+  private readonly ends = new Map<LiveEvent, Date>();
   /** Links whose two ends are events of this graph. */
   private readonly links: Array<{ cause: string; effect: string }> = [];
   /** Every event of this graph a link names, another graph's at its other end or not. */
@@ -169,12 +214,17 @@ class Checker {
     }
   }
 
-  run(): HistoryCheck {
-    this.rules();
+  /** The whole check, with a pause wherever another request may go first. */
+  *run(): Generator<undefined, HistoryCheck> {
+    yield* this.rules();
+    yield;
     this.loops();
+    yield;
     this.gaps();
     this.unlinked();
+    yield;
     this.placement();
+    yield;
     this.arcContents();
     this.sameSpans();
     const findings = [...this.byKind.values()];
@@ -191,6 +241,7 @@ class Checker {
       },
       totals,
       findings,
+      notJudged: this.notJudged,
     };
   }
 
@@ -231,13 +282,17 @@ class Checker {
 
   // --- what is wrong --------------------------------------------------------
 
-  private rules(): void {
+  private *rules(): Generator<undefined, void> {
     const { head, live, graphId, calendar, missingGraphs } = this.input;
     // `everyFault`: an event without an actor is one problem, not also a
     // missing event for each of its links, which is how an export sees it.
     const options = { graphId, calendar, everyFault: true };
+    const inHead = (yield* settleGraphInSteps(head, { ...options, missingGraphs })).problems;
+    yield;
+    const inLive = (yield* settleGraphInSteps(live, options)).problems;
+    yield;
     const problems: Array<Omit<GraphProblem, 'rule'> & { rule: GraphRule | 'event_arc_missing' }> = [
-      ...eachOnce(settleGraph(head, { ...options, missingGraphs }).problems, settleGraph(live, options).problems),
+      ...eachOnce(inHead, inLive),
       ...eachOnce(missingArcWarnings(head), missingArcWarnings(live)),
     ];
     for (const { rule, entityType, entityId, message, details } of problems) {
@@ -325,38 +380,80 @@ class Checker {
 
   // --- what is thin ---------------------------------------------------------
 
-  /** The first moment after the last of these events. */
-  private endOf(events: readonly LiveEvent[]): Date {
-    let end = events[0]!.timestamp;
-    for (const event of events) {
-      const after = afterEvent(event, this.input.calendar);
-      if (compareInstants(after, end) > 0) end = after;
+  /**
+   * The first moment after what is known of an event's date: it fills its
+   * year, its month or its day. A date with a time is its own moment.
+   */
+  private after(event: LiveEvent): Date {
+    const known = this.ends.get(event);
+    if (known) return known;
+    const { calendar } = this.input;
+    let end = afterEvent(event, calendar);
+    if (datePrecisionOf(event.metadata) === 'day') {
+      const at = toAxisTime(event.timestamp)!;
+      if (calendar) {
+        const compiled = calendarIn(calendar, dateCalendarOf(event.metadata));
+        const day = worldPeriod(compiled, dateAt(compiled, at), 'day');
+        const last = day && day.start === at ? instantOfAxisTime(day.end) : null;
+        if (last) end = addInstantMs(last, 1);
+      } else if (at % DAY_MS === 0n) end = addInstantMs(event.timestamp, Number(DAY_MS));
     }
+    this.ends.set(event, end);
     return end;
   }
 
-  private gapsOf(events: readonly LiveEvent[], start: Date, end: Date, minMs: number) {
-    // `eventGaps` reads an event's id, description, moment and precision.
-    return eventGaps(events as unknown as Event[], { start, end }, minMs, this.input.calendar);
+  /**
+   * What lies between neighbouring events, in order: one for each pair, of no
+   * length where the first fills the time to the second. With `within`, also
+   * what lies before the first and after the last in that arc.
+   */
+  private between(events: readonly LiveEvent[], within?: { start: Date; end: Date }): Gap[] {
+    const gaps: Gap[] = [];
+    let [from, previous] = [within?.start, undefined as LiveEvent | undefined];
+    const upTo = (end: Date, next?: LiveEvent): void => {
+      if (from) gaps.push({ start: from, end, ms: Math.max(0, msApart(from, end)), previous, next });
+    };
+    for (const event of events) {
+      upTo(event.timestamp, event);
+      const after = this.after(event);
+      if (!from || compareInstants(after, from) >= 0) [from, previous] = [after, event];
+    }
+    if (within) upTo(within.end);
+    return gaps;
   }
 
-  /** Stretches without an event that are long beside the graph's own. */
+  /** A gap as it is told: from the day of the event before it, not from the day after. */
+  private said({ start, end, previous }: Gap): { start: string; end: string } {
+    const from = previous && datePrecisionOf(previous.metadata) === 'day' ? previous.timestamp : start;
+    return { start: from.toISOString(), end: end.toISOString() };
+  }
+
+  /**
+   * Stretches without an event that are long beside the graph's own. Every
+   * interval between neighbours counts, those of no length too: in annals, or
+   * where much happens on a few days, no time between events is what is usual.
+   */
   private gaps(): void {
-    if (this.events.length <= MIN_GAPS) return;
-    const [start, end] = [this.events[0]!.timestamp, this.endOf(this.events)];
-    const gaps = this.gapsOf(this.events, start, end, 0);
-    if (gaps.length < MIN_GAPS) return;
-    const lengths = gaps.map(({ durationMs }) => durationMs).sort((a, b) => a - b);
+    if (this.events.length === 0) return;
+    const [first, last] = [this.events[0]!, this.events[this.events.length - 1]!];
+    if (this.events.length < MIN_TO_JUDGE) {
+      this.notJudged.push({
+        kind: 'long_gap',
+        message: `Long silences: fewer than ${MIN_TO_JUDGE} events are too few to tell what is usual`,
+      });
+      return;
+    }
+    const gaps = this.between(this.events);
+    const lengths = gaps.map(({ ms }) => ms).sort((a, b) => a - b);
     const usual = lengths[Math.floor(lengths.length / 2)]!;
-    const long = Math.max(usual * LONG_GAP_TIMES, msApart(start, end) * LONG_GAP_PART);
+    const long = Math.max(usual * LONG_GAP_TIMES, msApart(first.timestamp, last.timestamp) * LONG_GAP_PART);
     for (const gap of gaps) {
-      if (gap.durationMs < long || !gap.previous || !gap.next) continue;
-      const { previous, next } = gap;
+      const { ms, previous, next } = gap;
+      if (ms <= 0 || ms < long || !previous || !next) continue;
       this.add('thin', 'long_gap', () => ({
-        message: `Nothing happens between "${previous.name}" and "${next.name}", far longer than is usual in this history`,
+        message: `Nothing happens between "${previous.description}" and "${next.description}", far longer than is usual in this history`,
         entities: [this.ref('event', previous.id), this.ref('event', next.id)],
-        start: gap.start,
-        end: gap.end,
+        ...this.said(gap),
       }));
     }
   }
@@ -380,9 +477,37 @@ class Checker {
     }
   }
 
-  /** The arc that runs over a moment, the shortest where several do. */
-  private arcOver(arcs: readonly LiveArc[], at: Date): LiveArc | undefined {
-    return arcs.find(({ start, end }) => compareInstants(start, at) <= 0 && compareInstants(at, end) <= 0);
+  /**
+   * The arc that runs over each of these events, the shortest where several
+   * do. Each arc, the shortest first, takes the events no other has; `next`
+   * leads past those taken, so an event is looked at about once in all.
+   */
+  private arcsOver(events: readonly LiveEvent[]): Array<LiveArc | undefined> {
+    const over = new Array<LiveArc | undefined>(events.length).fill(undefined);
+    const next = Array.from({ length: events.length + 1 }, (_, index) => index);
+    const free = (from: number): number => {
+      let at = from;
+      while (next[at] !== at) at = next[at] = next[next[at]!]!;
+      return at;
+    };
+    const shortestFirst = [...this.arcs.values()].sort((a, b) => msApart(a.start, a.end) - msApart(b.start, b.end));
+    for (const arc of shortestFirst) {
+      let [low, high] = [0, events.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (compareInstants(events[middle]!.timestamp, arc.start) < 0) low = middle + 1;
+        else high = middle;
+      }
+      for (
+        let at = free(low);
+        at < events.length && compareInstants(events[at]!.timestamp, arc.end) <= 0;
+        at = free(at)
+      ) {
+        over[at] = arc;
+        next[at] = at + 1;
+      }
+    }
+    return over;
   }
 
   /** Events in no arc, and arcs that could hold them. */
@@ -398,10 +523,10 @@ class Checker {
       this.newArcs(loose);
       return;
     }
-    const shortestFirst = [...this.arcs.values()].sort((a, b) => msApart(a.start, a.end) - msApart(b.start, b.end));
     const uncovered: LiveEvent[] = [];
-    for (const event of loose) {
-      const over = this.arcOver(shortestFirst, event.timestamp);
+    const arcsOver = this.arcsOver(loose);
+    for (const [index, event] of loose.entries()) {
+      const over = arcsOver[index];
       if (!over) uncovered.push(event);
       this.add('thin', 'event_without_arc', () => ({
         message: `"${event.description}" is in no arc${over ? `; "${over.name}" runs over its date` : ''}`,
@@ -425,27 +550,62 @@ class Checker {
           into.add(id);
       for (const id of into) held.get(id)!.push(event);
     }
+    let tooFew = 0;
+    // An arc is empty, or has an empty stretch, because one inside it has: that one is told, not both.
+    const holdsArcs = new Set([...this.arcs.values()].map(({ parent }) => parent));
+    const uneven = new Map<string, Gap>();
     for (const arc of this.arcs.values()) {
       const events = held.get(arc.id)!;
       if (events.length === 0) {
+        if (holdsArcs.has(arc.id)) continue;
         this.add('thin', 'arc_empty', () => ({
           message: `No event is in the arc "${arc.name}"`,
           entities: [this.ref('arc', arc.id)],
         }));
         continue;
       }
-      const length = msApart(arc.start, arc.end);
-      if (events.length < MIN_ARC_EVENTS || length <= 0) continue;
-      const widest = this.gapsOf(events, arc.start, arc.end, length * UNEVEN_PART)[0];
-      if (!widest) continue;
+      if (events.length < MIN_TO_JUDGE) {
+        tooFew++;
+        continue;
+      }
+      const widest = this.emptyStretch(events, arc);
+      if (widest) uneven.set(arc.id, widest);
+    }
+    const told = new Set<string>();
+    const stretch = (id: string, { start, end }: Gap): string =>
+      JSON.stringify([id, start.toISOString(), end.toISOString()]);
+    for (const [id, gap] of uneven) {
+      const seen = new Set([id]);
+      for (let up = this.arcs.get(id)!.parent; up !== null && !seen.has(up); up = this.arcs.get(up)?.parent ?? null) {
+        seen.add(up);
+        told.add(stretch(up, gap));
+      }
+    }
+    for (const [id, gap] of uneven) {
+      if (told.has(stretch(id, gap))) continue;
+      const { name } = this.arcs.get(id)!;
       this.add('thin', 'arc_uneven', () => ({
-        message: `Half or more of the arc "${arc.name}" passes without an event`,
-        entities: [this.ref('arc', arc.id)],
-        start: widest.start,
-        end: widest.end,
-        count: events.length,
+        message: `Half or more of the arc "${name}" passes without an event, more than chance would leave`,
+        entities: [this.ref('arc', id)],
+        ...this.said(gap),
+        count: held.get(id)!.length,
       }));
     }
+    if (tooFew > 0) {
+      this.notJudged.push({
+        kind: 'arc_uneven',
+        message: `Long empty stretches in ${tooFew} ${tooFew === 1 ? 'arc' : 'arcs'}: fewer than ${MIN_TO_JUDGE} events are too few to tell`,
+        count: tooFew,
+      });
+    }
+  }
+
+  /** The widest stretch of an arc without one of its events, when it is wider than chance would leave. */
+  private emptyStretch(events: readonly LiveEvent[], arc: { start: Date; end: Date }): Gap | undefined {
+    const length = msApart(arc.start, arc.end);
+    if (events.length < MIN_TO_JUDGE || length <= 0) return undefined;
+    const widest = this.between(events, arc).reduce((a, b) => (b.ms > a.ms ? b : a));
+    return widest.ms >= length * unevenPart(events.length) ? widest : undefined;
   }
 
   // --- ideas ----------------------------------------------------------------
@@ -490,22 +650,89 @@ class Checker {
     let window = positive[Math.floor(positive.length / 2)]! * 3;
     let runs = runsWithin(window);
     while (runs.length > MAX_NEW_ARCS) runs = runsWithin((window *= 2));
-    for (const run of runs) {
+    // An arc with a long empty stretch is no period: what lies on either side of it may be one.
+    const periods = runs.flatMap((run) => this.evenParts(run));
+    const largest = [...periods].sort((a, b) => b.length - a.length).slice(0, MAX_NEW_ARCS);
+    for (const run of periods.filter((period) => largest.includes(period))) {
       // The whole history in one arc says nothing about it.
       if (run.length === this.events.length) continue;
       const [first, last] = [run[0]!, run[run.length - 1]!];
+      const { start, end } = this.spanOf(run);
+      // At one moment, with a time: no arc can be drawn round them.
+      if (compareInstants(start, end) >= 0) continue;
       this.add('idea', 'new_arc', () => ({
         message: `${run.length} events from "${first.description}" to "${last.description}" lie close together and are in no arc`,
         entities: this.refs(run),
-        start: first.timestamp.toISOString(),
-        end: last.timestamp.toISOString(),
+        start: start.toISOString(),
+        end: end.toISOString(),
         count: run.length,
       }));
     }
+  }
+
+  /** The arc a run of events would make: from the first to the last, or over the day they share. */
+  private spanOf(run: readonly LiveEvent[]): { start: Date; end: Date } {
+    const [first, last] = [run[0]!, run[run.length - 1]!];
+    const end = compareInstants(first.timestamp, last.timestamp) < 0 ? last.timestamp : this.after(last);
+    return { start: first.timestamp, end: end === last.timestamp ? end : addInstantMs(end, -1) };
+  }
+
+  /** A run of events, parted where the arc it would make has a long empty stretch, each part large enough for one. */
+  private evenParts(run: readonly LiveEvent[]): LiveEvent[][] {
+    const parts: LiveEvent[][] = [];
+    const rest = [run];
+    while (rest.length > 0) {
+      const part = rest.pop()!;
+      if (part.length < MIN_ARC_WORTHY) continue;
+      const next = this.emptyStretch(part, this.spanOf(part))?.next;
+      if (!next) {
+        parts.push([...part]);
+        continue;
+      }
+      const at = part.indexOf(next);
+      rest.push(part.slice(at), part.slice(0, at));
+    }
+    return parts;
   }
 }
 
 /** Check a stored graph, both as its newest version and as the live store hold it. */
 export function checkHistory(input: HistoryCheckInput): HistoryCheck {
-  return new Checker(input).run();
+  const steps = new Checker(input).run();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The same check, letting other requests in between its steps. */
+async function checkInTurns(input: HistoryCheckInput): Promise<HistoryCheck> {
+  const steps = new Checker(input).run();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+/** Checks under way, by what they check. */
+const underWay = new Map<string, Promise<HistoryCheck>>();
+
+/**
+ * Check a graph, or wait for the check of the very same state of it that is
+ * under way (a second tab, an impatient "Check again"). It runs on after the
+ * request that began it is gone, for the others that wait for it.
+ *
+ * @param state names what is checked: equal only for the same graph, unchanged
+ */
+export function sharedHistoryCheck(state: string, input: () => Promise<HistoryCheckInput>): Promise<HistoryCheck> {
+  let check = underWay.get(state);
+  if (!check) {
+    check = detachedFromRequest(async () => checkInTurns(await input())).finally(() => underWay.delete(state));
+    // Whoever waits hears of a failure; when nobody does any more, it is no unhandled one.
+    check.catch(() => undefined);
+    underWay.set(state, check);
+  }
+  const signal = currentSignal();
+  return signal ? raceAbort(check, signal) : check;
 }

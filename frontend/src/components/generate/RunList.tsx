@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { useSwitchGraph } from '@/hooks/useGraphs'
+import { useGraphs, useSwitchGraph } from '@/hooks/useGraphs'
 import { getTabGraphId } from '@/services/activeGraph'
 import { useShowInTimeline } from '@/components/checks/useShowInTimeline'
-import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON } from '@/components/branch/branchUi'
-import { cancelRun, dismissRun, useRuns, type Run } from './generationJobs'
-import { countsText, outcomeText, runTitle, sourceText } from './generationText'
+import { PRIMARY_BUTTON, QUIET_BUTTON, SECONDARY_BUTTON, quoted } from '@/components/branch/branchUi'
+import { cancelRun, dismissRun, isOver, useRuns, type Run } from './generationJobs'
+import { forgottenText, goingBackText, outcomeText, runTitle, shortened, sourceText } from './generationText'
 
 /** The runs under way and just ended: progress, Cancel, and a way to what they made. */
 export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave: () => void }) {
@@ -12,7 +12,7 @@ export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave:
   const [all, setAll] = useState(false)
   if (runs.length === 0) return null
   // The form is under these: what ended is folded past the first two.
-  const shown = all ? runs : runs.filter((run, index) => index < 2 || run.job.status === 'running')
+  const shown = all ? runs : runs.filter((run, index) => index < 2 || !isOver(run.job))
   return (
     <section aria-label="Runs" className="space-y-3">
       {shown.map((run) => (
@@ -29,7 +29,10 @@ export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave:
 
 function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: () => void }) {
   const { job, contact } = run
-  const running = job.status === 'running' && (contact === 'ok' || contact === 'unreachable')
+  const running = !isOver(job) && (contact === 'ok' || contact === 'unreachable')
+  // Taken by the server, but the run has not stopped yet.
+  const stopping = job.status === 'cancelled'
+  const cancelling = run.cancelling || stopping
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (!focus) return
@@ -55,7 +58,7 @@ function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: (
             <div className="h-full bg-baseline transition-[width] duration-300 motion-reduce:transition-none" style={{ width: `${Math.max(job.progress, 2)}%` }} />
           </div>
           <p role="status" className="mt-1.5 text-ink-secondary">
-            {run.cancelling ? 'Cancelling…' : `${job.message}…`}
+            {cancelling ? 'Cancelling…' : `${job.message}…`}
           </p>
           {contact === 'unreachable' && (
             <p role="alert" className="mt-1 text-ink-secondary">
@@ -63,8 +66,12 @@ function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: (
             </p>
           )}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-ink-muted">You can close this panel: the run goes on.</p>
-            <button type="button" onClick={() => void cancelRun(job.id)} disabled={run.cancelling} className={SECONDARY_BUTTON}>
+            <p className="min-w-0 flex-1 text-xs text-ink-muted">
+              {stopping
+                ? 'It stops once the step it is on has ended, such as the language model’s answer. Until then it counts as one of your runs.'
+                : 'You can close this panel: the run goes on.'}
+            </p>
+            <button type="button" onClick={() => void cancelRun(job.id)} disabled={cancelling} className={SECONDARY_BUTTON}>
               Cancel<span className="sr-only"> {runTitle(run)}</span>
             </button>
           </div>
@@ -84,19 +91,19 @@ function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
   const [failed, setFailed] = useState<string | null>(null)
   const source = sourceText(run)
 
-  const outcome =
-    job.status !== 'running'
-      ? outcomeText(run)
-      : contact === 'lost'
-        ? `The server no longer knows this run: it was restarted. ${
-            job.written.events + job.written.arcs + job.written.relationships > 0
-              ? `What it had written stays: ${countsText(job.written)}, or some more.`
-              : 'It had written nothing when last heard of.'
-          }`
-        : 'This browser’s key may no longer read this run, so how it went isn’t known here.'
+  const outcome = isOver(job)
+    ? outcomeText(run)
+    : contact === 'lost'
+      ? forgottenText(run)
+      : 'This browser’s key may no longer read this run, so how it went isn’t known here.'
 
   const newArc = job.kind === 'expand' ? job.result?.arcs[0] : undefined
   const isOpen = job.graphId === getTabGraphId()
+  const goingBack = goingBackText(run)
+  const { data: graphs } = useGraphs()
+  const graphName = graphs?.graphs.find(({ id }) => id === job.graphId)?.name
+  // Another graph than the one open: which, before the person is taken there.
+  const inWhich = isOpen || !graphName ? '' : ` in ${quoted(shortened(graphName, 40))}`
   // Something to go to: the graph it made, or what it added to one.
   const { events, arcs } = job.written
   const madeSomething = job.kind !== 'expand' || events + arcs > 0
@@ -119,13 +126,14 @@ function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
         {outcome}
       </p>
       {source && <p className="mt-1 text-ink-secondary">{source}</p>}
+      {goingBack && <p className="mt-1 text-ink-secondary">{goingBack}</p>}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <button type="button" onClick={() => dismissRun(job.id)} className={QUIET_BUTTON}>
           Dismiss<span className="sr-only"> {runTitle(run)}</span>
         </button>
         {canOpen && (
           <button type="button" onClick={() => void open()} disabled={switchGraph.isPending} className={PRIMARY_BUTTON}>
-            {switchGraph.isPending ? 'Opening…' : newArc ? 'Show on the timeline' : job.kind === 'expand' ? 'Open the graph' : job.kind === 'branch' ? 'Open the branch' : 'Open the history'}
+            {switchGraph.isPending ? 'Opening…' : newArc ? `Show on the timeline${inWhich}` : job.kind === 'expand' ? `Open ${graphName ? quoted(shortened(graphName, 40)) : 'the graph'}` : job.kind === 'branch' ? 'Open the branch' : 'Open the history'}
           </button>
         )}
       </div>

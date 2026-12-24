@@ -14,6 +14,9 @@ import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
+import { newGraphId } from '@/models/Graph';
+import { detachedUntil } from '@/utils/requestBudget';
+import { discardCopy } from '@/services/graphCopyJobs';
 import { CausalRelationship } from '@/models/relationships';
 import {
   GenerateTimelineOptions,
@@ -353,6 +356,9 @@ export function parseTimeWindowExact(value: string, calendar?: WorldCalendarSet)
 
   return { start, end };
 }
+
+/** How long the making of a branch runs before it lets other requests in. */
+const YIELD_EVERY_MS = 20;
 
 export class TimelineGenerator {
   private readonly llmClient: LLMClient | null;
@@ -967,55 +973,21 @@ export class TimelineGenerator {
       arcs: 1,
       relationships: intermediateEvents.length > 0 ? intermediateEvents.length : 0,
     });
-    const branched = await container.graphService.branchGraph(options.sourceGraphId, {
-      name: options.branchName,
-    });
-    const branchedGraphId = branched.id;
+    const {
+      graphId: branchedGraphId,
+      pivot: branchPivotEvent,
+      droppedLaterEvents,
+    } = await this.makeBranch(options, container, run, pivotEvent);
     run.target(branchedGraphId, source);
     run.report('graph', `Branched the graph as "${options.branchName}"`);
     const targetScoped = await container.graphScopedRepositories(branchedGraphId);
-
-    // Copy ancestor events up to pivot into target graph store if not already present
-    const sourceEvents = await sourceScoped.eventRepository.findAll();
-    const ancestorEvents = sourceEvents.filter((e) => compareInstants(e.timestamp, pivotEvent.timestamp) <= 0);
-    run.checkpoint();
-
-    let branchPivotEvent = await targetScoped.eventRepository.findById(pivotEvent.id);
-    for (const ancestor of ancestorEvents) {
-      run.checkpoint();
-      const existing = await targetScoped.eventRepository.findById(ancestor.id);
-      if (!existing) {
-        const copied = await targetScoped.eventRepository.create({
-          id: ancestor.id,
-          description: ancestor.description,
-          timestamp: ancestor.timestamp,
-          actor: ancestor.actor,
-          target: ancestor.target,
-          metadata: ancestor.metadata,
-        });
-        if (ancestor.id === pivotEvent.id) {
-          branchPivotEvent = copied;
-        }
-      }
-    }
-    if (!branchPivotEvent) {
-      branchPivotEvent = pivotEvent;
-    }
-
-    // The other course replaces what came after the divergence, unless the
-    // caller asked to keep it beside the new events.
-    let droppedLaterEvents = 0;
-    if (!options.keepLaterEvents) {
-      run.checkpoint();
-      droppedLaterEvents = await this.dropLaterHistory(container, branchedGraphId, pivotEvent);
-    }
 
     // The branch's arc holds the events it adds, so it is made first and each
     // event is placed in it. A top-level arc: it has no parent, so it is level
     // 0 (an export of a level-1 arc without a parent fails the import's
     // hierarchy check). It is recorded like the events, or an export of the
-    // branch would leave it out.
-    run.checkpoint();
+    // branch would leave it out. No checkpoint before it: the branch is there
+    // now, so a run cancelled here has written something, and says so.
     const arc = await targetScoped.arcRepository.create({
       name: branchArcName,
       description: branchArcDescription,
@@ -1173,16 +1145,101 @@ export class TimelineGenerator {
   }
 
   /**
+   * The branch a run writes to: a copy of the source, without what came after
+   * the pivot unless the run keeps it. It is hidden while it is made, so a run
+   * that is cancelled, or fails, before it is whole leaves nothing behind, and
+   * a stopped server's next start removes what it had made.
+   */
+  private async makeBranch(
+    options: GenerateBranchOptions,
+    container: Container,
+    run: GenerationRun,
+    pivotEvent: Event
+  ): Promise<{ graphId: string; pivot: Event; droppedLaterEvents: number }> {
+    const graphId = newGraphId();
+    let yieldedAt = Date.now();
+    const step = async (): Promise<void> => {
+      run.checkpoint();
+      if (Date.now() - yieldedAt < YIELD_EVERY_MS) return;
+      // Local writes never wait for anything outside the process: a cancel is only heard in a pause.
+      await new Promise((resolve) => setImmediate(resolve));
+      yieldedAt = Date.now();
+    };
+    try {
+      run.copying(0);
+      // Copied twice: into the branch's first version, then from it into its live store.
+      let [stage, last] = [0, 0];
+      const onProgress = (done: number, total: number): void => {
+        if (done < last) stage = 1;
+        last = done;
+        run.copying((stage + done / Math.max(1, total)) / 2);
+      };
+      const { name: from } = await container.graphService.getGraph(options.sourceGraphId);
+      // Its reads and writes stop at their own checkpoints too: a large source is a long read before the first progress.
+      const { name } = await detachedUntil(run.signal, () =>
+        container.graphService.branchGraph(options.sourceGraphId, { name: options.branchName }, graphId, { onProgress })
+      );
+      run.copying(1);
+      const { eventRepository } = await container.graphScopedRepositories(graphId);
+
+      // Copy ancestor events up to pivot into target graph store if not already present
+      const sourceScoped = await container.graphScopedRepositories(options.sourceGraphId);
+      const present = new Set((await eventRepository.findAll()).map(({ id }) => id));
+      for (const ancestor of await sourceScoped.eventRepository.findAll()) {
+        await step();
+        if (present.has(ancestor.id) || compareInstants(ancestor.timestamp, pivotEvent.timestamp) > 0) continue;
+        await eventRepository.create({
+          id: ancestor.id,
+          description: ancestor.description,
+          timestamp: ancestor.timestamp,
+          actor: ancestor.actor,
+          target: ancestor.target,
+          metadata: ancestor.metadata,
+        });
+      }
+
+      // The other course replaces what came after the divergence, unless the
+      // caller asked to keep it beside the new events.
+      if (!options.keepLaterEvents) run.report('copying', 'Leaving out what came after the event');
+      const droppedLaterEvents = options.keepLaterEvents
+        ? 0
+        : await this.dropLaterHistory(container, graphId, pivotEvent, step);
+      const pivot = (await eventRepository.findById(pivotEvent.id)) ?? pivotEvent;
+      run.checkpoint();
+      if (!(await container.graphService.finishCopy(graphId, `Branched “${from}” as “${name}”`))) {
+        throw new Error('The branch could not be opened');
+      }
+      return { graphId, pivot, droppedLaterEvents };
+    } catch (error) {
+      await discardCopy(container, graphId);
+      // However the cancel was met, it is one.
+      run.checkpoint();
+      throw error;
+    }
+  }
+
+  /**
    * Take out of a new branch what happened after its point of divergence: the
    * events, their links, and the arcs that begin after it. Recorded as one
    * version, so the branch can be rolled back to the full copy. Returns how
    * many events went.
    */
-  private dropLaterHistory(container: Container, graphId: string, pivot: Event): Promise<number> {
-    return withGraphWrite(graphId, () => this.dropLaterHistoryNow(container, graphId, pivot));
+  private dropLaterHistory(
+    container: Container,
+    graphId: string,
+    pivot: Event,
+    /** Awaited between writes; throwing stops it, for a branch that is then discarded. */
+    step: () => Promise<void>
+  ): Promise<number> {
+    return withGraphWrite(graphId, () => this.dropLaterHistoryNow(container, graphId, pivot, step));
   }
 
-  private async dropLaterHistoryNow(container: Container, graphId: string, pivot: Event): Promise<number> {
+  private async dropLaterHistoryNow(
+    container: Container,
+    graphId: string,
+    pivot: Event,
+    step: () => Promise<void>
+  ): Promise<number> {
     const scoped = await container.graphScopedRepositories(graphId);
     const later = (await scoped.eventRepository.findAll()).filter(
       (e) => compareInstants(e.timestamp, pivot.timestamp) > 0
@@ -1199,6 +1256,7 @@ export class TimelineGenerator {
     const released: Event[] = [];
     for (const event of await scoped.eventRepository.findAll()) {
       if (gone.has(event.id)) continue;
+      await step();
       const { arcId, arc_id: legacy, arc_ids: listed, ...rest } = event.metadata ?? {};
       const list = Array.isArray(listed) ? (listed as unknown[]) : [];
       const kept = list.filter((id) => !goneArcs.has(String(id)));
@@ -1214,7 +1272,10 @@ export class TimelineGenerator {
       });
       if (updated) released.push(updated);
     }
-    for (const event of later) await scoped.eventRepository.delete(event.id);
+    for (const event of later) {
+      await step();
+      await scoped.eventRepository.delete(event.id);
+    }
     for (const arc of arcs) await scoped.arcRepository.delete(arc.id);
     await container.graphWriteVersioningService.recordDeletions(
       graphId,

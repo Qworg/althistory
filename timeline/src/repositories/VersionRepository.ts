@@ -1050,6 +1050,8 @@ export class VersionRepository {
           ? (Object.entries(tree[key]) as [string, string][])
           : wanted.flatMap((id): Array<[string, string]> => (tree[key][id] ? [[id, tree[key][id]]] : []));
       for (const [id, hash] of entries) {
+        // Thousands of files in a large graph: nobody waits for the rest of a read that was cancelled.
+        checkpoint();
         const obj = await this.getObject(graphId, hash);
         if (obj) result[key][id] = obj.data;
         else if (strict === true || (typeof strict === 'function' && strict(type, id))) {

@@ -36,4 +36,6 @@ export interface HistoryCheck {
   checked: { events: number; arcs: number; relationships: number }
   totals: Record<FindingLevel, number>
   findings: Finding[]
+  /** What there was too little of to check: finding none of it says nothing. */
+  notJudged: { kind: string; message: string; count?: number }[]
 }

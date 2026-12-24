@@ -6,7 +6,7 @@
 
 import { calendarSpan, toInstant } from '@althistory/calendar'
 import type { GraphCalendar } from '@/types'
-import type { FindingItem, FindingLevel, FindingRef } from '@/types/historyCheck'
+import type { FindingItem, FindingLevel, FindingRef, HistoryCheck } from '@/types/historyCheck'
 import { formatEventDate, formatHistoricalDate, formatHistoricalRange, historicalYear } from '@/utils/historicalTime'
 import { countNoun, joinList } from '@/components/branch/branchUi'
 
@@ -147,7 +147,7 @@ const WORDS: Record<string, FindingWords> = {
   arc_empty: { title: 'Arcs with no event in them', about: 'Put events in them, or delete them.' },
   arc_uneven: {
     title: 'Arcs with a long empty stretch',
-    about: 'Half of the arc or more passes without an event.',
+    about: 'Half of the arc or more passes without an event, more than chance would leave.',
   },
 
   arc_same_span: {
@@ -165,6 +165,16 @@ const WORDS: Record<string, FindingWords> = {
 /** The words for a kind of finding; the server's own for one this app doesn't know. */
 export function wordsFor(kind: string): FindingWords {
   return WORDS[kind] ?? { title: 'Other findings', about: '', says: ({ message }) => message }
+}
+
+/** What was not checked for want of events, or an empty text. */
+export function notJudgedText({ notJudged }: Pick<HistoryCheck, 'notJudged'>): string {
+  const about = notJudged.flatMap(({ kind, count = 1 }) => {
+    if (kind === 'long_gap') return ['whether a silence is long']
+    if (kind === 'arc_uneven') return [`whether ${count === 1 ? 'an arc has' : `${count.toLocaleString()} arcs have`} a long empty stretch`]
+    return []
+  })
+  return about.length === 0 ? '' : `There are too few events to say ${joinList(about)}.`
 }
 
 /** How long a stretch is, in the calendar's own years, months or days. */

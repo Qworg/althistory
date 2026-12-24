@@ -3,7 +3,7 @@ import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { GenerationJob } from '@/types/generation'
 import { cancelRun, dismissRun, findRuns, resetRuns, startRun, useRuns, watchRuns } from './generationJobs'
-import { countsText, outcomeText, sourceText, withoutIds } from './generationText'
+import { countsText, forgottenText, goingBackText, outcomeText, runTitle, sourceText, withoutIds } from './generationText'
 
 const job = (values: Partial<GenerationJob> = {}): GenerationJob => ({
   id: 'gen_1',
@@ -100,6 +100,27 @@ describe('generation runs', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('says a run is being cancelled until it has stopped, however long that takes, and only then what it left', async () => {
+    const stopping = job({ status: 'cancelled', unwinding: true })
+    cancel.mockResolvedValue(stopping)
+    get.mockResolvedValue(stopping)
+    await startRun(request, 'x')
+    await cancelRun('gen_1')
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(run().job.unwinding).toBe(true)
+    expect(notices()).toEqual([])
+    const asked = get.mock.calls.length
+    expect(asked).toBeGreaterThan(50)
+
+    get.mockResolvedValue(job({ status: 'cancelled', graphId: 'graph_2', written: { events: 2, arcs: 1, relationships: 0 } }))
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(outcomeText(run())).toBe('Cancelled. What it had written stays: 2 events and 1 arc.')
+    // The panel was closed: a notice tells it, once, and it is asked about no more.
+    expect(notices()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(get).toHaveBeenCalledTimes(asked + 1)
+  })
+
   it('cancels, then reads again what the run left behind', async () => {
     cancel.mockResolvedValue(job({ status: 'cancelled', graphId: 'graph_2', written: { events: 2, arcs: 0, relationships: 0 } }))
     get.mockResolvedValue(job({ status: 'cancelled', graphId: 'graph_2', written: { events: 3, arcs: 0, relationships: 0 } }))
@@ -143,6 +164,26 @@ describe('the words of a run', () => {
   it('counts in words', () => {
     expect(countsText({ events: 1, arcs: 1, relationships: 0 })).toBe('1 event and 1 arc')
     expect(countsText({ events: 0, arcs: 0, relationships: 0 })).toBe('nothing')
+  })
+
+  it('is titled by the graph it made, then by what was asked for', () => {
+    expect(runTitle({ job: done(), name: 'What if the engine worked' })).toBe('Engines at sea')
+    expect(runTitle({ job: job(), name: 'What if the engine worked' })).toBe('What if the engine worked')
+    expect(runTitle({ job: job() })).toBe('The new history')
+    expect(runTitle({ job: done({ kind: 'expand' }), name: 'New events in Engines' })).toBe('New events in Engines')
+  })
+
+  it('claims no more than is known of a run a restart cut off', () => {
+    expect(forgottenText(of({ written: { events: 2, arcs: 0, relationships: 0 } }))).toMatch(/What it had written stays: 2 events, or some more\.$/)
+    expect(forgottenText(of({ kind: 'branch' }))).toMatch(/had made no graph when last heard of\. If one has appeared since/)
+    expect(forgottenText(of({ graphId: 'graph_2' }))).toMatch(/The graph it had made is there/)
+  })
+
+  it('says how to take back events added to a graph, which undo does not', () => {
+    expect(goingBackText(of({ status: 'completed', kind: 'expand' }))).toMatch(/Ctrl\+Z\) doesn’t take these back.*Versions/)
+    expect(goingBackText(of({ status: 'cancelled', kind: 'expand', written: { events: 1, arcs: 1, relationships: 0 } }))).not.toBeNull()
+    expect(goingBackText(of({ status: 'cancelled', kind: 'expand' }))).toBeNull()
+    expect(goingBackText(of({ status: 'completed' }))).toBeNull()
   })
 
   it('says what a failure left, without ids', () => {

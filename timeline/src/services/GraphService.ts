@@ -23,7 +23,7 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
-import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
+import { GraphRepository, BranchFill, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
 import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
@@ -444,7 +444,7 @@ export class GraphService {
    * opened like any other, and is announced to the graph list now rather
    * than when it was made. False when the graph is no longer a copy filling.
    */
-  async finishCopy(id: string): Promise<boolean> {
+  async finishCopy(id: string, summary?: string): Promise<boolean> {
     const graph = await this.graphRepository.findById(id);
     if (!graph || graph.status !== 'copying') return false;
     const updated = await this.graphRepository.update(id, { status: 'active' });
@@ -453,7 +453,7 @@ export class GraphService {
       kind: 'graph',
       operation: 'create',
       name: updated.name,
-      summary: `Created the graph “${updated.name}”`,
+      summary: summary ?? `Created the graph “${updated.name}”`,
     });
     return true;
   }
@@ -654,7 +654,17 @@ export class GraphService {
   /**
    * Branch a graph
    */
-  async branchGraph(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+  /**
+   * Branch a graph. With `fill` the branch, of the `id` given, stays hidden
+   * and unannounced: the caller works on it, then shows it with `finishCopy`,
+   * or removes it (`discardCopy`) when it gives up or this throws.
+   */
+  async branchGraph(
+    sourceGraphId: string,
+    request: BranchGraphRequest,
+    id?: string,
+    fill?: BranchFill
+  ): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
     const name: unknown = request.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
@@ -670,7 +680,8 @@ export class GraphService {
     const branchGraph = await this.graphRepository.branch(
       sourceGraphId,
       request.name.trim(),
-      request.description?.trim()
+      request.description?.trim(),
+      ...((id === undefined && !fill ? [] : [id, fill]) as [id?: string, fill?: BranchFill])
     );
     // The events keep their ids, so the suggestions rejected in the source
     // stay rejected in the branch. Best effort: the branch is made, and losing
@@ -683,6 +694,11 @@ export class GraphService {
         branchGraphId: branchGraph.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (fill) {
+      // Nobody can open it yet, so other requests (a cancel among them) are answered meanwhile.
+      await this.onHeadReplaced?.(branchGraph.id, 'branch', { onProgress: fill.onProgress, yieldToOthers: true });
+      return branchGraph.toJSON();
     }
     this.announce(branchGraph.id, {
       kind: 'graph',

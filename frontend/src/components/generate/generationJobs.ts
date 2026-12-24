@@ -47,10 +47,11 @@ const POLL_MS = 1000
 const MAX_POLL_MS = 30_000
 /** Failed checks in a row before a run is shown as out of reach. */
 const FAILURES_BEFORE_SAYING = 2
-/** A cancelled run stops at its next write, and only then is its count exact: it is read this many times more. */
-const CHECKS_AFTER_CANCEL = 3
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Whether the server's side of a run is over: one that was cancelled may still be stopping. */
+export const isOver = (job: GenerationJob): boolean => job.status !== 'running' && !job.unwinding
 
 const find = (id: string): Run | undefined => useRuns.getState().runs.find((run) => run.job.id === id)
 
@@ -80,7 +81,7 @@ function announceEnd(run: Run): void {
   )
 }
 
-function check(id: string, delay: number, failures = 0, checksLeft = CHECKS_AFTER_CANCEL): void {
+function check(id: string, delay: number, failures = 0): void {
   const waiting = timers.get(id)
   if (waiting) clearTimeout(waiting)
   timers.set(
@@ -92,19 +93,22 @@ function check(id: string, delay: number, failures = 0, checksLeft = CHECKS_AFTE
           const before = find(id)
           // Asked before a cancel that has been answered since: older than what is shown.
           if (!before || (before.job.status !== 'running' && job.status === 'running')) return
-          const ended = job.status !== 'running'
+          const ended = isOver(job)
           change(id, { job, contact: 'ok', ...(ended ? { cancelling: false } : {}) })
           if (!ended) return check(id, POLL_MS)
-          if (before.job.status === 'running') announceEnd(find(id)!)
+          if (!isOver(before.job)) announceEnd(find(id)!)
           refreshWhatItWrote(job)
-          if (job.status === 'cancelled' && checksLeft > 0) check(id, POLL_MS, 0, checksLeft - 1)
         },
         (error: unknown) => {
           const status = (error as { status?: unknown } | null)?.status
-          if (status === 404) return change(id, { contact: 'lost', cancelling: false })
+          if (status === 404) {
+            change(id, { contact: 'lost', cancelling: false })
+            // A graph it made, or wrote to, since it was last heard of.
+            return refreshWhatItWrote(find(id)!.job)
+          }
           if (status === 401 || status === 403) return change(id, { contact: 'refused', cancelling: false })
           if (failures + 1 >= FAILURES_BEFORE_SAYING) change(id, { contact: 'unreachable' })
-          check(id, Math.min(POLL_MS * 2 ** (failures + 1), MAX_POLL_MS), failures + 1, checksLeft)
+          check(id, Math.min(POLL_MS * 2 ** (failures + 1), MAX_POLL_MS), failures + 1)
         }
       )
     }, delay)
@@ -125,10 +129,11 @@ export async function cancelRun(id: string): Promise<void> {
   try {
     const job = await apiClient.generation.cancel(id)
     change(id, { job, contact: 'ok', cancelling: false })
+    // One that is still stopping is followed until it has: only then is it known what it left.
+    if (!isOver(job)) return check(id, POLL_MS)
     refreshWhatItWrote(job)
-    // A run that had finished is answered without having been stopped; one
-    // that was stopped is read again for what it left.
-    check(id, POLL_MS, 0, job.status === 'cancelled' ? CHECKS_AFTER_CANCEL : 0)
+    // A run that had finished is answered without having been stopped, or its result.
+    check(id, 0)
   } catch (error) {
     change(id, {
       cancelling: false,
@@ -160,7 +165,7 @@ export async function findRuns(now = Date.now()): Promise<void> {
       !job.dryRun &&
       !dismissed.has(job.id) &&
       !find(job.id) &&
-      (job.status === 'running' || now - Date.parse(job.updatedAt) < 60 * 60 * 1000)
+      (!isOver(job) || now - Date.parse(job.updatedAt) < 60 * 60 * 1000)
   )
   if (recent.length === 0) return
   useRuns.setState(({ runs }) => ({
@@ -169,7 +174,7 @@ export async function findRuns(now = Date.now()): Promise<void> {
     ),
   }))
   // One that ended is read once more: the list leaves its result out.
-  for (const job of recent) check(job.id, job.status === 'running' ? POLL_MS : 0, 0, 0)
+  for (const job of recent) check(job.id, isOver(job) ? 0 : POLL_MS)
 }
 
 /** Whether a panel is open, for {@link announceEnd}. Returns its end. */

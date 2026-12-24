@@ -3,9 +3,10 @@
  * graph, an empty one and a large one, in a world's calendar and in deep time.
  */
 import { describe, expect, it } from 'vitest';
-import { instantOfAxisTime, axisTimeOf } from '@althistory/calendar';
+import { type WorldCalendarSet, instantOfAxisTime, axisTimeOf } from '@althistory/calendar';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
-import { MAX_ITEMS, checkHistory, type Finding, type FindingKind } from './historyCheck';
+import { RequestBudget, RequestCancelledError, runWithBudget } from '@/utils/requestBudget';
+import { MAX_ITEMS, checkHistory, sharedHistoryCheck, type Finding, type FindingKind } from './historyCheck';
 
 type Row = Record<string, unknown>;
 
@@ -52,6 +53,7 @@ describe('checkHistory', () => {
       checked: { events: 0, arcs: 0, relationships: 0 },
       totals: { problem: 0, thin: 0, idea: 0 },
       findings: [],
+      notJudged: [],
     });
     expect(kinds(graph([event('a', year(1800))]))).toEqual([]);
   });
@@ -168,12 +170,202 @@ describe('checkHistory', () => {
 
   it('finds arcs with no event, half without one, and two over the very same time', () => {
     const data = graph(
-      [1801, 1802, 1803].map((n) => event(`e${n}`, year(n), { arcId: 'x' })),
-      [arc('x', year(1800), year(1820)), arc('y', year(1800), year(1820))]
+      [1801, 1802, 1803, 1804, 1805, 1806].map((n) => event(`e${n}`, year(n), { arcId: 'x' })),
+      [arc('x', year(1800), year(1850)), arc('y', year(1800), year(1850))]
     );
     expect(names(found(data, 'arc_empty'))).toEqual([['Arc y']]);
-    expect(found(data, 'arc_uneven')?.items[0]).toMatchObject({ start: year(1803), end: year(1820), count: 3 });
+    expect(found(data, 'arc_uneven')?.items[0]).toMatchObject({ start: year(1806), end: year(1850), count: 6 });
     expect(names(found(data, 'arc_same_span'))).toEqual([['Arc x', 'Arc y']]);
+  });
+
+  it('tells an arc’s emptiness once, of the arc it is in and not of those around it', () => {
+    const inner = { level: 1, metadata: { parentArcId: 'era' } };
+    const empty = graph(
+      [event('a', year(1950))],
+      [
+        arc('era', year(1800), year(1900)),
+        arc('in', year(1810), year(1820), inner),
+        arc('also', year(1830), year(1840), inner),
+      ]
+    );
+    expect(names(found(empty, 'arc_empty'))).toEqual([['Arc in'], ['Arc also']]);
+
+    const thin = graph(
+      [1800, 1801, 1802, 1803, 1804, 1900].map((n) => event(`e${n}`, year(n), { arcId: 'in' })),
+      [arc('era', year(1800), year(1910)), arc('in', year(1800), year(1905), inner)]
+    );
+    expect(names(found(thin, 'arc_uneven'))).toEqual([['Arc in']]);
+  });
+
+  describe('what is long beside the rest', () => {
+    const dated = (from: number, count: number, precision: string, arcId?: string): Row[] =>
+      Array.from({ length: count }, (_, n) =>
+        event(`${from + n}`, year(from + n), { datePrecision: precision, ...(arcId ? { arcId } : {}) })
+      );
+
+    it('finds the silence between two annals, whose years leave no gap in them', () => {
+      const data = graph([...dated(1800, 20, 'year'), ...dated(1910, 20, 'year')]);
+      expect(names(found(data, 'long_gap'))).toEqual([['Event 1819', 'Event 1910']]);
+      expect(found(data, 'long_gap')?.items[0]).toMatchObject({ start: year(1820), end: year(1910) });
+      // One set of annals has none.
+      expect(found(graph(dated(1800, 40, 'year')), 'long_gap')).toBeUndefined();
+    });
+
+    it('finds the silence between two busy days', () => {
+      const day = (n: number): Row[] => Array.from({ length: 5 }, (_, i) => event(`${n}/${i}`, year(n)));
+      expect(found(graph([...day(1800), ...day(1900)]), 'long_gap')).toMatchObject({ total: 1 });
+    });
+
+    it('takes no days beside each other for a gap, in a world with longer days too', () => {
+      const WORLD: WorldCalendarSet = {
+        version: 2,
+        dayLength: 30 * 3600,
+        primary: 'vael',
+        calendars: [
+          {
+            id: 'vael',
+            name: 'Vael',
+            epoch: 0,
+            eras: [{ label: 'AR', from: 1 }],
+            time: { hoursPerDay: 30, minutesPerHour: 60, secondsPerMinute: 60 },
+            parts: Array.from({ length: 10 }, (_, i) => ({ name: `Moon ${i + 1}`, days: 30 })),
+          },
+        ],
+      };
+      const days = (dayMs: number): ResolvedGraphData =>
+        graph(
+          Array.from({ length: 8 }, (_, n) => event(`d${n}`, new Date(n * dayMs).toISOString(), { arcId: 'x' })),
+          [arc('x', new Date(0).toISOString(), new Date(7 * dayMs).toISOString())]
+        );
+      const kindsIn = (data: ResolvedGraphData, calendar?: WorldCalendarSet): string[] =>
+        checkHistory({ graphId: 'g', head: data, live: data, calendar }).findings.map(({ kind }) => kind);
+      expect(kindsIn(days(86_400_000))).toEqual(['no_links']);
+      expect(kindsIn(days(30 * 3_600_000), WORLD)).toEqual(['no_links']);
+    });
+
+    it('says what it could not judge, rather than that it found nothing', () => {
+      const few = graph(dated(1800, 5, 'year', 'x'), [arc('x', year(1800), year(1900))]);
+      expect(found(few, 'long_gap')).toBeUndefined();
+      expect(found(few, 'arc_uneven')).toBeUndefined();
+      expect(check(few).notJudged).toMatchObject([{ kind: 'long_gap' }, { kind: 'arc_uneven', count: 1 }]);
+      const enough = graph(dated(1800, 6, 'year', 'x'), [arc('x', year(1800), year(1900))]);
+      expect(check(enough).notJudged).toEqual([]);
+      expect(found(enough, 'arc_uneven')).toMatchObject({ total: 1 });
+    });
+
+    const DAY = 86_400_000;
+    const randoms = (seed: number) => (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+    it.each([6, 8, 12, 20, 60])('hardly ever calls an arc of %i events placed by chance uneven', (count) => {
+      const random = randoms(count);
+      let [loose, tight] = [0, 0];
+      for (let round = 0; round < 300; round++) {
+        const at = Array.from({ length: count }, () => Math.floor(random() * 3000)).sort((a, b) => a - b);
+        const events = at.map((n, index) => event(`e${index}`, new Date(n * DAY).toISOString(), { arcId: 'x' }));
+        const uneven = (start: number, end: number): boolean =>
+          found(
+            graph(events, [arc('x', new Date(start * DAY).toISOString(), new Date(end * DAY).toISOString())]),
+            'arc_uneven'
+          ) !== undefined;
+        if (uneven(0, 3000)) loose++;
+        if (uneven(at[0]!, at[at.length - 1]!)) tight++;
+      }
+      expect(loose).toBeLessThanOrEqual(9);
+      expect(tight).toBeLessThanOrEqual(9);
+    });
+
+    it('never finds fault with an arc it suggested, once it is made', () => {
+      let made = 0;
+      for (let round = 1; round <= 200; round++) {
+        const random = randoms(round * 7919);
+        let at = 0;
+        // Bursts, crowded days, and gaps from a day to centuries.
+        const events = Array.from({ length: 5 + Math.floor(random() * 60) }, (_, index) => {
+          at += random() < 0.3 ? 0 : Math.floor(Math.exp(random() * (round % 11)));
+          const datePrecision = ['day', 'day', 'month', 'year'][Math.floor(random() * 4)];
+          return event(`e${index}`, new Date(at * DAY).toISOString(), { datePrecision });
+        });
+        const data = graph(events);
+        // The arc is made over the dates suggested, with the events it was suggested for.
+        const ideas = found(data, 'new_arc')?.items ?? [];
+        const arcs = ideas.map(({ start, end }, index) => arc(`new${index}`, start!, end!));
+        const placed = [...events];
+        for (const [index, { entities, count }] of ideas.entries()) {
+          const first = events.findIndex(({ id }) => id === entities[0]!.id);
+          for (const row of events.slice(first, first + count!)) {
+            placed[events.indexOf(row)] = { ...row, metadata: { ...(row.metadata as Row), arcId: `new${index}` } };
+          }
+        }
+        made += arcs.length;
+        const faults = check(graph(placed, arcs)).findings.filter(({ kind }) => /^arc_|^event_within_arc/.test(kind));
+        expect(faults, `round ${round}`).toEqual([]);
+      }
+      expect(made).toBeGreaterThan(200);
+    });
+  });
+
+  describe('a check shared by those who ask at once', () => {
+    it('is made once for one state of a graph, outlives the request that began it, and is made anew after', async () => {
+      const data = graph([event('a', year(1800))]);
+      let reads = 0;
+      const input = async () => {
+        reads++;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { graphId: 'g', head: data, live: data };
+      };
+      const budget = new RequestBudget(1, () => undefined);
+      budget.start();
+      const first = runWithBudget(budget, () => sharedHistoryCheck('g@1', input));
+      const second = sharedHistoryCheck('g@1', input);
+      const other = sharedHistoryCheck('g@2', input);
+      await expect(first).rejects.toBeInstanceOf(RequestCancelledError);
+      expect((await second).checked.events).toBe(1);
+      await other;
+      expect(reads).toBe(2);
+      await sharedHistoryCheck('g@1', input);
+      expect(reads).toBe(3);
+    });
+
+    it('lets others in while it runs', async () => {
+      const data = graph(Array.from({ length: 50 }, (_, n) => event(`e${n}`, year(1800 + n))));
+      let turns = 0;
+      const tick = (): void => {
+        turns++;
+        timer = setImmediate(tick);
+      };
+      let timer = setImmediate(tick);
+      await sharedHistoryCheck('g@3', async () => ({ graphId: 'g', head: data, live: data }));
+      clearImmediate(timer);
+      expect(turns).toBeGreaterThanOrEqual(4);
+    });
+  });
+
+  it('names the shortest arc over each of many events as a look at every arc would', () => {
+    const DAY = 86_400_000;
+    let seed = 11;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const iso = (day: number): string => new Date(day * DAY).toISOString();
+    const events = Array.from({ length: 50 }, (_, n) => [`e${n}`, Math.floor(random() * 1000)] as const);
+    const arcs = Array.from({ length: 80 }, (_, n) => {
+      const start = Math.floor(random() * 1000);
+      return [`a${n}`, start, start + 1 + Math.floor(random() ** 3 * 400)] as const;
+    });
+    const items = found(
+      graph(
+        events.map(([id, day]) => event(id, iso(day))),
+        arcs.map(([id, start, end]) => arc(id, iso(start), iso(end)))
+      ),
+      'event_without_arc'
+    )!.items;
+    expect(items).toHaveLength(50);
+    for (const [id, day] of events) {
+      const over = arcs.filter(([, start, end]) => start <= day && day <= end);
+      const shortest = Math.min(...over.map(([, start, end]) => end - start));
+      const named = items.find(({ entities }) => entities[0]!.id === id)!.entities[1]?.id;
+      const chosen = arcs.find(([arcId]) => arcId === named);
+      expect(chosen ? chosen[2] - chosen[1] : Infinity).toBe(shortest);
+      if (chosen) expect(over).toContain(chosen);
+    }
   });
 
   it('suggests an arc for events close together, and never one for the whole history', () => {

@@ -32,6 +32,8 @@ export interface GenerationJob {
   progress: number
   phase: string
   message: string
+  /** A cancelled run that has not stopped yet: what it leaves is known once this is gone. */
+  unwinding?: true
   dryRun: boolean
   graphId?: string
   source?: 'model' | 'template'

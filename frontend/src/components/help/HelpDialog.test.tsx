@@ -184,7 +184,8 @@ describe('Help & reference', () => {
 
       act(() => setBrowserKey(READS))
       expect(panel).not.toHaveTextContent('Double-click')
-      expect(panel).toHaveTextContent('Right-click it')
+      expect(panel).toHaveTextContent('Open its menuRight-click it')
+      expect(panel).not.toHaveTextContent('Edit, delete')
       act(() => setBrowserKey(null))
     })
 

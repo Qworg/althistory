@@ -9,7 +9,7 @@ import type { Finding, HistoryCheck } from '@/types/historyCheck'
 import { HistoryCheckPanel } from './HistoryCheckPanel'
 import { itemText, refName, wordsFor } from './findingText'
 
-const answer = (findings: Finding[] = [], checked = { events: 3, arcs: 1, relationships: 2 }): HistoryCheck => ({
+const answer = (findings: Finding[] = [], checked = { events: 3, arcs: 1, relationships: 2 }, notJudged: HistoryCheck['notJudged'] = []): HistoryCheck => ({
   graphId: 'graph_1',
   checked,
   totals: {
@@ -18,6 +18,7 @@ const answer = (findings: Finding[] = [], checked = { events: 3, arcs: 1, relati
     idea: findings.filter((f) => f.level === 'idea').reduce((sum, f) => sum + f.total, 0),
   },
   findings,
+  notJudged,
 })
 
 const late: Finding = {
@@ -75,6 +76,21 @@ describe('Check this history', () => {
     check.mockResolvedValue(answer([], { events: 0, arcs: 0, relationships: 0 }))
     await userEvent.click(screen.getByRole('button', { name: 'Check again' }))
     expect(await screen.findByText(/is empty, so there is nothing to check yet/)).toBeInTheDocument()
+  })
+
+  it('says what it could not judge, and not that it found nothing', async () => {
+    const unsure = [{ kind: 'long_gap', message: '' }, { kind: 'arc_uneven', message: '', count: 2 }]
+    vi.spyOn(apiClient.checks, 'ofGraph').mockResolvedValue(answer([], undefined, unsure))
+    show()
+    expect(await screen.findByText(/Nothing found by what could be checked/)).toHaveTextContent(
+      'in The Engine Age (3 events, 1 arc and 2 links). There are too few events to say whether a silence is long and whether 2 arcs have a long empty stretch.'
+    )
+  })
+
+  it('says in plain words that a check took too long', async () => {
+    vi.spyOn(apiClient.checks, 'ofGraph').mockRejectedValue(Object.assign(new Error('Request timeout'), { status: 408 }))
+    show()
+    expect(await screen.findByRole('alert')).toHaveTextContent('It took longer than the server allows, so the server stopped. Try again in a moment')
   })
 
   it('shows a few of many, then the rest it was sent, then how many it was not', async () => {

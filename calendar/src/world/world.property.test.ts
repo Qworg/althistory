@@ -7,6 +7,7 @@ import * as warb from '../test/worldArbitraries'
 import {
   type CompiledCalendar,
   type WorldDateFields,
+  bareYearInWorld,
   calendarIn,
   compileCalendar,
   dateAt,
@@ -20,6 +21,7 @@ import {
   parseWorldText,
   partLengths,
   positionOf,
+  readWorldTimestamp,
   worldDateProblem,
   worldPeriod,
 } from './index'
@@ -300,6 +302,32 @@ describe('a set the rules accept (Req 3, 14)', () => {
         }
       }),
       arb.runs(3000)
+    )
+  })
+})
+
+describe('a year given by its number alone', () => {
+  it('is that year of the last era, in a notation every door reads, whatever the calendar', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: 1, max: 5000 }), fc.constantFrom('', '0', ' '), (set, number, pad) => {
+        const text = bareYearInWorld(set, `${pad}${number} `)
+        const calendar = calendarIn(set)
+        const { eras } = calendar.definition
+        const year = (eras?.[eras.length - 1]?.from ?? 1) + number - 1
+        const read = text === null ? null : readWorldTimestamp(set, text)
+        expect(read, String(text)).toMatchObject({ precision: 'year', calendar: set.primary })
+        expect(dateAt(calendar, read!.time).year).toBe(year)
+      }),
+      arb.runs(2000)
+    )
+  })
+
+  it('is only a number from 1 up, on the axis', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.constantFrom('', '0', '-5', '+5', '312 AR', '1.5', '1e3', '1843-11', '9999999999'), (set, text) => {
+        expect(bareYearInWorld(set, text)).toBeNull()
+      }),
+      arb.runs(200)
     )
   })
 })

@@ -10,14 +10,15 @@ import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { DateField } from '@/components/ui/DateField'
-import { FIELD, PRIMARY_BUTTON } from '@/components/branch/branchUi'
+import { FIELD, PRIMARY_BUTTON, countNoun } from '@/components/branch/branchUi'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 import { readDateFieldValue } from '@/utils/dateField'
-import { compareInstants, toInstant } from '@althistory/calendar'
+import { type WorldCalendarSet, bareYearInWorld, calendarSetFromInput, compareInstants, readWorldTimestamp, toInstant, unreadDateReason } from '@althistory/calendar'
 import type { GenerationKind, GenerationRequest } from '@/types/generation'
 import { EventChoice } from './EventChoice'
 import { RunList } from './RunList'
 import { findRuns, startRun, watchRuns } from './generationJobs'
+import { shortened } from './generationText'
 import { clearDraft, editDraft, openDraft, useGenerateDraft, type GenerateDraft } from './generateDraft'
 
 export interface GeneratePanelProps {
@@ -96,7 +97,7 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
       // A 429 here is the generation limit or the key's rate: said in the form, as nothing else tells it.
       const said =
         failureKind(failure) === 'refused' && failure instanceof Error
-          ? `${failure.message.replace(/[.\s]+$/, '')}.`
+          ? refusedText(failure)
           : describeWriteFailure(failure)
       setError(`${inFormWords(said)} Nothing was started.`)
     } finally {
@@ -133,7 +134,7 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
           </div>
         </fieldset>
 
-        {draft.kind === 'timeline' && <TimelineFields draft={draft} hasCalendar={calendar !== null} modelConfigured={modelConfigured} />}
+        {draft.kind === 'timeline' && <TimelineFields draft={draft} calendar={calendar} modelConfigured={modelConfigured} />}
         {draft.kind === 'branch' && graphId && <BranchFields draft={draft} graphId={graphId} graphName={graphName} branchName={branchName} />}
         {draft.kind === 'expand' && graphId && <ExpandFields draft={draft} graphName={graphName} />}
 
@@ -159,11 +160,27 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
 const inFormWords = (message: string): string =>
   message.replace(/Give a start date \([^)]*\)/i, 'Put the date in it, or fill in From').replace(/\bstartDate\b/g, 'From').replace(/\bendDate\b/g, 'To')
 
+/** Why the server won't start a run now, and when it will. */
+function refusedText(failure: Error & { refusal?: string; retryAfter?: number | null }): string {
+  const { message, refusal, retryAfter } = failure
+  // The generation limits say their own wait; the key's rate says only "shortly".
+  if (!refusal || !retryAfter || !message.startsWith(refusal) || !/shortly\.$/.test(message)) return `${message.replace(/[.\s]+$/, '')}.`
+  const wait = retryAfter < 60 ? countNoun(retryAfter, 'second') : countNoun(Math.ceil(retryAfter / 60), 'minute')
+  return `${refusal} Try again in ${wait}.`
+}
+
+/** The calendar of an invented world that is given none: its years counted from 1, as the server makes it. */
+const NUMBERED_YEARS = calendarSetFromInput({ epochYear: 1 })
+
+/** A date of an invented world as the server reads it: in its calendar's notation, where the number of a year is enough. */
+function worldDate(text: string, calendar: WorldCalendarSet): { text: string } | { problem: string } {
+  const written = bareYearInWorld(calendar, text) ?? text
+  return readWorldTimestamp(calendar, written) ? { text: written } : { problem: unreadDateReason(calendar, text) }
+}
+
 /** "The Engine Age — after: Babbage completes…", short enough to read in a menu. */
 function suggestName(graphName: string, description: string): string {
-  const text = description.replace(/\s+/g, ' ').trim()
-  const short = text.length > 60 ? `${text.slice(0, 59).replace(/\s+\S*$/, '')}…` : text
-  return `${graphName} — after: ${short}`.slice(0, MAX_NAME)
+  return `${graphName} — after: ${shortened(description)}`.slice(0, MAX_NAME)
 }
 
 /** The request a filled-in form makes and what to call the run, or what is missing from it. */
@@ -177,14 +194,22 @@ function readRequest(
     if (invented && !world) return { problem: 'Describe the world first.' }
     if (!invented && !premise) return { problem: 'Say what is different first.' }
     if (!invented && !divergencePoint) return { problem: 'Say when and where history turns first.' }
+    let [startDate, endDate] = [draft.start.trim(), draft.end.trim()]
+    if (invented) {
+      const years = calendar && draft.useOpenCalendar ? calendar : NUMBERED_YEARS
+      const [from, to] = [startDate, endDate].map((text) => (text ? worldDate(text, years) : { text }))
+      if ('problem' in from!) return { problem: `From: ${from.problem}` }
+      if ('problem' in to!) return { problem: `To: ${to.problem}` }
+      ;[startDate, endDate] = [from!.text, to!.text]
+    }
     return {
-      name: draft.graphName.trim() || 'New history',
+      name: draft.graphName.trim() || shortened(invented ? world : premise),
       request: {
         kind: 'timeline',
         body: {
           ...(invented ? { world, ...(calendar && draft.useOpenCalendar ? { calendar } : {}) } : { premise, divergencePoint }),
-          ...(draft.start.trim() ? { startDate: draft.start.trim() } : {}),
-          ...(draft.end.trim() ? { endDate: draft.end.trim() } : {}),
+          ...(startDate ? { startDate } : {}),
+          ...(endDate ? { endDate } : {}),
           ...(draft.graphName.trim() ? { graphName: draft.graphName.trim() } : {}),
           eventCount: draft.timelineEvents,
           depth: draft.depth,
@@ -234,15 +259,17 @@ function WhoWrites({ kind, modelConfigured }: { kind: GenerationKind; modelConfi
   } else if (modelConfigured === undefined) {
     text = 'The server hasn’t said whether it has a language model. Without one, the text comes from templates; the result says which wrote it.'
   } else if (modelConfigured) {
-    text = 'The server’s language model writes the events: one request to it for each run, paid for by whoever runs the server. The server doesn’t report the price. A run that is cancelled may already have used its request.'
+    text = 'The server’s language model writes the events: usually one request to it for each run, up to three if it fails, paid for by whoever runs the server. The server doesn’t report the price. A run that is cancelled may already have used its request.'
   } else {
     text = 'No language model is set up on this server, so the text comes from templates: placeholder sentences to rewrite, not a written history. Whoever runs the server can set ANTHROPIC_API_KEY or OPENAI_API_KEY.'
   }
   return <p className="rounded-md border border-line bg-subtle p-3 text-ink-secondary">{text}</p>
 }
 
-function TimelineFields({ draft, hasCalendar, modelConfigured }: { draft: GenerateDraft; hasCalendar: boolean; modelConfigured: boolean | undefined }) {
+function TimelineFields({ draft, calendar, modelConfigured }: { draft: GenerateDraft; calendar: WorldCalendarSet | null; modelConfigured: boolean | undefined }) {
   const name = useId()
+  // As the calendar writes a year; its number alone will do.
+  const example = bareYearInWorld(calendar && draft.useOpenCalendar ? calendar : NUMBERED_YEARS, '312')
   return (
     <>
       <fieldset>
@@ -259,7 +286,7 @@ function TimelineFields({ draft, hasCalendar, modelConfigured }: { draft: Genera
               <textarea id={id} aria-describedby={hintId} rows={3} maxLength={MAX_TEXT} value={draft.world} onChange={(e) => editDraft({ world: e.target.value })} className={`${FIELD} w-full`} />
             )}
           </Field>
-          {hasCalendar ? (
+          {calendar ? (
             <label className="flex items-start gap-2">
               <input type="checkbox" checked={draft.useOpenCalendar} onChange={(e) => editDraft({ useOpenCalendar: e.target.checked })} className="mt-0.5" />
               <span>
@@ -286,7 +313,7 @@ function TimelineFields({ draft, hasCalendar, modelConfigured }: { draft: Genera
         </>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="From (optional)" hint={draft.invented ? 'Such as 1 or 312.' : '1843, 1843-11 or 44 BCE. Left out: the date above.'}>
+        <Field label="From (optional)" hint={draft.invented ? example ? `Such as ${example}, or just 312. Left out: year 1.` : 'Left out: year 1.' : '1843, 1843-11 or 44 BCE. Left out: the date above.'}>
           {(id, hintId) => <input id={id} aria-describedby={hintId} type="text" autoComplete="off" value={draft.start} onChange={(e) => editDraft({ start: e.target.value })} className={`${FIELD} w-full`} />}
         </Field>
         <Field label="To (optional)" hint={draft.invented ? 'Left out: 300 years on.' : 'Left out: 15 years on.'}>

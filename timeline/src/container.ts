@@ -670,8 +670,8 @@ export class Container implements ServiceContainer {
         dataDir: this.config.localExecution.dataDirectory,
         // Branch, rollback and merge write only the version tree; bring the
         // graph's live store up to the new head so the UI shows it.
-        onHeadReplaced: async (graphId, reason) => {
-          await this.liveStoreSyncService.materialize(graphId, reason);
+        onHeadReplaced: async (graphId, reason, control) => {
+          await this.liveStoreSyncService.materialize(graphId, reason, control);
         },
         // A graph made, renamed, given a calendar or deleted is announced to
         // whoever is watching the graph list.
