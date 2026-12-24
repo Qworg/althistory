@@ -7,6 +7,8 @@ import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomically } from '@/utils/atomicWrite';
+import { DataCorruptionError } from '@/utils/errors';
+import { logger } from '@/utils/logger';
 import {
   Graph,
   IGraph,
@@ -73,6 +75,58 @@ export class GraphRepository {
     } catch {
       await this.mutateIndex(() => undefined);
     }
+    await this.rebuildDamagedIndex();
+  }
+
+  /** Whether the graph index can be read (or there is none yet): false when it is damaged. For the health check. */
+  async indexIsReadable(): Promise<boolean> {
+    return this.loadIndex().then(
+      () => true,
+      () => false
+    );
+  }
+
+  /**
+   * An index that is there but is not one (cut short, edited by hand) is made
+   * again from the graphs' own files, which hold all it lists. The damaged
+   * file is kept beside it. Which graph was active is lost, so the one last
+   * changed is opened. Anything but damage (a folder that cannot be read) is
+   * left for the reads to report.
+   */
+  private async rebuildDamagedIndex(): Promise<void> {
+    await this.underIndexLock(async () => {
+      try {
+        await this.loadIndex();
+        return;
+      } catch (error) {
+        if (!(error instanceof DataCorruptionError)) return;
+      }
+      const graphsDir = path.dirname(this.graphsIndexPath);
+      const entries = await fs.promises.readdir(graphsDir, { withFileTypes: true });
+      const found: Array<{ id: string; graph: IGraph | null }> = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        try {
+          found.push({ id: entry.name, graph: await this.loadGraphMetadata(entry.name) });
+        } catch (error) {
+          // A graph whose own file is damaged is still listed, as damaged; a folder without one is no graph.
+          if (!isMissingFile(error)) found.push({ id: entry.name, graph: null });
+        }
+      }
+      const time = (at: Date | string | undefined) => new Date(at ?? 0).getTime() || 0;
+      found.sort((a, b) => time(a.graph?.createdAt) - time(b.graph?.createdAt));
+      const active = found
+        .filter(({ graph }) => graph?.status === 'active')
+        .sort((a, b) => time(b.graph?.updatedAt) - time(a.graph?.updatedAt))[0];
+      const kept = `${this.graphsIndexPath}.damaged-${Date.now()}`;
+      await fs.promises.copyFile(this.graphsIndexPath, kept);
+      await this.saveIndex({ graphs: found.map(({ id }) => id), activeGraphId: active?.id ?? null });
+      logger.warn(
+        `The graph index ${this.graphsIndexPath} was damaged. It was rebuilt from the graphs on disk: ` +
+          `${found.length} found, ${active ? `"${active.graph?.name}" (${active.id}) made the active one` : 'none active'}. ` +
+          `The damaged file was kept as ${kept}.`
+      );
+    });
   }
 
   /**
@@ -82,6 +136,8 @@ export class GraphRepository {
     // The first durable step is the point of no return (see requestBudget.ts).
     beginCommit();
     const graph = new Graph(data);
+    // Refused before anything is written: a graph the index cannot take in would be left as a folder nothing lists.
+    await this.loadIndex();
 
     // Initialize version storage for this graph
     await this.versionRepository.initializeGraph(graph.id);
@@ -752,33 +808,38 @@ export class GraphRepository {
   }
 
   /**
-   * The index, or an empty one when there is none yet (or it cannot be
-   * parsed). With `strict`, any other failure to read or parse it is thrown: a change
-   * made on top of an index that could not be read for a moment would write
-   * back an index holding only that change, and every other graph would drop
-   * out of the list.
+   * The index, or an empty one when there is none yet. A failure to read or
+   * parse it is thrown, never read as an empty one: a reader would say there
+   * are no graphs while every one is on disk, and a change made on top would
+   * write back an index holding only that change.
    */
-  private async loadIndex(strict = false): Promise<GraphIndex> {
+  private async loadIndex(): Promise<GraphIndex> {
     let content: string;
     try {
       content = await fs.promises.readFile(this.graphsIndexPath, 'utf-8');
     } catch (error) {
-      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return { graphs: [], activeGraphId: null };
     }
+    // Only `saveIndex` writes the index, atomically, so an unreadable one was
+    // damaged by hand or by the disk.
+    let reason = 'it is not a graph index';
     try {
-      return JSON.parse(content) as GraphIndex;
+      const parsed = JSON.parse(content) as Partial<GraphIndex> | null;
+      if (Array.isArray(parsed?.graphs) && parsed.graphs.every((id) => typeof id === 'string')) {
+        return { graphs: parsed.graphs, activeGraphId: parsed.activeGraphId ?? null };
+      }
     } catch (error) {
-      // Only `saveIndex` writes the index, atomically, so an unreadable one was
-      // damaged by hand or by the disk; a change on top of it would replace
-      // the list with that one change.
-      if (strict)
-        throw new Error(`The graph index ${this.graphsIndexPath} cannot be read: ${(error as Error).message}`);
-      return { graphs: [], activeGraphId: null };
+      reason = (error as Error).message;
     }
+    throw new DataCorruptionError(
+      `The graph index ${this.graphsIndexPath} cannot be read: ${reason}. The graphs are still on disk; restart the server to rebuild the index from them.`,
+      this.graphsIndexPath,
+      'graph-index'
+    );
   }
 
-  /** Atomically, so a reader never sees half an index (which `loadIndex` would read as an empty one). */
+  /** Atomically, so a reader never sees half an index (which `loadIndex` would refuse as damaged). */
   private async saveIndex(index: GraphIndex): Promise<void> {
     await writeFileAtomically(this.graphsIndexPath, JSON.stringify(index, null, 2));
   }
@@ -792,15 +853,20 @@ export class GraphRepository {
    * `change` returns `false` when it changed nothing, so nothing is written.
    */
   private mutateIndex(change: (index: GraphIndex) => boolean | void): Promise<void> {
-    // Keyed by file, not by repository: GraphService, ImportService and the
-    // container each make their own repository over the same index.
-    const key = path.resolve(this.graphsIndexPath);
-    const run = (indexQueues.get(key) ?? Promise.resolve()).then(async () => {
+    return this.underIndexLock(async () => {
       beginCommit();
-      const index = await this.loadIndex(true);
+      const index = await this.loadIndex();
       if (change(index) === false) return;
       await this.saveIndex(index);
     });
+  }
+
+  /** Run `work` once every index change queued before it is done. */
+  private underIndexLock(work: () => Promise<void>): Promise<void> {
+    // Keyed by file, not by repository: GraphService, ImportService and the
+    // container each make their own repository over the same index.
+    const key = path.resolve(this.graphsIndexPath);
+    const run = (indexQueues.get(key) ?? Promise.resolve()).then(work);
     // A failed change must not block the ones queued after it.
     indexQueues.set(
       key,

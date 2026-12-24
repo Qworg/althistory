@@ -88,7 +88,8 @@ describe('GraphRepository Unit Tests', () => {
     // Reset fs mocks
     vi.mocked(fs.promises.mkdir).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.access).mockClear();
-    vi.mocked(fs.promises.readFile).mockClear();
+    // A file a test does not give is not there.
+    vi.mocked(fs.promises.readFile).mockClear().mockRejectedValue(enoent());
     vi.mocked(fs.promises.writeFile).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.rename).mockClear().mockResolvedValue(undefined);
     vi.mocked(fs.promises.unlink).mockClear().mockResolvedValue(undefined);
