@@ -9,7 +9,7 @@
  */
 
 import { arcSpan, distanceOutside } from '@/services/entityRules';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { graphWriteWaits, withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -1387,11 +1387,16 @@ export class TimelineGenerator {
       Date,
     ];
     // A run cancelled while it waits for the graph stops there, not when its turn comes.
-    const inTurn = <T>(write: () => Promise<T>): Promise<T> =>
-      withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+    const inTurn = <T>(write: () => Promise<T>): Promise<T> => {
+      // An import can hold the graph for minutes: the run says why it stands still.
+      if (graphWriteWaits(options.graphId)) {
+        run.report(run.written.arcs > 0 ? 'events' : 'arcs', 'Waiting for another change to this graph to finish');
+      }
+      return withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
         run.checkpoint();
         throw error;
       });
+    };
     const createdArc = await inTurn(async () => {
       let expansionStart = windowFrom;
       let expansionEnd = windowTo;

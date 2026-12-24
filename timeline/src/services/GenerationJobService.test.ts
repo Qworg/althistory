@@ -3,11 +3,12 @@
  * a run announces on the live change feed, ownership, and the cost limits.
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { initializeContainer, cleanupContainer, type Container } from '@/container';
 import type { LLMClient } from '@/services/llm/LLMClient';
 import type { ExtractedEvent } from '@/services/ingestion/types';
@@ -237,6 +238,25 @@ describe('GenerationJobService', () => {
       const expanded = await settled(service, expansion.id);
       expect(expanded.status).toBe('completed');
       expect(expanded.written.events).toBe(2);
+    });
+
+    it('says that an expansion waits for another write to the graph, then goes on', async () => {
+      const service = serviceWith();
+      const base = await settled(service, service.start(TIMELINE, OWNER).id);
+      const graphId = base.graphId as string;
+      let finish!: () => void;
+      const other = withGraphWrite(graphId, () => new Promise<void>((resolve) => (finish = resolve)));
+      const { id } = service.start({ kind: 'expand', options: { graphId, eventCount: 2 } }, OWNER);
+      await vi.waitFor(() =>
+        expect(service.get(id, OWNER.keyId)?.message).toBe('Waiting for another change to this graph to finish')
+      );
+      expect(service.get(id, OWNER.keyId)).toMatchObject({ status: 'running', written: { events: 0, arcs: 0 } });
+      finish();
+      await other;
+      const done = await settled(service, id);
+      expect(done.status).toBe('completed');
+      // It says so only while it is true.
+      expect(done.message).toMatch(/^Wrote 2 events/);
     });
 
     it('fails the job, saying why, when the run cannot go on', async () => {

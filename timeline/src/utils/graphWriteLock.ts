@@ -58,6 +58,11 @@ function holds(graphId: string): boolean {
   return false;
 }
 
+/** Whether a write to the graph would have to wait now: another is under way, and the caller is not inside it. */
+export function graphWriteWaits(graphId: string): boolean {
+  return tails.has(graphId) && !holds(graphId);
+}
+
 /** How long a request waits for its turn when the configuration does not say. */
 const DEFAULT_WAIT_MS = 5000;
 
