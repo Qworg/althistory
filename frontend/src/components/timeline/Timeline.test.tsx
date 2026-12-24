@@ -470,7 +470,16 @@ describe('Timeline Component', () => {
 
   describe('Performance', () => {
     it('takes a time to draw that grows with the events, not with their square', () => {
-      const draw = (count: number): number => {
+      // Each reading of an event or arc is counted: a step that compares each with each reads them more often.
+      let reads = 0
+      const counted = <T extends object>(item: T): T =>
+        new Proxy(item, {
+          get: (from, key, receiver) => {
+            reads++
+            return Reflect.get(from, key, receiver) as unknown
+          }
+        })
+      const draw = (count: number): { took: number; readsEach: number } => {
         const events = Array.from({ length: count }, (_, i) => ({
           id: `event-${i}`,
           description: `Event ${i}`,
@@ -479,7 +488,7 @@ describe('Timeline Component', () => {
           timestamp: new Date(2024, 0, 1 + i).toISOString(),
           created_at: new Date(2024, 0, 1 + i).toISOString(),
           updated_at: new Date(2024, 0, 1 + i).toISOString()
-        }))
+        })).map(counted)
         const arcs = Array.from({ length: count / 10 }, (_, i) => ({
           id: `arc-${i}`,
           name: `Arc ${i}`,
@@ -490,16 +499,20 @@ describe('Timeline Component', () => {
           parent_arc_id: null,
           created_at: new Date(2024, 0, 1 + i * 10).toISOString(),
           updated_at: new Date(2024, 0, 1 + i * 10).toISOString()
-        }))
+        })).map(counted)
+        reads = 0
         const started = performance.now()
         const { container, unmount } = renderWithProviders(<Timeline events={events} arcs={arcs} />)
         const took = performance.now() - started
+        const readsEach = reads / count
         expect(container.querySelectorAll('[data-event-id]')).toHaveLength(count)
         unmount()
-        return took
+        return { took, readsEach }
       }
       // One machine's speed says nothing of another's, or of a busy one: the two are compared, each at its best.
-      const best = (count: number) => Math.min(draw(count), draw(count), draw(count))
+      const best = (count: number) => Math.min(...[draw(count), draw(count), draw(count)].map(({ took }) => took))
+      const [readsOfFew, readsOfMany] = [draw(100).readsEach, draw(1000).readsEach]
+      expect(readsOfMany / readsOfFew).toBeLessThan(2)
       const [few, many] = [best(100), best(1000)]
       // Ten times the events take at most ten times as long (some five); a step that grew with their square, 100 times.
       expect(many / few).toBeLessThan(20)
