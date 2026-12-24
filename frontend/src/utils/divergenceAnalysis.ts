@@ -113,7 +113,7 @@ export interface ArcComparisonItem {
 }
 
 /** Every field two copies of a record differ on, in the order they are shown. */
-function changesBetween(base: object, cf: object): FieldChange[] {
+export function changesBetween(base: object, cf: object): FieldChange[] {
   const [a, b] = [base as MergeRecord, cf as MergeRecord]
   return differencesOf(a, b).map(({ id }) => ({
     field: id,

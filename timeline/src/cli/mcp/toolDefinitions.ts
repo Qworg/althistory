@@ -57,10 +57,16 @@ const CALENDAR_SET_NOTE =
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_list_graphs',
-    description: 'List the history graphs in the store (real, alternate and invented), with their calendars',
+    description:
+      'List the history graphs in the store (real, alternate and invented), with their calendars. A deleted graph is left out, and no other tool finds it until it is restored',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        deleted: {
+          type: 'boolean',
+          description: 'true to list the deleted graphs instead: those althistory_restore_graph can bring back',
+        },
+      },
     },
   },
   {
@@ -711,11 +717,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_delete_graph',
     description:
-      'Permanently delete a whole graph and everything in it, such as a rejected draft. Destructive and not undone by rollback: only when the author has asked for it, naming the graph.',
+      'Delete a whole graph and everything in it, such as a rejected draft. Only when the author has asked for it, naming the graph. althistory_restore_graph brings it back, until the author removes it for good.',
     annotations: { destructiveHint: true },
     inputSchema: {
       type: 'object',
       properties: { graphId: { type: 'string', description: 'The graph to delete' } },
+      required: ['graphId'],
+    },
+  },
+  {
+    name: 'althistory_restore_graph',
+    description:
+      'Bring a deleted graph back as it was, with its versions and its links to its branches (althistory_list_graphs with deleted: true lists them)',
+    inputSchema: {
+      type: 'object',
+      properties: { graphId: { type: 'string', description: 'The deleted graph' } },
       required: ['graphId'],
     },
   },

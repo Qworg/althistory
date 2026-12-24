@@ -105,6 +105,27 @@ test('switching graph by keyboard keeps the focus and says which graph is open',
   await expect(page).toHaveTitle('Timeline · Alternative Branch · althistory')
 })
 
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`the Deleted tab has no violations, and a restore leaves the focus on its result, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme })
+    const [main, other] = twoGraphs()
+    await installApiStub(page, { graphs: [main!, { ...other!, status: 'deleted' }] })
+    await page.goto('/timeline')
+    await expect(page.locator('svg[data-timeline-canvas]')).toBeVisible()
+    await page.getByRole('button', { name: /Main Timeline/ }).first().click()
+    await page.getByRole('button', { name: 'Manage' }).click()
+    const manager = page.getByRole('dialog', { name: 'Graph Manager' })
+    await manager.getByRole('tab', { name: 'deleted' }).click()
+    const restore = manager.getByRole('button', { name: 'Restore Alternative Branch' })
+    await expect(restore).toBeVisible()
+    expect(await violations(page)).toEqual([])
+    await restore.focus()
+    await page.keyboard.press('Enter')
+    await expect(manager.getByRole('status')).toHaveText('“Alternative Branch” was restored. It is in Graphs again.')
+    await expect(manager.getByRole('group', { name: 'Result' })).toBeFocused()
+  })
+}
+
 test('single-key shortcuts can be switched off, and stay off', async ({ page }) => {
   await open(page, views[0]!)
   await page.getByRole('button', { name: 'Settings' }).click()

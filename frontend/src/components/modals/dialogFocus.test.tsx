@@ -8,6 +8,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { EventDetailModal } from './EventDetailModal'
+import { ModalBase } from './ModalBase'
 import { ArcDetailPanel } from './ArcDetailPanel'
 import { PressureDetailModal } from './PressureDetailModal'
 import { CausalRelationshipModal } from './CausalRelationshipModal'
@@ -235,5 +236,64 @@ describe('ContextMenu focus (#101)', () => {
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(opener)
+  })
+})
+
+it('keeps Tab inside when focus is on a message that no control follows, and Shift+Tab when none comes before', async () => {
+  const user = userEvent.setup()
+  render(
+    <>
+      <button type="button">Behind</button>
+      <ModalBase isOpen onClose={() => undefined} title="A message">
+        <button type="button">Inside</button>
+        <p tabIndex={-1}>It was deleted.</p>
+      </ModalBase>
+      <button type="button">After</button>
+    </>
+  )
+  screen.getByText('It was deleted.').focus()
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'Close modal' })).toHaveFocus()
+  screen.getByRole('dialog').setAttribute('tabindex', '-1')
+  screen.getByRole('dialog').focus()
+  await user.tab({ shift: true })
+  expect(screen.getByRole('button', { name: 'Inside' })).toHaveFocus()
+})
+
+describe('a write in flight disables the control that asked for it (#170)', () => {
+  function Writing({ busy, asked = true }: { busy: boolean; asked?: boolean }) {
+    return (
+      <ModalBase isOpen onClose={() => undefined} title="A write" busy={busy}>
+        <input aria-label="Name" disabled={busy} />
+        {asked && (
+          <button type="button" disabled={busy}>
+            Send
+          </button>
+        )}
+      </ModalBase>
+    )
+  }
+  // A browser takes the focus off a control as it is disabled. jsdom leaves it
+  // there, and does not blur a disabled one, so it is blurred just before.
+  const disable = (rerender: (ui: ReactNode) => void) => {
+    ;(document.activeElement as HTMLElement).blur()
+    rerender(<Writing busy />)
+    expect(document.body).toHaveFocus()
+  }
+
+  it('has the focus back once the write is refused', () => {
+    const { rerender } = render(<Writing busy={false} />)
+    screen.getByRole('button', { name: 'Send' }).focus()
+    disable(rerender)
+    rerender(<Writing busy={false} />)
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
+  })
+
+  it('passes it to where the dialog starts when it is gone', () => {
+    const { rerender } = render(<Writing busy={false} />)
+    screen.getByRole('button', { name: 'Send' }).focus()
+    disable(rerender)
+    rerender(<Writing busy={false} asked={false} />)
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus()
   })
 })

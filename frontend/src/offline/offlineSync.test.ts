@@ -29,11 +29,12 @@ const mockedSubscribe = vi.mocked(connectivity.subscribeConnectivity)
 let connectivityListener: ((online: boolean) => void) | null = null
 
 describe('a queued edit of some metadata keys (#158)', () => {
-  /** One event on a server that answers `GET` and `PUT`, starting from `metadata`. */
+  /** One event, in a graph that is there, on a server that answers `GET` and `PUT`, starting from `metadata`. */
   function serve(metadata: Record<string, unknown>, readStatus = 200) {
     const event = { id: 'e1', description: 'server', metadata }
     const writes: unknown[] = []
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/graphs/')) return new Response('{}', { status: 200 })
       if (init?.method !== 'PUT') return new Response(JSON.stringify({ success: true, data: event }), { status: readStatus })
       const body = JSON.parse(String(init.body)) as Partial<typeof event>
       writes.push(body)

@@ -55,6 +55,11 @@ export interface GraphSummaryDto {
   currentVersion: string;
   parentGraphId?: string;
   branchPointVersion?: string;
+  /** The graph it was branched from is deleted: no diff or merge with it until it is restored. */
+  parentDeleted?: true;
+  /** `archived` or `deleted`; left out for an active graph. */
+  status?: string;
+  deletedAt?: string;
   createdAt: string;
   updatedAt: string;
   eventCount?: number;

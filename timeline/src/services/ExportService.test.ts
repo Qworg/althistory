@@ -220,7 +220,7 @@ describe('ExportService', () => {
         version: 5,
       });
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5);
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5, { strict: true });
       // The label names the version the data came from, not the metadata
       // counter that `createMockGraph` carries (1).
       expect(result.export.metadata.graphVersion).toBe(5);
@@ -1396,7 +1396,7 @@ describe('ExportService', () => {
       // on one; the relationship is dropped because its effect event was. The
       // point is that this is the filtered tree (1), not the metadata total (20).
       expect(count).toBe(1);
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', undefined);
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', undefined, { strict: true });
     });
 
     it('should require an async job above the configured threshold', async () => {

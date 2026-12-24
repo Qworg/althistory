@@ -91,6 +91,16 @@ describe('useBaselineGhost', () => {
     expect(result.current.ghost?.divergenceEventId).toBeNull()
   })
 
+  it('asks nothing of a baseline that was deleted, and still says the graph is a branch (#167)', () => {
+    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+    const orphan = { ...graphs.clerks!, deletedParent: { id: 'engine', name: 'The Engine Age', restorable: true } }
+    vi.mocked(useGraph).mockImplementation((id) => ({ data: id === 'clerks' ? orphan : undefined }) as ReturnType<typeof useGraph>)
+    const { result } = renderHook(() => useBaselineGhost(shared), { wrapper })
+    expect(result.current.branch).toBe(orphan)
+    expect(result.current.ghost).toBeUndefined()
+    expect(apiClient.events.getAll).not.toHaveBeenCalled()
+  })
+
   describe('measured from the branch point (#111)', () => {
     // The baseline gained a 44 BC event after the branch was made; the branch's
     // own edit is in 1776. The branch departs in 1776, not 44 BC.

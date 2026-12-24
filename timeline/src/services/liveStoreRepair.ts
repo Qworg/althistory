@@ -177,6 +177,20 @@ async function backUp(
   return target;
 }
 
+/** `<graphId>_backup_<time>.json` and `<graphId>_before-repair_<time>.json`, the time as an ISO date with dashes. */
+const BACKUP_NAME = /^(.+)_(?:backup|before-repair)_\d{4}-\d{2}-\d{2}T[\dZ-]+\.json$/;
+
+/** Remove the backups of a graph's live store and the copies a repair set aside: of this graph, not of one whose id begins with its. */
+export async function removeBackupsOf(graphId: string, directory: string): Promise<void> {
+  const names = await fs.readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  for (const name of names) {
+    if (BACKUP_NAME.exec(name)?.[1] === graphId) await fs.rm(path.join(directory, name), { force: true });
+  }
+}
+
 export async function repairLiveStores(deps: LiveStoreRepairDependencies): Promise<LiveStoreRepairResult> {
   const logger = deps.logger ?? createLogger('LiveStoreRepair');
   const result: LiveStoreRepairResult = { rebuilt: [], adopted: [], versioned: {}, failed: [] };

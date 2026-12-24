@@ -446,10 +446,13 @@ export async function installApiStub(
 
     // Graphs (fetched by the header's graph selector on every page)
     if (path === '/graphs' && method === 'GET') {
+      // The deleted ones are listed only when asked for.
+      const deleted = new URL(request.url()).searchParams.get('status') === 'deleted'
+      const listed = state.graphs.filter((graph) => (graph.status === 'deleted') === deleted)
       return json(route, 200, {
         success: true,
-        data: state.graphs,
-        pagination: { total: state.graphs.length },
+        data: listed,
+        pagination: { total: listed.length },
       })
     }
     // Version history: the header's version badge reads the head. The stub
@@ -474,6 +477,13 @@ export async function installApiStub(
       const found = state.graphs.find((graph) => graph.id === activateMatch[1])
       if (!found) return json(route, 404, { success: false, error: 'no such graph' })
       state.activeGraphId = found.id
+      return json(route, 200, { success: true, data: found })
+    }
+    const restoreMatch = /^\/graphs\/([^/]+)\/restore$/.exec(path)
+    if (restoreMatch && method === 'POST') {
+      const found = state.graphs.find((graph) => graph.id === restoreMatch[1] && graph.status === 'deleted')
+      if (!found) return json(route, 404, { success: false, error: 'no such graph' })
+      found.status = 'active'
       return json(route, 200, { success: true, data: found })
     }
     const graphMatch = /^\/graphs\/([^/]+)$/.exec(path)

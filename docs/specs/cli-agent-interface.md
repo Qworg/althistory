@@ -145,14 +145,16 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
 #### Acceptance Criteria
 
 1. WHEN managing graphs THEN the CLI SHALL support:
-   - `althistory graph list [--json]`
+   - `althistory graph list [--deleted] [--json]`
    - `althistory graph create <name> [--description <desc>]`
    - `althistory graph info <id>`
-   - `althistory graph branch <id> <new-name>`
+   - `althistory graph branch <id> <new-name> [--from-version <version>]`
    - `althistory graph merge <source-id> <target-id> [--strategy keep-source|keep-target] [--dry-run] [--allow-unrelated] [--allow-incomplete-history] [--expected-target-version <v>] [--expected-source-version <v>]` (a conflict stops the merge unless a strategy is given)
    - `althistory graph diff <graph-a> <graph-b>`
    - `althistory graph rollback <id> <version>`
-   - `althistory graph delete <id>`
+   - `althistory graph delete <id>` (`graph restore <id>` brings it back)
+   - `althistory graph restore <id>`
+   - `althistory graph purge <id> --confirm-name <name>` (a deleted graph only; cannot be undone)
 2. WHEN managing events THEN the CLI SHALL support:
    - `althistory event add -g <id> --desc <desc> -t <iso> [--actor <a>] [--target <t>]`
    - `althistory event list -g <id> [--actor <a>] [--from <t>] [--to <t>]`

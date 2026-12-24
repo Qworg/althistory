@@ -113,7 +113,7 @@ import type { CreateArcRequest } from '@/models/Arc';
 import { ArcHierarchySession, momentText } from '@/services/ArcHierarchyService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { loadConfig } from '@/utils/config';
-import { GraphBusyError } from '@/utils/errors';
+import { GraphBusyError, NotFoundError } from '@/utils/errors';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { CausalRelationshipType } from '@/models/relationships';
 import type { StoredCausalRelationship } from '@/services/CausalService';
@@ -1125,24 +1125,7 @@ export class StreamHandler {
         });
         return;
       }
-      if (!exists) {
-        const message = `Graph '${context.graphId}' not found`;
-        this.logger.warn('Stream write refused: graph is gone', {
-          sessionId: context.session.id,
-          graphId: context.graphId,
-        });
-        this.send(ws, {
-          type: 'ack',
-          requestId,
-          entityType,
-          entityId: null,
-          success: false,
-          code: 'GRAPH_NOT_FOUND',
-          error: message,
-        });
-        this.sendThenClose(ws, { type: 'error', code: 'GRAPH_NOT_FOUND', message }, 'graph_not_found');
-        return;
-      }
+      if (!exists) return this.refuseGoneGraph(ws, context, entityType, requestId);
     }
 
     const requiredPermission: Permission =
@@ -1189,6 +1172,10 @@ export class StreamHandler {
       await withGraphWrite(
         context.graphId,
         async () => {
+          // Deleted while the message waited for its turn.
+          if (this.deps.graphExists && !(await this.deps.graphExists(context.graphId))) {
+            throw new NotFoundError('Graph not found', 'Graph', context.graphId);
+          }
           if (entityType === 'event') await this.writeEvent(ws, context, data, requestId);
           else if (entityType === 'arc') await this.writeArc(ws, context, data, requestId);
           else await this.writeRelationship(ws, context, data, requestId);
@@ -1196,6 +1183,9 @@ export class StreamHandler {
         { maxWaitMs: loadConfig().performance.graphWriteWaitMs }
       );
     } catch (error) {
+      if (error instanceof NotFoundError && error.resourceType === 'Graph') {
+        return this.refuseGoneGraph(ws, context, entityType, requestId);
+      }
       if (!(error instanceof GraphBusyError)) throw error;
       this.send(ws, {
         type: 'ack',
@@ -1207,6 +1197,30 @@ export class StreamHandler {
         error: error.message,
       });
     }
+  }
+
+  /** Answer a write to a graph that is not there any more, and end the session that was writing to it. */
+  private refuseGoneGraph(
+    ws: WebSocket,
+    context: ConnectionContext,
+    entityType: 'event' | 'arc' | 'relationship',
+    requestId: string | undefined
+  ): void {
+    const message = `Graph '${context.graphId}' not found`;
+    this.logger.warn('Stream write refused: graph is gone', {
+      sessionId: context.session.id,
+      graphId: context.graphId,
+    });
+    this.send(ws, {
+      type: 'ack',
+      requestId,
+      entityType,
+      entityId: null,
+      success: false,
+      code: 'GRAPH_NOT_FOUND',
+      error: message,
+    });
+    this.sendThenClose(ws, { type: 'error', code: 'GRAPH_NOT_FOUND', message }, 'graph_not_found');
   }
 
   // --- The live change feed -------------------------------------------------

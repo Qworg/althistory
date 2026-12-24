@@ -50,6 +50,19 @@ export function lockPageScroll(): () => void {
   }
 }
 
+/** Focuses where a dialog's work starts (see useFocusTrap). */
+function focusStart(container: HTMLElement): void {
+  const focusable = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => !element.closest('[hidden], [inert]')
+  )
+  const target =
+    container.querySelector<HTMLElement>('[data-autofocus]') ??
+    focusable.find((element) => !element.hasAttribute('data-modal-close')) ??
+    focusable[0]
+  if (target) target.focus()
+  else container.focus()
+}
+
 /**
  * Moves focus into the dialog when it opens and back to the opener when it
  * closes. Keeping focus inside (Tab wrapping) is useStackedDialogKeys' job.
@@ -70,18 +83,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
 
     const container = containerRef.current
     if (container) {
-      const focusable = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-        (element) => !element.closest('[hidden], [inert]')
-      )
-      const target =
-        container.querySelector<HTMLElement>('[data-autofocus]') ??
-        focusable.find((element) => !element.hasAttribute('data-modal-close')) ??
-        focusable[0]
-      if (target) {
-        target.focus()
-      } else {
-        container.focus()
-      }
+      focusStart(container)
     }
 
     return () => {
@@ -95,6 +97,34 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
   return containerRef
 }
 
+/**
+ * A control disabled while its write is in flight loses the focus to the page,
+ * and a refused write then left the keyboard outside the open dialog. Once the
+ * write is over, focus goes back to that control, or to where the dialog's
+ * work starts if it is gone.
+ */
+function useFocusThroughWrite(container: RefObject<HTMLElement | null>, isOpen: boolean, busy: boolean): void {
+  const held = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (!isOpen) return
+    const onFocus = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLElement && container.current?.contains(target)) held.current = target
+    }
+    document.addEventListener('focusin', onFocus)
+    return () => document.removeEventListener('focusin', onFocus)
+  }, [container, isOpen])
+  useEffect(() => {
+    const dialog = container.current
+    if (!isOpen || !busy || !dialog) return
+    return () => {
+      const active = document.activeElement
+      if (!dialog.isConnected || (active && active !== document.body && active.isConnected && !active.matches(':disabled'))) return
+      if (held.current?.isConnected && !held.current.matches(':disabled')) held.current.focus()
+      else focusStart(dialog)
+    }
+  }, [container, isOpen, busy])
+}
+
 export interface DialogOptions {
   /**
    * When false, Escape is swallowed while this dialog is on top (say, while
@@ -102,6 +132,8 @@ export interface DialogOptions {
    * whatever is underneath. Default true.
    */
   closeOnEscape?: boolean
+  /** A write is in flight, and its controls are disabled: the focus one of them held goes back to it afterwards. */
+  busy?: boolean
   /** Stop the page behind from scrolling while the dialog is open. Default true. */
   lockScroll?: boolean
 }
@@ -120,10 +152,11 @@ export interface DialogOptions {
 export function useDialog<T extends HTMLElement = HTMLDivElement>(
   isOpen: boolean,
   onClose: () => void,
-  { closeOnEscape = true, lockScroll = true }: DialogOptions = {}
+  { closeOnEscape = true, lockScroll = true, busy = false }: DialogOptions = {}
 ): RefObject<T | null> {
   const ref = useFocusTrap<T>(isOpen)
   useStackedDialogKeys(ref, isOpen, onClose, closeOnEscape)
+  useFocusThroughWrite(ref, isOpen, busy)
 
   useEffect(() => {
     if (!isOpen || !lockScroll) return

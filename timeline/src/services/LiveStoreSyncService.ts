@@ -308,6 +308,15 @@ export class LiveStoreSyncService {
     throw new LiveStoreRebuildPendingError(graphId, stopped);
   }
 
+  /** Forget a graph that is gone for good: it is not rebuilt again, now or at the next start. */
+  async forget(graphId: string): Promise<void> {
+    this.reports.delete(graphId);
+    this.unfinished.delete(graphId);
+    this.lastFailure.delete(graphId);
+    this.failures.delete(graphId);
+    await this.config.markers?.end(graphId);
+  }
+
   /** The background rebuild of a graph under way, if any (settles, never rejects); for tests and shutdown. */
   retryOf(graphId: string): Promise<void> | undefined {
     return this.retrying.get(graphId);

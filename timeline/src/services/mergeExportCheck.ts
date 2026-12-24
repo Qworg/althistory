@@ -90,11 +90,18 @@ export function problemsMade(
   before: readonly GraphProblem[]
 ): { made: GraphProblem[]; kept: number } {
   const had = new Map(before.flatMap((problem) => keysOf(problem).map((key) => [key, problem])));
+  const said = new Set<string>();
   const made = now.filter((problem) => {
-    const was = keysOf(problem).map((key) => had.get(key));
-    if (!was[0] || was.includes(undefined)) return true;
-    const far = distances(was[0]);
-    return distances(problem).some((distance, at) => distance > far[at]);
+    const keys = keysOf(problem);
+    const was = keys.map((key) => had.get(key));
+    if (was[0] && !was.includes(undefined)) {
+      const far = distances(was[0]);
+      if (!distances(problem).some((distance, at) => distance > far[at])) return false;
+    }
+    // Once, though it is found both as an export finds it and among the hidden ones.
+    if (keys.every((key) => said.has(key))) return false;
+    keys.forEach((key) => said.add(key));
+    return true;
   });
   return { made, kept: now.length - made.length };
 }

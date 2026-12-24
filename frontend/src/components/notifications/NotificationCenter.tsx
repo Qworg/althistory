@@ -3,6 +3,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { SayOnce } from '@/components/a11y/Announcer'
 import { usePhoneLayout } from '@/hooks/useMediaQuery'
 import { ErrorState } from '@/types'
+import { DeletedGraphPrompt } from '@/offline/DeletedGraphPrompt'
 import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
@@ -155,6 +156,7 @@ export function NotificationCenter() {
           notices below, which are each said by themselves. */}
       <div aria-live="polite" className="flex flex-col gap-2">
         <UnscopedPrompt />
+        <DeletedGraphPrompt />
         <HeldPrompt />
         <OfflineIndicator />
       </div>

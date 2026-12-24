@@ -13,6 +13,8 @@ vi.mock('@/hooks/useAPI', () => ({
 }))
 
 import { useUndoableEventDelete } from './useUndoableEventDelete'
+import type { QueuedWrite } from '@/offline/waiting'
+import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 
@@ -118,12 +120,14 @@ describe('useUndoableEventDelete', () => {
     expect(restoreEvent).toHaveBeenCalledExactlyOnceWith({ id: 'e1', graphId: 'g1' })
   })
 
-  it('records nothing for a delete queued offline', async () => {
+  it('records nothing for a delete that is queued, and says what is', async () => {
     deleteEvent.mockResolvedValue({ delivery: 'queued', mutation: {} })
     const record = vi.fn()
-    const { result } = renderHook(() => useUndoableEventDelete(record))
+    const queued = vi.fn()
+    const { result } = renderHook(() => useUndoableEventDelete(record, queued))
     await act(() => result.current(event, [], []))
     expect(record).not.toHaveBeenCalled()
+    expect(queued).toHaveBeenCalledExactlyOnceWith('delete "Babbage completes the Engine"', { delivery: 'queued', mutation: {} })
   })
 
   it('names the links that could not come back by both ends and direction, and why', async () => {
@@ -328,9 +332,17 @@ describe('useUndoableEventDelete', () => {
       const entry = record.mock.calls[0]![0]
       await entry.undo()
       expect(messages()[0]).toContain('is back')
-      deleteEvent.mockResolvedValueOnce({ delivery: 'queued', mutation: {} })
-      await expect(entry.redo()).resolves.toBe(true)
+      const mutation = enqueueMutation({ method: 'DELETE', url: '/events/e1', entityKey: 'event:e1', graphId: null })
+      deleteEvent.mockResolvedValueOnce({ delivery: 'queued', mutation })
+      const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+      const redone = (await entry.redo()) as { queued: QueuedWrite }
+      expect(redone.queued.waits()).toBe('It is sent when you are back online')
       expect(messages()).toEqual(['You are offline; it will be deleted again when you reconnect.'])
+      online.mockRestore()
+      expect(redone.queued.dropped()).toBe(false)
+      clearMutationQueue()
+      expect(redone.queued.waits()).toBeNull()
+      expect(redone.queued.dropped()).toBe(true)
     })
 
     it('takes the "is back" notice down when the restored event is deleted by another route', async () => {
@@ -446,17 +458,42 @@ describe('useUndoableEventDelete', () => {
       return record.mock.calls[0]![0]
     }
 
-    it('takes a restore whose answer was lost for done, and deletes the event again as it is now', async () => {
+    it('takes a restore whose answer was lost for done, and deletes the event again', async () => {
       const entry = await deleted([link('l1', 'e0', 'e1')])
       restoreEvent.mockRejectedValueOnce(fail(0)).mockRejectedValueOnce(fail(409, 'there is nothing to restore'))
-      // As the server restored it, which only a read can tell now.
-      vi.spyOn(apiClient.events, 'getById').mockResolvedValue({ ...event, metadata: { confidence: 0.9 } })
+      vi.spyOn(apiClient.events, 'getById').mockResolvedValue(event)
       vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue([link('l1', 'e0', 'e1')])
       expect(await entry.undo()).toBe(false)
       expect(useGlobalStore.getState().errors).toMatchObject([{ type: 'network' }])
       expect(await entry.undo()).toBe(true)
       expect(messages()).toEqual([])
       expect(await entry.redo()).toBe(true)
+    })
+
+    it.each([
+      ['edited it', { ...event, actor: 'Theirs' }, [link('l1', 'e0', 'e1')]],
+      ['linked it', event, [link('l1', 'e0', 'e1'), link('theirs', 'e1', 'e2')]],
+      ['edited its link', event, [{ ...link('l1', 'e0', 'e1'), evidence: 'theirs' }]],
+    ])('does not delete the event again when someone else brought it back and %s', async (_what, now, touching) => {
+      const entry = await deleted([link('l1', 'e0', 'e1')])
+      restoreEvent.mockRejectedValueOnce(fail(409, 'there is nothing to restore'))
+      vi.spyOn(apiClient.events, 'getById').mockResolvedValue(now)
+      vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue(touching)
+      deleteEvent.mockClear()
+      expect(await entry.undo()).toBe(true)
+      expect(await entry.redo()).toEqual({ standAside: 'Nothing was redone: "Babbage completes the Engine" has been changed elsewhere since.' })
+      expect(deleteEvent).not.toHaveBeenCalled()
+    })
+
+    it('waits while earlier changes are not sent, the deletion perhaps among them', async () => {
+      const entry = await deleted()
+      enqueueMutation({ method: 'PUT', url: '/events/e9', entityKey: 'event:e9', graphId: null })
+      restoreEvent.mockClear()
+      expect(await entry.undo()).toBe(false)
+      expect(restoreEvent).not.toHaveBeenCalled()
+      expect(messages()).toEqual(['Earlier changes are still waiting to be sent, so the deletion cannot be undone yet.'])
+      clearMutationQueue()
+      expect(await entry.undo()).toBe(true)
     })
 
     it('says which links are not back, when the answer that would have said so was lost', async () => {

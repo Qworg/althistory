@@ -34,7 +34,8 @@ narrower than "all user changes are cached". What backs it:
   the queue is empty and no replay pass is running. Otherwise it is appended to
   the queue, so a fresh write cannot overtake an earlier queued one.
 - Failures are classified: network errors, 5xx, 401, 408 and 429 stay queued and
-  are retried; a 403 stays queued until this browser uses another key, or the
+  are retried; a write to a deleted graph stays queued while the graph can be
+  restored; a 403 stays queued until this browser uses another key, or the
   person tries again or discards it; other 4xx are permanent rejections that are
   removed and surfaced, each by the name of the event or arc it was about.
 
@@ -53,7 +54,10 @@ Instead it drops any queue an earlier version of the demo left
 | `mutationQueue.ts` | Durable FIFO queue in `localStorage`, one key per mutation (`althistory.offline-mutation-queue.v1.<id>`); migrates the older single-array payload. |
 | `mutationReplay.ts` | Replay policy: send order, failure classification, dependent skipping. |
 | `offlineSync.ts` | Wires connectivity + queue + store; `submitMutation` is the offline-aware write path; owns the retry schedule and the notifications. |
+| `DeletedGraphPrompt.tsx` | Asks what to do with writes whose graph was deleted. |
 | `queuedChange.ts` | A queued write in words, and whether a key may send it. |
+| `waiting.ts` | Whether a write to a graph, or to one event or arc, still waits here. Undo asks it, online too: a move whose earlier writes wait is undone behind them, and anything that cannot be queued waits until they are sent. It also follows one queued write to its end, so the status line says whether it was sent or never saved. |
+| `queuedEdits.ts` | The unsent edits of one event or arc, laid over the server's copy, so its form opened again shows them. One that is refused or discarded meanwhile, in any tab, becomes an unsaved change of that form (`wasSent` in `mutationQueue.ts` tells the two apart). |
 | `HeldPrompt.tsx` | Asks what to do with writes the key may not send (403). |
 | `OfflineIndicator.tsx` | Renders connectivity and queue depth. Mounted from `main.tsx`. |
 | `registerServiceWorker.ts` + `public/sw.js` | App-shell caching (the shell document and the build assets it references). |
@@ -64,6 +68,7 @@ Instead it drops any queue an earlier version of the demo left
 | --- | --- |
 | Network error / abort (no HTTP status) | Stays queued, in order. Retried with capped exponential backoff (2s doubling to 60s) while online. |
 | 5xx, 401, 408, 429 | Same as above: keeps the write. 401 is retryable because an expired token is likely after time offline and the same write succeeds once signed in. |
+| 404 because the write's graph was deleted, and can be restored | Stays queued, with every later write to that graph, in order. Not retried: `DeletedGraphPrompt.tsx` says so and offers to restore the graph or discard them. Restoring the graph, or deleting it permanently, here or by anyone else (the live feed says so), starts a pass, as does a returning connection or a reload; after a permanent deletion they are reported as lost. Writes to other graphs go on being sent. |
 | 403 (the key lacks a permission, or may not open the graph) | Stays queued, with every later write to the same graph, in order. Not retried: `HeldPrompt.tsx` says why and offers another key, another try, or discarding them. Another key (`rememberApiKey`, `forgetApiKey`, in any tab) starts a pass. Writes to other graphs go on being sent. |
 | Other 4xx (400, 404, 409, 410, 422, …) | Permanent for that payload: removed from the queue and surfaced through `addError` / NotificationCenter. |
 | Sent, but removal from storage failed | Not counted as synced; stays queued (it may be sent again) and the storage error is surfaced. The pass stops. |

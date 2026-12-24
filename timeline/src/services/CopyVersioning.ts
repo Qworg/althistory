@@ -36,7 +36,8 @@ export async function versionCopyFromHead(
   control?: CommitControl,
   minConfidence = 0
 ): Promise<CopyPlan> {
-  const head = await container.graphRepository.checkout(sourceGraphId);
+  // Strictly: a record that cannot be read fails the copy, rather than being left out of it.
+  const head = await container.graphRepository.checkout(sourceGraphId, undefined, { strict: true });
   const headIsEmpty =
     Object.keys(head.events).length + Object.keys(head.arcs).length + Object.keys(head.relationships).length === 0;
   if (headIsEmpty)
@@ -86,7 +87,12 @@ export async function versionCopyFromHead(
     );
   }
   const nodes = changes.added.filter((entity) => entity.type === 'event' || entity.type === 'arc').length;
-  return { arcs: placements, versionedNodes: nodes };
+  const added = (type: string): number => changes.added.filter((entity) => entity.type === type).length;
+  return {
+    arcs: placements,
+    versionedNodes: nodes,
+    versioned: { events: added('event'), arcs: added('arc'), relationships: added('relationship') },
+  };
 }
 
 function headParent(data: Record<string, unknown>): string | null {

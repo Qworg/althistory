@@ -154,6 +154,44 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/** A restore, or a permanent deletion, asked of a graph that is not deleted. */
+export class GraphNotDeletedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    public readonly graphId: string,
+    asked: 'restored' | 'permanently deleted'
+  ) {
+    super(
+      asked === 'restored'
+        ? 'The graph is not deleted: there is nothing to restore'
+        : 'Only a deleted graph can be permanently deleted: delete it first with DELETE /api/graphs/:id'
+    );
+  }
+}
+
+/** A permanent deletion asked of a graph that something is still reading whole. Nothing was removed. */
+export class GraphInUseError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    public readonly graphId: string,
+    public readonly use: 'copy' | 'export' | 'branch' | 'merge' | 'read'
+  ) {
+    super(
+      {
+        copy: 'The graph is being copied.',
+        export: 'The graph is being exported.',
+        branch: 'A branch of the graph is being made.',
+        merge: 'The graph is being merged or compared.',
+        read: 'The graph is being read.',
+      }[use] + ' It can be permanently deleted once that is done. Nothing was removed.'
+    );
+  }
+}
+
 /** Entity ids by kind, as a simulation error reports them. */
 export interface SimulationEntityIds {
   events: string[];
@@ -196,12 +234,13 @@ export class GraphRepairFailedError extends AppError {
   /** Reaches the client as it is through a repository's wrapping `catch` (see `rethrowCancellation`). */
   readonly passThrough = true;
 
-  constructor(public readonly graphId: string) {
-    super(
-      `Graph '${graphId}' cannot be written to: its live store could not be repaired at startup and may be stale ` +
-        '(the server log says why, under "Could not check or rebuild a live store at startup"). Reads still work; ' +
-        'fix the cause and restart the app, which repairs it again.'
-    );
+  constructor(
+    public readonly graphId: string,
+    message = `Graph '${graphId}' cannot be written to: its live store could not be repaired at startup and may be stale ` +
+      '(the server log says why, under "Could not check or rebuild a live store at startup"). Reads still work; ' +
+      'fix the cause and restart the app, which repairs it again.'
+  ) {
+    super(message);
   }
 }
 
@@ -413,6 +452,31 @@ export class DataCorruptionError extends AppError {
   }
 }
 
+/** How many records an `UnreadableRecordsError` names. */
+const NAMED_RECORDS = 20;
+
+/**
+ * A whole graph was to be read and some of its records cannot be (their files
+ * are missing or damaged). Reading on without them would pass for a graph that
+ * does not hold them.
+ */
+export class UnreadableRecordsError extends DataCorruptionError {
+  readonly code = 'DATA_CORRUPTION';
+
+  constructor(
+    public readonly graphId: string,
+    public readonly records: ReadonlyArray<{ type: string; id: string }>
+  ) {
+    const [first] = records;
+    super(
+      records.length === 1
+        ? `A record of the graph cannot be read: ${first.type} ${first.id}. Its file is missing or damaged.`
+        : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}). ` +
+            'Their files are missing or damaged.'
+    );
+  }
+}
+
 /**
  * Insufficient storage space error
  */
@@ -564,8 +628,15 @@ export class ErrorHandler {
     } else if (error instanceof NotFoundError) {
       details.resourceType = error.resourceType;
       details.resourceId = error.resourceId;
-    } else if (error instanceof GraphBeingCopiedError) {
+    } else if (error instanceof GraphBeingCopiedError || error instanceof GraphNotDeletedError) {
       details.graphId = error.graphId;
+    } else if (error instanceof GraphInUseError) {
+      details.graphId = error.graphId;
+      details.use = error.use;
+    } else if (error instanceof UnreadableRecordsError) {
+      details.graphId = error.graphId;
+      details.records = error.records.slice(0, NAMED_RECORDS);
+      details.count = error.records.length;
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;
     } else if (error instanceof SimulationRecordError) {

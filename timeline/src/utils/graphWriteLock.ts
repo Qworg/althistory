@@ -32,6 +32,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig } from './config';
 import { GraphBusyError } from './errors';
+import { assertGraphNotGone } from './graphReaders';
 import { type RequestBudget, checkpoint, currentBudget } from './requestBudget';
 
 /** A turn on one graph; `active` until the write that holds it ends. */
@@ -146,6 +147,8 @@ export async function withGraphWrite<T>(
   }
   try {
     checkpoint();
+    // Removed for good while this waited: a write would make its files again.
+    assertGraphNotGone(graphId);
     return await held.run(turn, fn);
   } finally {
     end();

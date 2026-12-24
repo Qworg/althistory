@@ -200,6 +200,7 @@ function describe(method: string, path: string): string {
   if (path.startsWith('/causal/suggestions')) return 'Suggesting links'
   if (path.startsWith('/inference')) return 'Running the analysis again'
   if (path.startsWith('/keys')) return 'Managing API keys'
+  if (path.startsWith('/graphs') && method === 'DELETE') return 'Deleting a graph'
   if (path.startsWith('/graphs') && method !== 'GET') return 'Creating or changing graphs'
   return 'This'
 }
@@ -283,10 +284,12 @@ const madeChildren = (parent: string): Json[] =>
     .filter((g) => g.parentGraphId === parent)
     .map((g) => structuredClone(g))
 
-function graphs(method: string, path: string, body: Json): Reply | undefined {
+function graphs(method: string, path: string, params: URLSearchParams, body: Json): Reply | undefined {
   // The demo has no server, so no language model.
   if (path === '/health' && method === 'GET') return { status: 200, body: { status: 'ok', languageModel: { configured: false } } }
   if (path === '/graphs' && method === 'GET') {
+    // Nothing is deleted here, and none of the graphs is archived.
+    if ((params.get('status') ?? 'active') !== 'active') return ok([])
     const recorded = recordedReply('GET', '/graphs', '', recording.mainGraphId)
     const list = ((recorded?.body as { data?: Json[] } | undefined)?.data ?? []).concat(Object.values(state.madeGraphs))
     return patchCounts(ok(list))
@@ -336,10 +339,21 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
     const now = new Date().toISOString()
     const branchId = newId('graph')
     // As the server: the fork point is a version of the parent that holds what the branch copies.
-    const branchPoint = forkVersion(id)
-    state.graphs[branchId] = structuredClone(state.graphs[id] as GraphState)
+    const { version } = body
+    if (version !== undefined) {
+      const head = headVersion(id)
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
+        return badRequest('Version must be a non-negative integer')
+      }
+      if (head === null || version > head) return notFound(`Version ${version} of the graph`)
+    }
+    const branchPoint = typeof version === 'number' ? version : forkVersion(id)
+    const start = contentsAt(id, branchPoint)
+    // A version the recording does not hold (one before the newest).
+    if (!start) return unsupported(method, `${path}/data`)
+    state.graphs[branchId] = start
     // Its own first version (the one its version list shows) is that copy.
-    ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(state.graphs[id] as GraphState) }
+    ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(start) }
     state.madeGraphs[branchId] = {
       ...parent,
       id: branchId,
@@ -965,7 +979,7 @@ function route(method: string, path: string, params: URLSearchParams, body: Json
   })()
 
   const live =
-    graphs(method, path, body) ??
+    graphs(method, path, params, body) ??
     graphData(method, path, params) ??
     events(method, path, params, body, graph, graphId) ??
     arcs(method, path, params, body, graphId, graph) ??

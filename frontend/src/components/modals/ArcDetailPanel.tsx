@@ -15,6 +15,8 @@ import { PanelBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { QueuedEditNotice } from './QueuedEditNotice'
+import { useQueuedEdits } from './useQueuedEdits'
 import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
@@ -34,6 +36,8 @@ export interface ArcDetailPanelProps {
    * follows from the parent chosen.
    */
   arcs?: Arc[]
+  /** Whether `arcs` has been read: the arc missing from it was then deleted, even when none is left. */
+  arcsAreLoaded?: boolean
   /**
    * In create mode, the span to start from: a range dragged out on the
    * timeline fills both dates (each stays editable).
@@ -73,6 +77,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   containedEvents = [],
   childArcs = [],
   arcs = [],
+  arcsAreLoaded = false,
   initialRange = null,
   validateTimeRange,
   graphId,
@@ -85,8 +90,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   // The form as it was filled from the arc: a save sends only what differs
   // from it, so it cannot write stale values over a change made meanwhile.
   const initialForm = useRef<UpdateArcRequest>({})
-  // The arc as the form last took it in, and every arc as it is now.
+  // The arc as the form last took it in (with the edits queued offline laid
+  // over it), the copy that was made from, and every arc as it is now.
   const known = useRef<Arc | null>(arc)
+  const readArc = useRef<Arc | null>(arc)
   const arcsNow = useRef(arcs)
   arcsNow.current = arcs
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
@@ -99,6 +106,26 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const worldCalendar = dates.calendar
   const toField = dates.fill
   const toIso = dates.toIso
+  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
+  const [editsLost, setEditsLost] = useState(false)
+  const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('arc', boundGraphId, () => {
+    const before = known.current
+    if (!readArc.current || !before) return
+    const now = withEdits(readArc.current)
+    const base = initialForm.current
+    initialForm.current = {
+      name: now.name,
+      description: now.description,
+      start_time: toField(now.start_time, 'start'),
+      end_time: toField(now.end_time, 'end'),
+      parent_arc_id: now.parent_arc_id,
+    }
+    // The fields still show the dates of the edit: written again, so that a save sends them to the second.
+    toField(before.start_time, 'start')
+    toField(before.end_time, 'end')
+    known.current = now
+    if (changedFields(base, initialForm.current).length > 0) setEditsLost(true)
+  })
 
   // The dates as they are now, for the switch below (read, not set, in an effect).
   const dateTexts = useRef({ start: formData.start_time || '', end: formData.end_time || '' })
@@ -135,13 +162,14 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
 
   // Update form data when arc changes or reset for create mode
   useEffect(() => {
-    if (arc) {
+    const shown = opened(arc)
+    if (shown) {
       const filled: UpdateArcRequest = {
-        name: arc.name,
-        description: arc.description,
-        start_time: toField(arc.start_time, 'start'),
-        end_time: toField(arc.end_time, 'end'),
-        parent_arc_id: arc.parent_arc_id
+        name: shown.name,
+        description: shown.description,
+        start_time: toField(shown.start_time, 'start'),
+        end_time: toField(shown.end_time, 'end'),
+        parent_arc_id: shown.parent_arc_id
       }
       initialForm.current = filled
       setFormData(filled)
@@ -160,8 +188,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
     setErrors({})
     setElsewhere(NO_CHANGE_ELSEWHERE)
-    known.current = arc
-  }, [arc, isOpen, toField, initialRange])
+    setEditsLost(false)
+    known.current = shown
+    readArc.current = arc
+  }, [arc, isOpen, toField, initialRange, opened])
 
   // The arc as it is now, while the panel is open: the caller's arcs follow
   // the live feed. A field not touched takes the new value; an edited one is
@@ -171,10 +201,12 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     formNow.current = formData
   }, [formData])
   const liveArc = arc ? arcs.find((candidate) => candidate.id === arc.id) : undefined
-  const arcGone = arc !== null && arcs.length > 0 && !liveArc
-  const followArc = useCallback((now: Arc) => {
+  const arcGone = arc !== null && (arcsAreLoaded || arcs.length > 0) && !liveArc
+  const followArc = useCallback((read: Arc) => {
     const before = known.current
-    if (!before || before === now || before.id !== now.id) return
+    if (!before || readArc.current === read || before.id !== read.id) return
+    readArc.current = read
+    const now = reread(read)
     // Dates are compared as stored: only one that changed is written anew.
     const base = initialForm.current
     const next: UpdateArcRequest = {
@@ -203,17 +235,15 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         }))
       )
     )
-  }, [toField])
+  }, [toField, reread])
   useEffect(() => {
     if (isOpen && liveArc) followArc(liveArc)
   }, [isOpen, liveArc, followArc])
   const change: ElsewhereChange = arcGone ? { ...elsewhere, deleted: true } : elsewhere
 
   // Escape, × and Cancel ask before dropping what was typed.
-  const { requestClose, dialog: discardDialog } = useDiscardGuard(
-    isOpen && changedFields(formData, initialForm.current).length > 0,
-    onClose
-  )
+  const edited = isOpen && changedFields(formData, initialForm.current).length > 0
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(edited, onClose)
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string | null) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -235,7 +265,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const formSpan = (): { start: Date; end: Date } | null => {
     const changed = datesChanged()
     const edgeTime = (edge: 'start' | 'end'): Date | null => {
-      if (arc && !changed[edge]) return toInstant((liveArc ?? arc)[`${edge}_time`])
+      if (arc && !changed[edge]) return toInstant((known.current ?? arc)[`${edge}_time`])
       const value = formData[`${edge}_time`]
       if (!value || !readDateFieldValue(value, { calendar: worldCalendar, edge }).ok) return null
       return toInstant(toIso(value, edge))
@@ -303,8 +333,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     // against the arc as it is now.
     const judged = !validateTimeRange || changed.start || changed.end
     if (formData.start_time && formData.end_time && readable && judged) {
-      const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant((liveArc ?? arc).start_time)
-      const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant((liveArc ?? arc).end_time)
+      const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant((known.current ?? arc).start_time)
+      const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant((known.current ?? arc).end_time)
 
       if ((changed.start && changed.end || !validateTimeRange) && compareInstants(startTime, endTime) >= 0) {
         newErrors.end_time = 'End time must be after start time'
@@ -467,6 +497,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         }
       >
           <div className="space-y-6">
+            <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost && edited} />
             <ChangedElsewhereNotice what="arc" change={change} />
             {/* General Error */}
             {errors.general && (

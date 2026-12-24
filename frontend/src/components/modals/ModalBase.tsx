@@ -51,6 +51,8 @@ export interface ModalBaseProps {
   busy?: boolean
   /** The graph the dialog writes to, taken as it opened (`useBoundGraphId`). */
   graphId?: string | null
+  /** False for a dialog that is not about the open graph: it says nothing when that changes. */
+  graphNotice?: boolean
   /** The title's id, when something else names it. */
   titleId?: string
 }
@@ -77,13 +79,14 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
   closeLabel = 'Close modal',
   busy = false,
   graphId,
+  graphNotice = true,
   titleId: givenTitleId
 }) => {
   const ownTitleId = useId()
   const titleId = givenTitleId ?? ownTitleId
   // Focus in and back out, Tab kept inside, Escape closing only the topmost
   // dialog (swallowed while closeOnEscape is false), and the page held still.
-  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy })
+  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy, busy })
 
   // Handle backdrop click
   const handleBackdropClick = useCallback((e: React.MouseEvent) => {
@@ -136,7 +139,7 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
             )}
           </div>
 
-          <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />
+          {graphNotice && <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />}
           <DialogNotices className="mx-4 mt-3 shrink-0" />
 
           {/* Body */}
@@ -204,7 +207,7 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
   const ownTitleId = useId()
   const titleId = givenTitleId ?? ownTitleId
   // A side panel leaves the page scrollable; otherwise as ModalBase.
-  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy, lockScroll: false })
+  const focusTrapRef = useDialog(isOpen, onClose, { closeOnEscape: closeOnEscape && !busy, busy, lockScroll: false })
 
   if (!isOpen) return null
 

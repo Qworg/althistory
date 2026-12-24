@@ -40,7 +40,7 @@ export function ConfirmDialog({
   // kept inside, Escape closing only this dialog -- not the form it was
   // opened from -- and focus back to the button that asked. While the action
   // runs Escape is swallowed.
-  const dialogRef = useDialog(isOpen, onCancel, { closeOnEscape: !isLoading })
+  const dialogRef = useDialog(isOpen, onCancel, { closeOnEscape: !isLoading, busy: isLoading })
 
   if (!isOpen) return null
 
