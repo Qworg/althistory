@@ -35,7 +35,7 @@ export const SKIPPED_CAUSE_LINK_NOTICE =
 export function useCreateEventWithCause() {
   const createEvent = useCreateEvent()
   const createLink = useCreateCausalLink()
-  const { recorded } = useGraphEditHistory()
+  const { recordedIn } = useGraphEditHistory()
 
   return useCallback(
     async (
@@ -49,6 +49,7 @@ export function useCreateEventWithCause() {
       if (extras?.cause && !extras.cause.evidence.trim()) {
         throw new Error('Evidence is required: say why that event caused this one.')
       }
+      const recorded = recordedIn(graphId)
       const outcome = await createEvent.mutateAsync({ ...data, ...(graphId ? { graphId } : {}) })
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
@@ -82,6 +83,6 @@ export function useCreateEventWithCause() {
       }
       return { status: 'created', event, linked: true }
     },
-    [createEvent, createLink, recorded]
+    [createEvent, createLink, recordedIn]
   )
 }

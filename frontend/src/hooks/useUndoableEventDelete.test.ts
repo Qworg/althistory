@@ -60,8 +60,9 @@ describe('useUndoableEventDelete', () => {
     useGlobalStore.setState({ errors: [] })
     deleteEvent.mockReset().mockResolvedValue({ delivery: 'sent', value: undefined })
     restoreEvent.mockReset().mockResolvedValue(back())
-    // The restored event as it is now, read before a redo: not readable, unless a test says.
-    vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('not readable'))
+    // The restored event as it is now, read before a redo: as it came back, unless a test says.
+    vi.spyOn(apiClient.events, 'getById').mockImplementation(async (id) => ({ ...event, id }))
+    vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue([])
   })
 
   it('records a delete that undo takes back under the same id, and redo removes again', async () => {
@@ -383,12 +384,56 @@ describe('useUndoableEventDelete', () => {
     const record = vi.fn<(entry: EditHistoryEntry) => void>()
     const { result } = renderHook(() => useUndoableEventDelete(record))
     await act(() => result.current(event, [], []))
-    await expect(record.mock.calls[0]![0].undo()).resolves.toBe(false)
+    // It never will come back, so it goes: the changes before it can still be undone.
+    await expect(record.mock.calls[0]![0].undo()).resolves.toEqual({ standAside: expect.stringContaining('could not be restored') })
     expect(useGlobalStore.getState().errors).toMatchObject([
       {
         type: 'request',
         message: '"Babbage completes the Engine" could not be restored: the graph has no record of its deletion.',
       },
     ])
+  })
+
+  describe('a redo', () => {
+    const undone = async () => {
+      restoreEvent.mockResolvedValue({ ...back(), links: ['l1'] })
+      const record = vi.fn<(entry: EditHistoryEntry) => void>()
+      const { result } = renderHook(() => useUndoableEventDelete(record))
+      await act(() => result.current(event, [link('l1', 'e0', 'e1')], [], 'g1'))
+      const entry = record.mock.calls[0]![0]
+      expect(await entry.undo()).toBe(true)
+      deleteEvent.mockClear()
+      return entry
+    }
+    const changed = { standAside: 'Nothing was redone: "Babbage completes the Engine" has been changed elsewhere since.' }
+
+    it('deletes it again only as the undo left it, in the graph it was in', async () => {
+      const entry = await undone()
+      const getById = vi.spyOn(apiClient.events, 'getById').mockResolvedValue({ ...event, metadata: { ...event.metadata, arcId: 'other' } })
+      expect(await entry.redo()).toEqual(changed)
+      getById.mockResolvedValue({ ...event, actor: 'Theirs' })
+      expect(await entry.redo()).toEqual(changed)
+      getById.mockResolvedValue(event)
+      const links = vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue([link('l1', 'e0', 'e1'), link('theirs', 'e1', 'e2')])
+      expect(await entry.redo()).toEqual(changed)
+      links.mockResolvedValue([{ ...link('l1', 'e0', 'e1'), evidence: 'theirs' }])
+      expect(await entry.redo()).toEqual(changed)
+      expect(deleteEvent).not.toHaveBeenCalled()
+
+      links.mockResolvedValue([link('l1', 'e0', 'e1'), link('elsewhere', 'e8', 'e9')])
+      expect(await entry.redo()).toBe(true)
+      expect(deleteEvent).toHaveBeenCalledExactlyOnceWith({ id: 'e1', graphId: 'g1' })
+      for (const call of getById.mock.calls) expect(call).toEqual(['e1', { graphId: 'g1' }])
+      for (const call of links.mock.calls) expect(call).toEqual([{ graphId: 'g1' }])
+    })
+
+    it('waits when it cannot be read, rather than delete it unseen', async () => {
+      const entry = await undone()
+      vi.spyOn(apiClient.causal, 'getRelationships').mockRejectedValue(new Error('busy'))
+      setTabGraphId('g1')
+      expect(await entry.redo()).toBe(false)
+      expect(deleteEvent).not.toHaveBeenCalled()
+      expect(messages().join()).toContain('could not be read')
+    })
   })
 })

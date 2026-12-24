@@ -6,7 +6,7 @@ import type { CausalRelationship, ErrorState, Event } from '@/types'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline } from '@/offline/connectivity'
-import { changedSince, goneSince, readEvent, sameValue } from './graphEdits'
+import { changedSince, goneSince, isFinal, linksAt, readEvent, sameLink, sameValue } from './graphEdits'
 
 /** An error's message as the end of a sentence: no stop of its own, so the caller's does not double it. */
 function sentence(error: unknown): string {
@@ -99,6 +99,8 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       //  - failure: why the last attempt failed. Replaced on every attempt.
       let stateSlot: string[] = []
       let failureSlot: string[] = []
+      /** The event as the undo left it, with the ids of its links: what a redo may delete. */
+      let left = { event, links: links.map((link) => link.id) }
       const linkCount = links.length
       const description = `deleted "${event.description}"${
         linkCount ? ` and its ${linkCount} causal link${linkCount === 1 ? '' : 's'}` : ''
@@ -129,34 +131,33 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       }
 
       /**
-       * A lasting notice for this entry, tied to the graph the step began in. If
-       * another graph has been opened since, it names events nobody is looking
-       * at, so it is not posted.
+       * A lasting notice for this entry, tied to the event's graph. If another
+       * graph has been opened since, it names events nobody is looking at, so
+       * it is not posted.
        */
       const tell = (
-        graphAtStart: string | null,
         message: string,
         kind: 'state' | 'failure',
         type: ErrorState['type'] = 'general'
       ) => {
-        if (openGraphId() !== graphAtStart) return
+        if (openGraphId() !== graphId) return
         const id = addError({ type, message })
         ;(kind === 'state' ? stateSlot : failureSlot).push(id)
-        noticeGraph.set(id, graphAtStart)
+        noticeGraph.set(id, graphId)
       }
 
       record({
         description,
         // One request, which the server does whole or not at all.
         undo: async () => {
-          const graph = openGraphId()
           clearFailure()
           if (!isOnline()) {
-            tell(graph, 'You are offline, so the deletion cannot be undone yet.', 'failure', 'network')
+            tell('You are offline, so the deletion cannot be undone yet.', 'failure', 'network')
             return false
           }
           try {
-            const { lostLinks, releasedFromArc } = await restoreEvent({ id: event.id, ...scope })
+            const { lostLinks, releasedFromArc, ...restored } = await restoreEvent({ id: event.id, ...scope })
+            left = restored
             // A step that restores the event follows a delete, which already took
             // down what was said before, so there is nothing to clear here.
             restoredEvents.set(event.id, clearState)
@@ -168,7 +169,6 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
                 )
               const more = lostLinks.length - named.length
               tell(
-                graph,
                 `"${event.description}" is back, but ${lostLinks.length} of its causal links could not be restored: ${
                   more > 0 ? `${named.join(', ')}, and ${more} more` : named.join(', ')
                 }.`,
@@ -177,7 +177,6 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             }
             if (releasedFromArc) {
               tell(
-                graph,
                 `"${event.description}" is back, but not in its arc, which was deleted or no longer covers its date.`,
                 'state'
               )
@@ -188,7 +187,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
               // Someone else put it back, or an older version was restored:
               // what the undo is for is done.
               restoredEvents.set(event.id, clearState)
-              tell(graph, `"${event.description}" is already back in the graph.`, 'state', 'info')
+              tell(`"${event.description}" is already back in the graph.`, 'state', 'info')
               return true
             }
             const gone = statusOf(error) === 404
@@ -198,22 +197,35 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
                 ? 'the server is busy, try again shortly'
                 : sentence(error).split(event.id).join('it')
             tell(
-              graph,
               `"${event.description}" could not be restored: ${why}.${gone ? '' : ' It is still in Version history.'}`,
               'failure',
               apiErrorType(error, 'network')
             )
-            return false
+            // What will not come back must not stand before the older changes.
+            return isFinal(error) ? { standAside: `Nothing was undone: "${event.description}" could not be restored.` } : false
           }
         },
         redo: async () => {
-          const graph = openGraphId()
           clearFailure()
-          // Restored, then changed or deleted somewhere else: that is not this entry's to delete.
-          const now = await readEvent(event.id)
+          // Restored, then changed, linked or deleted somewhere else: that is
+          // not this entry's to delete. (Offline there is nothing to ask, and
+          // the delete is queued, as the first one would be.)
+          const now = isOnline() ? await readEvent(event.id, scope) : undefined
           if (now === null) return goneSince('redo', event.description)
-          if (now && !(['description', 'actor', 'target', 'timestamp'] as const).every((field) => sameValue(field, now[field], event[field]))) {
-            return changedSince('redo', event.description)
+          const touching = now && (await linksAt(event.id, scope))
+          if (isOnline() && !(now && touching)) {
+            tell(`"${event.description}" could not be deleted again: it could not be read.`, 'failure', 'network')
+            return false
+          }
+          if (now && touching) {
+            const same =
+              (['description', 'actor', 'target', 'timestamp'] as const).every((field) => sameValue(field, now[field], left.event[field])) &&
+              sameValue('metadata', now.metadata ?? {}, left.event.metadata ?? {}) &&
+              touching.every((link) => {
+                const was = links.find((other) => other.id === link.id)
+                return left.links.includes(link.id) && (!was || sameLink(link, was))
+              })
+            if (!same) return changedSince('redo', event.description)
           }
           try {
             const again = await deleteEvent({ id: event.id, ...scope })
@@ -221,12 +233,11 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             clearState()
             restoredEvents.delete(event.id)
             if (again.delivery !== 'sent') {
-              tell(graph, 'You are offline; it will be deleted again when you reconnect.', 'failure', 'network')
+              tell('You are offline; it will be deleted again when you reconnect.', 'failure', 'network')
             }
             return true
           } catch (error) {
             tell(
-              graph,
               `"${event.description}" could not be deleted again: ${
                 isRefusal(error) ? 'the server is busy, try again shortly' : sentence(error)
               }.`,

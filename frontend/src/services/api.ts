@@ -99,6 +99,7 @@ import {
   SimulationResult,
   GraphMergeRequest,
   GraphMergeResponse,
+  RestoredArc,
   RestoredEvent
 } from '@/types'
 
@@ -832,6 +833,18 @@ class APIClient {
                 handleAPIError(error as AxiosError)
             }
         },
+
+        /** Take back an arc's deletion: it returns under the same id, with the events and arcs it held. */
+        restore: async (id: string, options?: GraphScope): Promise<RestoredArc> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: RestoredArc }> =
+                    await this.client.post(`/arcs/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
+                const restored = response.data.data
+                return { ...restored, arc: arcFromServer(restored.arc) }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
     }
 
     // Causal operations
@@ -956,6 +969,15 @@ class APIClient {
                     data: { causeEventId, effectEventId, ...(linkId ? { id: linkId } : {}) },
                     ...scopedTo(options)
                 })
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back a link's deletion: it returns under the same id. */
+        restoreLink: async (id: string, options?: GraphScope): Promise<void> => {
+            try {
+                await this.client.post(`/causal/link/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

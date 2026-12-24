@@ -184,7 +184,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   // Mutations
   const createEventWithCause = useCreateEventWithCause()
   const createArcMutation = useCreateArc()
-  const { recorded } = useGraphEditHistory()
+  const { recordedIn } = useGraphEditHistory()
 
   // Graph-level operations (copy switching/deletion and the import/export tools)
   // all act on the active graph, so they share the same hooks as GraphSelector.
@@ -961,6 +961,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           graphId={createArcGraphId}
           onClose={() => setShowCreateArcPanel(false)}
           onCreate={async (arcData: CreateArcRequest) => {
+            const recorded = recordedIn(createArcGraphId)
             const outcome = await createArcMutation.mutateAsync(
               createArcGraphId ? { ...arcData, graphId: createArcGraphId } : arcData
             )

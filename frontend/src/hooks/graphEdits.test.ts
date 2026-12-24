@@ -8,8 +8,12 @@ import * as edits from './graphEdits'
 const events = new Map<string, Event>()
 const arcs = new Map<string, Arc>()
 const links = new Map<string, CausalRelationship>()
+/** What was deleted, as the version history keeps it. */
+const deleted = new Map<string, { event?: Event; arc?: Arc; link?: CausalRelationship; links: string[]; events: string[]; childArcs: string[] }>()
+const ctx = { graphId: 'g1' }
 let made = 0
 const gone = () => Object.assign(new Error('not found'), { status: 404 })
+const there = () => Object.assign(new Error('there is nothing to restore'), { status: 409 })
 const held = <T,>(map: Map<string, T>, id: string): T => {
   const value = map.get(id)
   if (!value) throw gone()
@@ -56,6 +60,7 @@ beforeEach(() => {
   events.clear()
   arcs.clear()
   links.clear()
+  deleted.clear()
   useGlobalStore.setState({ errors: [] })
   vi.spyOn(apiClient.events, 'getById').mockImplementation(async (id) => held(events, id))
   vi.spyOn(apiClient.events, 'update').mockImplementation(async (id, data) => {
@@ -75,9 +80,24 @@ beforeEach(() => {
     return next
   })
   vi.spyOn(apiClient.events, 'delete').mockImplementation(async (id) => {
-    held(events, id)
+    const touching = [...links.values()].filter((other) => other.cause_event_id === id || other.effect_event_id === id)
+    for (const other of touching) deleted.set(other.id, { link: other, links: [], events: [], childArcs: [] })
+    deleted.set(id, { event: held(events, id), links: touching.map((other) => other.id), events: [], childArcs: [] })
     events.delete(id)
-    for (const other of [...links.values()]) if (other.cause_event_id === id || other.effect_event_id === id) links.delete(other.id)
+    for (const other of touching) links.delete(other.id)
+  })
+  vi.spyOn(apiClient.events, 'restore').mockImplementation(async (id) => {
+    if (events.has(id)) throw there()
+    const was = held(deleted, id)
+    events.set(id, was.event!)
+    const back = was.links.map((each) => held(deleted, each).link!).filter((each) => events.has(each.cause_event_id) && events.has(each.effect_event_id))
+    for (const each of back) links.set(each.id, each)
+    const lost = was.links.filter((each) => !links.has(each))
+    return { event: was.event!, links: back.map((each) => each.id), lostLinks: lost.map((each) => ({ id: each, causeEventId: '', effectEventId: '', reason: '' })) }
+  })
+  vi.spyOn(apiClient.events, 'getPage').mockImplementation(async (query) => {
+    const inside = [...events.values()].filter((each) => each.timestamp >= query.startTime! && each.timestamp <= query.endTime!)
+    return { events: inside.slice(query.offset, query.offset + query.limit), total: inside.length }
   })
   vi.spyOn(apiClient.arcs, 'getById').mockImplementation(async (id) => held(arcs, id))
   vi.spyOn(apiClient.arcs, 'getAll').mockImplementation(async () => [...arcs.values()])
@@ -93,6 +113,12 @@ beforeEach(() => {
   })
   vi.spyOn(apiClient.arcs, 'delete').mockImplementation(async (id) => {
     const lost = held(arcs, id)
+    deleted.set(id, {
+      arc: lost,
+      links: [],
+      events: [...events.values()].filter((each) => each.metadata?.arcId === id).map((each) => each.id),
+      childArcs: [...arcs.values()].filter((each) => each.parent_arc_id === id).map((each) => each.id),
+    })
     arcs.delete(id)
     for (const child of arcs.values()) if (child.parent_arc_id === id) arcs.set(child.id, { ...child, parent_arc_id: lost.parent_arc_id })
     for (const inside of events.values()) {
@@ -101,6 +127,17 @@ beforeEach(() => {
       delete metadata.arcId
       events.set(inside.id, { ...inside, metadata })
     }
+  })
+  vi.spyOn(apiClient.arcs, 'restore').mockImplementation(async (id) => {
+    if (arcs.has(id)) throw there()
+    const was = held(deleted, id)
+    arcs.set(id, was.arc!)
+    const inside = was.events.filter((each) => events.has(each) && !events.get(each)!.metadata?.arcId)
+    for (const each of inside) events.set(each, { ...events.get(each)!, metadata: { ...events.get(each)!.metadata, arcId: id } })
+    const children = was.childArcs.filter((each) => arcs.get(each)?.parent_arc_id === was.arc!.parent_arc_id)
+    for (const each of children) arcs.set(each, { ...arcs.get(each)!, parent_arc_id: id })
+    const left = (all: string[], back: string[]) => all.filter((each) => !back.includes(each)).map((each) => ({ id: each, reason: 'moved' }))
+    return { arc: was.arc!, events: inside, childArcs: children, leftEvents: left(was.events, inside), leftChildArcs: left(was.childArcs, children) }
   })
   vi.spyOn(apiClient.causal, 'getRelationships').mockImplementation(async () => [...links.values()])
   vi.spyOn(apiClient.causal, 'createLink').mockImplementation(async (cause, effect, data) => {
@@ -116,8 +153,16 @@ beforeEach(() => {
     return next
   })
   vi.spyOn(apiClient.causal, 'deleteLink').mockImplementation(async (_cause, _effect, id) => {
-    held(links, id!)
+    deleted.set(id!, { link: held(links, id!), links: [], events: [], childArcs: [] })
     links.delete(id!)
+  })
+  vi.spyOn(apiClient.causal, 'restoreLink').mockImplementation(async (id) => {
+    if (links.has(id)) throw there()
+    const was = held(deleted, id).link!
+    if (!events.has(was.cause_event_id) || !events.has(was.effect_event_id)) {
+      throw Object.assign(new Error('The causal link cannot be restored: one of its events is no longer in the graph'), { status: 404 })
+    }
+    links.set(id, was)
   })
 })
 
@@ -129,7 +174,7 @@ describe('an event', () => {
     const after = { ...before, actor: 'C', metadata: { arcId: 'x' } }
     // Someone else has added to it since: not this edit's to touch.
     events.set('e-edit', { ...after, target: 'Theirs', metadata: { arcId: 'x', note: 'theirs' } })
-    const entry = edits.eventEdited({}, before, after)!
+    const entry = edits.eventEdited(ctx, before, after)!
 
     expect(await entry.undo()).toBe(true)
     expect(events.get('e-edit')).toMatchObject({ actor: 'A', target: 'Theirs', metadata: { arcId: 'x', note: 'theirs', datePrecision: 'year' } })
@@ -142,7 +187,7 @@ describe('an event', () => {
     const before = event('e-year', { metadata: { datePrecision: 'year', arcId: 'x' } })
     const after = { ...before, timestamp: '1915-01-01T00:00:00.000Z' }
     events.set('e-year', after)
-    const entry = edits.eventEdited({}, before, after)!
+    const entry = edits.eventEdited(ctx, before, after)!
     expect(await entry.undo()).toBe(true)
     expect(events.get('e-year')).toMatchObject({ timestamp: before.timestamp, metadata: { datePrecision: 'year', arcId: 'x' } })
     expect(await entry.redo()).toBe(true)
@@ -154,7 +199,7 @@ describe('an event', () => {
 
   it('that was edited is left alone when the same field changed elsewhere since, or it is gone', async () => {
     const before = event('e-raced')
-    const entry = edits.eventEdited({}, before, { ...before, actor: 'C' })!
+    const entry = edits.eventEdited(ctx, before, { ...before, actor: 'C' })!
     events.set('e-raced', { ...before, actor: 'Theirs' })
     expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
     expect(events.get('e-raced')!.actor).toBe('Theirs')
@@ -164,7 +209,7 @@ describe('an event', () => {
 
   it('that was saved unchanged is no change to undo', () => {
     const same = event('e-same')
-    expect(edits.eventEdited({}, same, { ...same, timestamp: '1900-01-01T00:00:00Z' })).toBeNull()
+    expect(edits.eventEdited(ctx, same, { ...same, timestamp: '1900-01-01T00:00:00Z' })).toBeNull()
   })
 
   it('that was created goes, with its cause link, and both come back', async () => {
@@ -173,15 +218,25 @@ describe('an event', () => {
     events.set('e-new', created)
     const first = link('l-new', 'cause', 'e-new')
     links.set('l-new', first)
-    const entry = edits.eventCreated({}, created, first)
+    const entry = edits.eventCreated(ctx, created, first)
 
     expect(await entry.undo()).toBe(true)
     expect([...events.keys()]).toEqual(['cause'])
     expect(await entry.redo()).toBe(true)
-    expect(links.size).toBe(1)
-    // Under its new id, and gone again.
+    // The same event and the same link, not copies of them.
+    expect(events.get('e-new')).toEqual(created)
+    expect([...links.values()]).toEqual([first])
     expect(await entry.undo()).toBe(true)
     expect([...events.keys()]).toEqual(['cause'])
+    expect(apiClient.events.create).not.toHaveBeenCalled()
+    // Brought back by someone else meanwhile: what the redo is for is done.
+    await apiClient.events.restore('e-new')
+    expect(await entry.redo()).toBe(true)
+  })
+
+  it('that was created, and is deleted for good, stands aside', async () => {
+    const entry = edits.eventCreated(ctx, event('e-never'))
+    expect(await entry.redo()).toEqual({ standAside: 'Nothing was redone: "Event e-never" could not be brought back, because the graph has no record of its deletion.' })
   })
 
   it('that was created is kept once someone has linked to it', async () => {
@@ -189,17 +244,21 @@ describe('an event', () => {
     const created = event('e-linked')
     events.set('e-linked', created)
     links.set('theirs', link('theirs', 'e-linked', 'other'))
-    expect(await edits.eventCreated({}, created).undo()).toEqual(standsAside(/changed elsewhere/))
+    expect(await edits.eventCreated(ctx, created).undo()).toEqual(standsAside(/changed elsewhere/))
     expect(events.has('e-linked')).toBe(true)
   })
 
-  it('brought back under another id is still reached by an older entry', async () => {
-    const before = event('e-old')
-    const entry = edits.eventEdited({}, before, { ...before, actor: 'C' })!
-    edits.noteReplaced('e-old', 'e-copy')
-    events.set('e-copy', event('e-copy', { actor: 'C' }))
-    expect(await entry.undo()).toBe(true)
-    expect(events.get('e-copy')!.actor).toBe('A')
+  it('that was created is kept when its own link was edited, or it cannot be seen what links to it', async () => {
+    events.set('cause', event('cause'))
+    const created = event('e-own')
+    events.set('e-own', created)
+    const own = link('own', 'cause', 'e-own')
+    links.set('own', { ...own, evidence: 'theirs' })
+    const entry = edits.eventCreated(ctx, created, own)
+    expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
+    vi.mocked(apiClient.causal.getRelationships).mockRejectedValueOnce(new Error('busy'))
+    expect(await entry.undo()).toBe(false)
+    expect(events.has('e-own')).toBe(true)
   })
 })
 
@@ -211,34 +270,57 @@ describe('an arc', () => {
     arcs.set('leaf', arc('leaf', { parent_arc_id: 'mid' }))
     events.set('inside', event('inside', { metadata: { arcId: 'mid', confidence: 1 } }))
     await apiClient.arcs.delete('mid')
-    const entry = edits.arcDeleted({}, mid, ['leaf'], ['inside'])
+    const entry = edits.arcDeleted(ctx, mid)
 
     expect(await entry.undo()).toBe(true)
-    const back = [...arcs.values()].find((other) => other.name === 'Arc mid')!
-    expect(back.parent_arc_id).toBe('top')
-    expect(arcs.get('leaf')!.parent_arc_id).toBe(back.id)
-    expect(events.get('inside')!.metadata).toEqual({ arcId: back.id, confidence: 1 })
+    expect(arcs.get('mid')).toEqual(mid)
+    expect(arcs.get('leaf')!.parent_arc_id).toBe('mid')
+    expect(events.get('inside')!.metadata).toEqual({ arcId: 'mid', confidence: 1 })
     expect(useGlobalStore.getState().errors).toEqual([])
 
+    // Another event was put in it since: deleting it would let go of that one too.
+    events.set('theirs', event('theirs', { metadata: { arcId: 'mid' } }))
+    expect(await entry.redo()).toEqual(standsAside(/changed elsewhere/))
+    events.set('theirs', event('theirs'))
     expect(await entry.redo()).toBe(true)
     expect(arcs.get('leaf')!.parent_arc_id).toBe('top')
+  })
+
+  it('that came back without all it held says so', async () => {
+    const top = arc('top')
+    arcs.set('top', top)
+    arcs.set('leaf', arc('leaf', { parent_arc_id: 'top' }))
+    arcs.set('other', arc('other'))
+    events.set('inside', event('inside', { metadata: { arcId: 'top' } }))
+    await apiClient.arcs.delete('top')
+    events.set('inside', event('inside', { metadata: { arcId: 'other' } }))
+    expect(await edits.arcDeleted(ctx, top).undo()).toBe(true)
+    expect(events.get('inside')!.metadata).toEqual({ arcId: 'other' })
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual([
+      'The arc "Arc top" is back, but 1 of the sub-arcs and events it held stays out of it: moved, changed or deleted since.',
+    ])
   })
 
   it('that was created is kept once a sub-arc was put in it', async () => {
     const created = arc('made')
     arcs.set('made', created)
-    const entry = edits.arcCreated({}, created)
+    const entry = edits.arcCreated(ctx, created)
     arcs.set('theirs', arc('theirs', { parent_arc_id: 'made' }))
     expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
     arcs.delete('theirs')
+    events.set('theirs', event('theirs', { metadata: { arc_id: 'made' } }))
+    expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
+    events.delete('theirs')
     expect(await entry.undo()).toBe(true)
     expect(arcs.has('made')).toBe(false)
+    expect(await entry.redo()).toBe(true)
+    expect(arcs.get('made')).toEqual(created)
   })
 
   it('that was edited gets its old fields back', async () => {
     const before = arc('named')
     arcs.set('named', { ...before, name: 'Renamed' })
-    const entry = edits.arcEdited({}, before, { ...before, name: 'Renamed' })!
+    const entry = edits.arcEdited(ctx, before, { ...before, name: 'Renamed' })!
     expect(await entry.undo()).toBe(true)
     expect(arcs.get('named')!.name).toBe('Arc named')
   })
@@ -256,22 +338,30 @@ describe('a link', () => {
     const edited = { ...drawn, weight: 0.9 }
     links.set('l', edited)
 
-    const deletion = edits.linkDeleted({}, edited, 'a → b')
+    const deletion = edits.linkDeleted(ctx, edited, 'a → b')
     await apiClient.causal.deleteLink('a', 'b', 'l')
     expect(await deletion.undo()).toBe(true)
-    expect([...links.values()]).toMatchObject([{ weight: 0.9 }])
+    expect([...links.values()]).toEqual([edited])
 
-    // The older entries reach the link that came back.
-    expect(await edits.linkEdited({}, drawn, edited, 'a → b')!.undo()).toBe(true)
+    // The older entries name the link that came back.
+    expect(await edits.linkEdited(ctx, drawn, edited, 'a → b')!.undo()).toBe(true)
     expect([...links.values()]).toMatchObject([{ weight: 0.5 }])
-    expect(await edits.linkCreated({}, drawn, 'a → b').undo()).toBe(true)
+    expect(await edits.linkCreated(ctx, drawn, 'a → b').undo()).toBe(true)
     expect(links.size).toBe(0)
+  })
+
+  it('whose event is gone stays deleted, and says why', async () => {
+    const drawn = link('l', 'a', 'b')
+    links.set('l', drawn)
+    await apiClient.causal.deleteLink('a', 'b', 'l')
+    await apiClient.events.delete('b')
+    expect(await edits.linkDeleted(ctx, drawn, 'a → b').undo()).toEqual(standsAside(/because one of its events is gone\.$/))
   })
 
   it('that was edited elsewhere since is left alone', async () => {
     const drawn = link('raced', 'a', 'b')
     links.set('raced', { ...drawn, evidence: 'theirs' })
-    expect(await edits.linkCreated({}, drawn, 'a → b').undo()).toEqual(standsAside(/changed elsewhere/))
+    expect(await edits.linkCreated(ctx, drawn, 'a → b').undo()).toEqual(standsAside(/changed elsewhere/))
     expect(links.size).toBe(1)
   })
 })
@@ -280,14 +370,14 @@ it('keeps the entry, and says why, when the server fails', async () => {
   const before = event('e-fail')
   events.set('e-fail', { ...before, actor: 'C' })
   vi.mocked(apiClient.events.update).mockRejectedValueOnce(new Error('It is raining.'))
-  expect(await edits.eventEdited({}, before, { ...before, actor: 'C' })!.undo()).toBe(false)
+  expect(await edits.eventEdited(ctx, before, { ...before, actor: 'C' })!.undo()).toBe(false)
   expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual(['The change to "Event e-fail" could not be undone: It is raining.'])
 })
 
 it('stands aside with a plain reason when the server will not take the change back', async () => {
   const before = event('e-refused')
   events.set('e-refused', { ...before, actor: 'C' })
-  const entry = edits.eventEdited({}, before, { ...before, actor: 'C' })!
+  const entry = edits.eventEdited(ctx, before, { ...before, actor: 'C' })!
   const refuse = (status: number, message: string) => vi.mocked(apiClient.events.update).mockRejectedValueOnce(Object.assign(new Error(message), { status }))
   refuse(400, 'Causal paradox detected: cause event "event_17_x" at 1700-01-01T00:00:00.000Z cannot occur after effect event "event_18_y"')
   expect(await entry.undo()).toEqual({ standAside: 'Nothing was undone: "Event e-refused" could not be changed back, because a cause would come after its effect.' })
@@ -296,4 +386,29 @@ it('stands aside with a plain reason when the server will not take the change ba
   // A server that is away says nothing of the change: it is kept.
   refuse(503, 'Unavailable')
   expect(await entry.undo()).toBe(false)
+})
+
+it('reads and writes in the graph the change was made in, whatever is open', async () => {
+  events.set('a', event('a'))
+  events.set('b', event('b'))
+  const [before, after] = [event('a'), event('a', { actor: 'C' })]
+  const spot = arc('spot')
+  const drawn = link('l', 'a', 'b')
+  events.set('a', after)
+  arcs.set('spot', { ...spot, name: 'Renamed' })
+  links.set('l', { ...drawn, weight: 0.9 })
+  const entries = [
+    edits.linkEdited(ctx, drawn, { ...drawn, weight: 0.9 }, 'a → b')!,
+    edits.linkCreated(ctx, drawn, 'a → b'),
+    edits.arcEdited(ctx, spot, { ...spot, name: 'Renamed' })!,
+    edits.arcCreated(ctx, spot),
+    edits.eventEdited(ctx, before, after)!,
+    edits.eventCreated(ctx, before),
+  ]
+  for (const entry of entries) expect(await entry.undo()).toBe(true)
+  for (const entry of [...entries].reverse()) expect(await entry.redo()).toBe(true)
+  const spied = [...Object.values(apiClient.events), ...Object.values(apiClient.arcs), ...Object.values(apiClient.causal)]
+  const calls = spied.flatMap((method) => (vi.isMockFunction(method) ? method.mock.calls : []))
+  expect(calls.length).toBeGreaterThan(20)
+  for (const call of calls) expect(call[call.length - 1]).toEqual({ graphId: 'g1' })
 })

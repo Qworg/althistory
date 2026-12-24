@@ -12,7 +12,7 @@ export interface GraphEdits {
   eventEdited: (before: Event, after: Event, description?: EditHistoryEntry['description']) => void
   arcCreated: (arc: Arc) => void
   arcEdited: (before: Arc, after: Arc) => void
-  arcDeleted: (arc: Arc, childIds: readonly string[], eventIds: readonly string[]) => void
+  arcDeleted: (arc: Arc) => void
   linkCreated: (link: CausalRelationship, name: string) => void
   linkEdited: (before: CausalRelationship, after: CausalRelationship, name: string) => void
   linkDeleted: (link: CausalRelationship, name: string) => void
@@ -35,20 +35,43 @@ export function linkName(cause: string | undefined, effect: string | undefined):
   return `${cause ?? 'an event'} → ${effect ?? 'an event'}`
 }
 
+const nothing = () => {}
+/** Records nothing. */
+const NOT_KEPT: GraphEdits = {
+  eventCreated: nothing,
+  eventEdited: nothing,
+  arcCreated: nothing,
+  arcEdited: nothing,
+  arcDeleted: nothing,
+  linkCreated: nothing,
+  linkEdited: nothing,
+  linkDeleted: nothing,
+  queued: nothing,
+}
+
+export interface GraphEditHistory extends EditHistory {
+  /** Puts a change made to the open graph into its history. */
+  recorded: GraphEdits
+  /** The same for a change made to the graph named (a form stays on the one it was opened on): kept only while that graph is the open one. */
+  recordedIn: (graphId: string | null | undefined) => GraphEdits
+}
+
 /**
  * The open graph's one history of changes, whichever view makes them: Undo
- * always takes back the latest. `recorded` puts a change made into it.
+ * always takes back the latest.
  */
-export function useGraphEditHistory(): EditHistory & { recorded: GraphEdits } {
+export function useGraphEditHistory(): GraphEditHistory {
   const graphId = useActiveGraphId()
   const queryClient = useContext(QueryClientContext)
   const history = useEditHistory({ resetKey: graphId, keepAs: 'graph' })
-  const { record, clear } = history
+  const { record: put, clear } = history
+  // A write that ends after another graph was opened is not put in that one's history.
+  const record = useCallback((entry: EditHistoryEntry) => put(entry, graphId), [put, graphId])
   // What is said of a queued change is read again as the queue empties.
   useGlobalStore((state) => state.pendingMutationCount)
 
   const recorded = useMemo<GraphEdits>(() => {
-    const ctx = { queryClient }
+    const ctx = { queryClient, graphId }
     const keep = (entry: EditHistoryEntry | null) => {
       if (entry) record(entry)
     }
@@ -57,15 +80,16 @@ export function useGraphEditHistory(): EditHistory & { recorded: GraphEdits } {
       eventEdited: (before, after, description) => keep(edits.eventEdited(ctx, before, after, description)),
       arcCreated: (arc) => keep(edits.arcCreated(ctx, arc)),
       arcEdited: (before, after) => keep(edits.arcEdited(ctx, before, after)),
-      arcDeleted: (arc, childIds, eventIds) => keep(edits.arcDeleted(ctx, arc, childIds, eventIds)),
+      arcDeleted: (arc) => keep(edits.arcDeleted(ctx, arc)),
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
-      queued: (what) => clear(untilSent(`Queued: ${what}. It is sent when you are back online.`)),
+      queued: (what) => clear(untilSent(`Queued: ${what}. It is sent when you are back online.`), graphId),
     }
-  }, [queryClient, record, clear])
+  }, [queryClient, record, clear, graphId])
+  const recordedIn = useCallback((id: string | null | undefined) => (!id || id === graphId ? recorded : NOT_KEPT), [recorded, graphId])
 
-  return { ...history, recorded }
+  return { ...history, record, recorded, recordedIn }
 }
 
 /**

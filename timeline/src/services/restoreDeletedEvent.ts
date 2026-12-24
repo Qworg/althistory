@@ -44,6 +44,14 @@ export interface RestoredEvent {
 
 type Entity = Record<string, unknown>;
 
+/** Whether a moment lies within an arc's dates. */
+function covers(arc: { start_time?: unknown; end_time?: unknown }, at: Date): boolean {
+  return (
+    compareInstants(toInstant(arc.start_time as string | Date), at) <= 0 &&
+    compareInstants(at, toInstant(arc.end_time as string | Date)) <= 0
+  );
+}
+
 /** The deletion can be named but not taken back: never answered with an older state of the event. */
 function unreadable(graphId: string, eventId: string, version: number, cause?: unknown): DataCorruptionError {
   return new DataCorruptionError(
@@ -110,7 +118,10 @@ export async function restoreDeletedEvent(
   const arcId = arcOfEvent(record);
   if (arcId) {
     const arc = await arcRepository.findById(arcId);
-    if (!arc || compareInstants(timestamp, arc.start_time) < 0 || compareInstants(timestamp, arc.end_time) > 0) {
+    // An event may be put in an arc whose dates it lies outside of: that is no reason to take it out.
+    const { arcs } = await graphRepository.checkoutSelected(graphId, { arcs: [arcId] }, {}, from);
+    const was = arcs[arcId];
+    if (!arc || (!covers(arc, timestamp) && (!was || covers(was, timestamp)))) {
       const { arcId: _arc, arc_id: _older, ...metadata } = record.metadata as Entity;
       record = { ...record, metadata };
       releasedFromArc = arcId;

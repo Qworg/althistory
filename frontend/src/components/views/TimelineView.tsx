@@ -47,7 +47,7 @@ import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, for
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import type { EditStepResult } from '@/hooks/useEditHistory'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
-import { changedSince, goneSince, idNow, readArc, readEvent, sameValue, stepFailed } from '@/hooks/graphEdits'
+import { changedSince, goneSince, readArc, readEvent, sameValue, stepFailed } from '@/hooks/graphEdits'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -781,14 +781,11 @@ export function TimelineView() {
       setIsDeleting(false)
     }
   }, [])
-  /** Deletes an arc and keeps what it held: its sub-arcs, and the events assigned to it. */
   const deleteArcUndoably = useCallback(async (arc: Arc) => {
     const now = fetchedArcsRef.current.find((a) => a.id === arc.id) ?? arc
-    const childIds = fetchedArcsRef.current.filter((a) => a.parent_arc_id === arc.id).map((a) => a.id)
-    const eventIds = fetchedEventsRef.current.filter((e) => e.metadata?.arcId === arc.id).map((e) => e.id)
     const outcome = await deleteArcMutation.mutateAsync({ id: arc.id, ...inGraph })
     if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`)
-    else recorded.arcDeleted(now, childIds, eventIds)
+    else recorded.arcDeleted(now)
   }, [deleteArcMutation, recorded, inGraph])
 
   /**
@@ -807,9 +804,8 @@ export function TimelineView() {
     left: { iso: string; period?: DatePeriod }
   ): Promise<EditStepResult> => {
     // As the server has it now; the copy held here when that cannot be read.
-    const id = idNow(eventId)
-    const read = await readEvent(id)
-    const current = read === undefined ? fetchedEventsRef.current.find((e) => e.id === id) : read
+    const read = await readEvent(eventId, { graphId: activeGraphId })
+    const current = read === undefined ? fetchedEventsRef.current.find((e) => e.id === eventId) : read
     if (!current) return goneSince(step, description)
     // Moved or dated again somewhere else since: that date stays.
     if (read && !(sameValue('timestamp', read.timestamp, left.iso) && read.metadata?.datePrecision === left.period?.datePrecision)) {
@@ -821,7 +817,7 @@ export function TimelineView() {
     } catch (error) {
       return stepFailed(step, description, error)
     }
-  }, [writeEventTime])
+  }, [writeEventTime, activeGraphId])
 
   const reapplyArcBounds = useCallback(async (
     step: 'undo' | 'redo',
@@ -830,9 +826,8 @@ export function TimelineView() {
     bounds: { start: string; end: string },
     left: { start: string; end: string }
   ): Promise<EditStepResult> => {
-    const id = idNow(arcId)
-    const read = await readArc(id)
-    const current = read === undefined ? fetchedArcsRef.current.find((a) => a.id === id) : read
+    const read = await readArc(arcId, { graphId: activeGraphId })
+    const current = read === undefined ? fetchedArcsRef.current.find((a) => a.id === arcId) : read
     if (!current) return goneSince(step, name)
     if (read && !(sameValue('start_time', read.start_time, left.start) && sameValue('end_time', read.end_time, left.end))) {
       return changedSince(step, name)
@@ -843,7 +838,7 @@ export function TimelineView() {
     } catch (error) {
       return stepFailed(step, name, error)
     }
-  }, [writeArcBounds])
+  }, [writeArcBounds, activeGraphId])
 
   // What an undo entry does, as the view on screen does it: an entry recorded
   // before the view was remounted for another calendar (it keeps the history)

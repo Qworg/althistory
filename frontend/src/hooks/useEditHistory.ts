@@ -120,15 +120,16 @@ async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boo
 }
 
 export interface EditHistory {
-  record: (entry: EditHistoryEntry) => void
+  /** `madeIn` is the history (its `resetKey`) an edit belongs to: one that finishes after another graph was opened is not put in that graph's. */
+  record: (entry: EditHistoryEntry, madeIn?: unknown) => void
   undo: () => Promise<void>
   redo: () => Promise<void>
   canUndo: boolean
   canRedo: boolean
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
-  /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. */
-  clear: (because?: string | (() => string | null)) => void
+  /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. `madeIn` as for {@link record}. */
+  clear: (because?: string | (() => string | null), madeIn?: unknown) => void
 }
 
 /**
@@ -177,7 +178,8 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback((because?: string | (() => string | null)) => {
+  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
+    if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     history.current.past = []
     history.current.future = []
     history.current.waiting = []
@@ -196,7 +198,8 @@ export function useEditHistory({
     rerender()
   }, [resetKey, keepAs, rerender])
 
-  const record = useCallback((entry: EditHistoryEntry) => {
+  const record = useCallback((entry: EditHistoryEntry, madeIn?: unknown) => {
+    if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     history.current.past = [...history.current.past, entry].slice(-limit)
     history.current.future = []
     // What was asked for before this change was made does not mean this change.

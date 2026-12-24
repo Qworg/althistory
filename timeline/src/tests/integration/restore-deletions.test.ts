@@ -260,6 +260,19 @@ describe('taking back a deletion', () => {
     });
   });
 
+  it('keeps an event in an arc whose dates it never lay within, whichever of the two is given back', async () => {
+    const graph = await newGraph();
+    const arc = await addArc(graph, 'arc', 1800, 1900);
+    const event = await addEvent(graph, 'outside it', 1950, arc);
+    const before = await state(graph);
+    await send('delete', `/events/${event}`, graph);
+    expect((await send('post', `/events/${event}/restore`, graph)).body.data).not.toHaveProperty('releasedFromArc');
+    expect(await state(graph)).toEqual(before);
+    await send('delete', `/arcs/${arc}`, graph);
+    expect((await restoreArc(graph, arc)).body.data).toMatchObject({ events: [event], leftEvents: [] });
+    expect(await state(graph)).toEqual(before);
+  });
+
   describe('of a causal link', () => {
     it('gives it back under its own id, as it was', async () => {
       const graph = await newGraph();

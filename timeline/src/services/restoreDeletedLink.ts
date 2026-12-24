@@ -104,7 +104,7 @@ export async function restoreDeletedLink(
 
 function endGone(eventId: string): NotFoundError {
   return new NotFoundError(
-    `The causal link cannot be restored: event ${eventId}, at one of its ends, is no longer in the graph`,
+    'The causal link cannot be restored: one of its events is no longer in the graph',
     'Event',
     eventId
   );

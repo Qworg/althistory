@@ -621,6 +621,19 @@ export interface RestoredEvent {
   releasedFromArc?: string
 }
 
+/** An arc whose deletion was taken back (`POST /api/arcs/:id/restore`). */
+export interface RestoredArc {
+  arc: Arc
+  /** The ids of the events back in it, and of the arcs back under it. */
+  events: string[]
+  childArcs: string[]
+  /** What it held and does not now: moved, changed or deleted since. */
+  leftEvents: Array<{ id: string; reason: string }>
+  leftChildArcs: Array<{ id: string; reason: string }>
+  /** The arc it was under, when it could not go back there: it is top level. */
+  releasedFromParent?: string
+}
+
 // Export Types
 export type ExportJobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
 
