@@ -1,6 +1,8 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
 import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks, type InstantScale } from '@/utils/timeScale'
+import { CANVAS_TOUCH_ACTION, scrollPageOnSteepSwipe } from './pageScroll'
+import { useNearTap } from './nearTap'
 import { allowedX, glideTo, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { axisTicks, fitAxis, formatTimeAxisTickSet, getTimeAxisInterval } from '@/utils/d3Calculations'
@@ -476,6 +478,8 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     setTooltipFor(null)
   }, [])
 
+  useNearTap(svgRef, '.event-marker', '.actor-event')
+
   // Stable ref so a caller's inline callback does not re-register zoom.
   const onTimeRangeChangeRef = useRef(onTimeRangeChange)
   onTimeRangeChangeRef.current = onTimeRangeChange
@@ -534,9 +538,11 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
 
     zoomRef.current = zoom
     svg.call(zoom)
+    const stopPageScroll = svgRef.current ? scrollPageOnSteepSwipe(svgRef.current) : () => {}
 
     return () => {
       svg.on('.zoom', null)
+      stopPageScroll()
     }
   }, [originalTimeExtent, innerWidth, margin.left, height])
 
@@ -635,6 +641,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
           width={width}
           height={height}
           className="rounded-lg border border-line bg-card focus:outline-none"
+          style={{ touchAction: CANVAS_TOUCH_ACTION }}
           role="group"
           aria-label={`Timeline for ${actor}: ${events.length} events`}
           // Not a tab stop: focus is put here when the focused mark is zoomed

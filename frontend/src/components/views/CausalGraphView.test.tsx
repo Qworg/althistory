@@ -289,7 +289,7 @@ describe('CausalGraphView', () => {
     mockUseCausalRelationships.mockReturnValue({ data: [], isLoading: false } as unknown as ReturnType<typeof useCausalRelationships>)
     renderWithClient(<CausalGraphView />)
     expect(screen.getByText(/Click a node to inspect it/)).toBeInTheDocument()
-    expect(screen.getByText('Tap a node to inspect it')).toBeInTheDocument()
+    expect(screen.getByText(/^Tap a node to inspect it · drag to move the graph/)).toBeInTheDocument()
     expect(screen.queryByText(/Draw Link \(D\) links two selected events/)).not.toBeInTheDocument()
   })
 })

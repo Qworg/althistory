@@ -8,6 +8,8 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { motionMs } from '@/utils/motion'
 import { useAnnounceSettled } from '@/components/a11y/announcer'
 import { useTouchScreen } from '@/hooks/useMediaQuery'
+import { useNodeAboveSheet } from './nodeAboveSheet'
+import { useKeyHint } from '@/hooks/useSingleKeyShortcuts'
 import {
   toCytoscapeLayoutOptions,
   mergeLayoutOptions,
@@ -1487,6 +1489,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
   }, [focusEventId, focusOnEvent, isInitialized])
 
+  useNodeAboveSheet(cyRef, containerRef, isInitialized ? focusEventId : undefined)
+
   // Re-applied when the graph's elements are rebuilt, so the trace survives
   // a data refresh.
   useEffect(() => {
@@ -1612,6 +1616,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [showMobileSidebar])
 
   const touch = useTouchScreen()
+  const keyHint = useKeyHint()
   const nodeTooltipId = useId()
   const keysHintId = useId()
 
@@ -1757,6 +1762,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       <div className="flex-1 min-h-0 relative">
         <div
           ref={containerRef}
+          data-graph-canvas
           tabIndex={0}
           role="application"
           aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal relationships`}
@@ -1824,6 +1830,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         <div
           className="pointer-events-auto flex flex-wrap justify-end gap-1.5 sm:ml-auto"
           role="group"
+          data-graph-tools
           aria-label="Graph tools"
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -1873,17 +1880,18 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               title={isCreatingLink
                 ? 'Stop drawing a link (Esc)'
                 : selectedPair
-                  ? `Link the two selected events: “${eventNodeLabel(selectedPair.cause)}” → “${eventNodeLabel(selectedPair.effect)}”, then set its weight, type and evidence (D)`
-                  : 'Draw a causal link: click the cause, then the effect, then set its weight, type and evidence (D)'}
+                  ? keyHint(`Link the two selected events: “${eventNodeLabel(selectedPair.cause)}” → “${eventNodeLabel(selectedPair.effect)}”, then set its weight, type and evidence (D)`)
+                  : keyHint('Draw a causal link: click the cause, then the effect, then set its weight, type and evidence (D)')}
               onClick={toggleLinkCreationMode}
             />
           )}
         </div>
         </div>
 
-        {/* Path Navigation panel (Explore Paths) */}
+        {/* Path Navigation panel (Explore Paths). On a phone it is a sheet over
+            the inspector's, so its steps and the graph are both in view. */}
         {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
-          <div ref={toolPanelRef} role="group" aria-label="Causal paths" className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2">
+          <div ref={toolPanelRef} role="group" aria-label="Causal paths" className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2 sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
             {/* Mounted while the paths load, so the choice keeps its focus. */}
             <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
               <label htmlFor={chainDepthId} className="text-ink-secondary">
@@ -1934,7 +1942,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
-          <div ref={toolPanelRef} role="group" aria-label="Suggestions for the selected event" className="absolute top-14 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto">
+          <div ref={toolPanelRef} role="group" aria-label="Suggestions for the selected event" className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
             {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
                 suggestions={suggestions}

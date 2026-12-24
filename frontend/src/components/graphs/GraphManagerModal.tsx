@@ -232,7 +232,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       {/* Two tabs across the top. As a 12rem column of their own (with a
           repeat of the open graph under them) they left that column mostly
           empty and took the width the lists needed. */}
-      <div className="flex max-h-[70vh] min-h-[24rem] flex-col">
+      <div className="flex min-h-[24rem] flex-col lg:max-h-[70vh]">
         <div role="tablist" aria-label="Graph Manager sections" className="flex gap-1 border-b border-line">
           {(['graphs', 'branches'] as Tab[]).map(tab => (
             <button

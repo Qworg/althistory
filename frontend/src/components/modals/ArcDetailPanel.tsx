@@ -524,7 +524,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             <div className="space-y-4">
               <h3 className="text-base font-semibold text-ink">Time Range</h3>
             
-              <div className="grid grid-cols-2 gap-4">
+              {/* One column on a phone: half of one cut a date to its year. */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="arc-start-time" className="block text-sm font-medium text-ink-secondary mb-1">
                     Start Time <span className="text-red-500">*</span>

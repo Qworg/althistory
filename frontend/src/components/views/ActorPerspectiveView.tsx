@@ -10,6 +10,7 @@ import { EmptyGraphState } from './EmptyGraphState'
 import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useKeyHint, useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
@@ -67,6 +68,8 @@ function partialNote(loaded: number, total: number, entry: 'listed' | 'loading' 
 }
 
 export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewProps) {
+  const singleKeys = useSingleKeyShortcuts()
+  const keyHint = useKeyHint()
   // The toolbar creates events and arcs over this view too.
   const editHistory = useGraphEditHistory()
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
@@ -497,7 +500,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* One line, for the input in use; the keys are in Help (?). */}
             <p className="text-xs text-ink-muted">
               Pick an actor, then select a mark to inspect it
-              <span className="[@media(pointer:coarse)]:hidden"> · C and T switch the layout, S the statistics</span>
+              {singleKeys && <span className="[@media(pointer:coarse)]:hidden"> · C and T switch the layout, S the statistics</span>}
             </p>
           </div>
           
@@ -511,8 +514,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   type="button"
                   onClick={() => handleLayoutModeChange('chronological')}
                   aria-pressed={layoutMode === 'chronological'}
-                  aria-keyshortcuts="C"
-                  title="Chronological layout (C)"
+                  aria-keyshortcuts={singleKeys ? 'C' : undefined}
+                  title={keyHint('Chronological layout (C)')}
                   className={`px-3 py-1 min-h-9 text-sm rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${
                     layoutMode === 'chronological'
                       ? 'bg-card text-ink shadow-sm'
@@ -525,8 +528,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   type="button"
                   onClick={() => handleLayoutModeChange('thematic')}
                   aria-pressed={layoutMode === 'thematic'}
-                  aria-keyshortcuts="T"
-                  title="Thematic layout (T)"
+                  aria-keyshortcuts={singleKeys ? 'T' : undefined}
+                  title={keyHint('Thematic layout (T)')}
                   className={`px-3 py-1 min-h-9 text-sm rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${
                     layoutMode === 'thematic'
                       ? 'bg-card text-ink shadow-sm'

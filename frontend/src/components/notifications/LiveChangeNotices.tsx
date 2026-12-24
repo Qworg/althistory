@@ -10,7 +10,7 @@ import { SayOnce } from '@/components/a11y/Announcer'
  *
  * Bottom centre: the notification center holds the bottom right, the sidebar's
  * footer the bottom left, and a notice up top covers the graph selector. On a
- * phone it sits above the bottom bar.
+ * phone it sits above the bottom bar, the inspector's sheet and the other notices.
  */
 export function LiveChangeNotices() {
   const notices = useLiveChangesStore((state) => state.notices)
@@ -22,7 +22,7 @@ export function LiveChangeNotices() {
     <div
       role="region"
       aria-label="Live changes"
-      className="pointer-events-none fixed bottom-4 left-1/2 z-[var(--z-notices)] flex w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2 max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px))]"
+      className="pointer-events-none fixed bottom-4 left-1/2 z-[var(--z-notices)] flex w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2 flex-col gap-2 docked:left-4 docked:right-[18.5rem] docked:w-auto docked:translate-x-0 max-lg:bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px)+var(--inspector-sheet-h,0px)+var(--notices-h,0px))]"
     >
       {notices.map((notice) => (
         <div

@@ -47,6 +47,7 @@ import {
   computeReach,
   reachRadius,
   restingLinkOpacity,
+  RIPPLE_OPACITY,
   linkPath,
   linkStrokeWidth,
   linkSpansInBands,
@@ -70,6 +71,8 @@ import {
 } from './timelineNavigation'
 import { type DatePrecision, datePrecisionOf, addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 import { restartTouch, type TouchPoint } from './touchRestart'
+import { useNearTap } from './nearTap'
+import { CANVAS_TOUCH_ACTION, scrollPageOnSteepSwipe } from './pageScroll'
 
 /**
  * A branch's baseline, drawn as a ghosted lane under the active events.
@@ -1171,6 +1174,9 @@ const Timeline = memo(function Timeline({
     setSelectedArcIds(prev => (prev.size === 1 && prev.has(selectedArcId) ? prev : new Set([selectedArcId])))
   }, [selectedArcId, arcs])
 
+  // The bar with its name, which are one target (35 px tall); a dot.
+  useNearTap(svgRef, '.arc-main, .event-hit-area', '[data-timeline-mark], [data-pressure-id]')
+
   // Arc selection also feeds the selectedElements set consumed by
   // processArcsWithUIState (the arc highlight), not just the outward callback.
   const handleArcClickWithSelection = useCallback((arc: ArcWithUIState) => {
@@ -1717,6 +1723,7 @@ const Timeline = memo(function Timeline({
 
     zoomRef.current = zoom
     svg.call(zoom)
+    const stopPageScroll = svgRef.current ? scrollPageOnSteepSwipe(svgRef.current) : () => {}
     // Double-click is reserved for event creation, so drop d3's double-click zoom.
     svg.on('dblclick.zoom', null)
 
@@ -1757,6 +1764,7 @@ const Timeline = memo(function Timeline({
 
     return () => {
       svg.on('.zoom', null)
+      stopPageScroll()
     }
   }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey])
 
@@ -2226,10 +2234,11 @@ const Timeline = memo(function Timeline({
         onMouseDown={handleSvgMouseDown}
         // Chrome colours are theme tokens so the canvas follows html.dark. No
         // inline outline: the global :focus-visible ring (index.css) marks
-        // keyboard focus on the canvas itself. Every touch gesture on the
-        // canvas is the timeline's (d3 pans and pinches, a hold drags), so the
-        // browser keeps its own panning, callout and text selection out.
-        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: 'none', WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+        // keyboard focus on the canvas itself. A finger's gestures on the
+        // canvas are the timeline's (d3 pans and pinches, a hold drags), but
+        // for a swipe up or down, which scrolls the page (pageScroll.ts), so
+        // the browser keeps its callout and text selection out.
+        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: CANVAS_TOUCH_ACTION, WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
       >
         {/* Clip path to constrain content to inner area */}
         <defs>
@@ -2451,7 +2460,7 @@ const Timeline = memo(function Timeline({
                     : role === 'cause'
                       ? 0.85
                       : typeof role === 'number'
-                        ? [1, 0.72, 0.5][role - 1] ?? 0.5
+                        ? RIPPLE_OPACITY[role - 1] ?? RIPPLE_OPACITY[RIPPLE_OPACITY.length - 1]
                         : 0.08
                   return (
                     <path

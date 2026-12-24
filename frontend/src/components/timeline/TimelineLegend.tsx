@@ -148,7 +148,7 @@ export const TimelineLegend = memo(function TimelineLegend({
                 <span>Tracing:</span>
                 <span className="inline-flex items-center gap-1"><TraceSwatch color="var(--text-primary)" />causes</span>
                 <span className="inline-flex items-center gap-1"><TraceSwatch color="var(--accent-selected)" />what it set in motion</span>
-                <span>· Esc clears</span>
+                <span className="[@media(pointer:coarse)]:hidden">· Esc clears</span>
               </>
             ) : (
               'Select an event to trace what it caused.'
@@ -160,6 +160,11 @@ export const TimelineLegend = memo(function TimelineLegend({
           {counts.links > 0 && ` · ${plural(counts.links, 'link', 'links')}`}
         </p>
       </div>
+      {/* Outside the key, where a finger is: a phone has no hover to learn from. */}
+      <p className="mt-1.5 hidden [@media(pointer:coarse)]:block">
+        Swipe sideways to move in time, up or down to scroll the page · Two fingers zoom · Hold and lift for actions
+        {!readOnly && ' · Hold an event, or an arc’s edge, then drag to retime or resize'}
+      </p>
       <div id={keyId} hidden={!open} className="mt-2 space-y-1.5 rounded-md border border-line bg-subtle px-3 py-2">
         {hasLinks && shownLinks.length > 0 && (
           <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Causal links">
@@ -200,9 +205,6 @@ export const TimelineLegend = memo(function TimelineLegend({
           {readOnly
             ? 'Right-click for actions'
             : `Double-click to add an event · Drag to retime (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
-        </p>
-        <p className="hidden [@media(pointer:coarse)]:block">
-          {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
         </p>
       </div>
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (

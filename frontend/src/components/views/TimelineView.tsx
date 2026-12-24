@@ -1188,7 +1188,7 @@ export function TimelineView() {
           xl (as in the causal graph). The rail is always there at that width,
           so selecting an event never re-measures the canvas and moves its
           labels; with nothing selected it says what selection does. */}
-      <div className={reserveRail ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-6' : ''}>
+      <div className={`${reserveRail ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-6' : ''} ${hasInspector ? 'docked:grid docked:grid-cols-[minmax(0,1fr)_16rem] docked:items-start docked:gap-3' : ''}`}>
       <div ref={containerRef} className="bg-card border border-line rounded-lg shadow-sm p-6">
         {/* The breadcrumb and the navigation already name the view, so its
             heading is for the document outline only, and the canvas starts
@@ -1353,7 +1353,7 @@ export function TimelineView() {
       {hasInspector ? (
         <aside
           aria-label="Selection"
-          className="@container mt-6 rounded-lg border border-line bg-card p-5 shadow-sm xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:mt-0 xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:mt-0 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl"
+          className="@container mt-6 rounded-lg border border-line bg-card p-5 shadow-sm xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:mt-0 xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-30 sheet:mt-0 sheet:max-h-[55dvh] sheet:overflow-y-auto sheet:rounded-b-none sheet:shadow-xl docked:sticky docked:top-2 docked:mt-0 docked:max-h-[calc(100dvh-4.5rem)] docked:overflow-y-auto docked:p-3"
         >
           <button
             type="button"

@@ -182,6 +182,8 @@ describe('Causal graph view acts on the link the user picked', () => {
   it('edits and deletes the selected link from the selected-link bar', async () => {
     renderView()
     fireEvent.click(screen.getByTestId('pick-link_new'))
+    // Both events by name: a finger has no hover to read them from (#182).
+    expect(screen.getByText('Selected link:').parentElement).toHaveTextContent('Selected link: One → Two · direct · weight 0.90')
     fireEvent.click(screen.getByRole('button', { name: 'Edit the selected link' }))
     expect(await screen.findByText('Save Changes')).toBeInTheDocument()
     expect(screen.getByDisplayValue('NEW')).toBeInTheDocument()

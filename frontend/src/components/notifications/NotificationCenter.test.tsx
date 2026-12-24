@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NotificationCenter, PASSING_NOTICE_MS } from './NotificationCenter'
 import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
+import { stubPhone } from '@/test/touchScreen'
 
 describe('NotificationCenter', () => {
   beforeEach(() => {
@@ -102,6 +103,39 @@ describe('NotificationCenter', () => {
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(useGlobalStore.getState().errors).toHaveLength(0)
+  })
+
+  describe('on a phone (#182)', () => {
+    beforeEach(() => {
+      stubPhone()
+      resetAnnouncements()
+    })
+    afterEach(() => vi.unstubAllGlobals())
+    const add = (message: string, type: 'info' | 'network') => act(() => void useGlobalStore.getState().addError({ message, type }))
+
+    it('shows the newest failure and counts the rest, and still says each notice', () => {
+      render(<NotificationCenter />)
+      add('Could not load the arcs', 'network')
+      add('Could not save the event', 'network')
+      add('Bob added an event', 'info')
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+      expect(screen.getByText('Could not save the event')).toBeInTheDocument()
+      expect(screen.queryByText('Bob added an event')).not.toBeInTheDocument()
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(['Bob added an event'])
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+      expect(screen.getByText('Could not load the arcs')).toBeInTheDocument()
+      expect(screen.getByText('Bob added an event')).toBeInTheDocument()
+      // Seen, not said again.
+      expect(currentAnnouncements()).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Show one' }))
+      expect(screen.queryByText('Could not load the arcs')).not.toBeInTheDocument()
+    })
+
+    it('stands above the inspector’s sheet, whose Edit button it covered', () => {
+      render(<NotificationCenter />)
+      expect(screen.getByLabelText('Notifications').className).toMatch(/max-lg:bottom-\[calc\(4rem[^\]]*--inspector-sheet-h/)
+    })
   })
 
   it('surfaces in-flight loading operations', () => {

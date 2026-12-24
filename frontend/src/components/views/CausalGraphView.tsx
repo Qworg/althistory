@@ -523,7 +523,7 @@ export function CausalGraphView() {
   }, [])
 
   return (
-    <div className="flex flex-col h-full space-y-4">
+    <div className="flex flex-col h-full space-y-4 max-lg:pb-[var(--inspector-sheet-h,0px)]">
       {/* Header with stats */}
       <div className="bg-card border border-line rounded-lg shadow-sm p-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -533,7 +533,7 @@ export function CausalGraphView() {
             {/* One line, for the input in use; the rest is in Help (?). */}
             <p className="text-xs text-ink-secondary">
               <span className="[@media(pointer:coarse)]:hidden">Click a node to inspect it · arrow keys step through events · right-click one to edit or link it</span>
-              <span className="hidden [@media(pointer:coarse)]:inline">Tap a node to inspect it</span>
+              <span className="hidden [@media(pointer:coarse)]:inline">Tap a node to inspect it · drag to move the graph · two fingers zoom</span>
             </p>
           </div>
 
@@ -585,7 +585,9 @@ export function CausalGraphView() {
           <div className="mt-3 pt-3 border-t border-line text-sm flex flex-wrap items-center justify-between gap-2">
             <span className="text-ink">
               <span className="font-medium text-selected">Selected link:</span>{' '}
-              <span className="capitalize">{selectedRelationshipNow.relationship_type}</span>
+              {/* Named here: a finger has no hover to read them from. */}
+              <span className="[overflow-wrap:anywhere]">{nameOfLink(selectedRelationshipNow)}</span>
+              <span className="text-ink-secondary"> · {selectedRelationshipNow.relationship_type}</span>
               <span className="text-ink-secondary"> · weight </span>
               <span className="font-mono-code">{selectedRelationshipNow.weight.toFixed(2)}</span>
             </span>
@@ -623,7 +625,7 @@ export function CausalGraphView() {
       {/* The same placement as the timeline's: a rail beside the canvas from
           xl, always there at that width (so selecting never resizes the
           canvas), with the inspector in it once an event is selected. */}
-      <div className={`flex-1 grid grid-cols-1 gap-4 xl:items-start ${selectedEventNow || !filterPanelOpen ? 'xl:grid-cols-[minmax(0,1fr)_20rem]' : ''}`}>
+      <div className={`flex-1 grid grid-cols-1 gap-4 xl:items-start ${selectedEventNow || !filterPanelOpen ? 'xl:grid-cols-[minmax(0,1fr)_20rem]' : ''} ${selectedEventNow ? 'docked:grid-cols-[minmax(0,1fr)_16rem] docked:items-start' : ''}`}>
       <div className="bg-card border border-line rounded-lg shadow-sm p-4 min-w-0">
         {shownFailure && !isLoading ? (
           <ViewLoadError
@@ -677,7 +679,7 @@ export function CausalGraphView() {
           </aside>
         )}
         {selectedEventNow && (
-          <div className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl">
+          <div data-inspector-sheet className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-30 sheet:max-h-[42dvh] sheet:overflow-y-auto sheet:rounded-b-none sheet:shadow-xl docked:sticky docked:top-2 docked:mt-0 docked:max-h-[calc(100dvh-4.5rem)] docked:overflow-y-auto docked:p-3">
             {statusInSheet && <EditStatusBar history={editHistory} className="mb-3" />}
             <CausalEventInspector
               event={selectedEventNow}

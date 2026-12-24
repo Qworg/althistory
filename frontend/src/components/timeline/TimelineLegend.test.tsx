@@ -39,6 +39,16 @@ describe('TimelineLegend', () => {
     expect(screen.getByRole('status')).not.toHaveTextContent(/Zoom in/)
   })
 
+  it('tells a finger its gestures without opening the key (#182)', () => {
+    render(<TimelineLegend {...base} />)
+    const line = screen.getByText(/^Swipe sideways to move in time, up or down to scroll the page/)
+    expect(line).toHaveClass('hidden', '[@media(pointer:coarse)]:block')
+    expect(line).toHaveTextContent('Two fingers zoom')
+    expect(line).toHaveTextContent('Hold and lift for actions')
+    expect(line).toBeVisible()
+    expect(line.closest('[hidden]')).toBeNull()
+  })
+
   it('names the trace colours while a trace is on', () => {
     render(<TimelineLegend {...base} isTracing />)
     expect(screen.getByText('causes')).toBeInTheDocument()
