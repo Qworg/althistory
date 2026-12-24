@@ -84,7 +84,8 @@ well; [`ingestion.md`](ingestion.md) describes the modes and what they cost.
 
 Nothing is written straight away. The extraction lands in a **review table**:
 correct an actor, fix a date, untick a row you do not want, then add them
-with the button that names the graph they go into (*Add 3 to The Engine Age*).
+with the button that says what goes into which graph (*Add 3 events to The
+Engine Age*).
 Sentences with no date the reader recognises are counted above the table
 rather than dropped silently.
 
@@ -100,6 +101,21 @@ shows where a branch departs from its baseline. A plain copy, made from the
 same dialog, is an independent duplicate with no link back.
 [`branch-merge-resolver.md`](branch-merge-resolver.md) covers combining two
 graphs again.
+
+Two more items of the **Graph** menu help when a history is thin:
+
+- **Generate…** drafts a new history from an idea, a branch from an event, or
+  events to fill a stretch. With a language model set up on the server, the
+  model writes a new history or a branch, and whoever runs the server pays for
+  one request a run. Without one the events are placeholders to rewrite, and
+  the panel says so before and after. A branch leaves out the original's later
+  events unless you choose to keep them. A run can be cancelled, and goes on
+  when the panel is closed.
+- **Check this history…** lists what contradicts itself (an effect dated before
+  its cause, a loop of causes, an event outside its arc), what is thin (long
+  silences, events nothing leads to or follows from, events in no arc) and
+  periods that could be arcs. Each event and arc it names has a button that
+  shows it on the timeline.
 
 ## 8. The same, from a script
 

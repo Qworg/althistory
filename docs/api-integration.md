@@ -1220,6 +1220,54 @@ limit, so polling once a second is fine.
 are kept in memory for 24 hours (200 at most); a restart forgets them, and
 whatever a running job had written stays.
 
+In the web app this is **Graph › Generate…**. It starts, follows and cancels the
+same jobs, and finds a run again after a reload of the page.
+
+## Checking a history
+
+`GET /api/validate/graph` checks the graph named in `X-Graph-Id` and changes
+nothing. It needs `read:events`, `read:arcs` and `read:relationships`. In the web
+app it is **Graph › Check this history…**.
+
+```bash
+curl -s -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH" http://localhost:3000/api/validate/graph
+# { "graphId": "…", "checked": { "events": 19, "arcs": 4, "relationships": 24 },
+#   "totals": { "problem": 0, "thin": 2, "idea": 0 },
+#   "findings": [ { "kind": "long_gap", "level": "thin", "total": 2, "items": [ … ] } ] }
+```
+
+| `level` | Kinds |
+| --- | --- |
+| `problem` | The rules an import holds a document to (`causal_order`, `event_within_arc`, `arc_within_parent`, `link_event_missing` and the rest), `event_arc_missing`, and `causal_loop`: one for each group of events that cause each other, with the shortest way round. |
+| `thin` | `long_gap` (at least five times the usual gap between events, and a twentieth of the history), `no_links` or `event_unlinked`, `no_arcs` or `event_without_arc`, `arc_empty`, and `arc_uneven` (half of an arc or more without an event). |
+| `idea` | `new_arc` (events close together and in no arc) and `arc_same_span`. |
+
+`total` counts everything found; `items` holds the first 50 of a kind, and an item
+names at most 12 events or arcs, each with its description or name and its dates.
+Gaps and groups are measured against the graph's own events, so the same rules
+serve a history of a week and one of 250 million years. `POST /api/validate/graph`
+is another thing: it judges the document in its body.
+
+## Only through the API
+
+These have no place in the web app, for the reason given:
+
+| Route | Why |
+| --- | --- |
+| `POST /api/validate/graph`, `POST /api/validate/incremental` | They judge data in the request before it is stored. The app's own forms and import do so as they go. |
+| `POST /api/suggest/arcs` | It groups events that lie within 30 days of each other and does not look at the arcs there are. The check above suggests arcs at the history's own scale. |
+| `POST /api/suggest/completeness` | Its gaps are 90 and 180 days, and its score follows from them, so a history of centuries is always "incomplete". The check above says what is missing instead. |
+| `POST /api/suggest/relationships`, `POST /api/suggest/pressures` | They judge events in the request. The causal graph has suggestions for the stored ones. |
+| `GET /api/temporal/overlaps`, `GET /api/temporal/density` | Arcs overlap in most histories, and density is a count per period: input for a program, not a finding. |
+| `GET /api/temporal/gaps`, `GET /api/temporal/constraints` | The check above says the same by name and date. |
+| `POST /api/inference/analyze-clusters`, `/detect-patterns`, `/similarity`, `GET /api/inference/actor-relationships` | Scores from counting words, dates and actors, for a program to weigh. |
+| `GET /api/inference/anomalies`, `POST /api/inference/predict` | Not built: they answer `501`. |
+| References to another graph | They come only with an imported document that has them, and an export keeps them ([export-format.md](export-format.md)). The causal graph draws a link into another graph; nothing makes one. |
+
+A page that is not on Wikipedia is read by no route: the server does not open
+arbitrary addresses for a caller. Send its text to `POST /api/ingest/text`, or
+stop the app and run `althistory --direct ingest url`.
+
 ## Writing over a WebSocket
 
 For a high-volume writer there is one socket per session instead of a request

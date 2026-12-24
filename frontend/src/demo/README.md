@@ -28,6 +28,9 @@ the event and drops the parameter), so this works outside the demo too. The
 actor view keeps its actor in the address (`#/actor-perspective?actor=<name>`),
 and the selected event is shared by the three views.
 
+The **Graph** menu leaves out *Generate…* and *Check this history…*, which the
+server does.
+
 Two other things change in the demo build: `App.tsx` uses hash URLs, because
 Pages serves files and cannot answer `/causal-graph` with the app, and
 `main.tsx` doesn't register the service worker.
