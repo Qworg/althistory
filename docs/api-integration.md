@@ -809,7 +809,13 @@ budget. After `GRAPH_WRITE_WAIT_MS` (5 s by default) the write is answered `503`
 `GRAPH_BUSY` with a `Retry-After`: nothing was saved, and the same request can be
 sent again. On the stream the message's `ack` has `success: false` and the code
 `GRAPH_BUSY`. A write whose client closed the connection while it waited is
-dropped. Jobs wait as long as it takes, and reads never wait.
+dropped. Jobs wait as long as it takes, reads never wait, and a request that has
+saved part of its work already (a simulation past its first step) waits and
+finishes rather than stop half-way.
+
+A long import into an existing graph therefore makes every other edit to that
+graph wait, or answer `503`, until it is done. An import into a new graph holds
+up nothing.
 
 Log the `requestId` on any non-2xx: it is the only thing that ties your failed
 request to a server log line.

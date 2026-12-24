@@ -1614,6 +1614,16 @@ export class ImportService {
         seenIds.add(p.id);
       }
 
+      for (const field of ['evidence_event_ids', 'affected_arc_ids'] as const) {
+        const named: unknown = p[field];
+        if (named === undefined || named === null || Array.isArray(named)) continue;
+        errors.push({
+          path: `${path}.${field}`,
+          message: `Pressure ${field} must be a list of ids`,
+          code: 'INVALID_TYPE',
+        });
+      }
+
       // Validate evidence_event_ids - now errors instead of warnings
       if (Array.isArray(p.evidence_event_ids)) {
         p.evidence_event_ids.forEach((eventId, i) => {

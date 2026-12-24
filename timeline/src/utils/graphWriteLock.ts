@@ -21,7 +21,9 @@
  * budget stands still while it waits, and after `GRAPH_WRITE_WAIT_MS` it is
  * answered 503 `GRAPH_BUSY` with a `Retry-After`, having saved nothing. A
  * request whose client is gone gives its place up. Work with nobody waiting
- * on it (a job, the CLI) waits as long as it takes.
+ * on it (a job, the CLI) waits as long as it takes, and so does a request that
+ * has saved something already (a simulation past its first step): "nothing was
+ * saved" would be false, and stopping would leave its work half done.
  *
  * The lock is per process, as the version store's own is; the
  * deployment is one replica (`CLOUD_SINGLE_REPLICA_STATE`).
@@ -77,8 +79,10 @@ function waitTurn(
   budget: RequestBudget | null,
   { maxWaitMs, signal }: GraphWriteOptions
 ): Promise<void> {
-  // Nobody waits for a request that has its answer: what it left running is a job.
-  const limit = maxWaitMs ?? (budget && !budget.isAnswered ? configuredWaitMs() : undefined);
+  // Nobody waits for a request that has its answer: what it left running is a
+  // job. One that has saved something finishes, whatever becomes of its client.
+  const patient = (): boolean => !budget || budget.isAnswered || budget.isCommitted;
+  const limit = maxWaitMs ?? (patient() ? undefined : configuredWaitMs());
   if (limit === undefined && !signal) return previous;
   return new Promise<void>((resolve, reject) => {
     const settle = (end: () => void): void => {
@@ -87,17 +91,19 @@ function waitTurn(
       signal?.removeEventListener('abort', stop);
       end();
     };
-    const leave = (): void => settle(() => reject(budget!.abandoned.reason));
+    const leave = (): void => {
+      if (!budget!.isCommitted) settle(() => reject(budget!.abandoned.reason));
+    };
     const stop = (): void => settle(() => reject(signal!.reason));
     const timer =
       limit === undefined
         ? undefined
         : setTimeout(() => {
             // Answered since (a 202): it is a job now, and waits on.
-            if (maxWaitMs === undefined && budget?.isAnswered) return;
+            if (maxWaitMs === undefined && patient()) return;
             settle(() => reject(new GraphBusyError(graphId, Math.max(1, Math.ceil(limit / 1000)))));
           }, limit);
-    if (budget?.abandoned.aborted) return leave();
+    if (budget?.abandoned.aborted && !budget.isCommitted) return leave();
     if (signal?.aborted) return stop();
     signal?.addEventListener('abort', stop, { once: true });
     budget?.abandoned.addEventListener('abort', leave, { once: true });

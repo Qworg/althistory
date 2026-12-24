@@ -173,11 +173,20 @@ export function runWithBudget<T>(budget: RequestBudget, fn: () => T): T {
  * work a request starts but does not wait for (a job) would otherwise be
  * cancelled when the request's time ran out. A budget, rather than none, so a
  * Neo4j write still runs as a managed transaction that the driver retries on
- * a transient error (see `cancellableSession`).
+ * a transient error (see `cancellableSession`). Nobody waits for its answer,
+ * so it counts as answered: it waits for its turn on a graph as long as it
+ * takes (`withGraphWrite`).
  */
 export function detachedFromRequest<T>(fn: () => T): T {
   // Never started, so its timer never fires.
-  return storage.run(new RequestBudget(0, () => undefined), fn);
+  return storage.run(
+    new RequestBudget(
+      0,
+      () => undefined,
+      () => true
+    ),
+    fn
+  );
 }
 
 /** Whether `error`, or anything it wraps, is the cancellation of a timed-out request. */

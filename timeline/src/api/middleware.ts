@@ -497,6 +497,13 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
     res.on('finish', () => budget.dispose());
     res.on('close', () => (res.writableFinished ? budget.dispose() : budget.abandon()));
 
+    // The client left while its body was read: `close` has fired already, and
+    // nothing would say so later. There is nobody to answer, so nothing is done.
+    if (res.destroyed || req.socket?.destroyed) {
+      budget.abandon();
+      return;
+    }
+
     budget.start();
     runWithBudget(budget, next);
   };

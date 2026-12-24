@@ -776,11 +776,18 @@ class Settler {
         ['affected_arc_ids', this.now.arcs],
       ] as const) {
         const named = pressure[field];
-        if (!Array.isArray(named)) continue;
+        if (named === undefined || named === null) continue;
+        const kinds = field === 'affected_arc_ids' ? 'arcs' : 'events';
+        if (!Array.isArray(named)) {
+          const message = `The ${kinds} the pressure ${id} names are not a list: ${JSON.stringify(named)}`;
+          this.change('pressures', id, { [field]: [] }, this.problem('pressure_reference', 'pressures', id, message));
+          trimmed = true;
+          continue;
+        }
         const kept = named.filter((other) => typeof other === 'string' && there.has(other));
         if (kept.length === named.length) continue;
         const gone = named.filter((other) => !kept.includes(other));
-        const message = `The pressure ${id} names ${field === 'affected_arc_ids' ? 'arcs' : 'events'} the graph does not hold: ${gone.join(', ')}`;
+        const message = `The pressure ${id} names ${kinds} the graph does not hold: ${gone.join(', ')}`;
         this.change('pressures', id, { [field]: kept }, this.problem('pressure_reference', 'pressures', id, message));
         trimmed = true;
       }

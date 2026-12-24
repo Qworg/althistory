@@ -309,7 +309,10 @@ reported as such and the repair carries on: the daemon looks the ends of a
 link up before it deletes it, so an orphaned link is still there after the
 repair, and the report says so instead of claiming that it was removed. The
 repairs that were made are listed in `repairsApplied`, and the ones that were
-not -- with the reason -- in `repairFailures`.
+not -- with the reason -- in `repairFailures`. In remote mode each repair is a
+request of its own: one that finds the graph busy is sent again for up to two
+minutes, and a run that has to stop says how many changes it saved
+(`REPAIR_INCOMPLETE`).
 
 A reference that points into another graph is not deleted: the fix for that is
 to copy the entity into this graph, not to remove the reference. The same goes

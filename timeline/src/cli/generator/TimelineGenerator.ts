@@ -1355,7 +1355,13 @@ export class TimelineGenerator {
       Date,
       Date,
     ];
-    const createdArc = await withGraphWrite(options.graphId, async () => {
+    // A run cancelled while it waits for the graph stops there, not when its turn comes.
+    const inTurn = <T>(write: () => Promise<T>): Promise<T> =>
+      withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+        run.checkpoint();
+        throw error;
+      });
+    const createdArc = await inTurn(async () => {
       let expansionStart = windowFrom;
       let expansionEnd = windowTo;
       // Read again in this turn: another write may have moved or deleted it.
@@ -1399,7 +1405,7 @@ export class TimelineGenerator {
     const createdEvents: EventDto[] = [];
     for (const e of intermediateEvents) {
       run.checkpoint();
-      const created = await withGraphWrite(options.graphId, async () => {
+      const created = await inTurn(async () => {
         // The arc as it is now: an event is not put in one that has been deleted or moved away.
         const arc = await scoped.arcRepository.findById(createdArc.id);
         const made = await scoped.eventRepository.create({

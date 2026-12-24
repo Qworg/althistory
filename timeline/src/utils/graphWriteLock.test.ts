@@ -125,6 +125,18 @@ describe('withGraphWrite', () => {
     expect(wrote).toBe(false);
   });
 
+  it('keeps the place of a request that has saved something, whatever becomes of its client', async () => {
+    const { release, done } = hold('e');
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.start();
+    budget.markCommitted();
+    const waiting = runWithBudget(budget, () => withGraphWrite('e', async () => 'rest'));
+    budget.abandon();
+    release();
+    await done;
+    await expect(waiting).resolves.toBe('rest');
+  });
+
   it('lets work of a request that has its answer wait as long as it takes', async () => {
     const { release, done } = hold('d');
     const budget = new RequestBudget(60_000, () => undefined);

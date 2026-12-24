@@ -186,6 +186,26 @@ const cases: Array<{ name: string; added: Entry[]; rules: string[]; counts: Reco
     counts: { otherChanges: 1 },
   },
   {
+    name: 'a pressure whose lists are no lists',
+    added: [
+      event('a', '1900'),
+      {
+        type: 'pressure',
+        id: 'p',
+        data: {
+          id: 'p',
+          description: 'D',
+          confidence_score: 0.5,
+          pressure_type: 'social',
+          evidence_event_ids: 'a',
+          affected_arc_ids: { v: true },
+        },
+      },
+    ],
+    rules: ['pressure_reference', 'pressure_reference'],
+    counts: { otherChanges: 1 },
+  },
+  {
     name: 'what an import takes: ids and text no write takes now, an arc that is not there, no evidence',
     added: [
       event('a b/c', '1900', { metadata: { arcId: 'nope' } }),

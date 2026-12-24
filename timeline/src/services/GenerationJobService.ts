@@ -59,6 +59,7 @@ import { runWithChangeContext } from '@/utils/ChangeContext';
 import { createLogger, type ILogger } from '@/utils/logger';
 import type { ChangeFeedService, GenerationStatus } from './ChangeFeedService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
+import { detachedFromRequest } from '@/utils/requestBudget';
 
 export type GenerationKind = 'timeline' | 'branch' | 'expand';
 
@@ -224,8 +225,8 @@ export class GenerationJobService {
     startedAt.push(this.now());
     this.starts.set(owner.keyId, startedAt);
 
-    // Detached: the request that started the job has already been answered.
-    const run = this.run(record, request, model).finally(() => {
+    // Not under the budget of the request that starts it, which is answered at once.
+    const run = detachedFromRequest(() => this.run(record, request, model)).finally(() => {
       this.running.delete(record.view.id);
     });
     this.running.set(record.view.id, run);
