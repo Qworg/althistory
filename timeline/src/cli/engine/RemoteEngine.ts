@@ -1102,6 +1102,7 @@ export class RemoteEngine implements IEngine {
         ['groupArcs', options.groupArcs],
         ['inferCauses', options.inferCauses],
         ['minConfidence', options.minConfidence !== undefined],
+        ['includeAssumedEra', options.includeAssumedEra],
         ['provider', options.provider !== undefined],
         ['model', options.model !== undefined],
         ['temperature', options.temperature !== undefined],

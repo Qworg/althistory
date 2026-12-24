@@ -293,6 +293,7 @@ export class McpServer {
             groupArcs: args.groupArcs as boolean | undefined,
             inferCauses: args.inferCauses as boolean | undefined,
             enrichByDefault: true,
+            ...(args.includeAssumedEra === true ? { includeAssumedEra: true } : {}),
             dryRun: Boolean(args.dryRun),
           });
           break;

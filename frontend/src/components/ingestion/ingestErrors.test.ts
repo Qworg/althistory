@@ -33,8 +33,8 @@ describe('describeIngestError', () => {
     expect(describeIngestError(new APIError('Network error', 0, 'NETWORK_ERROR'), 'text').message).toMatch(/Couldn't reach/)
   })
 
-  it('reassures that a failed import added nothing', () => {
-    expect(describeIngestError(new Error('boom'), 'import').message).toMatch(/nothing was added/)
+  it('says a failed import may have been written', () => {
+    expect(describeIngestError(new Error('boom'), 'import').message).toMatch(/may have been written/)
   })
 })
 

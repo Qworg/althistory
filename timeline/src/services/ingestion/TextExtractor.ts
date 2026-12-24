@@ -146,6 +146,13 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
   }
 
   async extract(input: TextExtractionInput, context?: ExtractionContext): Promise<ExtractionResult> {
+    // Before any model is asked.
+    if (input.text.length > MAX_TEXT_LENGTH) {
+      throw new ValidationError(
+        `The text is too long to read at once (over ${MAX_TEXT_LENGTH.toLocaleString('en-US')} characters). Paste it in parts.`,
+        'text'
+      );
+    }
     const wantsLLM = input.useLLM !== false && this.llmClient !== null;
 
     if (wantsLLM && this.llmClient) {
@@ -217,12 +224,6 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
   }
 
   private extractWithPatterns(text: string, context?: ExtractionContext): ExtractionResult {
-    if (text.length > MAX_TEXT_LENGTH) {
-      throw new ValidationError(
-        `The text is too long to read at once (over ${MAX_TEXT_LENGTH.toLocaleString('en-US')} characters). Paste it in parts.`,
-        'text'
-      );
-    }
     const extractedAt = this.now().toISOString();
     const events: ExtractedEvent[] = [];
     const seen = new Set<string>();

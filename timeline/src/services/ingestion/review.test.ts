@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { ImportExecutor, FileIngestionJobStore, IngestionJob, IngestionOrchestrator } from './IngestionOrchestrator';
+import {
+  ImportExecutor,
+  FileIngestionJobStore,
+  InMemoryIngestionJobStore,
+  IngestionJob,
+  IngestionJobStore,
+  IngestionOrchestrator,
+} from './IngestionOrchestrator';
 import { TextExtractor } from './TextExtractor';
 import type { Extractor, WikidataExtractionInput, WikipediaExtractionInput } from './types';
 
@@ -12,13 +19,13 @@ afterEach(() => dirs.splice(0).forEach((dir) => fs.rmSync(dir, { recursive: true
 
 const unused = { sourceType: 'wikipedia' as const, extract: vi.fn() };
 function setUp(
-  file?: string,
+  file?: string | IngestionJobStore,
   held: Array<{ description: string; timestamp: string }> = [],
   graphKept?: (graphId: string) => Promise<boolean>
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-'));
   dirs.push(dir);
-  const jobs = file ?? path.join(dir, 'ingestion-jobs');
+  const jobs = typeof file === 'string' ? file : path.join(dir, 'ingestion-jobs');
   const executeImport = vi.fn(async () => ({ success: true, warnings: [] }) as never);
   const orchestrator = new IngestionOrchestrator({
     extractors: {
@@ -27,7 +34,7 @@ function setUp(
       text: new TextExtractor(),
     },
     importExecutor: { initialize: async () => undefined, executeImport } as ImportExecutor,
-    jobStore: new FileIngestionJobStore(jobs),
+    jobStore: typeof file === 'object' ? file : new FileIngestionJobStore(jobs),
     existingEvents: async () => held,
     graphKept,
   });
@@ -241,5 +248,55 @@ describe('an approval into a new graph', () => {
     const second = setUp(jobs, [], async () => true);
     await approve(second.orchestrator, jobId, newGraph());
     expect(second.executeImport).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a saved review after the second review', () => {
+  it('says an imported job is imported, and keeps a running import when the store is full', async () => {
+    const jobs = new InMemoryIngestionJobStore(2);
+    const { orchestrator, executeImport } = setUp(jobs);
+    const first = await orchestrator.ingest(request);
+    await orchestrator.approve(first.jobId, {});
+    expect(orchestrator.getPreview(first.jobId).status).toBe('imported');
+
+    const second = await orchestrator.ingest(request);
+    executeImport.mockImplementation(() => new Promise(() => undefined));
+    void orchestrator.approve(second.jobId, {});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let i = 0; i < 3; i += 1) await orchestrator.ingest(request);
+    expect(orchestrator.getJob(second.jobId)?.status).toBe('importing');
+  });
+
+  it('lists no job past its week', async () => {
+    let now = new Date();
+    const jobs = new InMemoryIngestionJobStore(10, () => now);
+    const { orchestrator } = setUp(jobs);
+    await orchestrator.ingest(request);
+    now = new Date(now.getTime() + 9 * 86_400_000);
+    expect(orchestrator.listJobs()).toEqual([]);
+  });
+
+  it('keeps the import error when the new graph cannot be removed', async () => {
+    const { orchestrator, executeImport } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    executeImport.mockRejectedValue(new Error('disk full'));
+    const graph = {
+      create: async () => 'made',
+      release: async () => undefined,
+      remove: async () => {
+        throw new Error('cannot remove');
+      },
+    };
+    await expect(orchestrator.approve(jobId, {}, undefined, undefined, graph)).rejects.toThrow('disk full');
+    expect(orchestrator.getJob(jobId)?.status).toBe('review');
+  });
+});
+
+describe('text over the limit', () => {
+  it('is refused before the model is asked', async () => {
+    const extractEvents = vi.fn();
+    const extractor = new TextExtractor({ llmClient: { extractEvents } as never });
+    await expect(extractor.extract({ text: 'a'.repeat(600_000) })).rejects.toThrow(/too long.*in parts/);
+    expect(extractEvents).not.toHaveBeenCalled();
   });
 });

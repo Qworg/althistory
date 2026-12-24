@@ -343,8 +343,28 @@ describe('the first review of the CLI fixes', () => {
 
     it('says in a direct ingest which years had no era written', async () => {
       const text = 'In 451, Attila invaded Gaul.';
-      const result = await direct.ingestText(undefined, text, { mode: 'pattern', dryRun: true });
+      const without = await direct.ingestText(undefined, text, { mode: 'pattern', dryRun: true });
+      expect(without.eventsCreated).toBe(0);
+      expect(without.leftOut).toMatchObject({ eraAssumed: 1 });
+
+      const asked = { mode: 'pattern' as const, dryRun: true, includeAssumedEra: true };
+      const result = await direct.ingestText(undefined, text, asked);
       expect(result.entities.events[0]!.metadata).toMatchObject({ eraAssumed: 'AD' });
+      expect(result.leftOut).toBeUndefined();
+      await expect(remote.ingestText(undefined, text, asked)).rejects.toThrow(/includeAssumedEra/);
+    });
+
+    it('never starts a generated history at a year whose era was assumed', async () => {
+      const draft = await direct.generateTimeline({
+        premise: 'Another vote',
+        divergencePoint: 'Gore wins Florida by 537 in 2000',
+        dryRun: true,
+      });
+      expect(JSON.stringify(draft)).toContain('"2000-01-01');
+      expect(JSON.stringify(draft)).not.toContain('"0537-');
+      await expect(
+        direct.generateTimeline({ premise: 'A', divergencePoint: 'In 451, Attila dies', dryRun: true })
+      ).rejects.toThrow(/BC or AD.*start date/s);
     });
 
     it('takes a fragment through the app as it does directly', async () => {

@@ -154,7 +154,8 @@ export interface ValidationIssue {
 /** Result of an extraction, held for review before import. */
 export interface IngestionPreview {
   jobId: string;
-  status: 'review';
+  /** 'imported' says the entities are in a graph already, and the extraction is empty. */
+  status: 'extracting' | 'review' | 'importing' | 'imported' | 'failed';
   extraction: ExtractionResult;
   validationIssues: ValidationIssue[];
 }

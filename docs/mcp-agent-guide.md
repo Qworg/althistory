@@ -415,6 +415,7 @@ Extract events, arcs and causal links from prose. **With the app running it writ
 - `text` *(required)*, `graphId` (a new graph when omitted)
 - `mode`: `"pattern"` | `"llm"` | `"hybrid"` (default)
 - `groupArcs`, `inferCauses` (default true), `dryRun`.
+- `includeAssumedEra`: without the app, also write events whose year has no BC or AD; they are otherwise left out and counted in `leftOut`. Not taken by the app, whose review asks.
 
 ### Checking
 

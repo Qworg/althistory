@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { TextExtractor } from './TextExtractor';
-import { findDates, splitSentences, stripLeadingDate } from './text-patterns';
+import { datesReader, findDates, splitSentences, stripLeadingDate } from './text-patterns';
 
 let seed = 20260101;
 const random = (from: number, to: number): number => {
@@ -232,5 +232,138 @@ describe('time taken on hostile input', () => {
 
   it('refuses text too long to read, and says so', async () => {
     await expect(new TextExtractor().extract({ text: 'a'.repeat(600_000) })).rejects.toThrow(/too long.*in parts/);
+  });
+});
+
+describe('a range in any shape', () => {
+  const NAMES = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December',
+  ];
+  const pick = <T>(list: T[]): T => list[random(0, list.length - 1)]!;
+  const join = (): string => pick(['\u2013', ' \u2013 ', '-', ' to ', ' and ', ' until ', ' through ']);
+  const about = (): string => pick(['', '', 'c. ', 'circa ', 'about ', 'probably ', 'the summer of ']);
+  const stamp = (year: number, month = 1, day = 1): string => {
+    const written = year >= 0 ? String(year).padStart(4, '0') : `-${String(-year).padStart(6, '0')}`;
+    return `${written}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T00:00:00Z`;
+  };
+
+  /** A later date `end`, an earlier one `start`, each written in one of the shapes. */
+  const generate = (): { sentence: string; start: string } => {
+    const bc = random(0, 1) === 1;
+    const digits = pick([1, 2, 3, 4]);
+    const first =
+      digits === 1
+        ? random(2, 8)
+        : digits === 2
+          ? random(20, 80)
+          : digits === 3
+            ? random(200, 800)
+            : random(1100, 1900);
+    // Later in time: a smaller number BC, a larger one AD.
+    const second = bc ? first - 1 : first + 1;
+    const era = bc ? pick([' BC', ' BCE']) : digits < 4 ? ' AD' : pick(['', ' AD']);
+    const [a, b] = [random(1, 12), random(1, 12)];
+    const [d, e] = [random(1, 28), random(1, 28)];
+    const astronomical = bc ? 1 - first : first;
+    const startEra = random(0, 2) === 0 ? era : '';
+    const slash = bc && random(0, 4) === 0 ? `/${(first - 1) % 10}` : '';
+    const shape = random(0, 2);
+    if (shape === 0) {
+      return {
+        sentence: `${d} ${NAMES[a - 1]} ${first}${startEra}${join()}${about()}${e} ${NAMES[b - 1]} ${second}${era} the war raged.`,
+        start: stamp(astronomical, a, d),
+      };
+    }
+    // "April 28" is a day, not April of the year 28.
+    if (shape === 1 && digits > 2) {
+      return {
+        sentence: `${NAMES[a - 1]} ${first}${startEra}${join()}${about()}${NAMES[b - 1]} ${second}${era} saw the war.`,
+        start: stamp(astronomical, a),
+      };
+    }
+    return {
+      sentence: `The war raged c. ${first}${slash}${startEra}${join()}${about()}${second}${era || ' AD'} in the east.`,
+      start: stamp(astronomical),
+    };
+  };
+
+  it('is dated at its start or not at all', () => {
+    let read = 0;
+    for (let i = 0; i < 2000; i += 1) {
+      const { sentence, start } = generate();
+      const found = findDates(sentence).dates.map((date) => date.iso);
+      if (found.length > 0) {
+        read += 1;
+        expect([sentence, found]).toEqual([sentence, [start]]);
+      }
+    }
+    // Most are plain enough to read.
+    expect(read).toBeGreaterThan(1500);
+  });
+
+  it.each([
+    ['4 April 431 \u2013 25 April 404 BC', -430],
+    ['April 431 to May 404 BC', -430],
+    ['1 May 300 \u2013 3 June 310', 300],
+    ['c. 300 \u2013 c. 250 BC', -299],
+    ['the winter of 446/5 BC', -445],
+    ['the year 218/217 BC', -217],
+  ])('reads %s as its first year', (text, year) => {
+    expect(years(`The war of ${text} was long.`)).toEqual([year]);
+  });
+});
+
+describe('a number that may count something', () => {
+  const NOUNS = ['villages', 'trees', 'cases', 'homes', 'battles', 'small villages', 'armed men', 'Spanish soldiers'];
+  const WORDS = ['In', 'By', 'Since', 'Until', 'From', 'Before', 'After', 'During', 'Around', 'The fall of'];
+
+  it('gives no date, whatever its length', () => {
+    for (let i = 0; i < 500; i += 1) {
+      const n = random(0, 1) ? random(100, 999) : random(1000, 2099);
+      const sentence = `${WORDS[random(0, WORDS.length - 1)]} ${n} ${NOUNS[random(0, NOUNS.length - 1)]} burned.`;
+      expect([sentence, years(sentence)]).toEqual([sentence, []]);
+    }
+  });
+
+  it.each([
+    'Around 1200 were captured.',
+    'Between 1200 and 1500 were captured.',
+    'From 1500 to 2000 were killed.',
+    'By 1500 Spanish soldiers were in Peru.',
+  ])('gives none for %s', (sentence) => {
+    expect(years(sentence)).toEqual([]);
+  });
+
+  it.each([
+    'In 1812 Napoleon invaded Russia.',
+    'In 1776 Congress met.',
+    'By 1973, 59 percent were in favour.',
+    'It was built in 1852 in London.',
+    'In 1783 and 1784 he wrote.',
+    'Research from 2017 suggests otherwise.',
+  ])('still reads %s', (sentence) => {
+    expect(years(sentence)).toHaveLength(1);
+  });
+
+  it('leaves a year undated where the eras are mixed or the years count up', () => {
+    const read = (text: string) => {
+      const next = datesReader(text);
+      return splitSentences(text).flatMap((sentence) => next(sentence).dates.map((date) => date.iso.slice(0, 7)));
+    };
+    expect(read('In 146 BC Rome destroyed Carthage. In 117 Trajan died. In 122 Hadrian built the wall.')).toEqual([
+      '-000145',
+    ]);
+    expect(read('Rome fought in 146 BC. Augustus died in AD 14. In 117 Trajan died.')).not.toContain('-000116');
   });
 });

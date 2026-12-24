@@ -241,8 +241,9 @@ function divergenceTime(divergencePoint: string, premise: string): AxisTime | nu
   const whole = divergencePoint.trim();
   const read = readWorldTimestamp(null, /^\d{1,3}$/.test(whole) ? whole.padStart(4, '0') : whole, 'start');
   if (read) return read.time;
+  // A year read with an assumed era is a guess ("wins by 537"): never a start date.
   for (const text of [divergencePoint, premise]) {
-    const [date] = findDates(text).dates;
+    const date = findDates(text).dates.find((found) => !found.eraAssumed);
     if (date) return parseAxis(date.iso);
     const year = firstBareYear(text);
     if (year) return parseAxis(`${year}-01-01T00:00:00Z`);
@@ -1567,7 +1568,8 @@ export class TimelineGenerator {
       start = divergenceTime(divergencePoint, premise);
       if (start === null) {
         throw new ValidationErrorCLI(
-          'No date could be read in the point of divergence. Give a start date (startDate, or --start-date).'
+          'No date could be read in the point of divergence (a year under 1000 needs BC or AD). ' +
+            'Give a start date (startDate, or --start-date).'
         );
       }
     }

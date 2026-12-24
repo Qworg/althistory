@@ -66,7 +66,14 @@ result.
 
 Dates written in full or as a month or a year, with `BC`, `BCE`, `AD`, `CE`,
 years below 1000, ordinals (`3rd of March 1871`), decades and parts of a year
-(`early 1812`, `mid-1812`, `the winter of 1812`, read as the year). A range is one
+(`early 1812`, `mid-1812`, `the winter of 1812`, read as the year).
+
+A range in any of these shapes ("4 April 431 – 25 April 404 BC", "April 431 to
+May 404 BC", "c. 300 – c. 250 BC") is dated at its start, which takes the era it
+does not write from the end; one that cannot be read whole is left undated.
+"446/5 BC" is 446 BC. A number after a time word is a year only when what
+follows cannot be a thing it counts (punctuation, a small word, a verb or a
+name): "In 1500 villages" is undated. A range is one
 date, at its start (`218-201 BC`, `between 1914 and 1918`, `July 1-3, 1863`,
 `6 April - 29 May 1453`, `March-April 1917`), and its words stay in the
 description. A leading date is removed from a description only when a comma
@@ -79,8 +86,9 @@ A number is read as a year cautiously. One of one to three digits needs an
 era, or a time word before it (`in 451`), and never a counted noun, a
 thousands group or a unit after it. Without an era it is read as AD and the row
 carries `eraAssumed`; in a text that counts BC it is BC only when the last date
-before it was BC and it follows within 50 years, and otherwise it is no date.
-Such a row never starts selected.
+before it was BC and it follows within 50 years, the text counts no year AD and
+the years around it do not count up; otherwise it is no date. Such a row never
+starts selected.
 
 An actor or a target is read only when the sentence plainly names it, and is
 left empty otherwise (the article's title is not the actor of its sentences).

@@ -224,6 +224,8 @@ export interface IngestTextOptions {
   /** Without the app, group and infer when the two above are left out (the app does neither). */
   enrichByDefault?: boolean;
   minConfidence?: number;
+  /** Without the app: write rows whose year had no BC or AD, which are otherwise left out (no review asks). */
+  includeAssumedEra?: boolean;
   dryRun?: boolean;
   graphName?: string;
 }
@@ -239,6 +241,8 @@ export interface IngestUrlOptions {
   groupArcs?: boolean;
   inferCauses?: boolean;
   minConfidence?: number;
+  /** Without the app: write rows whose year had no BC or AD, which are otherwise left out (no review asks). */
+  includeAssumedEra?: boolean;
   dryRun?: boolean;
   graphName?: string;
 }
@@ -270,6 +274,8 @@ export interface IngestResultDto {
   arcsCreated: number;
   relationshipsCreated: number;
   dryRun: boolean;
+  /** Rows a direct ingest did not write, and why. */
+  leftOut?: { eraAssumed: number; note: string };
   /**
    * Set when the extraction was returned for review and nothing was written.
    *

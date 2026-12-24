@@ -124,10 +124,10 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
     this.expire();
     this.jobs.delete(job.id);
     this.jobs.set(job.id, job);
-    while (this.jobs.size > this.maxJobs) {
-      const oldest = this.jobs.keys().next().value;
-      if (oldest === undefined) break;
-      this.delete(oldest);
+    for (const [id, held] of this.jobs) {
+      if (this.jobs.size <= this.maxJobs) break;
+      // One being imported is never dropped.
+      if (held.status !== 'importing' && id !== job.id) this.delete(id);
     }
   }
 
@@ -141,6 +141,7 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
   }
 
   list(): IngestionJob[] {
+    this.expire();
     return [...this.jobs.values()];
   }
 
@@ -150,6 +151,10 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
 
   protected ids(): string[] {
     return [...this.jobs.keys()];
+  }
+
+  protected isImporting(id: string): boolean {
+    return this.jobs.get(id)?.status === 'importing';
   }
 
   protected isExpired(job: IngestionJob): boolean {
@@ -187,7 +192,7 @@ export class FileIngestionJobStore extends InMemoryIngestionJobStore {
     let total = [...this.sizes.values()].reduce((sum, size) => sum + size, 0);
     for (const id of this.ids()) {
       if (total <= this.maxBytes) break;
-      if (id === job.id) continue;
+      if (id === job.id || this.isImporting(id)) continue;
       total -= this.sizes.get(id) ?? 0;
       this.delete(id);
     }
@@ -328,6 +333,19 @@ export interface NewTargetGraph {
   /** Show it: the import into it has succeeded. */
   release(graphId: string): Promise<void>;
   remove(graphId: string): Promise<void>;
+}
+
+/** Remove a graph made for an import that did not go in. A failure here never hides why it did not. */
+async function discard(graph: NewTargetGraph, graphId: string): Promise<void> {
+  try {
+    await graph.remove(graphId);
+  } catch (error) {
+    // Left hidden: the next start removes it.
+    logger.warn('A graph made for a failed import could not be removed', {
+      graphId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 export class IngestionValidationError extends Error {
@@ -485,7 +503,7 @@ export class IngestionOrchestrator {
     const job = this.requireJob(jobId, ownerKeyId);
     return {
       jobId: job.id,
-      status: 'review',
+      status: job.status,
       extraction: job.extraction,
       validationIssues: job.validationIssues,
     };
@@ -605,13 +623,13 @@ export class IngestionOrchestrator {
         }
         if (created && result.success) await newGraph!.release(created);
       } catch (error) {
-        if (created) await newGraph!.remove(created);
+        if (created) await discard(newGraph!, created);
         throw error;
       }
       delete job.writingInto;
       if (created && !result.success) {
         // As for a thrown error: nothing is left, and the review can be approved again.
-        await newGraph!.remove(created);
+        await discard(newGraph!, created);
         this.record(job, 'review');
         return result;
       }

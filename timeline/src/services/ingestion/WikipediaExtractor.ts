@@ -110,7 +110,6 @@ const TRANSPARENT_TEMPLATE_NAMES = new Set([
   'smaller',
   'big',
   'lang',
-  'circa',
   'quote',
   'blockquote',
   'center',
@@ -517,6 +516,9 @@ function renderTemplate(invocation: string, mode: TemplateRenderMode): string {
   if (fixed !== undefined) return fixed;
   // {{convert|5|km}} -> "5 km"; {{lang-fr|Bastille}} and {{lang|fr|Bastille}} -> the text.
   if (name === 'convert') return positional.slice(0, 2).join(' ');
+  // {{circa|58|147 AD}} is a span: the dash stays.
+  if (name === 'circa') return positional.filter(Boolean).join('\u2013');
+
   // {{frac|1|2}} -> "1/2"; {{frac|21|1|2}} -> "21 1/2"; {{frac|3}} -> "1/3".
   if (name === 'frac') {
     if (positional.length >= 3) return `${positional[0]} ${positional[1]}/${positional[2]}`;

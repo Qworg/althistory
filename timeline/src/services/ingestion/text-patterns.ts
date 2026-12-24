@@ -81,8 +81,12 @@ function isoYear(year: number): string {
 const ERA = '(BCE|BC|B\\.C\\.E\\.|B\\.C\\.|CE|AD|C\\.E\\.|A\\.D\\.)';
 const ERA_END = '(?![A-Za-z])';
 const YEAR = '(\\d{1,3}(?:,\\d{3}){1,3}|\\d{1,6})';
+/** The second year of "446/5": the date is the first. */
+const SLASH = '(?:/\\d{1,4})?';
+/** A year on its own is never read right after "/", "." or a digit ("446/5", "1.5", "14,000"). */
+const NOT_INSIDE = '(?<![\\d/]|\\d[.,]|[\\s(]\\.)';
 /** An optional "AD" before a year, the year, and an optional era after it. */
-const ERA_YEAR = `(?:(?:AD|A\\.D\\.)\\s*)?${YEAR}(?:\\s*${ERA}${ERA_END})?`;
+const ERA_YEAR = `(?:(?:AD|A\\.D\\.)\\s*)?${YEAR}${SLASH}(?:\\s*${ERA}${ERA_END})?`;
 
 /** The astronomical year a number and its era name, or null when a bare number is too short to be a year. */
 function yearOf(digits: string, era: string | undefined, anno: boolean): number | null {
@@ -104,53 +108,233 @@ interface RawMatch {
   range: boolean;
   /** A year of one to three digits with no era. */
   short: boolean;
+  /** A range that could not be read whole: it gives no date, and neither does anything in it. */
+  dead?: boolean;
 }
 
 /** Nouns a number counts: "1500 ships" is no year. */
 const COUNT_NOUNS =
   'men|women|soldiers|troops|knights|archers|cavalry|infantry|ships|vessels|galleys|people|persons|horses|guns|miles|km|kilometres|kilometers|metres|meters|feet|yards|acres|tons|tonnes|pounds|dollars|francs|votes|years|days|months|weeks|hours|casualties|dead|prisoners|inhabitants';
 
-/** What may follow a year of one to three digits. */
-const AFTER_SHORT_YEAR = new RegExp(
-  '^(?:\\s*$|\\s*[.;:!?)\\]"\\u201d\'](?!\\d)|\\s*,(?!\\s*\\d)|\\s+(?:at|near|in|when|the|an?(?!\\s+(?:day|week|month|year|head|man|piece)\\b)|he|she|they|his|her|their|under|after|before|and(?=\\s+(?:the|a|an|he|she|they|his|her|their|was|in)\\b))(?![\\p{L}]))',
+/**
+ * Small words that may follow a year, and are never what a number counts. A
+ * year of three or four digits may also be followed by "in" or "of"; "by 537
+ * in 2000" is why a shorter one may not.
+ */
+const AFTER_YEAR_WORDS =
+  'the|an?(?!\\s+(?:day|week|month|year|head|man|piece)(?![\\p{L}]))|he|she|they|it|his|her|their|its|this|these|when|while|where|which|at|on|by|with|for|to|as|near|from|under|after|before|until|since|during|but|however|meanwhile|alone|also|then|and(?=\\s+(?:the|a|an|he|she|they|his|her|their|was|in)(?![\\p{L}]))';
+const LONG_ONLY_WORDS =
+  'in|of(?!\\s+(?:them|these|those|the|which|whom)(?![\\p{L}]))|that|against|into|through|via|onwards?|among|over|between|throughout|within|without|upon|following|despite|because|although|though|and|or|not';
+/** A verb or auxiliary. "were" and "are" are not here: they follow a count, not a year. */
+const VERBS =
+  'found|said|told|showed|put|ran|grew|knew|stood|paid|cut|suggests|contains|shows|says|notes|was|is|had|has|did|would|will|could|might|saw|took|fell|won|lost|began|led|sent|made|became|met|rose|held|fought|beat|drove|broke|brought|built|came|drew|fled|gave|went|left|sold|set|spoke|swore|wrote|struck|sank|slew|rode|sought|overthrew|withdrew|laid|brought|\\p{Ll}+ly|\\p{Ll}+ed';
+/** A word that reads as a plural: what a number would be counting. */
+const PLURAL =
+  '(?:men|women|people|children|troops|cavalry|infantry|(?!(?:was|is|has|does|its|his|as|this|across|towards|besides|perhaps|always|sometimes|thus)(?![\\p{L}]))\\p{Ll}{2,}[^s\\P{L}]s(?![\\p{L}])(?!\\s+(?:the|a|an|his|her|their|\\p{Lu})))';
+const PUNCTUATION_AFTER =
+  '\\s*$|\\s*[.;:!?)\\]"\\u201d\'\\u2019(\\u2013\\u2014](?!\\d)|\\s*-(?!\\s*\\d)|\\s*,(?!\\s*\\d)';
+const AFTER_SHORT_YEAR = new RegExp(`^(?:${PUNCTUATION_AFTER}|\\s+(?:${AFTER_YEAR_WORDS})(?![\\p{L}]))`, 'u');
+const AFTER_LONG_YEAR = new RegExp(
+  // "By 1973, 59 percent": a space after the comma, so no thousands group.
+  `^(?:${PUNCTUATION_AFTER}|\\s*,\\s+(?=\\d)|\\s+(?:${AFTER_YEAR_WORDS}|${LONG_ONLY_WORDS})(?![\\p{L}]))`,
   'u'
 );
-/** A name after a short year ("In 451 Attila invaded"), never a plural or an adjective ("500 Greek ships"). */
-const NAME_AFTER_YEAR =
-  /^\s+(\p{Lu}\p{Ll}+)(?![\p{L}])(?=\s*(?:$|[,.;])|\s+(?:of|the|\p{Lu}\p{Ll}|\p{Ll}+(?:ed|ly)(?![\p{L}])|was|had|became|took|fell|won|lost|began|led|sent|made|met|rose|held|fought|beat|drove|broke|built|came|drew|fled|gave|went|left|saw|sold|set|spoke|swore|wrote|struck|sank|slew|rode|overthrew|withdrew|laid))/u;
+/** A verb, unless what it describes is counted ("1500 armed men"). */
+const VERB_AFTER_YEAR = new RegExp(`^\\s+(?:${VERBS})(?![\\p{L}])(?!\\s+${PLURAL})`, 'u');
+/** A name ("In 451 Attila invaded"), with no plural after it ("500 Greek ships"). */
+const NAME_AFTER_YEAR = new RegExp(`^\\s+(\\p{Lu}[\\p{L}'\\u2019]*)(?![\\p{L}])(?!\\s+${PLURAL})`, 'u');
 
 /**
- * Whether the number ending at `end` can be a year, from what follows it: never
- * when a thousands group, a counted noun or, for a year of one to three digits,
- * anything but punctuation, a small word or a name follows.
+ * Whether the number ending at `end` can be a year, from what follows it:
+ * punctuation, the end, a small word, a verb, or a name with no plural after
+ * it. Anything else may be what the number counts, so it is no year. A year
+ * that ends a date written in full (`full`) may also be followed by "in".
  */
-function standsAsYear(text: string, end: number, short: boolean): boolean {
+function standsAsYear(text: string, end: number, short: boolean, full = false): boolean {
   let rest = text.slice(end, end + 80);
   // "from 160 to 300 men": what follows the whole span decides.
   for (let i = 0; i < 3; i += 1) {
-    const link = /^\s*(?:(?:to|and|or)(?![\p{L}])|[\u2013\u2014-])\s*\d{1,6}(?![\d])/u.exec(rest);
+    // "in 1700 to 400 million" is no span of years.
+    const link =
+      /^\s*(?:(?:to|and|or)(?![\p{L}])|[\u2013\u2014-])\s*\d{1,6}(?![\d]|[.,]\d|\s*(?:%|percent|hundred|thousand|million|billion))/u.exec(
+        rest
+      );
     if (!link) break;
     rest = rest.slice(link[0].length);
   }
-  if (/^,\d/.test(rest) || /^\.\d/.test(rest)) return false;
+  if (/^[,.]\d/.test(rest)) return false;
   if (new RegExp(`^\\s+(?:${COUNT_NOUNS})(?![\\p{L}])`, 'iu').test(rest)) return false;
-  if (!short) return true;
-  if (AFTER_SHORT_YEAR.test(rest)) return true;
+  if ((short && !full ? AFTER_SHORT_YEAR : AFTER_LONG_YEAR).test(rest) || VERB_AFTER_YEAR.test(rest)) return true;
   const name = NAME_AFTER_YEAR.exec(rest)?.[1];
-  return (
-    name !== undefined &&
-    !/(?:s|men|ese|ish|ian)$/.test(name) &&
-    !NATIONALITIES.has(name) &&
-    !ENTITY_STOPWORDS.has(name)
-  );
+  if (name === undefined || /men$/.test(name)) return false;
+  // A year of one to three digits takes no adjective or plural for a name.
+  return !short || !(/(?:s|ese|ish|ian)$/.test(name) || NATIONALITIES.has(name) || ENTITY_STOPWORDS.has(name));
+}
+
+/** Whether a number is followed by a noun it counts ("May 1500 men"). */
+function isCounted(text: string, end: number): boolean {
+  return new RegExp(`^\\s+(?:${COUNT_NOUNS})(?![\\p{L}])`, 'iu').test(text.slice(end, end + 40));
 }
 
 /** The first four-digit number of `text` that can be a year on its own ("Waterloo, 1815", never "1500 ships"). */
 export function firstBareYear(text: string): string | null {
-  for (const match of text.matchAll(/(?<![\d,.])(?:1\d{3}|20\d{2})(?![\d])/g)) {
-    if (standsAsYear(text, match.index + match[0].length, false)) return match[0];
+  for (const match of text.matchAll(/(?<![\d,./])(?:1\d{3}|20\d{2})(?![\d])/g)) {
+    if (!isCounted(text, match.index + match[0].length)) return match[0];
   }
   return null;
+}
+
+/** Words that may stand before the end of a range: "to probably the late summer of 404 BC". */
+const QUALIFIER =
+  '(?:(?:c\\.|ca\\.|circa|about|around|probably|possibly|perhaps|roughly|approximately|sometime|between|in|the|early|late|mid|end of|start of|year|spring|summer|autumn|winter|of)(?![A-Za-z])[ -]*){0,4}';
+const SEPARATOR = /(?:\s*[\u2013\u2014]\s*|\s*-\s*|\s+(?:to|until|till|through|and|or|&)\s+)/g;
+const MONTH_WORD = `(?:${MONTH_NAME})(?![A-Za-z])\\.?`;
+const ANNO = '(?<anno>(?:AD|A\\.D\\.)\\s*)?';
+const ERA_AFTER = `(?:\\s*(?<era>BCE|BC|B\\.C\\.E\\.|B\\.C\\.|CE|AD|C\\.E\\.|A\\.D\\.)(?![A-Za-z]))?`;
+const A_DAY = '(?<day>\\d{1,2})(?:st|nd|rd|th)?';
+const A_MONTH = `(?<month>${MONTH_WORD})`;
+const A_YEAR = `${ANNO}(?<year>\\d{1,3}(?:,\\d{3}){1,3}|\\d{1,4})(?!\\d)${SLASH}${ERA_AFTER}`;
+/** Every shape a date at either end of a range takes, the fullest first. */
+const DATE_SHAPES = [
+  `(?<iyear>\\d{4})-(?<imonth>\\d{2})-(?<iday>\\d{2})`,
+  `${A_DAY}\\s+(?:of\\s+)?${A_MONTH}(?:,?\\s+${A_YEAR})?`,
+  `${A_MONTH}\\s+${A_DAY}(?![\\d])(?:,?\\s+${A_YEAR})?`,
+  `${A_MONTH}(?:\\s+(?:of\\s+)?${A_YEAR})?`,
+  A_YEAR,
+];
+// A day on its own is tried before a year on its own ("1\u20133 July").
+const START_SHAPES = [...DATE_SHAPES.slice(0, -1), A_DAY, A_YEAR].map(
+  (shape) => new RegExp(`(?<![\\p{L}\\d/]|\\d[.,])${shape}$`, 'iu')
+);
+// "July 1\u20133, 1863" ends with a day and the year.
+const END_SHAPES = [`${A_DAY},\\s+${A_YEAR}`, ...DATE_SHAPES].map(
+  (shape) => new RegExp(`^${QUALIFIER}(?:${shape})(?![\\p{L}\\d])`, 'iu')
+);
+
+interface EndOfRange {
+  raw: string;
+  index: number;
+  day?: number;
+  month?: number;
+  digits?: string;
+  era?: string;
+  anno: boolean;
+}
+
+function readEnd(m: RegExpExecArray): EndOfRange | null {
+  const g = m.groups!;
+  const name = g.month?.replace('.', '');
+  // "may" and "march" are words unless written as month names are.
+  if (name && !/^\p{Lu}/u.test(name)) return null;
+  const month = g.imonth ? Number(g.imonth) : name ? MONTHS[name.toLowerCase()] : undefined;
+  const day = g.iday ?? g.day;
+  return {
+    raw: m[0],
+    index: m.index,
+    day: day === undefined ? undefined : Number(day),
+    month,
+    digits: g.iyear ?? g.year,
+    // An era only as eras are written.
+    era: g.era && g.era === g.era.toUpperCase() ? g.era : undefined,
+    anno: g.anno !== undefined,
+  };
+}
+
+/**
+ * "4 April 431 \u2013 25 April 404 BC", "c. 300 to c. 250 BC", "1\u20133 July 1863":
+ * each a date, a dash, "to", "and" or "until", and a date. The range is dated
+ * at its start, which takes the era, month and year it does not write from the
+ * end. One that cannot be read so gives no date at all. Two bare numbers with
+ * no era or month are left to the rules for bare years.
+ */
+function rangesIn(text: string): RawMatch[] {
+  const found: RawMatch[] = [];
+  for (const separator of text.matchAll(SEPARATOR)) {
+    const after = separator.index + separator[0].length;
+    const right = text.slice(after, after + 80);
+    let end: EndOfRange | null = null;
+    for (const shape of END_SHAPES) {
+      const m = shape.exec(right);
+      end = m ? readEnd(m) : null;
+      if (end?.digits !== undefined) break;
+    }
+    if (!end || end.digits === undefined) continue;
+    // "between 183 and 181 BC": the first of the two takes the era written after the second.
+    if (end.era === undefined && !end.anno && end.month === undefined) {
+      const later = /^\s*(?:and|or|to|-|\u2013)\s*\d{1,4}\s*(BCE|BC|B\.C\.E\.|B\.C\.)(?![A-Za-z])/.exec(
+        right.slice(end.raw.length)
+      );
+      if (later) {
+        end.era = later[1];
+        end.raw += later[0];
+      }
+    }
+
+    const from = Math.max(0, separator.index - 60);
+    const left = text.slice(from, separator.index);
+    let start: EndOfRange | null = null;
+    for (const shape of START_SHAPES) {
+      const m = shape.exec(left);
+      start = m ? readEnd(m) : null;
+      // A day is one only before a date with a month.
+      if (start && start.digits === undefined && start.month === undefined && end.month === undefined) start = null;
+      if (start) break;
+    }
+    if (!start) continue;
+    // "July 1\u20133, 1863": the end is a day of the start's month.
+    if (end.day !== undefined && end.month === undefined) {
+      if (start.month === undefined || start.day === undefined) continue;
+      end.month = start.month;
+    }
+
+    const era = start.era ?? (start.anno ? 'AD' : (end.era ?? (end.anno ? 'AD' : undefined)));
+    const hasEra = era !== undefined;
+    const fullYears = (start.digits?.length ?? 0) >= 3 && end.digits.length === 4;
+    // Without an era or a month these are two numbers: the bare-year rules read them.
+    if (!hasEra && end.month === undefined && !(start.month !== undefined && fullYears)) continue;
+
+    const endYear = yearOf(end.digits, end.era, end.anno);
+    const raw = text.slice(from + start.index, after + end.raw.length);
+    const index = from + start.index;
+    const dead: RawMatch = { raw, index, iso: null, precision: 'year', rank: 6, range: true, short: false, dead: true };
+    if (endYear === null) {
+      // "May 12 and 13 men": the second is no year, so there is no range.
+      if (end.month !== undefined && start.digits !== undefined) found.push(dead);
+      continue;
+    }
+
+    const startMonth = start.month ?? (start.day !== undefined ? end.month : undefined);
+    let year: number | null;
+    if (start.digits !== undefined) {
+      year = yearOf(start.digits, era, start.anno);
+    } else {
+      // 20 December \u2013 3 January 1942 began the year before.
+      year = (startMonth ?? 1) > (end.month ?? 12) ? endYear - 1 : endYear;
+    }
+    const short =
+      !hasEra && (start.digits ?? end.digits).replace(/,/g, '').length < 4 && (start.digits ?? end.digits).length === 3;
+    const position = (y: number, month = 1, day = 1): number => y * 10_000 + month * 100 + day;
+    // A start after its end is a misreading: "58 to 14 AD", "5 and 44 BC".
+    if (year === null || position(year, startMonth, start.day) > position(endYear, end.month ?? 12, end.day ?? 31)) {
+      found.push(dead);
+      continue;
+    }
+    if (short && !standsAsYear(text, after + end.raw.length, true, true)) {
+      found.push(dead);
+      continue;
+    }
+    const iso = `${isoYear(year)}-${pad2(startMonth ?? 1)}-${pad2(start.day ?? 1)}T00:00:00Z`;
+    found.push({
+      raw,
+      index,
+      iso: parseIsoInstant(iso) ? iso : null,
+      precision: start.day !== undefined ? 'day' : startMonth !== undefined ? 'month' : 'year',
+      rank: 5,
+      range: true,
+      short,
+    });
+  }
+  return found;
 }
 
 /** Every date in `text`, eras not yet settled, and without overlapping matches. */
@@ -202,8 +386,10 @@ function matchDates(text: string): RawMatch[] {
   ): void => {
     const named = eraOf(era);
     const isShort = !named && !anno(m[0]) && digits.length === 3;
+    const end = m.index + m[0].length;
     // "On January 5, 300 soldiers attacked" is no date of the year 300.
-    if (isShort && !standsAsYear(text, m.index + m[0].length, true)) return;
+    if (isShort && !standsAsYear(text, end, true, true)) return;
+    if (!named && !anno(m[0]) && isCounted(text, end)) return;
     push(m[0], m.index, yearOf(digits, named, anno(m[0])), monthNumber, day, precision, rank, {
       range,
       short: isShort,
@@ -213,58 +399,15 @@ function matchDates(text: string): RawMatch[] {
   const ORD = '(?:st|nd|rd|th)?';
   const M = `(${MONTH_NAME})\\b\\.?`;
   const D = `\\b(\\d{1,2})${ORD}`;
-  const SPAN = '(?:\\s*[\\u2013\\u2014-]\\s*|\\s+(?:to|until|till|and|or|&)\\s+)';
   const capital = (name: string): boolean => /^\p{Lu}/u.test(name);
 
   // Ranges, read whole and dated at their start.
-  // 6 April \u2013 29 May 1453
-  each(`${D}\\s+${M}(?:,?\\s+(\\d{4}))?${SPAN}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${M},?\\s+${ERA_YEAR}`, 'iu', (m) => {
-    if (m[3]) push(m[0], m.index, Number(m[3]), month(m[2]!), Number(m[1]), 'day', 5, { range: true });
-    else if (month(m[2]!) <= month(m[5]!)) dated(m, m[6]!, m[7], month(m[2]!), Number(m[1]), 'day', 5, true);
-    else {
-      // 20 December \u2013 3 January 1942 began the year before.
-      const year = yearOf(m[6]!, eraOf(m[7]), anno(m[0]));
-      push(m[0], m.index, year === null ? null : year - 1, month(m[2]!), Number(m[1]), 'day', 5, { range: true });
-    }
-  });
-  // April 6 \u2013 May 29, 1453
-  each(`\\b${M}\\s+(\\d{1,2})${ORD}(?:,?\\s+(\\d{4}))?${SPAN}${M}\\s+(\\d{1,2})${ORD},?\\s+${ERA_YEAR}`, 'iu', (m) => {
-    if (m[3]) push(m[0], m.index, Number(m[3]), month(m[1]!), Number(m[2]), 'day', 5, { range: true });
-    else dated(m, m[6]!, m[7], month(m[1]!), Number(m[2]), 'day', 5, true);
-  });
-  // 1\u20133 July 1863, 5 and 6 October 1789
-  each(`${D}${SPAN}(\\d{1,2})${ORD}\\s+(?:of\\s+)?${M},?\\s+${ERA_YEAR}`, 'iu', (m) => {
-    if (Number(m[1]) < Number(m[2])) dated(m, m[4]!, m[5], month(m[3]!), Number(m[1]), 'day', 4, true);
-  });
-  // July 1\u20133, 1863
-  each(`\\b${M}\\s+(\\d{1,2})${ORD}${SPAN}(\\d{1,2})${ORD},?\\s+${ERA_YEAR}(?![\\d,]*\\d)`, 'iu', (m) => {
-    if (Number(m[2]) < Number(m[3])) dated(m, m[4]!, m[5], month(m[1]!), Number(m[2]), 'day', 4, true);
-  });
-  // March\u2013April 1917
-  each(`\\b${M}(?:,?\\s+(\\d{4}))?${SPAN}${M}\\s+(?:of\\s+)?${ERA_YEAR}`, 'iu', (m) => {
-    if (!capital(m[1]!) || !capital(m[3]!)) return;
-    if (m[2]) push(m[0], m.index, Number(m[2]), month(m[1]!), 1, 'month', 4, { range: true });
-    else if (month(m[1]!) < month(m[3]!)) dated(m, m[4]!, m[5], month(m[1]!), 1, 'month', 4, true);
-  });
-  // 218\u2013201 BC, 58 to 50 BC, between 300 and 250 BC, 27 BC \u2013 AD 14, AD 14\u201337
-  const YSPAN = '(?:\\s*[\\u2013\\u2014-]\\s*|\\s+(?:to|until|till|or)\\s+)';
-  const eraRange = (m: RegExpExecArray): void => {
-    const [, first, firstEra, last, lastEra] = m;
-    const era = eraOf(firstEra) ?? eraOf(lastEra);
-    if (!era) return;
-    // "218\u2013201 BC" counts down, "14\u201337 AD" up; anything else is no range.
-    const down = /^B/.test(era);
-    const [from, to] = [Number(first!.replace(/,/g, '')), Number(last!.replace(/,/g, ''))];
-    if (!firstEra && (down ? from <= to : from >= to)) return;
-    push(m[0], m.index, yearOf(first!, era, false), 1, 1, 'year', 4, { range: true });
-  };
-  each(`\\b${YEAR}(?:\\s*${ERA}${ERA_END})?${YSPAN}${YEAR}\\s*${ERA}${ERA_END}`, '', eraRange);
-  each(`\\b[Bb]etween\\s+${YEAR}(?:\\s*${ERA}${ERA_END})?\\s+and\\s+${YEAR}\\s*${ERA}${ERA_END}`, '', eraRange);
-  each(`\\b${YEAR}\\s*${ERA}${ERA_END}${YSPAN}(?:AD|A\\.D\\.)\\s*(\\d{1,4})\\b`, '', (m) =>
-    push(m[0], m.index, yearOf(m[1]!, m[2], false), 1, 1, 'year', 4, { range: true })
-  );
-  each(`\\b(?:AD|A\\.D\\.)\\s*(\\d{1,4})${YSPAN}(\\d{1,4})\\b`, '', (m) =>
-    push(m[0], m.index, yearOf(m[1]!, 'AD', true), 1, 1, 'year', 4, { range: true })
+  for (const range of rangesIn(text)) matches.push(range);
+  // AD 14\u201337
+  each(
+    `\\b(?:AD|A\\.D\\.)\\s*(\\d{1,4})(?:\\s*[\\u2013\\u2014-]\\s*|\\s+(?:to|until|till|or)\\s+)(\\d{1,4})\\b`,
+    '',
+    (m) => push(m[0], m.index, yearOf(m[1]!, 'AD', true), 1, 1, 'year', 4, { range: true })
   );
 
   each('\\b(\\d{4})-(\\d{2})-(\\d{2})\\b', '', (m) =>
@@ -284,8 +427,10 @@ function matchDates(text: string): RawMatch[] {
     if (!eraOf(m[3]) && m[2]!.length < 4 && !capital(m[1]!)) return;
     dated(m, m[2]!, m[3], month(m[1]!), 1, 'month', 2);
   });
-  // 44 BC, 1872 AD
-  each(`\\b${YEAR}\\s*${ERA}${ERA_END}`, '', (m) => push(m[0], m.index, yearOf(m[1]!, m[2], false), 1, 1, 'year', 1));
+  // 44 BC, 1872 AD, 446/5 BC
+  each(`${NOT_INSIDE}\\b${YEAR}${SLASH}\\s*${ERA}${ERA_END}`, '', (m) =>
+    push(m[0], m.index, yearOf(m[1]!, m[2], false), 1, 1, 'year', 1)
+  );
   // AD 14
   each(`\\b(?:AD|A\\.D\\.)\\s*(\\d{1,4})\\b`, '', (m) =>
     push(m[0], m.index, yearOf(m[1]!, 'AD', true), 1, 1, 'year', 1)
@@ -296,7 +441,8 @@ function matchDates(text: string): RawMatch[] {
   const bare = (m: RegExpExecArray, year: string, range = false): void => {
     const index = m.index + m[0].indexOf(year);
     const short = year.length === 3;
-    if (!standsAsYear(text, m.index + m[0].length, short)) return;
+    const end = m.index + m[0].length;
+    if (!standsAsYear(text, end, short)) return;
     push(range ? m[0] : year, range ? m.index : index, Number(year), 1, 1, 'year', range ? 3 : 1, { range, short });
   };
   // "1219\u20131221" and "between 1914 and 1918" are read as their start.
@@ -305,17 +451,22 @@ function matchDates(text: string): RawMatch[] {
     '',
     (m) => bare(m, m[1]!, true)
   );
-  each(`\\b[Bb]etween\\s+([1-9]\\d{2}|1\\d{3}|20\\d{2})\\s+and\\s+(?:\\d{3,4})(?![\\d,]*\\d)${NO_ERA}`, '', (m) =>
-    bare(m, m[1]!, true)
-  );
+  each(`\\b[Bb]etween\\s+([1-9]\\d{2}|1\\d{3}|20\\d{2})\\s+and\\s+(?:\\d{3,4})(?![\\d,]*\\d)${NO_ERA}`, '', (m) => {
+    // "between 1200 and 1500 were captured" counts them.
+    if (!/^\s+(?:were|are)(?![A-Za-z])/.test(text.slice(m.index + m[0].length))) bare(m, m[1]!, true);
+  });
   // A bare year after a temporal word: "In 1862 Parliament repealed\u2026",
   // "\u2026was founded in 1852." Without one a number is too often a count or
   // an address to read as a year.
   each(
-    `\\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom|[Aa]round|[Cc]irca|c\\.|[Tt]he year)\\s+(1\\d{3}|20\\d{2}|[1-9]\\d{2})\\b${NO_ERA}`,
+    `\\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom|[Bb]efore|[Aa]fter|[Cc]irca|c\\.|[Tt]he year)\\s+(1\\d{3}|20\\d{2}|[1-9]\\d{2})\\b${SLASH}${NO_ERA}`,
     '',
     (m) => bare(m, m[1]!)
   );
+  // "Around 1785 the looms arrived", never before a verb: "around 1500 died" counts.
+  each(`\\b[Aa]round\\s+(1\\d{3}|20\\d{2}|[1-9]\\d{2})\\b${SLASH}${NO_ERA}`, '', (m) => {
+    if (!VERB_AFTER_YEAR.test(text.slice(m.index + m[0].length))) bare(m, m[1]!);
+  });
   // A named thing of a year: "the Factory Act of 1833".
   each(
     '\\b(?:Act|Treaty|Edict|Charter|Peace|Congress|Revolution|Uprising|War|Battle|Siege|Constitution) of (1\\d{3}|20\\d{2})\\b',
@@ -346,7 +497,7 @@ function matchDates(text: string): RawMatch[] {
     );
     if (!overlaps) accepted.push(match);
   }
-  return accepted.sort((a, b) => a.index - b.index);
+  return accepted.filter((match) => !match.dead).sort((a, b) => a.index - b.index);
 }
 
 export interface FoundDates {
@@ -356,6 +507,26 @@ export interface FoundDates {
 
 /** Text that counts years BC. */
 const COUNTS_BC = /\d\s*(?:BCE|BC|B\.C\.E\.|B\.C\.)(?![A-Za-z])/;
+
+/** Text that counts years AD as well. */
+const COUNTS_AD = /(?:(?<![A-Za-z])(?:AD|A\.D\.)\s*\d|\d\s*(?:AD|CE|C\.E\.|A\.D\.)(?![A-Za-z]))/;
+
+/**
+ * The short bare years that cannot be BC: those of a run between two BC dates
+ * that counts up ("In 117 Trajan died. In 122 Hadrian\u2026"), as AD years do.
+ */
+function countingUp(around: string): Set<number> {
+  const up = new Set<number>();
+  for (const run of around.split(/\d\s*(?:BCE|BC|B\.C\.E\.|B\.C\.)(?![A-Za-z])/)) {
+    const years = [
+      ...run.matchAll(/\b(?:[Ii]n|[Bb]y|[Dd]uring|[Ss]ince|[Uu]ntil|[Ff]rom|[Bb]efore|[Aa]fter)\s+([1-9]\d{2})\b/g),
+    ].map((m) => Number(m[1]));
+    const steps = years.slice(1).map((year, i) => Math.sign(year - years[i]!));
+    const ups = steps.filter((step) => step > 0).length;
+    if (ups > 0 && ups >= steps.filter((step) => step < 0).length) years.forEach((year) => up.add(year));
+  }
+  return up;
+}
 
 /** How far behind the last BC date a bare year may fall and still be taken as BC. */
 const BC_SEQUENCE_YEARS = 50;
@@ -367,11 +538,19 @@ function astronomicalYear(iso: string): number {
 /**
  * A reader for the sentences of one text, in order. A year of one to three
  * digits with no era is AD when the text nowhere counts BC. Where it does,
- * such a year is BC only when the last date read was BC and this one follows
- * it (the same year or up to 50 years later); otherwise it is no date.
+ * such a year is BC only when the text counts no year AD, the last date read
+ * was BC, this one follows it (the same year or up to 50 years later) and the
+ * years around it do not count up; otherwise it is no date.
  */
-export function datesReader(around: string): (sentence: string) => FoundDates {
+export function datesReader(source: string): (sentence: string) => FoundDates {
+  // Wikitext writes "218&nbsp;BC" and "{{circa|218}} BC".
+  const around = source
+    .replace(/&nbsp;|\{\{\s*(?:nbsp|snd)\s*\}\}/gi, ' ')
+    .replace(/\{\{\s*circa\s*\|\s*(\d+)\s*\}\}/gi, '$1')
+    .replace(/\{\{\s*(?:BCE|BC)\s*\|\s*(\d+)\s*\}\}/gi, '$1 BC');
   const countsBC = COUNTS_BC.test(around);
+  const countsAD = COUNTS_AD.test(around);
+  const up = countsBC ? countingUp(around) : new Set<number>();
   let last: number | null = null;
   return (sentence) => {
     const dates: DateMatch[] = [];
@@ -387,7 +566,7 @@ export function datesReader(around: string): (sentence: string) => FoundDates {
       if (match.short) {
         eraAssumed = 'AD';
         if (countsBC) {
-          if (last === null || last > 0) continue;
+          if (countsAD || up.has(astronomicalYear(iso)) || last === null || last > 0) continue;
           const before = 1 - last;
           const year = astronomicalYear(iso);
           if (year > before || before - year > BC_SEQUENCE_YEARS) continue;

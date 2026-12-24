@@ -31,7 +31,10 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
 
   if (status === 0) {
     return {
-      message: "Couldn't reach the althistory server. Check that it is running and try again.",
+      message:
+        source === 'import'
+          ? "Couldn't reach the althistory server during the import, so it may have been written. Look in the graph before you try again."
+          : "Couldn't reach the althistory server. Check that it is running and try again.",
       detail,
       offerText: false,
     }
@@ -87,7 +90,7 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
   return {
     message:
       source === 'import'
-        ? 'The import failed on the server, and nothing was added. Your review is kept: try again.'
+        ? 'The import did not finish and may have been written. Your review is kept: look in the graph before you try again.'
         : 'The extraction failed on the server. Try again; if it keeps failing, try a shorter passage or a narrower request.',
     detail,
     offerText: false,

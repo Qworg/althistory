@@ -883,6 +883,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
     )
     .option('--dry-run', 'Preview extraction without saving to graph')
+    .option('--include-assumed-era', 'Also write years given with no BC or AD (without the app)')
     .action(async (inlineText?: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -915,6 +916,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           inferCauses: Boolean(cmdOpts?.inferCauses),
           minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
+          ...(cmdOpts?.includeAssumedEra ? { includeAssumedEra: true } : {}),
           graphName: cmdOpts?.graphName as string | undefined,
         });
 
@@ -950,6 +952,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       numberArgument('--min-confidence <threshold>', 'Minimum confidence threshold (0 to 1)', { min: 0, max: 1 })
     )
     .option('--dry-run', 'Preview extraction without saving to graph')
+    .option('--include-assumed-era', 'Also write years given with no BC or AD (without the app)')
     .action(async (url: string, cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -968,6 +971,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           inferCauses: Boolean(cmdOpts?.inferCauses),
           minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
+          ...(cmdOpts?.includeAssumedEra ? { includeAssumedEra: true } : {}),
           graphName: cmdOpts?.graphName as string | undefined,
         });
 

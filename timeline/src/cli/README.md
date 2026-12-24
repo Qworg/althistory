@@ -122,7 +122,11 @@ have written to.
 Sentences that became no event are counted in the result's `unread`, with the
 reason and any date that does not exist (`31 February 1900`). The patterns
 leave the actor or the target empty when the sentence does not plainly name
-it; an event written with one empty is stored as `Unknown` or `None`. Each
+it; an event written with one empty is stored as `Unknown` or `None`. Without
+the app there is no review, so an event whose year was written with no BC or AD
+is not written: the result counts it in `leftOut`, and
+`--include-assumed-era` writes it (`text` and `url`; the app's review asks
+instead). Each
 event's `metadata.extractionMethod` says how it was read (`rules`, `model` or
 `data`).
 
@@ -296,8 +300,8 @@ look in the graph, then `approve <jobId> -g <graphId> --confirm-reimport`.
 Jobs survive a restart of the app and are dropped after a week; only the API key
 that made a job can see it. The daemon takes the text or the page and nothing
 about how to read it (but `--mode`), so `--group-arcs`, `--infer-causes`,
-`--min-confidence`, `--provider`, `--model` and `--temperature` are refused in
-remote mode rather than dropped. The daemon's `/api/ingest/url` route reads
+`--min-confidence`, `--include-assumed-era`, `--provider`, `--model` and
+`--temperature` are refused in remote mode rather than dropped. The daemon's `/api/ingest/url` route reads
 Wikipedia only -- a page on any other site needs in-process mode: stop the app
 and run `ingest url` again.
 

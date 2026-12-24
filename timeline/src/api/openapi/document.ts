@@ -997,7 +997,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       jobId: { type: 'string' },
-      status: { type: 'string' },
+      status: {
+        type: 'string',
+        description:
+          "The job's status. `imported` means the entities are in a graph already, and the extraction is empty.",
+      },
       extraction: {
         type: 'object',
         properties: {

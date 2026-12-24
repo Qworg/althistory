@@ -886,6 +886,7 @@ export class DirectEngine implements IEngine {
       groupArcs?: boolean;
       inferCauses?: boolean;
       minConfidence?: number;
+      includeAssumedEra?: boolean;
       dryRun?: boolean;
     }
   ): Promise<IngestResultDto> {
@@ -899,6 +900,7 @@ export class DirectEngine implements IEngine {
       groupArcs?: boolean;
       inferCauses?: boolean;
       minConfidence?: number;
+      includeAssumedEra?: boolean;
       dryRun?: boolean;
     }
   ): Promise<IngestResultDto> {
@@ -906,7 +908,19 @@ export class DirectEngine implements IEngine {
     const minConf = options.minConfidence ?? 0;
     // A row with no date (a world's sentence the patterns cannot date) is for a reviewer; here it is reported.
     const dated = extracted.events.filter((e) => e.timestamp);
-    const events = dated.filter((e) => e.confidence >= minConf);
+    const confident = dated.filter((e) => e.confidence >= minConf);
+    // There is no review here to confirm a year with no BC or AD, so it is not written unasked.
+    const events = options.includeAssumedEra ? confident : confident.filter((e) => !e.eraAssumed);
+    const assumed = confident.length - events.length;
+    const leftOut =
+      assumed > 0
+        ? {
+            eraAssumed: assumed,
+            note:
+              `${assumed} ${assumed === 1 ? 'event was' : 'events were'} left out: the year has no BC or AD. ` +
+              'Include them with --include-assumed-era (MCP: includeAssumedEra).',
+          }
+        : undefined;
     const unread = describeUnread(extracted);
     // The events --min-confidence removed are part of what was left out, so the report accounts for every result.
     const belowConfidence: DroppedRowCounts = {};
@@ -1012,6 +1026,7 @@ export class DirectEngine implements IEngine {
         arcsCreated: arcs.length,
         relationshipsCreated: creatableRelationships.length,
         dryRun: true,
+        ...(leftOut ? { leftOut } : {}),
         ...(droppedRows ? { droppedRows } : {}),
         ...(unread ? { unread } : {}),
         ...(extracted.llmError ? { llmError: extracted.llmError } : {}),
@@ -1173,6 +1188,7 @@ export class DirectEngine implements IEngine {
         relationships: createdRelDtos,
       },
       ...(skippedRelationships.length > 0 ? { skippedRelationships } : {}),
+      ...(leftOut ? { leftOut } : {}),
       ...(droppedRows ? { droppedRows } : {}),
       ...(unread ? { unread } : {}),
       ...(extracted.llmError ? { llmError: extracted.llmError } : {}),

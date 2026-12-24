@@ -52,3 +52,9 @@ describe('input the request can fix', () => {
     await expect(extract(fixture, undefined, '(')).rejects.toThrow(ValidationError);
   });
 });
+
+describe('{{circa}} with two years', () => {
+  it('keeps the dash of the span', () => {
+    expect(renderWikiTemplates('Xu Shen ({{circa|58|147 AD}})', 'prose')).toBe('Xu Shen (58\u2013147 AD)');
+  });
+});
