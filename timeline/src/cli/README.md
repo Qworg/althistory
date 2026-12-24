@@ -336,6 +336,12 @@ about how to read it (but `--mode`), so `--group-arcs`, `--infer-causes`,
 Wikipedia only -- a page on any other site needs in-process mode: stop the app
 and run `ingest url` again.
 
+`graph diff` does not compare a record that either graph has but cannot be read
+(a damaged or missing file): it is no difference. The answer names it under
+`unreadable`, and stderr warns of it.
+An `export` leaves such a record out, counts it as `unreadable` in
+`adjustments`, and warns of it on stderr too.
+
 The remote engine computes the graph diff and the causal paths itself: the
 daemon serves `GET /api/graphs/:id/data` and `GET /api/causal/relationships`,
 but no diff route and no path route.

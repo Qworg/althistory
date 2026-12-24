@@ -259,9 +259,9 @@ everything it differs in, whole. The graph itself is not changed.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `counts` | object | How many of each: `arcsLifted`, `arcsRelevelled`, `eventsUnplaced`, `scoresReset`, `otherChanges`, `eventsLeftOut`, `arcsLeftOut`, `linksLeftOut`, `pressuresLeftOut`. A count of zero is left out. |
+| `counts` | object | How many of each: `arcsLifted`, `arcsRelevelled`, `eventsUnplaced`, `scoresReset`, `otherChanges`, `eventsLeftOut`, `arcsLeftOut`, `linksLeftOut`, `pressuresLeftOut`, `unreadable`. A count of zero is left out. |
 | `changed` | array | The records the document holds with other values: `type`, `id`, `reasons` (a sentence each) and `original`, the fields that were changed as the graph holds them (`null` for one it does not have). |
-| `leftOut` | array | The records that are not in `data`: `type`, `id`, `reasons`, and `record`, the whole of it (a link's evidence too). |
+| `leftOut` | array | The records that are not in `data`: `type`, `id`, `reasons`, and `record`, the whole of it (a link's evidence too), or `null` for one that could not be read. |
 
 ```json
 "adjustments": {
@@ -284,6 +284,14 @@ everything it differs in, whole. The graph itself is not changed.
   ]
 }
 ```
+
+**A record that could not be read.** A record whose file in the data directory
+is damaged or missing cannot be in the document. It is not passed over: it is
+in `leftOut` with `record: null` and a reason that says so, and counted under
+`unreadable`. This is the one thing an export does not keep, so look for it in
+an older export or a backup. A link to such an event is left out too, whole. A
+filtered export names every unreadable record of the graph, since whether the
+filters would take one is not known.
 
 The export says so when it is made: in the app under the download, on the CLI's
 stderr (and as `adjustments` in its answer), and as `summary.adjustments` of an

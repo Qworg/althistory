@@ -20,6 +20,10 @@
  * values of whatever it changed and, whole, every record it left out. The
  * graph itself is not changed.
  *
+ * What the graph has but nobody can read (`unreadable`: a damaged or missing
+ * file) is the one thing a document cannot hold. It is named there as left out,
+ * with no record.
+ *
  * The validation routes judge by the same findings (`problems`), so what they
  * pass is what an export writes unchanged and an import takes as it is. The
  * test that holds the three to each other is `random-writes.test.ts`.
@@ -93,12 +97,12 @@ export interface ChangedRecord {
   original: Record<string, unknown>;
 }
 
-/** A record the export left out of `data`, whole. */
+/** A record the export left out of `data`, whole; `record` is null when it could not be read. */
 export interface LeftOutRecord {
   type: GraphEntityType;
   id: string;
   reasons: string[];
-  record: Record<string, unknown>;
+  record: Record<string, unknown> | null;
 }
 
 /** What an export changed or left out so that it can be imported (`metadata.adjustments`). */
@@ -118,7 +122,8 @@ export type AdjustmentCount =
   | 'eventsLeftOut'
   | 'arcsLeftOut'
   | 'linksLeftOut'
-  | 'pressuresLeftOut';
+  | 'pressuresLeftOut'
+  | 'unreadable';
 
 const COUNT_WORDS: ReadonlyArray<[AdjustmentCount, one: string, many: string]> = [
   ['arcsLifted', 'arc moved to the top level', 'arcs moved to the top level'],
@@ -144,7 +149,11 @@ const COUNT_WORDS: ReadonlyArray<[AdjustmentCount, one: string, many: string]> =
   ['pressuresLeftOut', 'pressure left out', 'pressures left out'],
 ];
 
-/** What an export changed or left out, a line each: "2 arcs moved to the top level". */
+/** How many records the graph has that the export could not read, and so could not keep either. */
+export const unreadableCount = (counts: ExportAdjustments['counts']): number =>
+  typeof counts.unreadable === 'number' && counts.unreadable > 0 ? counts.unreadable : 0;
+
+/** What an export changed or left out so that it can be imported, a line each: "2 arcs moved to the top level". */
 export function describeCounts(counts: ExportAdjustments['counts']): string[] {
   return COUNT_WORDS.flatMap(([name, one, many]) => {
     const count = counts[name];
@@ -158,7 +167,7 @@ const isCounts = (value: unknown): value is ExportAdjustments['counts'] => isRec
 export function adjustmentCounts(document: unknown): ExportAdjustments['counts'] | undefined {
   const adjustments = isRecord(document) && isRecord(document.metadata) ? document.metadata.adjustments : undefined;
   const counts = isRecord(adjustments) ? adjustments.counts : undefined;
-  return isCounts(counts) && describeCounts(counts).length > 0 ? counts : undefined;
+  return isCounts(counts) && (describeCounts(counts).length > 0 || unreadableCount(counts) > 0) ? counts : undefined;
 }
 
 /** Entries of a document's adjustments an import names one by one. */
@@ -183,13 +192,29 @@ export function adjustmentWarnings(metadata: unknown): Array<{ path: string; mes
   });
   if (entries.length === 0) return [];
   const more = entries.length - MAX_NAMED;
+  const unreadable = isCounts(adjustments.counts) ? Math.min(unreadableCount(adjustments.counts), entries.length) : 0;
+  const settled = entries.length - unreadable;
   return [
-    {
-      path,
-      message:
-        'The graph this file came from broke rules an import checks, so the export changed or left out ' +
-        `${entries.length} of its records. Keep the file: their originals are only in its metadata.adjustments`,
-    },
+    ...(unreadable > 0
+      ? [
+          {
+            path,
+            message:
+              `The export could not read ${unreadable} of the records of the graph this file came from, so the file ` +
+              'does not have them. Look for them in an older export or a backup',
+          },
+        ]
+      : []),
+    ...(settled > 0
+      ? [
+          {
+            path,
+            message:
+              'The graph this file came from broke rules an import checks, so the export changed or left out ' +
+              `${settled} of its records. Keep the file: their originals are only in its metadata.adjustments`,
+          },
+        ]
+      : []),
     ...entries.slice(0, MAX_NAMED),
     ...(more > 0 ? [{ path, message: `And ${more} more, listed in the file's metadata.adjustments` }] : []),
   ];
@@ -199,6 +224,10 @@ export interface SettleOptions {
   graphId: string;
   /** Every arc of the graph, when `data` is a part of it: an event is judged by the arcs it is in, there or not. */
   arcs?: ResolvedGraphData['arcs'];
+  /** What the graph has but could not be read: not in `data`, and named as left out. */
+  unreadable?: ReadonlyArray<{ type: GraphEntityType; id: string }>;
+  /** `data` is what filters took: whether they would take an unreadable record is not known. */
+  filtered?: boolean;
   /** The graph's world calendars, for reading its dates and naming them. */
   calendar?: WorldCalendarSet;
   /** The other graphs its links name that do not exist ({@link missingGraphs}). */
@@ -331,6 +360,7 @@ class Settler {
   }
 
   run(): SettledGraph {
+    this.nameUnreadable();
     this.settleIds();
     this.settleEvents();
     this.settleArcs();
@@ -396,6 +426,21 @@ class Settler {
     this.now[kind].delete(id);
     this.count(LEFT_OUT_COUNT[TYPE_OF[kind]]);
     return true;
+  }
+
+  private nameUnreadable(): void {
+    const { unreadable = [], filtered } = this.options;
+    for (const { type, id } of unreadable) {
+      const reason =
+        `The ${type === 'relationship' ? 'link' : type} ${id} could not be read: its file is damaged or missing` +
+        (filtered ? '. Whether the filters would have taken it is not known' : '');
+      this.leftOut.set(`unreadable:${type}:${id}`, { type, id, reasons: [reason], record: null });
+      this.count('unreadable');
+    }
+  }
+
+  private isUnreadable(type: GraphEntityType, id: unknown): boolean {
+    return this.leftOut.has(`unreadable:${type}:${String(id)}`);
   }
 
   /** An id is one record's in a document, whatever its kind: the first keeps it. */
@@ -546,7 +591,7 @@ class Settler {
       const span = spans.get(id)!;
       const parent = named === named.trim() ? spans.get(named) : undefined;
       if (!parent) {
-        const message = `Arc "${span.name}" names a parent that is not an arc of the graph`;
+        const message = `Arc "${span.name}" names a parent that ${this.isUnreadable('arc', named) ? 'could not be read' : 'is not an arc of the graph'}`;
         lifted.set(id, this.problem('arc_parent_missing', 'arcs', id, message, { parentArcId: named }));
       } else if (arc.level === 0) {
         // The app shows it at the top, whatever an older version recorded beside it.
@@ -710,9 +755,8 @@ class Settler {
           else if (!isText(eventId)) wrong('link_event_missing', `Link ${id} names no ${end} event`);
         } else if (typeof eventId !== 'string' || !this.now.events.has(eventId)) {
           here = false;
-          wrong('link_event_missing', `Link ${id} names the event ${String(eventId)}, which is not in the graph`, {
-            eventId,
-          });
+          const lost = this.isUnreadable('event', eventId) ? 'could not be read' : 'is not in the graph';
+          wrong('link_event_missing', `Link ${id} names the event ${String(eventId)}, which ${lost}`, { eventId });
         }
       }
       if (typeof link.relationship_type !== 'string' || !LINK_TYPES.includes(link.relationship_type))
@@ -820,7 +864,8 @@ class Settler {
         const kept = named.filter((other) => typeof other === 'string' && there.has(other));
         if (kept.length === named.length) continue;
         const gone = named.filter((other) => !kept.includes(other));
-        const message = `The pressure ${id} names ${kinds} the graph does not hold: ${gone.join(', ')}`;
+        const lost = gone.some((other) => this.isUnreadable(kinds === 'arcs' ? 'arc' : 'event', other));
+        const message = `The pressure ${id} names ${kinds} the graph does not hold${lost ? ' or that could not be read' : ''}: ${gone.join(', ')}`;
         this.change(
           'pressures',
           id,

@@ -26,6 +26,7 @@ import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
 import { readUserFileSync } from './utils/userPath';
 import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from './utils/causalPaths';
 import { numberArgument } from './utils/argumentChecks';
+import { unreadableNotice } from './engine/unreadable';
 import { adjustmentNotice } from './export/GraphExporter';
 
 /** The flags with --calendar-file read: its text is the whole calendar set ("File not found", exit 4, for a path that names none). */
@@ -298,6 +299,8 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       try {
         const engine = await ctx.getEngine();
         const diff = await engine.diffGraph(sourceId, targetId);
+        // On stderr, as an export's: the answer on stdout names them too.
+        process.stderr.write(unreadableNotice(diff));
         const output = formatOutput(diff, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
         });

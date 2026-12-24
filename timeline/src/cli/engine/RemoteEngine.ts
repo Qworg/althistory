@@ -1,3 +1,4 @@
+import { type UnreadableRecord, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import type { MergeGraphRequest, MergeResult } from '../../models/Graph';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
@@ -512,6 +513,11 @@ export class RemoteEngine implements IEngine {
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {
     try {
       const [source, target] = await Promise.all([this.fetchGraphData(sourceId), this.fetchGraphData(targetId)]);
+      const unreadable = { source: source.missing, target: target.missing };
+      const compared = comparable(unreadable);
+      for (const kind of ['events', 'arcs', 'relationships'] as const) {
+        for (const side of [source, target]) side[kind] = side[kind].filter(({ id }) => compared(kind, id));
+      }
 
       const sourceEvents = new Map(source.events.map((e) => [e.id, e]));
       const targetEvents = new Map(target.events.map((e) => [e.id, e]));
@@ -557,17 +563,19 @@ export class RemoteEngine implements IEngine {
               )
           ).length,
         },
+        ...unreadableField(unreadable),
       };
     } catch (err) {
       return this.handleError(err, `diffing graphs ${sourceId} vs ${targetId}`);
     }
   }
 
-  /** The events, arcs and relationships of one graph, from `GET /graphs/:id/data`. */
+  /** The events, arcs and relationships of one graph, and what of it could not be read, from `GET /graphs/:id/data`. */
   private async fetchGraphData(graphId: string): Promise<{
     events: Record<string, unknown>[];
     arcs: Record<string, unknown>[];
     relationships: Record<string, unknown>[];
+    missing: UnreadableRecord[];
   }> {
     const res = await this.client.get(`/api/graphs/${graphSegment(graphId)}/data`);
     const payload = unwrap(res.data);
@@ -578,6 +586,10 @@ export class RemoteEngine implements IEngine {
       events: asRecords(data.events),
       arcs: asRecords(data.arcs),
       relationships: asRecords(data.relationships),
+      missing: asRecords(isRecord(res.data) ? res.data.missing : undefined).map(({ type, id }) => ({
+        type: type as UnreadableRecord['type'],
+        id: String(id),
+      })),
     };
   }
 

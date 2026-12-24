@@ -12,11 +12,12 @@
  * routes that exist.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express, { Express, Request, Response } from 'express';
 import { AddressInfo } from 'net';
 import { type WorldCalendarSet, legacyCalendarSet } from '@althistory/calendar';
 import { RemoteEngine } from './engine/RemoteEngine';
+import { unreadableNotice } from './engine/unreadable';
 import { ExitCode } from './utils/exitCodes';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -801,6 +802,24 @@ describe('RemoteEngine against a stand-in daemon', () => {
     expect(paths).not.toContain('/api/graphs/diff');
     expect((diff.events as { added: number }).added).toBe(1);
     expect((diff.events as { deleted: number }).deleted).toBe(1);
+  });
+
+  it('does not take a record the daemon could not read for a difference', async () => {
+    const event = { description: 'In both', actor: 'A', target: 'B', timestamp: '1775-04-19T00:00:00Z' };
+    const data = (engine as unknown as { client: { get: (url: string) => Promise<unknown> } }).client;
+    const get = vi.spyOn(data, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: { events: url.includes('g1') ? [{ id: 'e1', ...event }] : [], arcs: [], relationships: [] },
+        ...(url.includes('g2') ? { missing: [{ type: 'event', id: 'e1' }] } : {}),
+      },
+    }));
+    const diff = await engine.diffGraph('g1', 'g2');
+    get.mockRestore();
+    expect(diff.events).toMatchObject({ added: 0, deleted: 0, modified: 0 });
+    expect(diff.unreadable).toEqual({ source: [], target: [{ type: 'event', id: 'e1' }] });
+    expect(unreadableNotice(diff)).toContain('1 of the target graph: event e1');
+    expect(unreadableNotice({ events: {} })).toBe('');
   });
 
   it('finds causal paths from the relationships the daemon serves', async () => {

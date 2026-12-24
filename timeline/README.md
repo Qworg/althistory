@@ -311,8 +311,10 @@ data/
     that names it. `GET /api/graphs/:id/data` lists what was left out under
     `missing`, and the timeline says so beside a branch it compares with such
     a version. A branch, a merge, and a rollback that would have to restore the
-    record are refused. An export or a CLI `graph diff` leaves it out, and only
-    the log says so. The live store, which the app works on, has its own copy.
+    record are refused. An export leaves it out and names it, in the file
+    (`metadata.adjustments`) and where the export is made; the CLI's
+    `graph diff` does not compare it, and says so. The live store, which the
+    app works on, has its own copy.
 
   A file put back from a backup of the data directory brings back what it held.
 - **Going back to an older release is not supported.** This release reads

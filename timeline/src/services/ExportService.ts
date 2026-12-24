@@ -10,7 +10,7 @@ import * as path from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
-import { ResolvedGraphData } from '../repositories/VersionRepository';
+import { type ResolveOptions, ResolvedGraphData } from '../repositories/VersionRepository';
 import {
   type ExportAdjustments,
   type GraphProblem,
@@ -39,6 +39,9 @@ export interface AlthistoryExport {
   data: ExportData;
   provenance?: ExportProvenance;
 }
+
+/** What a graph has but whose record cannot be read: the export names each as left out. */
+type Unreadable = NonNullable<ResolveOptions['missing']>;
 
 export interface ExportMetadata {
   graphId: string;
@@ -346,6 +349,7 @@ export class ExportService {
     const versionRef = await this.resolveVersionRef(options);
 
     const isFiltered = options.scope === 'filtered' && options.filters !== undefined;
+    const unreadable: Unreadable = [];
 
     let data: ResolvedGraphData;
     let scoped: ResolvedGraphData;
@@ -358,7 +362,9 @@ export class ExportService {
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
       data = this.withoutStamps(
-        await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+        await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version, {
+          missing: unreadable,
+        }),
         options
       );
       scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
@@ -367,7 +373,10 @@ export class ExportService {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
       // the guard runs before the tree is loaded.
       estimatedSize = await this.estimateExportSize(options);
-      data = this.withoutStamps(await this.graphRepository.checkout(options.graphId, versionRef?.version), options);
+      data = this.withoutStamps(
+        await this.graphRepository.checkout(options.graphId, versionRef?.version, { missing: unreadable }),
+        options
+      );
       scoped = data;
     }
 
@@ -380,7 +389,10 @@ export class ExportService {
     }
 
     // Convert to export format, as an import takes it back
-    const settled = await this.settle(scoped, data, options.graphId, graph.calendar);
+    const settled = await this.settle(scoped, data, options.graphId, graph.calendar, {
+      unreadable,
+      filtered: isFiltered,
+    });
     scoped = settled.data;
     const exportData = this.convertToExportFormat(scoped);
 
@@ -438,7 +450,7 @@ export class ExportService {
     data: ResolvedGraphData,
     graphId: string,
     calendar: WorldCalendarSet | undefined,
-    said: Pick<SettleOptions, 'when' | 'everyFault'> = {}
+    said: Pick<SettleOptions, 'when' | 'everyFault' | 'unreadable' | 'filtered'> = {}
   ): Promise<SettledGraph> {
     return settleGraph(scoped, {
       ...said,
@@ -555,8 +567,11 @@ export class ExportService {
     }
 
     const versionRef = await this.resolveVersionRef(options);
+    const unreadable: Unreadable = [];
     const data = this.withoutStamps(
-      await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+      await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version, {
+        missing: unreadable,
+      }),
       options
     );
 
@@ -564,7 +579,8 @@ export class ExportService {
       options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
       data,
       options.graphId,
-      graph.calendar
+      graph.calendar,
+      { unreadable, filtered: options.scope === 'filtered' && options.filters !== undefined }
     );
 
     if (adjustments) hooks.onAdjusted?.(adjustments.counts);
@@ -1225,7 +1241,8 @@ export class ExportService {
         continue;
       }
 
-      const referenced = await this.loadGraphIfItExists(graphId);
+      const unreadable: Unreadable = [];
+      const referenced = await this.loadGraphIfItExists(graphId, unreadable);
       if (referenced === null) {
         for (const ref of graphRefs) {
           ref.embeddedEntityStatus = 'missing';
@@ -1259,8 +1276,11 @@ export class ExportService {
           // though it were an entity.
           const source = ref.referencedEntityType === 'event' ? referenced.events : referenced.arcs;
           if (!Object.prototype.hasOwnProperty.call(source, ref.referencedEntityId) || !raw) {
+            const lost = unreadable.some(
+              ({ type, id }) => type === ref.referencedEntityType && id === ref.referencedEntityId
+            );
             for (const missing of graphRefs.filter((r) => r.referencedEntityId === ref.referencedEntityId)) {
-              missing.embeddedEntityStatus = 'missing';
+              missing.embeddedEntityStatus = lost ? 'unreadable' : 'missing';
             }
             continue;
           }
@@ -1310,9 +1330,13 @@ export class ExportService {
    *
    * `null` means the graph does not exist; `'unreadable'` means it exists but
    * could not be read, which is a different thing: a consumer must not treat
-   * a transient read error as "the referenced entity is gone".
+   * a transient read error as "the referenced entity is gone". A graph that
+   * could be read but for some records names those in `unreadable`.
    */
-  private async loadGraphIfItExists(graphId: string): Promise<ResolvedGraphData | null | 'unreadable'> {
+  private async loadGraphIfItExists(
+    graphId: string,
+    unreadable: Unreadable
+  ): Promise<ResolvedGraphData | null | 'unreadable'> {
     // The id comes from free-form metadata, so it is checked before it is used
     // as a path.
     try {
@@ -1333,7 +1357,7 @@ export class ExportService {
     if (graph.status === 'deleted') return null;
 
     try {
-      return await this.graphRepository.checkout(graphId);
+      return await this.graphRepository.checkout(graphId, undefined, { missing: unreadable });
     } catch (error) {
       this.logger.error('Could not read a referenced graph for embedding', error, { graphId });
       return 'unreadable';

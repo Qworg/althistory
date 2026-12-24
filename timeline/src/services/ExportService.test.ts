@@ -220,7 +220,7 @@ describe('ExportService', () => {
         version: 5,
       });
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5);
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5, expect.anything());
       // The label names the version the data came from, not the metadata
       // counter that `createMockGraph` carries (1).
       expect(result.export.metadata.graphVersion).toBe(5);

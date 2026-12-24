@@ -17,6 +17,9 @@ import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
 import { DirectEngine } from '@/cli/engine/DirectEngine';
+import { adjustmentNotice } from '@/cli/export/GraphExporter';
+import { ImportService } from '@/services/ImportService';
+import type { ExportAdjustments } from '@/services/exportable';
 import type { GraphStorage } from '@/models/Graph';
 
 type Body = Record<string, unknown>;
@@ -195,6 +198,119 @@ describe('version files stored as differences', () => {
     expect((await send('get', `/graphs/${graph}/data`, graph)).body.missing).toEqual([]);
     expect((await branch()).status).toBeLessThan(300);
     errors.mockRestore();
+  });
+
+  /** Run something while a graph has lost the records of some events, packs and all, then put them back. */
+  async function losing<T>(on: string, events: string[], run: () => Promise<T>): Promise<T> {
+    const { tree } = (await container.versionRepository.getHeadTree(on))!;
+    const folder = path.join(dir, 'graphs', on);
+    const files = events.map((id) => path.join(folder, 'objects', `${tree.events[id]}.json`));
+    const saved = await Promise.all(files.map((file) => fs.readFile(file)));
+    await fs.rename(path.join(folder, 'packs'), path.join(folder, 'packs-away'));
+    await fs.mkdir(path.join(folder, 'packs'));
+    for (const file of files) await fs.rm(file);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      return await run();
+    } finally {
+      errors.mockRestore();
+      for (const [index, file] of files.entries()) await fs.writeFile(file, saved[index]);
+      await fs.rm(path.join(folder, 'packs'), { recursive: true });
+      await fs.rename(path.join(folder, 'packs-away'), path.join(folder, 'packs'));
+    }
+  }
+
+  it('names in every export the records it cannot read, and leaves the file of a whole graph as it was', async () => {
+    type Document = { metadata: Body & { adjustments?: ExportAdjustments }; data: { events: Array<{ id: string }> } };
+    const now = (await container.versionRepository.getLatestVersion(graph))!.version;
+    const direct = async (extra: Body = {}) =>
+      (await container.exportService.exportGraph({ graphId: graph, scope: 'full', ...extra } as never))
+        .export as unknown as Document;
+    const file = async () =>
+      JSON.parse(
+        await fs.readFile(
+          await container.exportService.exportToFile({ graphId: graph, scope: 'full' } as never),
+          'utf-8'
+        )
+      ) as Document;
+    const textOf = (document: Document) =>
+      JSON.stringify({ ...document, metadata: { ...document.metadata, exportedAt: '' } });
+    const before = [textOf(await direct()), textOf(await file())];
+    expect(before[0]).not.toContain('adjustments');
+
+    const lost = [ids[60], ids[61]];
+    await losing(graph, lost, async () => {
+      const job = (await send('post', '/export/jobs', graph, { graphId: graph, scope: 'full' })).body.data;
+      let done = job;
+      for (let i = 0; i < 100 && done.status !== 'completed' && done.status !== 'failed'; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        done = (await send('get', `/export/jobs/${job.jobId ?? job.id}`, graph)).body.data;
+      }
+      expect(done.result.summary.adjustments).toEqual({ unreadable: 2 });
+
+      for (const document of [await direct(), await direct({ version: now }), await file()]) {
+        expect(document.metadata.adjustments!.counts).toEqual({ unreadable: 2 });
+        expect(document.metadata.adjustments!.leftOut).toEqual(
+          lost.map((id) => ({
+            type: 'event',
+            id,
+            reasons: [`The event ${id} could not be read: its file is damaged or missing`],
+            record: null,
+          }))
+        );
+        expect(document.data.events).toHaveLength(SIZE - 2);
+        const { valid, warnings } = await new ImportService({ dataDir: dir }).validateFormat(document);
+        expect(valid).toBe(true);
+        expect(warnings[0].message).toContain('could not read 2 of the records');
+      }
+
+      const engine = new DirectEngine();
+      for (const format of ['json', 'markdown'] as const) {
+        const { adjustments } = await engine.exportGraph(graph, format);
+        expect(adjustments).toEqual({ unreadable: 2 });
+        const said = adjustmentNotice(adjustments!, format);
+        expect(said).toContain('2 records of the graph could not be read');
+        expect(said).not.toContain('nothing');
+      }
+    });
+    expect([textOf(await direct()), textOf(await file())]).toEqual(before);
+  });
+
+  it('refuses a merge that cannot read all of either graph, and takes no missing record for a deleted one', async () => {
+    const branch = (await send('post', `/graphs/${graph}/branch`, graph, { name: 'To merge' })).body.data.id as string;
+    await send('put', `/events/${ids[20]}`, branch, { description: 'Changed in the branch' });
+    const head = async () => (await container.versionRepository.getLatestVersion(graph))!.version;
+    const before = await head();
+    const contents = await at(graph);
+    // (A record the two share is read from either: the source must lose one of its own.)
+    for (const [damaged, lost] of [
+      [branch, ids[20]],
+      [graph, ids[62]],
+    ]) {
+      await losing(damaged, [lost], async () => {
+        for (const dryRun of [true, false]) {
+          const refused = await request(app)
+            .post(`/api/graphs/${graph}/merge`)
+            .set('X-API-Key', key)
+            .set('X-Graph-Id', graph)
+            .send({ sourceGraphId: branch, conflictResolution: 'keep-source', dryRun });
+          expect(refused.status).toBe(500);
+          expect(refused.text).toContain('The merge was refused');
+          expect(refused.text).toContain(lost);
+        }
+        const diff = await new DirectEngine().diffGraph(graph, branch);
+        expect(diff.events).toMatchObject({ added: 0, deleted: 0, modified: damaged === graph ? 1 : 0 });
+        const named = [{ type: 'event', id: lost }];
+        expect(diff.unreadable).toEqual(
+          damaged === graph ? { source: named, target: [] } : { source: [], target: named }
+        );
+        expect(await head()).toBe(before);
+      });
+    }
+    expect(await at(graph)).toEqual(contents);
+    await send('post', `/graphs/${graph}/merge`, graph, { sourceGraphId: branch, conflictResolution: 'keep-source' });
+    expect(await at(graph)).toEqual({ ...contents, [ids[20]]: 'Changed in the branch' });
+    expect(await new DirectEngine().diffGraph(graph, branch)).not.toHaveProperty('unreadable');
   });
 
   it('says what the graph takes on disk, in the API and the CLI', async () => {
