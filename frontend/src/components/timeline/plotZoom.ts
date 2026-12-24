@@ -2,6 +2,7 @@ import * as d3 from 'd3'
 import { addInstantMs, msApart } from '@althistory/calendar'
 import type { TimeRange } from '@/types'
 import { type InstantScale, rescaleInstantX } from '@/utils/timeScale'
+import { prefersReducedMotion } from '@/utils/motion'
 
 /**
  * d3-zoom on a chart whose plot sits inside the SVG, a margin from its left
@@ -82,4 +83,11 @@ export function rangeShown(transform: d3.ZoomTransform, base: InstantScale): Tim
 export function canGlide(from: { k: number } | undefined, to: { k: number }): boolean {
   if (!from) return true
   return Math.max(from.k / to.k, to.k / from.k) <= DEEP_ZOOM
+}
+
+/** Glides to a transform, or goes there at once: with reduced motion, and between two zooms d3 cannot glide between. */
+export function glideTo(svgEl: SVGSVGElement, zoom: d3.ZoomBehavior<SVGSVGElement, unknown>, transform: d3.ZoomTransform): void {
+  const svg = d3.select(svgEl)
+  if (!prefersReducedMotion() && canGlide(d3.zoomTransform(svgEl), transform)) svg.transition().duration(300).call(zoom.transform, transform)
+  else svg.call(zoom.transform, transform)
 }

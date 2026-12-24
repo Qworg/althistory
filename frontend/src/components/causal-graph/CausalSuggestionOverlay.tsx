@@ -1,20 +1,13 @@
 import React, { useEffect, useCallback, useRef } from 'react'
 import { Core } from 'cytoscape'
 import { CausalSuggestion } from '@/types'
+import { prefersReducedMotion } from '@/utils/motion'
 import { readGraphCanvasTheme } from './causalGraphPresentation'
 
 /** Minimum time between restyles of the pulsing suggestion edges. */
 const PULSE_FRAME_MS = 250
 /** Length of one full pulse. */
 const PULSE_PERIOD_MS = 2400
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  )
-}
 
 export interface CausalSuggestionOverlayProps {
   cytoscapeInstance: Core | null

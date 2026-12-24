@@ -1,7 +1,7 @@
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useId } from 'react'
 import * as d3 from 'd3'
 import { clampedAddInstantMs, instantExtent, instantScale, rescaleInstantX, usesArithmeticTicks, type InstantScale } from '@/utils/timeScale'
-import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { allowedX, glideTo, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { axisTicks, fitAxis, formatTimeAxisTickSet, getTimeAxisInterval } from '@/utils/d3Calculations'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
@@ -585,10 +585,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
 
   const handleFitToView = useCallback(() => {
     if (!svgRef.current || !zoomRef.current) return
-    d3.select(svgRef.current)
-      .transition()
-      .duration(300)
-      .call(zoomRef.current.transform, d3.zoomIdentity)
+    glideTo(svgRef.current, zoomRef.current, d3.zoomIdentity)
   }, [])
 
   const roleLabel = (role: 'actor' | 'target') => (role === 'actor' ? 'Actor' : 'Target')

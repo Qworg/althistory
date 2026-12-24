@@ -28,6 +28,7 @@ import { knownNames } from './reviewMatching'
 import { useEvents } from '@/hooks/useEvents'
 import { useActiveGraph } from '@/hooks/useGraphs'
 import { useModelConfigured } from '@/hooks/useModelConfigured'
+import { scrollBehavior } from '@/utils/motion'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
@@ -77,7 +78,7 @@ function focusReviewRow(entityType: IngestionValidationIssue['entityType'], temp
   const row = document.getElementById(reviewRowId(entityType, tempId))
   if (!row) return
   if (typeof row.scrollIntoView === 'function') {
-    row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    row.scrollIntoView({ block: 'center', behavior: scrollBehavior() })
   }
   // The first editable field in document order (the description is a
   // textarea), else the row's checkbox.

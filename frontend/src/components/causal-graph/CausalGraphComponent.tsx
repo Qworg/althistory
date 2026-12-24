@@ -5,6 +5,7 @@ import cytoscape, { Core, NodeSingular, EdgeSingular, EventObject } from 'cytosc
 import '@/utils/cytoscapeSetup' // Register layout extensions (dagre, cose-bilkent)
 import { Event, CausalRelationship, CausalRelationshipData, CausalPath, CausalSuggestion, GraphCalendar } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
+import { motionMs } from '@/utils/motion'
 import {
   toCytoscapeLayoutOptions,
   mergeLayoutOptions,
@@ -1127,7 +1128,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       if (!inView) {
         // Navigation, as a pan is: the view is the user's from here
         autoLaidOutRef.current = false
-        cy.animate({ center: { eles: node } }, { duration: 300 })
+        cy.animate({ center: { eles: node } }, { duration: motionMs(300) })
       }
       node.select()
     }

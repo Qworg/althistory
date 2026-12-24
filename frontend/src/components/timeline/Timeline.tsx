@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
 import { instantScale, type InstantScale } from '@/utils/timeScale'
-import { allowedX, canGlide, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { allowedX, glideTo, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
@@ -254,11 +254,9 @@ function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
   return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
 }
 
-/** Glides (or, from very far in, jumps) back to the whole extent. */
+/** Back to the whole extent. */
 function zoomToWhole(svgEl: SVGSVGElement, zoom: d3.ZoomBehavior<SVGSVGElement, unknown>): void {
-  const svg = d3.select(svgEl)
-  if (canGlide(d3.zoomTransform(svgEl), d3.zoomIdentity)) svg.transition().duration(300).call(zoom.transform, d3.zoomIdentity)
-  else svg.call(zoom.transform, d3.zoomIdentity)
+  glideTo(svgEl, zoom, d3.zoomIdentity)
 }
 
 /**
@@ -1777,11 +1775,9 @@ const Timeline = memo(function Timeline({
     const zoom = zoomRef.current
     const view = viewOf(range, originalExtent, innerWidth, maxZoomRef.current)
     if (!svgRef.current || !zoom || !view) return
-    const svg = d3.select(svgRef.current)
     const transform = view.k === 1 ? d3.zoomIdentity : zoomTransformAt(view.x, view.k, marginLeft)
-    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (animate && !reduce && canGlide(d3.zoomTransform(svgRef.current), transform)) svg.transition().duration(300).call(zoom.transform, transform)
-    else svg.call(zoom.transform, transform)
+    if (animate) glideTo(svgRef.current, zoom, transform)
+    else d3.select(svgRef.current).call(zoom.transform, transform)
   }
 
   // Filters: every match is in view when they change, whatever was zoomed to

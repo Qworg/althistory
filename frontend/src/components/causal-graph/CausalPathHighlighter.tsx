@@ -1,6 +1,7 @@
 import React, { useEffect, useCallback, useRef } from 'react'
 import type { Core, Css } from 'cytoscape'
 import { CausalPath } from '@/types'
+import { motionMs } from '@/utils/motion'
 import { readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
 
 export interface CausalPathHighlighterProps {
@@ -320,7 +321,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
           padding: 50
         }
       }, {
-        duration: animationDuration
+        duration: motionMs(animationDuration)
       })
     }
   }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, findEdge, track])
@@ -394,7 +395,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
           center: { eles: currentNode },
           zoom: Math.min(cytoscapeInstance.zoom() * 1.2, 2.0)
         }, {
-          duration: animationDuration,
+          duration: motionMs(animationDuration),
           complete: onPathAnimationComplete
         })
       }
