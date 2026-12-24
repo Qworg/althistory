@@ -1,6 +1,6 @@
-import { type UnreadableRecord, comparable, unreadableField } from './unreadable';
+import { comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
-import type { MergeGraphRequest, MergeResult } from '../../models/Graph';
+import type { MergeGraphRequest, MergeResult, UnreadableRecord } from '../../models/Graph';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { randomUUID } from 'crypto';
 import axios, { AxiosInstance } from 'axios';
@@ -367,13 +367,20 @@ export class RemoteEngine implements IEngine {
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
       updatedAt: readString(graph.updatedAt, new Date().toISOString()),
+      ...(typeof graph.status === 'string' && graph.status !== 'active' ? { status: graph.status } : {}),
+      ...(isRecord(graph.deleted) ? { deletedAt: readString(graph.deleted.at) } : {}),
+      ...(isRecord(graph.deletedParent) ? { parentDeleted: true as const } : {}),
       ...(storedCalendarSet(graph.calendar) ? { calendar: storedCalendarSet(graph.calendar)! } : {}),
     };
   }
 
-  async listGraphs(): Promise<GraphSummaryDto[]> {
+  async listGraphs(options?: { deleted?: boolean }): Promise<GraphSummaryDto[]> {
     try {
-      const graphs = await this.fetchAll('/api/graphs', undefined);
+      const graphs = await this.fetchAll(
+        '/api/graphs',
+        undefined,
+        options?.deleted ? { status: 'deleted' } : undefined
+      );
       return graphs.map((g) => this.toGraphSummary(g));
     } catch (err) {
       return this.handleError(err, 'listing graphs');
@@ -477,9 +484,10 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
+  async branchGraph(id: string, name: string, version?: string): Promise<GraphSummaryDto> {
+    const from = version === undefined ? {} : { version: parseVersionArgument(version) };
     try {
-      const res = await this.client.post(`/api/graphs/${graphSegment(id)}/branch`, { name });
+      const res = await this.client.post(`/api/graphs/${graphSegment(id)}/branch`, { name, ...from });
       return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, `branching graph ${id}`);
@@ -513,7 +521,7 @@ export class RemoteEngine implements IEngine {
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {
     try {
       const [source, target] = await Promise.all([this.fetchGraphData(sourceId), this.fetchGraphData(targetId)]);
-      const unreadable = { source: source.missing, target: target.missing };
+      const unreadable = { source: source.unreadable, target: target.unreadable };
       const compared = comparable(unreadable);
       for (const kind of ['events', 'arcs', 'relationships'] as const) {
         for (const side of [source, target]) side[kind] = side[kind].filter(({ id }) => compared(kind, id));
@@ -575,7 +583,7 @@ export class RemoteEngine implements IEngine {
     events: Record<string, unknown>[];
     arcs: Record<string, unknown>[];
     relationships: Record<string, unknown>[];
-    missing: UnreadableRecord[];
+    unreadable: UnreadableRecord[];
   }> {
     const res = await this.client.get(`/api/graphs/${graphSegment(graphId)}/data`);
     const payload = unwrap(res.data);
@@ -586,7 +594,7 @@ export class RemoteEngine implements IEngine {
       events: asRecords(data.events),
       arcs: asRecords(data.arcs),
       relationships: asRecords(data.relationships),
-      missing: asRecords(isRecord(res.data) ? res.data.missing : undefined).map(({ type, id }) => ({
+      unreadable: asRecords(isRecord(res.data) ? res.data.unreadable : undefined).map(({ type, id }) => ({
         type: type as UnreadableRecord['type'],
         id: String(id),
       })),
@@ -619,6 +627,23 @@ export class RemoteEngine implements IEngine {
       await this.client.delete(`/api/graphs/${graphSegment(id)}`);
     } catch (err) {
       return this.handleError(err, `deleting graph ${id}`);
+    }
+  }
+
+  async restoreGraph(id: string): Promise<GraphSummaryDto> {
+    try {
+      const res = await this.client.post(`/api/graphs/${graphSegment(id)}/restore`);
+      return this.toGraphSummary(unwrap(res.data));
+    } catch (err) {
+      return this.handleError(err, `restoring graph ${id}`);
+    }
+  }
+
+  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+    try {
+      await this.client.post(`/api/graphs/${graphSegment(id)}/delete-permanently`, { name });
+    } catch (err) {
+      return this.handleError(err, `permanently deleting graph ${id}`);
     }
   }
 

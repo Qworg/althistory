@@ -60,7 +60,7 @@ export interface BaselineGhostState {
   /** The earliest point where the branch departs from its baseline. */
   pointOfDivergence: PointOfDivergence | null
   /** How many events of the version it started from could not be read, and so are not compared. */
-  missingAtStart: number
+  unreadableAtStart: number
   /** The Timeline's `ghost` prop, or undefined when there is nothing to draw. */
   ghost: TimelineGhost | undefined
 }
@@ -68,7 +68,8 @@ export interface BaselineGhostState {
 export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostState {
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useGraph(activeGraphId)
-  const parentId = activeGraph?.parentGraphId ?? null
+  // A deleted baseline answers no request: there is nothing to draw against.
+  const parentId = (!activeGraph?.deletedParent && activeGraph?.parentGraphId) || null
 
   const { data: baseline } = useGraph(parentId)
   const { data: baselineEvents } = useQuery({
@@ -87,7 +88,7 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
   })
   const startData = start.data
   const startFailed = start.isError
-  const { events: base, missing: missingAtStart } = useMemo(
+  const { events: base, unreadable: unreadableAtStart } = useMemo(
     () => divergenceBase(branchPoint, { data: startData, isError: startFailed }, baselineEvents, branchEvents),
     [branchPoint, startData, startFailed, baselineEvents, branchEvents]
   )
@@ -109,11 +110,11 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
   }, [parentId, baseline, baselineEvents, pointOfDivergence])
 
   return {
-    branch: parentId && activeGraph ? activeGraph : null,
+    branch: activeGraph?.parentGraphId ? activeGraph : null,
     baseline: parentId ? baseline ?? null : null,
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,
-    missingAtStart,
+    unreadableAtStart,
     ghost,
   }
 }

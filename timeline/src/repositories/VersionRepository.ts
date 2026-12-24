@@ -13,8 +13,17 @@ import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
-import { DataCorruptionError, NotFoundError } from '@/utils/errors';
-import { ContentObject, TreeObject, VersionRef, VersionOperation, EntityType, MergeParent } from '../models/Graph';
+import { DataCorruptionError, NotFoundError, UnreadableRecordsError } from '@/utils/errors';
+import { withWholeReadSlot } from '@/utils/wholeReads';
+import {
+  ContentObject,
+  TreeObject,
+  VersionRef,
+  VersionOperation,
+  EntityType,
+  MergeParent,
+  UnreadableRecord,
+} from '../models/Graph';
 import {
   PackContent,
   PackedTrees,
@@ -47,14 +56,14 @@ export interface EntityChanges {
 
 /**
  * How a tree is resolved. By default an entry whose object cannot be read is
- * left out. `strict` makes it throw instead: for every entry (`true`), or for
- * the entries a predicate names -- those a caller would otherwise mistake for
- * entities the tree does not hold.
+ * left out. `strict` makes it throw (`UnreadableRecordsError`) instead: for
+ * every entry (`true`), or for the entries a predicate names -- those a caller
+ * would otherwise mistake for entities the tree does not hold.
  */
 export interface ResolveOptions {
   strict?: boolean | ((type: EntityType, id: string) => boolean);
   /** Collects the entries left out because their object could not be read (not strict). */
-  missing?: Array<{ type: EntityType; id: string }>;
+  unreadable?: UnreadableRecord[];
 }
 
 /**
@@ -139,6 +148,9 @@ class GraphMutex {
     };
   }
 }
+
+const KINDS = ['events', 'arcs', 'relationships', 'pressures'] as const;
+const KIND_TYPES = { events: 'event', arcs: 'arc', relationships: 'relationship', pressures: 'pressure' } as const;
 
 const MAX_KEPT_TREES = 8;
 
@@ -264,6 +276,11 @@ function sharedStateFor(key: string): SharedVersionState {
  */
 export function refuseVersionWrites(dataDir: string, graphId: string, error: Error): void {
   sharedStateFor(dataDirectoryKey(dataDir).key).refused.set(graphId, error);
+}
+
+/** Lift the refusal of `refuseVersionWrites` for one graph: it was repaired, or its repair starts over. */
+export function allowVersionWrites(dataDir: string, graphId: string): void {
+  sharedStateFor(dataDirectoryKey(dataDir).key).refused.delete(graphId);
 }
 
 /** Lift every refusal of `refuseVersionWrites` on a data directory: a repair starting over decides afresh. */
@@ -744,6 +761,7 @@ export class VersionRepository {
    * graph over and over. An object is named by the hash of its content, so the
    * ones read last time are still right: after a write only what it changed is
    * read. Kept for the few graphs last read. Read-only: the data is shared.
+   * One whose records cannot all be read throws `UnreadableRecordsError`.
    */
   async readHead(graphId: string): Promise<{ hash: string; data: ResolvedGraphData } | null> {
     const head = await this.getHeadTree(graphId);
@@ -759,7 +777,7 @@ export class VersionRepository {
     const wanted = (['events', 'arcs', 'relationships', 'pressures'] as const).flatMap((kind) =>
       Object.entries(head.tree[kind] ?? {}).map(([id, hash]) => ({ kind, id, hash: hash as string }))
     );
-    let complete = true;
+    const unread: UnreadableRecord[] = [];
     for (let at = 0; at < wanted.length; at += HEAD_READS_AT_ONCE) {
       const read = await Promise.all(
         wanted.slice(at, at + HEAD_READS_AT_ONCE).map(async ({ kind, id, hash }) => ({
@@ -771,16 +789,17 @@ export class VersionRepository {
       );
       for (const { kind, id, hash, entity } of read) {
         if (!entity) {
-          complete = false;
+          unread.push({ type: KIND_TYPES[kind], id });
           continue;
         }
         objects.set(hash, entity);
         data[kind][id] = entity;
       }
     }
+    // Judged without them, the graph would seem not to hold them.
+    if (unread.length > 0) throw new UnreadableRecordsError(graphId, unread);
     const result = { hash: head.hash, data, objects };
-    // One with an object that could not be read is read again next time.
-    if (complete) this.keepHeadData(graphId, result);
+    this.keepHeadData(graphId, result);
     return result;
   }
 
@@ -951,22 +970,16 @@ export class VersionRepository {
   async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
     const targetVersionRef = await this.findVersionRef(graphId, targetVersion);
 
-    const currentHash = await this.getCurrentTree(graphId);
+    // Read whole and strictly, before anything is written: what cannot be read
+    // would otherwise be left out of the graph the restore makes.
     const targetTree = await this.getTree(graphId, targetVersionRef.treeHash);
-
-    // Calculate what changed
-    const currentTree = currentHash ? await this.getTree(graphId, currentHash) : undefined;
-    const currentData = currentTree
-      ? await this.resolveTree(graphId, currentTree)
-      : { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    // An entity to be restored whose record cannot be read stops the rollback:
-    // left out, it would be deleted from the graph instead.
-    const targetData = await this.resolveTree(graphId, targetTree, {
-      strict: (type, id) =>
-        !currentTree || this.getEntityHash(currentTree, type, id) !== this.getEntityHash(targetTree, type, id),
-    });
-
-    const changes = this.calculateDiff(currentData, targetData);
+    const targetData = await this.resolveTree(graphId, targetTree, { strict: true });
+    const currentHash = await this.getCurrentTree(graphId);
+    const changes = this.calculateDiff(
+      currentHash ? await this.getTree(graphId, currentHash) : null,
+      targetTree,
+      targetData
+    );
 
     return this.commit(
       graphId,
@@ -1028,6 +1041,27 @@ export class VersionRepository {
     const hash = hashOf(content);
     await this.storeContent(this.getObjectPath(graphId, hash), content);
     return hash;
+  }
+
+  /**
+   * Give `toGraphId` the object files of one of `fromGraphId`'s versions, as
+   * further names (hard links) for the same files. An object file is never
+   * changed in place, only replaced or removed by name, so the two graphs stay
+   * apart; and its bytes are on disk already, so the commit that follows finds
+   * each object there instead of writing and flushing it again (thousands of
+   * flushes for a large branch). One that cannot be linked (it is in a pack,
+   * or the file system has no links) is left to that commit.
+   */
+  async shareObjects(fromGraphId: string, version: number, toGraphId: string): Promise<void> {
+    const ref = await this.getVersionRef(fromGraphId, version);
+    if (!ref) return;
+    const tree = await this.getTree(fromGraphId, ref.treeHash, { keep: false });
+    const hashes = [tree.events, tree.arcs, tree.relationships, tree.pressures].flatMap((kind) => Object.values(kind));
+    for (const hash of new Set(hashes)) {
+      await fs.promises
+        .link(this.getObjectPath(fromGraphId, hash), this.getObjectPath(toGraphId, hash))
+        .catch(() => undefined);
+    }
   }
 
   /**
@@ -1380,42 +1414,31 @@ export class VersionRepository {
   }
 
   /**
-   * Resolve a tree to full graph data
+   * Resolve a tree to full graph data. A read of many records takes one of the
+   * few places there are for them (`withWholeReadSlot`), and stops when the
+   * request it is for has run out of time.
    */
   async resolveTree(
     graphId: string,
     tree: TreeObject,
-    { strict = false, missing }: ResolveOptions = {},
+    { strict = false, unreadable }: ResolveOptions = {},
     selection?: TreeSelection
   ): Promise<ResolvedGraphData> {
-    const result: ResolvedGraphData = {
-      events: {},
-      arcs: {},
-      relationships: {},
-      pressures: {},
-    };
-
-    // Resolve each entity type
-    const kinds = [
-      ['events', 'event'],
-      ['arcs', 'arc'],
-      ['relationships', 'relationship'],
-      ['pressures', 'pressure'],
-    ] as const;
-    const entriesOf = (key: keyof TreeObject): Array<[string, string]> => {
-      const wanted = selection === undefined ? 'all' : selection[key];
-      if (wanted === undefined) return [];
-      return wanted === 'all'
-        ? (Object.entries(tree[key]) as [string, string][])
-        : wanted.flatMap((id): Array<[string, string]> => (tree[key][id] ? [[id, tree[key][id]]] : []));
-    };
+    const result: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    const wanted = KINDS.flatMap((kind) => {
+      const ids = selection === undefined ? 'all' : (selection[kind] ?? []);
+      return (ids === 'all' ? Object.keys(tree[kind] ?? {}) : ids.filter((id) => tree[kind][id])).map((id) => ({
+        kind,
+        id,
+      }));
+    });
     // The objects of an old version that only packs hold are looked up at once,
     // at the first one met: each pack is then read once, not once per object.
     let packed: Map<string, ContentObject> | undefined;
     const fromPacks = async (hash: string): Promise<ContentObject | undefined> => {
       if (!packed) {
         const loose = new Set(await listDirectory(path.join(this.getGraphDir(graphId), 'objects')).catch(() => []));
-        const hashes = kinds.flatMap(([key]) => entriesOf(key).map(([, named]) => named));
+        const hashes = wanted.map(({ kind, id }) => tree[kind][id]);
         packed = await this.getObjectsFromPacks(
           graphId,
           hashes.filter((named) => named === hash || !loose.has(`${named}.json`))
@@ -1424,25 +1447,27 @@ export class VersionRepository {
       // One packed since it was listed as loose is looked up on its own.
       return packed.get(hash) ?? (await this.getObjectsFromPacks(graphId, [hash])).get(hash);
     };
-    let unreported = 0;
-    for (const [key, type] of kinds) {
-      for (const [id, hash] of entriesOf(key)) {
+    const read = async (): Promise<void> => {
+      const refused: UnreadableRecord[] = [];
+      let unreported = 0;
+      for (const [at, { kind, id }] of wanted.entries()) {
+        if (at % 64 === 0) checkpoint();
+        const type = KIND_TYPES[kind];
+        const hash = tree[kind][id];
         const obj = await this.getObject(graphId, hash, () => fromPacks(hash));
-        if (obj) result[key][id] = obj.data;
-        else if (strict === true || (typeof strict === 'function' && strict(type, id))) {
-          throw new DataCorruptionError(
-            `The tree of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`
-          );
-        } else if (missing) missing.push({ type, id });
+        if (obj) result[kind][id] = obj.data;
+        else if (strict === true || (typeof strict === 'function' && strict(type, id))) refused.push({ type, id });
+        else if (unreadable) unreadable.push({ type, id });
         else unreported++;
       }
-    }
-    if (unreported > 0) {
-      console.error(
-        `${unreported} records of graph ${graphId} cannot be read and were left out of what was read of it`
-      );
-    }
-
+      if (refused.length > 0) throw new UnreadableRecordsError(graphId, refused);
+      if (unreported > 0) {
+        console.error(
+          `${unreported} records of graph ${graphId} cannot be read and were left out of what was read of it`
+        );
+      }
+    };
+    await withWholeReadSlot(wanted.length, read);
     return result;
   }
 
@@ -1963,10 +1988,7 @@ export class VersionRepository {
   async deleteGraph(graphId: string): Promise<void> {
     beginCommit();
     const graphDir = this.getGraphDir(graphId);
-    this.headTrees.delete(graphId);
-    this.packIndexes.delete(graphId);
-    this.basesReadBack.delete(graphId);
-    this.headData.delete(graphId);
+    this.forgetGraph(graphId);
     // A metadata write in flight adds a temporary file after `rm` has listed
     // the directory, so its final rmdir fails ENOTEMPTY; `maxRetries` lists and
     // removes again (#45).
@@ -2247,41 +2269,25 @@ export class VersionRepository {
     return tree ?? null;
   }
 
-  private calculateDiff(current: ResolvedGraphData, target: ResolvedGraphData): EntityChanges {
-    const changes: EntityChanges = {
-      added: [],
-      modified: [],
-      deleted: [],
-    };
-
-    // Helper to process each entity type
-    const processType = (
-      type: EntityType,
-      currentEntities: Record<string, Record<string, unknown>>,
-      targetEntities: Record<string, Record<string, unknown>>
-    ) => {
-      // Find added and modified
-      for (const [id, data] of Object.entries(targetEntities)) {
-        if (!currentEntities[id]) {
-          changes.added.push({ type, id, data });
-        } else if (JSON.stringify(currentEntities[id]) !== JSON.stringify(data)) {
-          changes.modified.push({ type, id, data });
-        }
+  /**
+   * What turns the tree `current` into `target`, whose records are `data`. By
+   * object hash, which is the hash of a record's content: a record of the
+   * current tree that cannot be read is still replaced or taken out.
+   */
+  private calculateDiff(current: TreeObject | null, target: TreeObject, data: ResolvedGraphData): EntityChanges {
+    const changes: EntityChanges = { added: [], modified: [], deleted: [] };
+    const has = (record: object, id: string): boolean => Object.prototype.hasOwnProperty.call(record, id);
+    for (const kind of KINDS) {
+      const type = KIND_TYPES[kind];
+      const now = current?.[kind] ?? {};
+      for (const [id, hash] of Object.entries(target[kind])) {
+        if (!has(now, id)) changes.added.push({ type, id, data: data[kind][id] });
+        else if (now[id] !== hash) changes.modified.push({ type, id, data: data[kind][id] });
       }
-
-      // Find deleted
-      for (const id of Object.keys(currentEntities)) {
-        if (!targetEntities[id]) {
-          changes.deleted.push({ type, id });
-        }
+      for (const id of Object.keys(now)) {
+        if (!has(target[kind], id)) changes.deleted.push({ type, id });
       }
-    };
-
-    processType('event', current.events, target.events);
-    processType('arc', current.arcs, target.arcs);
-    processType('relationship', current.relationships, target.relationships);
-    processType('pressure', current.pressures, target.pressures);
-
+    }
     return changes;
   }
 }

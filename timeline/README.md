@@ -180,6 +180,7 @@ data/
 │       ├── objects/<hash>.json       # Content-addressed entities and small trees
 │       ├── objects/<hash>.tree       # Large trees, compressed: whole, or as a difference
 │       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed and compressed
+├── graphs-removing/                  # Permanently deleted graphs whose files are still going
 ├── graphs-live/
 │   └── <graphId>.json                # A graph's live store
 └── backups/                          # Automatic backups, one series per graph
@@ -309,9 +310,9 @@ data/
     those too, but never the newest: its records keep their own files.
   - **A record** (an event, arc, link or pressure) is left out of each version
     that names it. `GET /api/graphs/:id/data` lists what was left out under
-    `missing`, and the timeline says so beside a branch it compares with such
-    a version. A branch, a merge, and a rollback that would have to restore the
-    record are refused. An export leaves it out and names it, in the file
+    `unreadable`, and the timeline says so beside a branch it compares with such
+    a version. A branch, a copy, a merge, and a rollback to such a version are
+    refused. An export leaves it out and names it, in the file
     (`metadata.adjustments`) and where the export is made; the CLI's
     `graph diff` does not compare it, and says so. The live store, which the
     app works on, has its own copy.

@@ -206,7 +206,7 @@ its links are judged at the document's dates alone.
 | `referencedEntityId` | string | The entity there. |
 | `referencedEntityType` | `"event"` \| `"arc"` | Its type. |
 | `embeddedEntity` | object? | The referenced entity, copied into this document. Present only when `embedReferences` was requested **and** the caller may read the referenced graph. |
-| `embeddedEntityStatus` | `"embedded"` \| `"forbidden"` \| `"missing"` | Why `embeddedEntity` is or is not there: the caller was not allowed to read the other graph, or the entity no longer exists. |
+| `embeddedEntityStatus` | `"embedded"` \| `"forbidden"` \| `"missing"` \| `"unreadable"` | Why `embeddedEntity` is or is not there: the caller was not allowed to read the other graph, the entity no longer exists, or it is there but could not be read. |
 
 A cross-graph reference is stored on the entity it describes (in
 `metadata.crossGraphRefs`) and hoisted here on export. There is no separate

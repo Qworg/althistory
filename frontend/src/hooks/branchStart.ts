@@ -15,7 +15,7 @@ import type { Event, Graph } from '@/types'
 /** The parent's events at the branch point, and the ids of those it had that the server could not read. */
 export interface BranchStart {
   events: Event[]
-  missing: string[]
+  unreadable: string[]
 }
 
 /** A version does not change, so it is fetched once; it is not under `'events'`, which every write refreshes. */
@@ -43,7 +43,7 @@ export function branchPointOf(branch: Pick<Graph, 'branchPoint'> | null | undefi
  * The events to measure the branch against: the parent at the branch point
  * once read; the parent now when no branch point was recorded or it cannot be
  * read (a branch made before versions, an older server); null while waiting.
- * `missing` counts the events that could not be read. The branch's own copies
+ * `unreadable` counts the events that could not be read. The branch's own copies
  * of those stand in for them, or each would read as one the branch added.
  */
 export function divergenceBase(
@@ -51,18 +51,18 @@ export function divergenceBase(
   start: { data?: BranchStart; isError: boolean },
   parentNow: readonly Event[] | undefined,
   branchEvents: readonly Event[]
-): { events: readonly Event[] | null; missing: number } {
-  if (branchPoint === null || start.isError) return { events: parentNow ?? null, missing: 0 }
-  if (!start.data) return { events: null, missing: 0 }
-  const { events, missing } = start.data
-  if (missing.length === 0) return { events, missing: 0 }
-  const lost = new Set(missing)
-  return { events: [...events, ...branchEvents.filter((event) => lost.has(event.id))], missing: missing.length }
+): { events: readonly Event[] | null; unreadable: number } {
+  if (branchPoint === null || start.isError) return { events: parentNow ?? null, unreadable: 0 }
+  if (!start.data) return { events: null, unreadable: 0 }
+  const { events, unreadable } = start.data
+  if (unreadable.length === 0) return { events, unreadable: 0 }
+  const lost = new Set(unreadable)
+  return { events: [...events, ...branchEvents.filter((event) => lost.has(event.id))], unreadable: unreadable.length }
 }
 
 /** What the timeline says beside a divergence measured without some of the events. */
-export function missingStartNote(missing: number): string {
-  return missing === 1
+export function unreadableStartNote(unreadable: number): string {
+  return unreadable === 1
     ? '1 event of the version it started from cannot be read, so a change to it is not shown.'
-    : `${missing} events of the version it started from cannot be read, so changes to them are not shown.`
+    : `${unreadable} events of the version it started from cannot be read, so changes to them are not shown.`
 }

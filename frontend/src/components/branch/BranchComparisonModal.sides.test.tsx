@@ -86,6 +86,22 @@ describe('BranchComparisonModal: sides and failures', () => {
     expect(screen.queryByRole('button', { name: /^Merge/ })).not.toBeInTheDocument()
   })
 
+  it('says that an open branch’s original was deleted, and offers no comparison or merge with it (#167)', async () => {
+    const deletedParent = { id: 'gone', name: 'Gone', restorable: true }
+    vi.mocked(apiClient.graphs.getAll).mockResolvedValue({
+      graphs: [graph('stranger', 'Stranger'), graph('branch', 'What If', { parentGraphId: 'gone', deletedParent })],
+      total: 2,
+    } as never)
+    open()
+    expect(await screen.findByRole('note')).toHaveTextContent(
+      'Branch of “Gone”, which was deleted. Restore it from Deleted in the Graph Manager to compare or merge the two.'
+    )
+    expect(picked('Branch')).toBe('branch')
+    expect(picked('Baseline')).toBe('')
+    expect(screen.queryByRole('option', { name: 'Gone' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Merge/ })).not.toBeInTheDocument()
+  })
+
   it('says nothing is the same, and offers no merge, when a side could not be read; and tries again', async () => {
     getEvery.mockImplementation(async (scope) => {
       if (scope?.graphId === 'branch') throw new Error('Network Error')

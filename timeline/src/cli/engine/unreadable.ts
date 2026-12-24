@@ -4,12 +4,7 @@
  * or deleted. It is left out of both sides, and named.
  */
 
-import type { EntityType } from '@/models/Graph';
-
-export interface UnreadableRecord {
-  type: EntityType;
-  id: string;
-}
+import type { UnreadableRecord } from '@/models/Graph';
 
 export interface UnreadableInDiff {
   source: UnreadableRecord[];

@@ -91,6 +91,16 @@ describe('useBaselineGhost', () => {
     expect(result.current.ghost?.divergenceEventId).toBeNull()
   })
 
+  it('asks nothing of a baseline that was deleted, and still says the graph is a branch (#167)', () => {
+    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+    const orphan = { ...graphs.clerks!, deletedParent: { id: 'engine', name: 'The Engine Age', restorable: true } }
+    vi.mocked(useGraph).mockImplementation((id) => ({ data: id === 'clerks' ? orphan : undefined }) as ReturnType<typeof useGraph>)
+    const { result } = renderHook(() => useBaselineGhost(shared), { wrapper })
+    expect(result.current.branch).toBe(orphan)
+    expect(result.current.ghost).toBeUndefined()
+    expect(apiClient.events.getAll).not.toHaveBeenCalled()
+  })
+
   describe('measured from the branch point (#111)', () => {
     // The baseline gained a 44 BC event after the branch was made; the branch's
     // own edit is in 1776. The branch departs in 1776, not 44 BC.
@@ -110,7 +120,7 @@ describe('useBaselineGhost', () => {
     })
 
     it('takes the divergence from the branch\'s own changes, not from what the baseline gained since', async () => {
-      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, missing: [] })
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: [] })
       const { result } = renderHook(() => useBaselineGhost([...shared, declaration]), { wrapper })
 
       await waitFor(() => expect(result.current.pointOfDivergence).not.toBeNull())
@@ -122,10 +132,10 @@ describe('useBaselineGhost', () => {
 
     it('does not take an event the server could not read at the branch point for one the branch added', async () => {
       const early = event('early', '1700-01-01T00:00:00Z')
-      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, missing: ['early', 'gone'] })
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: ['early', 'gone'] })
       const { result } = renderHook(() => useBaselineGhost([early, ...shared, declaration]), { wrapper })
 
-      await waitFor(() => expect(result.current.missingAtStart).toBe(2))
+      await waitFor(() => expect(result.current.unreadableAtStart).toBe(2))
       expect(result.current.pointOfDivergence?.event?.id).toBe('declaration')
     })
 

@@ -811,7 +811,7 @@ describe('RemoteEngine against a stand-in daemon', () => {
       data: {
         success: true,
         data: { events: url.includes('g1') ? [{ id: 'e1', ...event }] : [], arcs: [], relationships: [] },
-        ...(url.includes('g2') ? { missing: [{ type: 'event', id: 'e1' }] } : {}),
+        ...(url.includes('g2') ? { unreadable: [{ type: 'event', id: 'e1' }] } : {}),
       },
     }));
     const diff = await engine.diffGraph('g1', 'g2');

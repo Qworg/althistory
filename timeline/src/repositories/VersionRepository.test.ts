@@ -391,13 +391,13 @@ describe('VersionRepository Unit Tests', () => {
         pressures: {},
       };
 
-      const missing: NonNullable<Parameters<VersionRepository['resolveTree']>[2]>['missing'] = [];
+      const unreadable: NonNullable<Parameters<VersionRepository['resolveTree']>[2]>['unreadable'] = [];
       const resolved = await repository.resolveTree('graph-1', tree, {
         strict: (type, id) => type === 'arc' && id === 'a1',
-        missing,
+        unreadable,
       });
       expect(resolved.arcs).toEqual({ a1: { id: 'a1' } });
-      expect(missing).toEqual([
+      expect(unreadable).toEqual([
         { type: 'event', id: 'e1' },
         { type: 'arc', id: 'a2' },
       ]);

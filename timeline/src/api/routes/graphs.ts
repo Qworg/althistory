@@ -30,9 +30,8 @@ import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
 import { findCopyJob, isCancelling, requestCopyCancel, startCopyJob } from '../../services/graphCopyJobs';
 import { NotFoundError, ValidationError } from '../../utils/errors';
 import type { RequestContainer } from '../../container';
-import type { IGraph } from '../../models/Graph';
+import type { GraphStatus, IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
-import type { ResolveOptions } from '@/repositories/VersionRepository';
 
 export const graphRoutes = Router();
 
@@ -97,6 +96,21 @@ async function withHeadVersion(container: RequestContainer, graph: IGraph): Prom
     return record;
   }
 }
+
+/** A key's name for a graph it may not read is not given: only that it was deleted. */
+async function deletedParentFor(req: RequestWithContainer, graph: IGraph): Promise<object> {
+  const parent = await req.container.graphService.deletedParentOf(graph);
+  if (!parent) return {};
+  const { name, ...rest } = parent;
+  return { deletedParent: name !== undefined && mayAccessGraph(req, parent.id) ? { ...rest, name } : rest };
+}
+
+/** A graph as `withHeadVersion` answers it, and whether the graph it was branched from is deleted. */
+async function asRead(req: RequestWithContainer, graph: IGraph): Promise<object> {
+  return { ...(await withHeadVersion(req.container, graph)), ...(await deletedParentFor(req, graph)) };
+}
+
+const GRAPH_STATUSES: readonly GraphStatus[] = ['active', 'archived', 'deleted', 'copying'];
 
 /** Merges one key may ask for in a minute; each reads and writes two whole graphs. */
 const MERGES_PER_MINUTE = 10;
@@ -276,7 +290,7 @@ function toCopyResponse(target: { id: string; name: string; createdAt: string },
 }
 
 /**
- * GET /graphs - List all graphs
+ * GET /graphs - List the graphs (the deleted ones only with `status=deleted`)
  */
 graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
@@ -295,10 +309,15 @@ graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: R
       throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
     }
 
+    // Refused rather than answered with an empty list, which reads as "there are none".
+    if (status !== undefined && !GRAPH_STATUSES.includes(status as GraphStatus)) {
+      throw new ValidationError(`status must be one of: ${GRAPH_STATUSES.join(', ')}`, 'status', status);
+    }
+
     // A key restricted to some graphs lists only those, and the total and
     // paging count only those too.
     const result = await service.listGraphs({
-      status: status as 'active' | 'archived' | 'deleted' | undefined,
+      status: status as GraphStatus | undefined,
       include: (graphId) => mayAccessGraph(req, graphId),
       limit: parsedLimit,
       offset: parsedOffset,
@@ -306,7 +325,7 @@ graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: R
 
     res.json({
       success: true,
-      data: await Promise.all(result.graphs.map((graph) => withHeadVersion(req.container, graph))),
+      data: await Promise.all(result.graphs.map((graph) => asRead(req, graph))),
       pagination: {
         total: result.total,
         limit: parsedLimit,
@@ -627,7 +646,7 @@ graphRoutes.get('/active', ...readGraphsAuth, async (req: RequestWithContainer, 
 
     res.json({
       success: true,
-      data: await withHeadVersion(req.container, graph),
+      data: await asRead(req, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -646,7 +665,7 @@ graphRoutes.get('/:id', ...readGraphAuth, async (req: RequestWithContainer, res:
 
     res.json({
       success: true,
-      data: await withHeadVersion(req.container, graph),
+      data: await asRead(req, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -666,7 +685,7 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
 
     res.json({
       success: true,
-      data: await withHeadVersion(req.container, graph),
+      data: await asRead(req, graph),
       message: 'Graph updated successfully',
       requestId: req.requestId,
     });
@@ -676,7 +695,7 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
 });
 
 /**
- * DELETE /graphs/:id - Soft delete a graph
+ * DELETE /graphs/:id - Delete a graph (it keeps its data, and can be restored)
  */
 graphRoutes.delete('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {
   try {
@@ -693,6 +712,58 @@ graphRoutes.delete('/:id', ...writeGraphAuth, async (req: RequestWithContainer, 
     next(error);
   }
 });
+
+/**
+ * POST /graphs/:id/restore - Bring a deleted graph back
+ */
+graphRoutes.post(
+  '/:id/restore',
+  ...writeGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const graph = await req.container.graphService.restoreGraph(req.params.id);
+
+      res.json({
+        success: true,
+        data: await asRead(req, graph),
+        message: 'Graph restored successfully',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /graphs/:id/delete-permanently - Remove a deleted graph and its data for good
+ *
+ * Needs `admin`, as a key's own deletion does, and the graph's name in the
+ * body. Only a graph already deleted can be removed.
+ */
+graphRoutes.post(
+  '/:id/delete-permanently',
+  authenticate as RequestHandler,
+  requireAuth as RequestHandler,
+  authorize('admin') as RequestHandler,
+  rateLimit() as RequestHandler,
+  authorizeGraphAccess(graphIdFromParams) as RequestHandler,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const { complete } = await req.container.graphService.deleteGraphPermanently(req.params.id, req.body?.name);
+
+      res.json({
+        success: true,
+        message: complete
+          ? 'Graph permanently deleted'
+          : 'Graph permanently deleted. Some of its files could not be removed; the server removes them when it next starts',
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 /**
  * Refuse a key limited to some graphs a change that applies to every client.
@@ -847,7 +918,7 @@ graphRoutes.post(
 );
 
 /**
- * POST /graphs/:id/branch - Create a branch from a graph
+ * POST /graphs/:id/branch - Create a branch from a graph, or from one of its versions
  */
 graphRoutes.post(
   '/:id/branch',
@@ -1032,8 +1103,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
     const { version } = req.query;
     const parsedVersion = version === undefined ? undefined : parseVersion(version);
 
-    const missing: NonNullable<ResolveOptions['missing']> = [];
-    const data = await service.getGraphData(req.params.id, parsedVersion, { missing });
+    const data = await service.getGraphData(req.params.id, parsedVersion);
 
     res.json({
       success: true,
@@ -1049,7 +1119,8 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
         relationships: Object.keys(data.relationships).length,
         pressures: Object.keys(data.pressures).length,
       },
-      missing,
+      // Records the version names whose files are missing or damaged: they are not in the data above.
+      ...(data.unreadable.length > 0 ? { unreadable: data.unreadable } : {}),
       requestId: req.requestId,
     });
   } catch (error) {

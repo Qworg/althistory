@@ -81,6 +81,8 @@ import {
   CreateExportJobRequest,
   AlthistoryExport,
   ExportValidationResult,
+  GraphContents,
+  UnreadableRecord,
   GraphStatus,
   ImportValidationResult,
   ImportPreview,
@@ -253,6 +255,9 @@ export function arcFromServer(arc: Arc): Arc {
     const field = typeof arc.parent_arc_id === 'string' && arc.parent_arc_id !== '' ? arc.parent_arc_id : null
     return { ...arc, parent_arc_id: field ?? fromMetadata }
 }
+
+/** For the routes that read every record of a graph: a graph of thousands of events can take longer than the default. */
+const WHOLE_GRAPH_TIMEOUT_MS = 60_000
 
 /** The most items a list route sends in one page (its `limit` cap). */
 const LIST_PAGE_LIMIT = 1000
@@ -1346,9 +1351,28 @@ class APIClient {
             }
         },
 
+        /** Delete a graph. It can be restored until it is permanently deleted. */
         delete: async (id: string): Promise<void> => {
             try {
                 await this.client.delete(`/graphs/${id}`)
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        restore: async (id: string): Promise<Graph> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.post(`/graphs/${id}/restore`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Remove a deleted graph for good. `name` must be its name, and the key an `admin` one. */
+        deletePermanently: async (id: string, name: string): Promise<void> => {
+            try {
+                await this.client.post(`/graphs/${id}/delete-permanently`, { name })
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1358,12 +1382,13 @@ class APIClient {
         branch: async (id: string, data: BranchGraphRequest): Promise<Graph> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = 
-                    // The API's BranchGraphRequest is { name, description? }; it
-                    // has no version field, so a branch always forks the head.
                     await this.client.post(`/graphs/${id}/branch`, {
                         name: data.branchName,
-                        ...(data.description ? { description: data.description } : {})
-                    })
+                        ...(data.description ? { description: data.description } : {}),
+                        ...(data.version !== undefined ? { version: data.version } : {})
+                        // Copying a graph of thousands of events can take longer than
+                        // the default, and the branch is made whether or not we wait.
+                    }, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1437,20 +1462,41 @@ class APIClient {
         },
 
         /**
-         * A graph's events as they stood at one of its versions (`GET
-         * /graphs/:id/data?version=`): a branch's parent at its branch point
-         * is the history the branch started from. A version's events carry no
-         * created/updated times; they read as empty. `missing` holds the ids of
-         * the events the version has but the server could not read.
+         * A graph's events as they stood at one of its versions: a branch's
+         * parent at its branch point is the history the branch started from. A
+         * version's events carry no created/updated times; they read as empty.
+         * `unreadable` holds the ids of the events the version has but the
+         * server could not read.
          */
-        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; missing: string[] }> => {
+        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; unreadable: string[] }> => {
+            const { events, unreadable = [] } = await this.graphs.getContents(id, version)
+            return {
+                events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
+                unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
+            }
+        },
+
+        /**
+         * Everything a graph holds at one of its versions, the newest
+         * included, so that two of them are read the same way to compare.
+         */
+        getContents: async (id: string, version: number): Promise<GraphContents> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> }; missing?: Array<{ type: string; id: string }> }> =
-                    await this.client.get(`/graphs/${id}/data`, { params: { version } })
-                return {
-                    events: response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event })),
-                    missing: (response.data.missing ?? []).flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
-                }
+                const response: AxiosResponse<{ success: boolean; data: GraphContents; unreadable?: UnreadableRecord[] }> =
+                    await this.client.get(`/graphs/${id}/data`, { params: { version }, timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                const { events, arcs, relationships, pressures } = response.data.data
+                return { events, arcs, relationships, pressures, unreadable: response.data.unreadable ?? [] }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How many versions a graph has; null when the server does not say. */
+        countVersions: async (id: string): Promise<number | null> => {
+            try {
+                const response: AxiosResponse<{ success: boolean } & Partial<ListPage<unknown>>> =
+                    await this.client.get(`/graphs/${id}/versions`, { params: { limit: 1 } })
+                return response.data.pagination?.total ?? null
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1481,7 +1527,7 @@ class APIClient {
                 // A rollback commits a NEW version whose content is `version`'s;
                 // the route returns that version record alongside the graph.
                 const response: AxiosResponse<{ success: boolean; data: Graph; version?: { version?: number } }> =
-                    await this.client.post(`/graphs/${id}/rollback/${version}`)
+                    await this.client.post(`/graphs/${id}/rollback/${version}`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 const restoredAsVersion = response.data.version?.version
                 return typeof restoredAsVersion === 'number'
                     ? { ...response.data.data, restoredAsVersion }

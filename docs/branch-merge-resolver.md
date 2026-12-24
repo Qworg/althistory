@@ -38,7 +38,9 @@ version follows the one before it in its graph, a branch's first version follows
 its parent's at the branch point, and a merge's version also follows the source
 version it merged. The base is the newest version both graphs follow, so:
 
-- the first merge of a branch starts from the branch point;
+- the first merge of a branch starts from the branch point, which is the version
+  the branch was made from (`version` of `POST /api/graphs/:id/branch`, or the
+  newest at the time);
 - the next starts from what the last merge took in, and does not ask again what
   was already chosen;
 - a branch of a branch, and two branches of one graph, merge from where their
@@ -137,7 +139,7 @@ request arrives. The app and the CLI always send them. After a stale answer the
 app previews the merge afresh, keeps the choices whose conflict is unchanged and
 asks for the others again. The report in the stale answer itself is worked out
 with the choices that were sent. A deleted graph is not merged, either way round:
-`404`.
+`404`. Restored (`POST /api/graphs/:id/restore`), it merges as before.
 
 For a conflict with a deletion, the side that deleted the record is the choice
 to delete it.
@@ -189,7 +191,7 @@ right does not make the merge answer for another the record had.
 *Compare branches* opens on a branch against the graph it was made from: with a
 branch open, that branch and its parent; with an original open, its newest
 branch. With no such graph the side is left for you to choose. Deleted graphs
-are not offered.
+are not offered: a branch whose original was deleted says so.
 
 Both graphs are read whole before anything is said about them. While one is
 loading, or when one could not be read, the dialog shows no figures and offers

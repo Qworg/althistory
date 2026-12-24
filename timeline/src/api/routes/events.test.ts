@@ -78,6 +78,8 @@ app.use((req: RequestWithContainer, res, next) => {
     // version store. Unit tests stub that collaborator; the version-commit
     // behaviour itself is covered by the request-level integration test.
     graphWriteVersioningService: mockVersioningService,
+    // The write asks again, in its turn, whether the graph is still there.
+    graphService: { requireGraph: async () => undefined },
     // Handlers obtain repositories from the request's resolved graph scope.
     graphScopedRepositories: mockGraphScopedRepositories,
   } as unknown as Container;

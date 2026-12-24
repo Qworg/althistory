@@ -197,6 +197,8 @@ export interface SimulationServiceDependencies {
   inferenceService: InferenceService;
   validationService: ValidationService;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
+  /** Refuses (`NotFoundError`) a graph that was deleted since the run began. */
+  requireGraph?(graphId: string): Promise<void>;
   /**
    * Told of every event and link the engine persists, as the write routes tell
    * the version history. The container binds it to the versioning bridge, which
@@ -251,10 +253,12 @@ export class SimulationService {
   private readonly graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'];
   private readonly recorder?: SimulationWriteRecorder;
   private readonly graphCalendar?: SimulationServiceDependencies['graphCalendar'];
+  private readonly requireGraph?: SimulationServiceDependencies['requireGraph'];
 
   constructor(dependencies: SimulationServiceDependencies) {
     this.recorder = dependencies.recorder;
     this.graphCalendar = dependencies.graphCalendar;
+    this.requireGraph = dependencies.requireGraph;
     this.inferenceService = dependencies.inferenceService;
     this.validationService = dependencies.validationService;
     this.graphScopedRepositories = dependencies.graphScopedRepositories;
@@ -384,6 +388,7 @@ export class SimulationService {
       if (!dryRun) {
         // The milestone, its link and their versions in one turn on the graph.
         await withGraphWrite(graphId, async () => {
+          await this.requireGraph?.(graphId);
           // Another write may have changed or deleted the event this one
           // follows while the run waited its turn: it is read again, and judged
           // as it is now.

@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import type { EntityType, TreeObject } from '../models/Graph';
+import type { EntityType, TreeObject, UnreadableRecord } from '../models/Graph';
 import { decodeTreeFile } from './treeStorage';
 import { EntityChanges, ResolvedGraphData, VersionRepository } from './VersionRepository';
 
@@ -608,9 +608,9 @@ describe('VersionRepository storage', () => {
       const fileOf = (id: string) => objectFile(`${sha({ type: 'event', data: event(id, 'as written').data })}.json`);
       fs.copyFileSync(fileOf('e1'), fileOf('e2'));
       await expect(open().checkout('g', 0, { strict: true })).rejects.toThrow('event e2');
-      const missing: Array<{ type: EntityType; id: string }> = [];
-      expect((await open().checkout('g', 0, { missing })).events).not.toHaveProperty('e2');
-      expect(missing).toEqual([{ type: 'event', id: 'e2' }]);
+      const unreadable: UnreadableRecord[] = [];
+      expect((await open().checkout('g', 0, { unreadable })).events).not.toHaveProperty('e2');
+      expect(unreadable).toEqual([{ type: 'event', id: 'e2' }]);
       expect(errors).not.toHaveBeenCalled();
       await open().checkout('g', 0);
       expect(String(errors.mock.calls[0][0])).toContain('1 records of graph g cannot be read');
@@ -693,7 +693,7 @@ describe('VersionRepository storage', () => {
       let failed = await readAll();
       expect([...failed.keys()]).toEqual(range(11, 20));
       // Their trees are made again from the records; the events only the pack has are lost.
-      expect(failed.get(15)).toMatch(/names event e\d+, whose object \w+ cannot be read/);
+      expect(failed.get(15)).toMatch(/cannot be read.*event e\d+/);
       expect(errors.mock.calls.some(([message]) => String(message).includes(pack))).toBe(true);
       await expect(open().gc('g')).rejects.toThrow(pack);
 
@@ -708,7 +708,7 @@ describe('VersionRepository storage', () => {
       expect(await readAll()).toEqual(new Map());
     });
 
-    it('refuses a rollback that would delete a record it cannot read', async () => {
+    it('refuses a rollback to a version with a record it cannot read, and not one from such a version', async () => {
       const repository = open();
       await seed(repository);
       await edit(repository, 'edited');
@@ -716,10 +716,11 @@ describe('VersionRepository storage', () => {
       fs.unlinkSync(objectFile(`${sha({ type: 'event', data: event('e3', 'edited').data })}.json`));
       await expect(open().rollback('g', 1)).rejects.toThrow(/event e3/);
       expect((await open().getLatestVersion('g'))?.version).toBe(2);
-      // One that is lost but is the same in both is no reason to refuse.
-      fs.unlinkSync(objectFile(`${sha({ type: 'event', data: event('e7', 'as written').data })}.json`));
       expect((await open().rollback('g', 0)).version).toBe(3);
       expect(await open().getHeadIds('g', 'event')).toHaveLength(100);
+      fs.unlinkSync(objectFile(`${sha({ type: 'event', data: event('e7', 'as written').data })}.json`));
+      await expect(open().rollback('g', 0)).rejects.toThrow(/event e7/);
+      expect((await open().getLatestVersion('g'))?.version).toBe(3);
     });
 
     it('keeps an older pack a wider one covers, unless the wider one holds all of it', async () => {

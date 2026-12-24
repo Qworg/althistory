@@ -10,16 +10,16 @@ describe('events at a version', () => {
     const get = vi.spyOn(client, 'get')
 
     get.mockResolvedValue({
-      data: { success: true, data: { events: [event] }, missing: [{ type: 'event', id: 'e2' }, { type: 'arc', id: 'a1' }] },
+      data: { success: true, data: { events: [event] }, unreadable: [{ type: 'event', id: 'e2' }, { type: 'arc', id: 'a1' }] },
     })
     expect(await apiClient.graphs.getEventsAt('g1', 4)).toEqual({
       events: [{ ...event, created_at: '', updated_at: '' }],
-      missing: ['e2'],
+      unreadable: ['e2'],
     })
-    expect(get).toHaveBeenCalledWith('/graphs/g1/data', { params: { version: 4 } })
+    expect(get).toHaveBeenCalledWith('/graphs/g1/data', expect.objectContaining({ params: { version: 4 } }))
 
     // An older server does not say.
     get.mockResolvedValue({ data: { success: true, data: { events: [event] } } })
-    expect((await apiClient.graphs.getEventsAt('g1', 4)).missing).toEqual([])
+    expect((await apiClient.graphs.getEventsAt('g1', 4)).unreadable).toEqual([])
   })
 })

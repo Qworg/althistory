@@ -161,6 +161,9 @@ async function toGraphSummary(container: Container, graph: IGraph): Promise<Grap
     branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
     createdAt: graph.createdAt,
     updatedAt: graph.updatedAt,
+    ...(graph.status === 'active' ? {} : { status: graph.status }),
+    ...(graph.deleted ? { deletedAt: graph.deleted.at } : {}),
+    ...((await container.graphService.deletedParentOf(graph)) ? { parentDeleted: true } : {}),
     ...(graph.calendar ? { calendar: graph.calendar } : {}),
   };
 }
@@ -259,7 +262,8 @@ export class DirectEngine implements IEngine {
   /** The service's refusal of a graph, as the CLI answers it. */
   private refuseGraph(error: unknown, id: string): never {
     if (error instanceof NotFoundError) throw new NotFoundErrorCLI(`Graph not found: ${id}`);
-    if (error instanceof GraphBeingCopiedError) throw new CLIError(error.message);
+    if (error instanceof GraphBeingCopiedError)
+      throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'GRAPH_BEING_COPIED');
     throw error;
   }
 
@@ -328,9 +332,10 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async listGraphs(): Promise<GraphSummaryDto[]> {
+  async listGraphs(options?: { deleted?: boolean }): Promise<GraphSummaryDto[]> {
     const container = await this.getInitializedContainer();
-    const result = await container.graphService.listGraphs({ limit: 1000, offset: 0 });
+    const status = options?.deleted ? ('deleted' as const) : undefined;
+    const result = await container.graphService.listGraphs({ status, limit: 1000, offset: 0 });
     return Promise.all(result.graphs.map((g) => toGraphSummary(container, g)));
   }
 
@@ -379,10 +384,12 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(container, graph);
   }
 
-  async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
+  async branchGraph(id: string, name: string, version?: string): Promise<GraphSummaryDto> {
+    const from = version === undefined ? undefined : parseVersionArgument(version);
     const container = await this.getInitializedContainer();
     const branched = await container.graphService.branchGraph(id, {
       name,
+      ...(from === undefined ? {} : { version: from }),
     });
     return toGraphSummary(container, branched);
   }
@@ -397,8 +404,8 @@ export class DirectEngine implements IEngine {
     await this.requireGraph(sourceId);
     await this.requireGraph(targetId);
     const unreadable: UnreadableInDiff = { source: [], target: [] };
-    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { missing: unreadable.source });
-    const targetData = await container.graphRepository.checkout(targetId, undefined, { missing: unreadable.target });
+    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { unreadable: unreadable.source });
+    const targetData = await container.graphRepository.checkout(targetId, undefined, { unreadable: unreadable.target });
     const compared = comparable(unreadable);
     for (const kind of ['events', 'arcs', 'relationships'] as const) {
       for (const data of [sourceData, targetData]) {
@@ -451,6 +458,16 @@ export class DirectEngine implements IEngine {
   async deleteGraph(id: string): Promise<void> {
     const container = await this.getInitializedContainer();
     await container.graphService.deleteGraph(id);
+  }
+
+  async restoreGraph(id: string): Promise<GraphSummaryDto> {
+    const container = await this.getInitializedContainer();
+    return toGraphSummary(container, await container.graphService.restoreGraph(id));
+  }
+
+  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+    const container = await this.getInitializedContainer();
+    await container.graphService.deleteGraphPermanently(id, name);
   }
 
   async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {

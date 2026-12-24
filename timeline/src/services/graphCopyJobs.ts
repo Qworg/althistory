@@ -26,6 +26,7 @@
 import type { Container } from '../container';
 import type { IGraph } from '../models/Graph';
 import type { AsyncJob, CopyJobParams } from '../models/AsyncJob';
+import { beginGraphRead } from '../utils/graphReaders';
 import { detachedFromRequest } from '../utils/requestBudget';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import { versionCopyFromHead } from './CopyVersioning';
@@ -152,6 +153,9 @@ function write(container: Pick<CopyContainer, 'jobRepository'>, job: AsyncJob): 
  * Record a copy job and start the copy. Resolves once the job is recorded;
  * the copy carries on after the request has been answered. If the job cannot
  * be recorded, the target graph is removed here and the call rejects.
+ *
+ * The source is counted as being read from here to the end of the copy, so it
+ * is not removed for good under it.
  */
 export async function startCopyJob(container: CopyContainer, plan: CopyRequestPlan): Promise<AsyncJob> {
   const parameters: CopyJobParams = {
@@ -164,12 +168,15 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
     madeCopying: true,
   };
   let job: AsyncJob | undefined;
+  let endRead: (() => void) | undefined;
   try {
+    endRead = beginGraphRead(plan.sourceGraphId, 'copy');
     job = await container.jobRepository.create({ type: 'copy', parameters });
     job.start();
     job.progressMessage = 'Copying';
     await write(container, job);
   } catch (error) {
+    endRead?.();
     // The graph goes; the job, if it was made, says why and whether the
     // removal finished (the next start finishes it), not `processing` for ever.
     const removed = await discardCopy(container, plan.target.id);
@@ -187,6 +194,7 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
   const run = detachedFromRequest(() => runCopy(container, plan, job, state));
   running.set(job.id, run);
   void run.finally(() => {
+    endRead();
     running.delete(job.id);
     runs.delete(job.id);
   });
@@ -293,9 +301,10 @@ async function copyInto(
   // The copy's first version is the source's head (what a branch records), made before the live
   // store is written: a copy that cannot be versioned has written nothing.
   let versionedNodes = 0;
+  let versioned: CopyPlan['versioned'];
   const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
     checkCancel();
-    const versioned = await versionCopyFromHead(
+    const recorded = await versionCopyFromHead(
       container,
       sourceGraphId,
       target.id,
@@ -304,8 +313,9 @@ async function copyInto(
       { onProgress: during(0, VERSIONED_AT) },
       copyType === 'filtered' ? filter?.minConfidence : undefined
     );
-    versionedNodes = versioned.versionedNodes ?? 0;
-    return versioned;
+    versionedNodes = recorded.versionedNodes ?? 0;
+    versioned = recorded.versioned;
+    return recorded;
   };
 
   let written = 0;
@@ -387,6 +397,16 @@ async function copyInto(
         success: false,
         errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`],
       };
+    }
+  }
+  // A last look before the copy is reported complete: its version names as
+  // many records as were taken from the source's.
+  if (result.success && versioned && !state.cancelRequested) {
+    const held = await container.graphRepository.getHeadCounts(target.id);
+    const short = (['events', 'arcs', 'relationships'] as const).filter((kind) => held[kind] !== versioned![kind]);
+    if (short.length > 0) {
+      const said = short.map((kind) => `${held[kind]} of ${versioned![kind]} ${kind}`).join(', ');
+      result = { ...result, success: false, errors: [...(result.errors ?? []), `The copy holds ${said}`] };
     }
   }
   // A full copy keeps the events' ids, so the suggestions rejected in the

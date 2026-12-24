@@ -177,7 +177,7 @@ describe('version files stored as differences', () => {
     await fs.rm(file);
 
     const { body } = await send('get', `/graphs/${graph}/data?version=${refs[0].version}`, graph);
-    expect(body.missing).toEqual([{ type: 'event', id: ids[60] }]);
+    expect(body.unreadable).toEqual([{ type: 'event', id: ids[60] }]);
     expect(saidBy(body.data.events)).not.toHaveProperty(ids[60]);
 
     const graphs = await fs.readdir(path.join(dir, 'graphs'));
@@ -195,7 +195,7 @@ describe('version files stored as differences', () => {
     await fs.writeFile(file, saved);
     await fs.rm(packs, { recursive: true });
     await fs.rename(`${packs}-away`, packs);
-    expect((await send('get', `/graphs/${graph}/data`, graph)).body.missing).toEqual([]);
+    expect((await send('get', `/graphs/${graph}/data`, graph)).body).not.toHaveProperty('unreadable');
     expect((await branch()).status).toBeLessThan(300);
     errors.mockRestore();
   });

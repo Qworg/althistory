@@ -59,8 +59,9 @@ import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
+import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
-import { missingStartNote } from '@/hooks/branchStart'
+import { unreadableStartNote } from '@/hooks/branchStart'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
@@ -1063,6 +1064,7 @@ export function TimelineView() {
       : (deleteConfirm.item as Arc).name
     : ''
 
+  const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
@@ -1092,7 +1094,13 @@ export function TimelineView() {
           />
         )}
         <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 mb-2 empty:hidden">
-          {baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
+          {deletedParent && (
+            <p className="text-sm text-ink-secondary" data-testid="branch-context">
+              {deletedParentText(deletedParent)}
+              {deletedParent.restorable && '. It can be restored from Deleted in the Graph Manager.'}
+            </p>
+          )}
+          {!deletedParent && baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
             {/* On a branch: which baseline it came from and where it departs,
                 with the full comparison one click away. */}
             {baselineGhost.branch && baselineGhost.baseline && (
@@ -1126,9 +1134,9 @@ export function TimelineView() {
                 </button>
               </p>
             )}
-            {baselineGhost.missingAtStart > 0 && (
+            {baselineGhost.unreadableAtStart > 0 && (
               <p className="mt-1 text-sm text-ink-secondary" role="status">
-                {missingStartNote(baselineGhost.missingAtStart)}
+                {unreadableStartNote(baselineGhost.unreadableAtStart)}
               </p>
             )}
           </div>}
@@ -1195,7 +1203,7 @@ export function TimelineView() {
           <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
             <span className="text-ink-muted">Branches from this history</span>
             <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Branches from this history">
-              {branchDivergences.map(({ branch, label, point, missingAtStart }) => (
+              {branchDivergences.map(({ branch, label, point, unreadableAtStart }) => (
                 <li key={branch.id} className="inline-flex flex-wrap items-center gap-1.5">
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
                     <path d="M6 1.5 L10.5 6 L6 10.5 L1.5 6 Z" fill="var(--surface-card)" stroke="var(--accent-divergence)" strokeWidth="1.75" />
@@ -1213,7 +1221,7 @@ export function TimelineView() {
                   >
                     Open
                   </button>
-                  {missingAtStart > 0 && <span>{missingStartNote(missingAtStart)}</span>}
+                  {unreadableAtStart > 0 && <span>{unreadableStartNote(unreadableAtStart)}</span>}
                 </li>
               ))}
             </ul>

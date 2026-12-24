@@ -57,7 +57,7 @@ describe('useBranchDivergences (#111)', () => {
       },
     } as unknown as ReturnType<typeof useGraphs>)
     vi.mocked(apiClient.events.getAll).mockResolvedValue([...shared, declaration])
-    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, missing: [] })
+    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: [] })
   })
 
   it('dates a branch from its own changes, measured against the open graph at its branch point', async () => {
@@ -65,13 +65,13 @@ describe('useBranchDivergences (#111)', () => {
     await waitFor(() => expect(result.current[0]?.point).not.toBeNull())
     expect(apiClient.graphs.getEventsAt).toHaveBeenCalledWith('base', 2)
     expect(result.current[0]?.point?.event?.id).toBe('declaration')
-    expect(result.current[0]?.missingAtStart).toBe(0)
+    expect(result.current[0]?.unreadableAtStart).toBe(0)
   })
 
   it('leaves out events the server could not read at the branch point, and says how many', async () => {
-    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, missing: ['declaration'] })
+    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: ['declaration'] })
     const { result } = renderHook(() => useBranchDivergences([ides, ...shared]), { wrapper })
-    await waitFor(() => expect(result.current[0]?.missingAtStart).toBe(1))
+    await waitFor(() => expect(result.current[0]?.unreadableAtStart).toBe(1))
     expect(result.current[0]?.point).toBeNull()
   })
 })
