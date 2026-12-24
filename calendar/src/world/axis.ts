@@ -59,7 +59,13 @@ function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>): numbe
             : unit === 'second'
               ? calendar.time.secondsPerMinute
               : Math.ceil(secondMs(calendar))
-  const steps = [...BASE_STEPS[unit]]
+  const steps = roundSteps(BASE_STEPS[unit], most)
+  return unit === 'hour' || unit === 'minute' || unit === 'second' ? evenSteps(steps, most) : steps
+}
+
+/** The usual steps of a unit there are `most` of, and 1-2-5 steps past them. */
+function roundSteps(usual: readonly number[], most: number): number[] {
+  const steps = [...usual]
   // Only a unit divided far more finely than Earth's (a thousand hours) needs
   // more: 24 hours stepped by 20, or 12 months by 10, would tick unevenly.
   if (most <= steps[steps.length - 1]! * 4) return steps
@@ -67,6 +73,25 @@ function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>): numbe
     for (const step of [power, 2 * power, 5 * power]) if (step > steps[steps.length - 1]! && step < most) steps.push(step)
   }
   return steps
+}
+
+/**
+ * The steps of a unit its parent holds `most` of: the usual ones where they
+ * all divide it, as they do 24 hours and 60 minutes. Otherwise the numbers
+ * that do, so the ticks stay even across midnight (20 hours step by 5 or 10,
+ * not 12), where there are enough of them to choose from; and else (22
+ * hours, 97 minutes) the usual ones too, but for those whose last step in the
+ * parent would be under half of the others.
+ */
+function evenSteps(usual: readonly number[], most: number): number[] {
+  if (usual.every((step) => most % step === 0)) return [...usual]
+  const divisors: number[] = []
+  for (let step = 1; step * step <= most; step++) if (most % step === 0) divisors.push(...new Set([step, most / step]))
+  divisors.sort((a, b) => a - b)
+  const steps = divisors.filter((step) => step < most)
+  if (steps.length > 0 && steps.every((step, index) => divisors[index + 1]! <= step * 3)) return steps
+  const nearlyEven = usual.filter((step) => step < most && (most % step === 0 || (most % step) * 2 >= step))
+  return [...new Set([1, ...steps, ...nearlyEven])].sort((a, b) => a - b)
 }
 
 /** Year steps of the 1-2-5 series, as far as a span of `years` needs (a calendar's year can be two days long). */
@@ -328,8 +353,20 @@ function labelled(calendar: CompiledCalendar, unit: Unit, ticks: AxisTime[]): st
     return previous !== undefined && secondOf(previous).key === key ? `+${intoSecond}ms` : `${time}+${intoSecond}ms`
   }
   if (unit !== 'year' && unit !== 'month' && unit !== 'day') {
-    // As a d3 axis reads: a day's first moment by its date, the rest by their time.
-    labels = dates.map((date, index) => (splitPosition(calendar, ticks[index]!).msInDay === 0 ? labels[index]! : timeOf(date, ticks[index]!, ticks[index - 1])))
+    // As a d3 axis reads: a day's first moment by its date, the rest by their
+    // time. A time belongs to the day the last dated tick names, or before
+    // any to the first day in view, so a later day whose first moment is no
+    // tick has its first tick say its date too.
+    const split = ticks.map((position) => splitPosition(calendar, position))
+    const times = dates.map((date, index) => timeOf(date, ticks[index]!, ticks[index - 1]))
+    labels = labels.map((day, index) => {
+      if (split[index]!.msInDay === 0) return day
+      const newDay = index > 0 && split[index - 1]!.axisDay !== split[index]!.axisDay
+      return newDay ? `${day}, ${times[index]!}` : times[index]!
+    })
+    // A time may repeat on another day, which the dates between tell apart.
+    const ofDay = (index: number) => labels.filter((_label, other) => split[other]!.axisDay === split[index]!.axisDay)
+    if (split.every((_tick, index) => (index > 0 && split[index - 1]!.axisDay === split[index]!.axisDay) || worldLabelsDistinct(ofDay(index)))) return labels
   }
   if (!worldLabelsDistinct(labels)) {
     labels = dates.map((date, index) => `${formatWorldFields(calendar, date, 'day')}, ${timeOf(date, ticks[index]!)}`)
@@ -338,9 +375,11 @@ function labelled(calendar: CompiledCalendar, unit: Unit, ticks: AxisTime[]): st
 }
 
 /**
- * Whether world tick labels tell their ticks apart: every label differs,
- * except that a time into a second ("+250ms") belongs to the labelled tick
- * before it, and may repeat in another second.
+ * Whether the world tick labels of one day, or of units of a day and longer,
+ * tell their ticks apart: every label differs, except that a time into a
+ * second ("+250ms") belongs to the labelled tick before it, and may repeat in
+ * another second. Over several days, a time may repeat too: it belongs to
+ * the dated tick before it.
  */
 export function worldLabelsDistinct(labels: readonly string[]): boolean {
   const seen = new Set<string>()
@@ -422,4 +461,16 @@ export function worldBoundExamples(set: WorldCalendarSet): { year: string; month
     month: formatWorldFields(calendar, first, 'month'),
     day: formatWorldFields(calendar, first, 'day'),
   }
+}
+
+/**
+ * The day (or the first and last days) an axis shows, in the calendar's
+ * notation, for a caption under it when its tick labels alone do not say:
+ * null when every tick is a day's first moment, whose label is its date.
+ * Ticks at times of day name no day ("20:17:30"), and an axis can have none.
+ */
+export function worldAxisDays(calendar: CompiledCalendar, domain: readonly [AxisTime, AxisTime], ticks: readonly AxisTime[]): string | null {
+  if (ticks.length > 0 && ticks.every((tick) => splitPosition(calendar, tick).msInDay === 0)) return null
+  const [first, last] = domain.map((end) => formatWorldFields(calendar, dateAt(calendar, end), 'day'))
+  return first === last ? first! : `${first} – ${last}`
 }

@@ -1,6 +1,6 @@
 import type { GraphCalendar } from '@/types'
 import { formatHistoricalDate, historicalYear } from '@/utils/historicalTime'
-import { axisTicks, isBareTime } from '@/utils/d3Calculations'
+import { axisTicks, isBareTime, isWorldTimeOnly } from '@/utils/d3Calculations'
 import { type InstantScale, usesArithmeticTicks } from '@/utils/timeScale'
 import { type LabelAnchor, anchorInward, thinTickLabels } from '@/utils/axisLabelFit'
 import { formatBoundAt } from '@althistory/calendar'
@@ -72,7 +72,14 @@ export function counterfactualAxisTicks(
   const ticks = worldCalendar || usesArithmeticTicks(domain[0]!, domain[domain.length - 1]!)
     ? axisTicks(domain, count, worldCalendar).map(({ date, label }) => ({
         date,
-        label: !worldCalendar && isBareTime(label) ? `${formatBoundAt(date, 'day')} ${label}` : label,
+        // The canvas has no caption to name the day, so a time names its own.
+        label: worldCalendar
+          ? isWorldTimeOnly({ date, label }, worldCalendar) && !label.startsWith('+')
+            ? `${formatHistoricalDate(date, undefined, worldCalendar)}, ${label}`
+            : label
+          : isBareTime(label)
+            ? `${formatBoundAt(date, 'day')} ${label}`
+            : label,
       }))
     : (() => {
         const dates = xScale.ticks(count)

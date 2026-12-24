@@ -150,7 +150,11 @@ calendar's round units: years in steps of 1, 2 or 5 × 10ⁿ, months, days,
 hours, minutes and seconds, and below a second milliseconds counted from the
 second's start, so a domain however narrow has a tick. The ticks lie inside
 the domain, in order, and are labelled in the calendar's notation, with every
-label distinct; a tick in seconds writes its seconds even where the notation's
+label distinct. Hours, minutes and seconds step by a number that divides the
+calendar's own where it has such (20 hours by 5 or 10, not 12), so the ticks are even across
+midnight. A day's first moment is labelled by its date and the ticks after it
+by their time alone, which may repeat on another day: a time belongs to the
+dated tick before it. A tick in seconds writes its seconds even where the notation's
 time leaves them out ("14h30:05"), and one in milliseconds adds those into
 the second: as a decimal of it where a second is 1,000 ms ("14:30:05.250"),
 and otherwise said as milliseconds, since ".250" of a 1,250 ms second would
@@ -160,6 +164,8 @@ belongs to the time before it and may repeat in the next second), and a first
 tick inside its second by both ("14:30:05+250ms"). No millisecond tick falls
 closer than its step to the next second's start, where it would crowd that
 second's tick.
+Where any tick is a time of day, or there is none, the day or days in view are
+named under the axis in the calendar's notation.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,

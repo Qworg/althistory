@@ -29,7 +29,7 @@
 import * as d3 from 'd3'
 import { Event, Arc, GraphCalendar } from '@/types'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
-import { axisOf, calendarIn, compareInstants, formatBoundAt, gregorianTicks, instantOfAxisTime, labelsDistinctPerDay, msApart, toInstant, worldTicks } from '@althistory/calendar'
+import { axisOf, calendarIn, compareInstants, dateAt, formatBoundAt, formatWorldFields, gregorianTicks, instantOfAxisTime, labelsDistinctPerDay, msApart, toInstant, worldAxisDays, worldTicks } from '@althistory/calendar'
 import { type InstantScale, type PositionScale, instantScale, usesArithmeticTicks } from '@/utils/timeScale'
 import { type LabelAnchor, anchorInward, thinTickLabels } from '@/utils/axisLabelFit'
 import { ArcWithUIState } from '@/components/timeline/arcHierarchyUtils'
@@ -425,7 +425,7 @@ export interface FittedAxis<T> {
   captionFull?: string
   /** Where the caption starts, in the plot's coordinates: 0 unless it would run past the room's right edge. */
   captionX?: number
-  /** Whether the set was fitted (a typed set): its labels are anchored and thinned, never turned. */
+  /** Whether the set was fitted (a typed set, or a world's): its labels are anchored and thinned, never turned. */
   fitted: boolean
 }
 
@@ -436,8 +436,9 @@ export interface FittedAxis<T> {
  * past the SVG is anchored inward, ticks whose labels would overprint are
  * thinned to an even stride ({@link thinTickLabels}), keeping each label that
  * names a day among times, and a set of times of day gets a caption naming
- * the day. Any other set (a real history's, a world's) is returned centred
- * and whole, as it always was drawn.
+ * the day. A world calendar's set is fitted the same way
+ * ({@link fitWorldAxis}). Any other (a real history's) is returned centred and
+ * whole, as it always was drawn.
  *
  * @param room - The x the SVG reaches on each side, in the plot's coordinates (`-margin.left`, `innerWidth + margin.right`).
  */
@@ -448,6 +449,7 @@ export function fitAxis<T extends { date: Date; x: number; label: string }>(
   domain: readonly [Date, Date],
   charPx = AXIS_LABEL_CHAR_PX
 ): FittedAxis<T> {
+  if (calendar) return fitWorldAxis(ticks, calendar, room, domain, charPx)
   if (!isTypedSet([...domain, ...ticks.map((tick) => tick.date)], calendar)) {
     return { ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' as const })), caption: null, fitted: false }
   }
@@ -489,6 +491,53 @@ function shortDayCaption([start, end]: readonly [Date, Date]): string {
   const [a, b] = [bare(first), bare(last)]
   const yearOf = (day: string) => day.slice(0, day.length - 6)
   return yearOf(a) === yearOf(b) ? `${a} – ${b.slice(-5)}${era}` : `${a} – ${b}${era}`
+}
+
+/**
+ * Whether a world's tick label is a time of day alone ("06:00", "+250ms"):
+ * neither the day it falls on, with a time or without, nor its month or year.
+ */
+export function isWorldTimeOnly({ date, label }: { date: Date; label: string }, calendar: GraphCalendar): boolean {
+  const at = axisOf(date)
+  if (at === null) return false
+  const world = calendarIn(calendar)
+  return !(['day', 'month', 'year'] as const).some((precision) => {
+    const named = formatWorldFields(world, dateAt(world, at), precision)
+    return label === named || (precision === 'day' && label.startsWith(`${named}, `))
+  })
+}
+
+/**
+ * A world calendar's ticks fitted to their room as a typed set is (Req 17):
+ * its labels are as long as the world's names ("Midyear's Day, 312 AR"), and
+ * a tick set is chosen by count alone. Among times of day the labels that
+ * name a day are kept, or the times would read as another day's; where those
+ * alone overprint, they are what is thinned. The caption names the days in
+ * view, in the world's notation, where a label is a time.
+ */
+function fitWorldAxis<T extends { date: Date; x: number; label: string }>(
+  ticks: readonly T[],
+  calendar: GraphCalendar,
+  room: { left: number; right: number },
+  [start, end]: readonly [Date, Date],
+  charPx: number
+): FittedAxis<T> {
+  const fit = { charPx, gapPx: AXIS_LABEL_GAP_PX }
+  const placed = anchorInward(ticks, charPx, room)
+  const dated = placed.filter((tick) => !isWorldTimeOnly(tick, calendar))
+  const times = dated.length < placed.length
+  let kept = thinTickLabels(placed, fit, (tick) => times && dated.includes(tick))
+  if (times && !dated.every((tick) => kept.includes(tick))) kept = thinTickLabels(dated, fit)
+  const from = axisOf(start)
+  const to = axisOf(end)
+  const full =
+    from === null || to === null
+      ? null
+      : worldAxisDays(calendarIn(calendar), [from, to], kept.flatMap(({ date }) => axisOf(date) ?? []))
+  if (full === null) return { ticks: kept, caption: null, fitted: true }
+  const caption = full.length * charPx <= room.right - room.left ? full : `${full.split(' – ')[0]} …`
+  const captionX = Math.max(room.left, Math.min(0, room.right - caption.length * charPx))
+  return { ticks: kept, caption, captionFull: full, captionX, fitted: true }
 }
 
 /** The axis label formats from coarsest to finest. */
