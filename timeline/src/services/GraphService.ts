@@ -19,6 +19,7 @@ import {
   MergeWarning,
   VersionRef,
   VersionOperation,
+  EntityType,
   ManualResolution,
   findInvalidManualResolutions,
   isManualResolution,
@@ -33,6 +34,7 @@ import {
   GraphBeingCopiedError,
   GraphNotDeletedError,
   DataCorruptionError,
+  UnreadableRecordsError,
 } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
@@ -48,6 +50,7 @@ import {
   storedCalendarSet,
   toAxisTime,
 } from '@althistory/calendar';
+import { withGraphRead } from '@/utils/graphReaders';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
@@ -89,8 +92,13 @@ export interface GraphServiceConfig {
    * leaves the graph deleted.
    */
   beforeRestore?: (graphId: string) => Promise<void>;
-  /** Removes the live data of a graph that is being permanently deleted. */
-  removeLiveData?: (graphId: string) => Promise<void>;
+  /**
+   * Removes what is kept of a graph that is being permanently deleted outside
+   * its version store: live data, backups, finished exports. Called again for
+   * a removal a stopped process did not finish, so what is gone already is no
+   * error. It tries everything before it throws.
+   */
+  removeGraphData?: (graphId: string) => Promise<void>;
   /**
    * The rules an import checks that these contents of a graph break (see
    * `mergeExportCheck.ts`). A merge that would break one is refused; without
@@ -214,6 +222,9 @@ function linksDeletedAlone(
   return alone;
 }
 
+/** A graph's name as a person types it: a screen shows two spaces as one, and says nothing of how an accent is composed. */
+const typedName = (name: string): string => name.normalize('NFC').replace(/\s+/g, ' ').trim();
+
 function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, source: string): MergeWarning {
   const why =
     reason === 'unrelated'
@@ -304,7 +315,7 @@ export class GraphService {
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
   private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
-  private readonly removeLiveData?: GraphServiceConfig['removeLiveData'];
+  private readonly removeGraphData?: GraphServiceConfig['removeGraphData'];
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -314,7 +325,7 @@ export class GraphService {
     this.onGraphChanged = config.onGraphChanged;
     this.exportProblems = config.exportProblems;
     this.beforeRestore = config.beforeRestore;
-    this.removeLiveData = config.removeLiveData;
+    this.removeGraphData = config.removeGraphData;
     // Allow 10 expensive operations per minute
     this.logger = createLogger('GraphService');
   }
@@ -423,9 +434,7 @@ export class GraphService {
    * than when it was made. False when the graph is no longer a copy filling.
    */
   async finishCopy(id: string): Promise<boolean> {
-    const graph = await this.graphRepository.findById(id);
-    if (!graph || graph.status !== 'copying') return false;
-    const updated = await this.graphRepository.update(id, { status: 'active' });
+    const updated = await this.graphRepository.update(id, { status: 'active' }, (graph) => graph.status === 'copying');
     if (!updated) return false;
     this.announce(id, {
       kind: 'graph',
@@ -449,7 +458,7 @@ export class GraphService {
     if (!id) return null;
     const parent = await this.graphRepository.findById(id);
     if (parent) return parent.status === 'deleted' ? { id, name: parent.name, restorable: true } : null;
-    // Listed but not readable is damaged, not deleted.
+    // Listed but not readable is damaged, not deleted; one whose removal was begun is gone.
     return (await this.graphRepository.exists(id)) ? null : { id, restorable: false };
   }
 
@@ -501,15 +510,20 @@ export class GraphService {
       throw error;
     }
     const graph = await asValidationError(() =>
-      this.graphRepository.update(id, {
-        name: request.name?.trim(),
-        description: request.description?.trim(),
-        status: request.status,
-        calendar:
-          request.calendar === undefined || request.calendar === null
-            ? request.calendar
-            : checkedCalendar(request.calendar),
-      })
+      this.graphRepository.update(
+        id,
+        {
+          name: request.name?.trim(),
+          description: request.description?.trim(),
+          status: request.status,
+          calendar:
+            request.calendar === undefined || request.calendar === null
+              ? request.calendar
+              : checkedCalendar(request.calendar),
+        },
+        // Deleted since it was looked at: the change must not bring it back.
+        (now) => now.status !== 'deleted' && now.status !== 'copying'
+      )
     );
 
     if (!graph) {
@@ -538,10 +552,18 @@ export class GraphService {
   /**
    * Delete a graph. It keeps its data and can be restored (`restoreGraph`);
    * until then it is not found by anything but the list of deleted graphs.
+   *
+   * Deleting, restoring and removing for good are writes: each has the graph
+   * to itself (`withGraphWrite`) and reads its status in its turn, so of two
+   * at once the second finds what the first did.
    */
   async deleteGraph(id: string): Promise<void> {
     // An id is a directory name; "../x" is refused before it is looked for.
     assertSafeGraphId(id);
+    return withGraphWrite(id, () => this.deleteGraphNow(id));
+  }
+
+  private async deleteGraphNow(id: string): Promise<void> {
     // Its name, for the announcement; a graph that cannot be read is still deleted.
     let before: { name: string; status: string } | null | undefined;
     try {
@@ -584,10 +606,14 @@ export class GraphService {
    * again) and the status it had.
    */
   async restoreGraph(id: string): Promise<IGraph> {
+    assertSafeGraphId(id);
+    return withGraphWrite(id, () => this.restoreGraphNow(id));
+  }
+
+  private async restoreGraphNow(id: string): Promise<IGraph> {
     await this.requireDeleted(id, 'restored');
     await this.beforeRestore?.(id);
     const graph = await this.graphRepository.restore(id);
-    // Restored, or permanently deleted, by someone else meanwhile.
     if (!graph) throw new NotFoundError('Graph not found', 'Graph', id);
     this.announce(id, {
       kind: 'graph',
@@ -603,20 +629,57 @@ export class GraphService {
   /**
    * Remove a deleted graph and everything it holds for good. Only a graph
    * deleted before can be, and only by a caller who gives its `name`, so that
-   * a wrong id removes nothing.
+   * a wrong id removes nothing. Refused (`GraphInUseError`) while a copy, an
+   * export, a branch, a merge or a read of the whole graph is under way, which
+   * would end with part of it.
+   *
+   * `complete: false` when the graph is gone but some of its files could not
+   * be removed: the next start removes them (`finishRemovals`).
    */
-  async deleteGraphPermanently(id: string, name: unknown): Promise<void> {
-    const graph = await this.requireDeleted(id, 'permanently deleted');
-    if (typeof name !== 'string' || name.trim() !== graph.name.trim()) {
-      throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+  async deleteGraphPermanently(id: string, name: unknown): Promise<{ complete: boolean }> {
+    assertSafeGraphId(id);
+    return withGraphWrite(id, async () => {
+      const graph = await this.requireDeleted(id, 'permanently deleted');
+      if (typeof name !== 'string' || typedName(name) !== typedName(graph.name)) {
+        throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+      }
+      if (!(await this.graphRepository.beginRemoval(id))) throw new NotFoundError('Graph not found', 'Graph', id);
+      const complete = await this.finishRemoval(id);
+      this.announceRemoved(id, graph.name);
+      return { complete };
+    });
+  }
+
+  /** Remove what is left of a graph whose removal was begun; false when some of it would not go. */
+  private async finishRemoval(id: string): Promise<boolean> {
+    try {
+      await this.removeGraphData?.(id);
+      await this.graphRepository.finishRemoval(id);
+      return true;
+    } catch (error) {
+      this.logger.error(
+        'Could not remove everything of a permanently deleted graph; the next start tries again',
+        error,
+        {
+          graphId: id,
+        }
+      );
+      return false;
     }
-    // First, so that what fails here leaves a graph that is still listed as deleted.
-    await this.removeLiveData?.(id);
-    await this.removeGraph(id);
+  }
+
+  /** Finish the removals a stopped process began. Run at start; the ids of the graphs that are now gone. */
+  async finishRemovals(): Promise<string[]> {
+    const done: string[] = [];
+    for (const { id, name } of await this.graphRepository.unfinishedRemovals()) {
+      this.logger.warn('Finishing the removal of a permanently deleted graph', { graphId: id, name });
+      if (await this.finishRemoval(id)) done.push(id);
+    }
+    return done;
   }
 
   /**
-   * Remove a graph for good (a copy that failed, or `deleteGraphPermanently`),
+   * Remove a graph for good that nobody could open yet (a copy that failed),
    * and tell the graph list it is gone. A graph that is not there already is
    * no error.
    */
@@ -628,11 +691,15 @@ export class GraphService {
       before = null;
     }
     if (!(await this.graphRepository.hardDelete(id))) return;
+    this.announceRemoved(id, before?.name);
+  }
+
+  private announceRemoved(id: string, name: string | undefined): void {
     this.announce(id, {
       kind: 'graph',
       operation: 'delete',
-      ...(before ? { name: before.name } : {}),
-      summary: before ? `Removed the graph “${before.name}”` : 'Removed a graph',
+      ...(name !== undefined ? { name } : {}),
+      summary: name !== undefined ? `Removed the graph “${name}”` : 'Removed a graph',
     });
   }
 
@@ -703,7 +770,17 @@ export class GraphService {
       throw new NotFoundError('Version not found', 'Version', version.toString());
     }
 
-    const versionRef = await this.graphRepository.rollback(graphId, version, userId);
+    const versionRef = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
+      if (!(error instanceof UnreadableRecordsError)) throw error;
+      throw new DataCorruptionError(
+        `Version ${version} was not restored. ${error.message} Nothing was changed.`,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        error
+      );
+    });
     await this.onHeadReplaced?.(graphId, 'rollback');
     return versionRef;
   }
@@ -727,6 +804,13 @@ export class GraphService {
       throw new ValidationError('version must be a non-negative integer', 'version', version);
     }
 
+    assertSafeGraphId(sourceGraphId);
+    // Its original cannot be removed for good until the branch is made of it.
+    return withGraphRead(sourceGraphId, 'branch', () => this.branchGraphNow(sourceGraphId, request));
+  }
+
+  private async branchGraphNow(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+    const { version } = request;
     const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');
 
     const branchGraph = await this.graphRepository
@@ -737,9 +821,9 @@ export class GraphService {
         ...(version === undefined ? [] : [request.version])
       )
       .catch((error: unknown) => {
-        if (version === undefined || error instanceof AppError) throw error;
+        if (error instanceof AppError && !(error instanceof UnreadableRecordsError)) throw error;
         throw new DataCorruptionError(
-          `No branch was made: a record of version ${String(version)} is missing or damaged, and leaving it out would read as a deletion in a later merge`,
+          `No branch was made. ${error instanceof Error ? error.message : String(error)}`,
           undefined,
           undefined,
           undefined,
@@ -799,10 +883,14 @@ export class GraphService {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
     // A preview writes nothing, so it waits for no one.
-    if (request.dryRun) return this.mergeGraphNow(targetGraphId, request);
+    assertSafeGraphId(targetGraphId);
+    const { sourceGraphId } = request;
+    if (typeof sourceGraphId === 'string') assertSafeGraphId(sourceGraphId);
+    const merge = () => withGraphRead(sourceGraphId, 'merge', () => this.mergeGraphNow(targetGraphId, request));
+    if (request.dryRun) return withGraphRead(targetGraphId, 'merge', merge);
     // The only write on the target, from the head it is computed against (and
     // held to the versions expected) to the live store it leaves.
-    return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));
+    return withGraphWrite(targetGraphId, merge);
   }
 
   private async mergeGraphNow(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
@@ -1073,12 +1161,20 @@ export class GraphService {
   }
 
   /**
-   * Get the full data for a graph
+   * Get the full data for a graph at its head, or at `version`. For showing:
+   * a record that cannot be read is left out, and named in `unreadable`.
    */
-  async getGraphData(graphId: string, version?: number): Promise<ResolvedGraphData> {
-    await this.usableGraph(graphId);
-
-    return this.graphRepository.checkout(graphId, version);
+  async getGraphData(
+    graphId: string,
+    version?: number
+  ): Promise<ResolvedGraphData & { unreadable: Array<{ type: EntityType; id: string }> }> {
+    assertSafeGraphId(graphId);
+    return withGraphRead(graphId, 'read', async () => {
+      await this.usableGraph(graphId);
+      const unreadable: Array<{ type: EntityType; id: string }> = [];
+      const data = await this.graphRepository.checkout(graphId, version, { missing: unreadable });
+      return { ...data, unreadable };
+    });
   }
 
   /**

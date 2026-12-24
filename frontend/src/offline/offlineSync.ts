@@ -65,6 +65,7 @@ import {
 } from './mutationQueue'
 import { applyMetadataPatch } from './metadataPatch'
 import {
+  GraphDeletedError,
   HttpMutationError,
   getHttpStatus,
   replayMutationQueue,
@@ -92,6 +93,27 @@ async function graphIsDeleted(response: Response): Promise<boolean> {
     return (body.data?.status ?? body.status) === 'deleted'
   } catch {
     return false
+  }
+}
+
+/** The most graphs the server lists at a time. */
+const GRAPHS_PAGE = 1000
+
+/** The name of a graph among those the server can restore; null when it is not one of them. */
+async function deletedGraphName(baseURL: string, graphId: string, headers: Record<string, string>): Promise<string | null> {
+  for (let offset = 0; ; offset += GRAPHS_PAGE) {
+    const response = await fetch(`${baseURL}/graphs?status=deleted&limit=${GRAPHS_PAGE}&offset=${offset}`, {
+      headers,
+      cache: 'no-store',
+      signal: requestSignal(),
+    })
+    if (response.status === 404) return null
+    // Not knowing is no reason to give the write up: it is asked again later.
+    if (!response.ok) throw new Error(`The deleted graphs could not be read (status ${response.status})`)
+    const { data } = (await response.json()) as { data?: Array<{ id: string; name: string }> }
+    const found = data?.find((graph) => graph.id === graphId)
+    if (found) return found.name
+    if (!data || data.length < GRAPHS_PAGE) return null
   }
 }
 
@@ -161,6 +183,8 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
         // blame the wrong one.
         const probe = await fetch(`${baseURL}/graphs/${encodeURIComponent(mutation.graphId)}`, { headers }).catch(() => null)
         if (probe?.status === 404 || (probe?.ok && (await graphIsDeleted(probe)))) {
+          const name = probe.status === 404 ? await deletedGraphName(baseURL, mutation.graphId, headers) : null
+          if (name !== null) throw new GraphDeletedError(mutation.graphId, name)
           throw new HttpMutationError(404, `${GRAPH_GONE_PREFIX}${mutation.graphId}`)
         }
       }
@@ -268,10 +292,13 @@ export async function submitMutation<T>(
 
   if (!checkOnline()) return queueWrite()
 
+  // Written to, so it is not deleted any more: what waited for its restore goes first.
+  if (graphId !== null) deletedGraphs.delete(graphId)
+
   // Ordering: never send over the top of queued work, and never send while a
   // replay pass is walking the queue. Not in the demo, which never replays: a
   // queue an earlier version left there would hold every write behind it.
-  if (!DEMO_MODE && (getQueueSize() > 0 || replayInFlight !== null)) return queueWrite()
+  if (!DEMO_MODE && (replayInFlight !== null || !getQueuedMutations().every(waitsForRestore))) return queueWrite()
 
   try {
     return { delivery: 'sent', value: await options.send(input) }
@@ -358,12 +385,51 @@ function formatRejection(rejected: RejectedMutation): string {
 // Replay
 // ---------------------------------------------------------------------------
 
-/** Mirror the queue's size, and how much of it predates graph recording, into the store. */
+/**
+ * The deleted graphs whose queued writes wait for a restore, with their names.
+ * In memory: a reload, and a connection that returns, ask the server once more.
+ */
+const deletedGraphs = new Map<string, string>()
+
+/** Writes to other graphs do not queue behind these. */
+const waitsForRestore = ({ graphId }: QueuedMutation): boolean => typeof graphId === 'string' && deletedGraphs.has(graphId)
+
+/** A graph was restored, or removed for good: send what waited for it, or learn that it is lost. */
+export function releaseGraphWrites(graphId: string): void {
+  if (!deletedGraphs.delete(graphId)) return
+  retryAttempt = 0
+  cancelScheduledReplay()
+  syncQueueCounts()
+  // A pass under way took the graph for deleted when it began: another follows it.
+  if (isOnline()) void (replayInFlight ?? Promise.resolve()).then(() => replayQueuedMutations(activeSyncOptions ?? {}))
+}
+
+/** The person gave up the writes that waited for a deleted graph. Returns how many. */
+export function discardGraphWrites(graphId: string): number {
+  const name = deletedGraphs.get(graphId)
+  const waiting = getQueuedMutations().filter((mutation) => mutation.graphId === graphId)
+  for (const mutation of waiting) removeMutation(mutation.id)
+  deletedGraphs.delete(graphId)
+  syncQueueCounts()
+  if (waiting.length > 0) {
+    useGlobalStore.getState().addError({
+      type: 'info',
+      message: `Discarded ${waiting.length} saved ${waiting.length === 1 ? 'change' : 'changes'} made in ${name === undefined ? 'a deleted graph' : `“${name}”`}.`,
+    })
+  }
+  return waiting.length
+}
+
+/** Mirror the queue's size, how much of it predates graph recording and how much waits for a restore, into the store. */
 function syncQueueCounts(): void {
   const queue = getQueuedMutations()
   const state = useGlobalStore.getState()
   state.setPendingMutationCount(queue.length)
   state.setUnscopedMutationCount(queue.filter(isUnscoped).length)
+  const waiting = [...deletedGraphs]
+    .map(([graphId, name]) => ({ graphId, name, count: queue.filter((mutation) => mutation.graphId === graphId).length }))
+    .filter(({ count }) => count > 0)
+  if (JSON.stringify(waiting) !== JSON.stringify(state.deletedGraphMutations)) state.setDeletedGraphMutations(waiting)
 }
 
 /**
@@ -502,6 +568,8 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     // A write queued before the graph was recorded waits for the person's
     // choice (send to the open graph, or discard), not for a retry.
     holdWhen: isUnscoped,
+    deletedGraphs: [...deletedGraphs.keys()],
+    onGraphDeleted: ({ graphId, graphName }) => deletedGraphs.set(graphId, graphName),
     onRejected: (rejected) => {
       addNotification(formatRejection(rejected))
     },
@@ -532,7 +600,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     if (activeSyncOptions === null) return
     // Held writes wait for a decision; a pass or a retry would change nothing.
     if (result.held) return
-    if (!isOnline() || result.remaining === 0) {
+    if (!isOnline() || getQueuedMutations().every(waitsForRestore)) {
       retryAttempt = 0
       return
     }
@@ -578,6 +646,8 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
 
     if (online && !wasOnline) {
       retryAttempt = 0
+      // It may have been restored meanwhile.
+      deletedGraphs.clear()
       void replayQueuedMutations(options)
     }
   })
@@ -590,6 +660,7 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
   return () => {
     activeSyncOptions = null
     cancelScheduledReplay()
+    deletedGraphs.clear()
     unsubscribeQueue()
     unsubscribeConnectivity()
   }

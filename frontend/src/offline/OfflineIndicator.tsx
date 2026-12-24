@@ -23,6 +23,7 @@ export function OfflineIndicator() {
   const pendingMutationCount = useGlobalStore((state) => state.pendingMutationCount)
   const syncInProgress = useGlobalStore((state) => state.syncInProgress)
   const unscoped = useGlobalStore((state) => state.unscopedMutationCount)
+  const deleted = useGlobalStore((state) => state.deletedGraphMutations.reduce((sum, { count }) => sum + count, 0))
 
   if (isOnline && pendingMutationCount === 0) return null
 
@@ -38,6 +39,9 @@ export function OfflineIndicator() {
     // Waiting for a person, not for the network: the prompt in the notification
     // stack asks what to do with them.
     message = `${unscoped} ${unscoped === 1 ? 'change needs' : 'changes need'} a decision before sending`
+  } else if (deleted > 0 && deleted === pendingMutationCount && !syncInProgress) {
+    // So do those whose graph was deleted (`DeletedGraphPrompt`).
+    message = `${deleted} ${deleted === 1 ? 'change waits' : 'changes wait'} for a deleted graph`
   } else if (syncInProgress) {
     message = `Syncing ${pendingMutationCount} queued ${changes}…`
   } else {

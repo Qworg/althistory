@@ -1,11 +1,12 @@
 /** Deleting, restoring and switching from the Graph Manager, with the real hooks over a small server (#167). */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { GraphManagerModal } from './GraphManagerModal'
 import { apiClient } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
+import { setWaitingSwitch } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Graph } from '@/types'
 
@@ -172,6 +173,28 @@ describe('the Deleted section (#167)', () => {
     expect(await screen.findByText('“Vael” was permanently deleted.')).toBeInTheDocument()
     expect(apiClient.graphs.deletePermanently).toHaveBeenLastCalledWith('vael', 'Vael')
     expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
+    // Not lost with the row its button was in.
+    expect(screen.getByText('“Vael” was permanently deleted.')).toHaveFocus()
+  })
+
+  it('takes a name with a run of spaces as it can be typed, and says what goes with it', async () => {
+    graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, name: 'Vael,  as it was' } : each))
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: /^Delete Vael.*permanently$/ }))
+    const dialog = screen.getByRole('dialog', { name: /^Permanently delete/ })
+    expect(dialog).toHaveTextContent('are removed for good, with the server’s backups and exports of it. Files you downloaded stay.')
+    await user.type(within(dialog).getByRole('textbox'), 'Vael, as it was')
+    expect(within(dialog).getByRole('button', { name: 'Delete permanently' })).toBeEnabled()
+  })
+
+  it('does not say that what is done there applies to the open graph, when that changes elsewhere', async () => {
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    act(() => setWaitingSwitch({ id: 'clerks', name: 'Clerks Prevail' }))
+    expect(within(screen.getByRole('dialog', { name: /^Permanently delete/ })).queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
+    act(() => setWaitingSwitch(null))
   })
 })
 

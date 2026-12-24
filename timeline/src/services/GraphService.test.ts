@@ -245,11 +245,15 @@ describe('GraphService', () => {
         description: '  Updated description  ',
       });
 
-      expect(mockGraphRepository.update).toHaveBeenCalledWith('graph_123', {
-        name: 'Updated Name',
-        description: 'Updated description',
-        status: undefined,
-      });
+      expect(mockGraphRepository.update).toHaveBeenCalledWith(
+        'graph_123',
+        {
+          name: 'Updated Name',
+          description: 'Updated description',
+          status: undefined,
+        },
+        expect.any(Function)
+      );
     });
 
     it('should throw NotFoundError when graph does not exist', async () => {
@@ -1765,7 +1769,7 @@ describe('GraphService', () => {
 
       await graphService.getGraphData('graph_123', 1);
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1);
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1, { missing: [] });
     });
 
     it('should throw NotFoundError when graph does not exist', async () => {

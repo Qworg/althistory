@@ -44,6 +44,9 @@ interface GlobalState {
   // How many of those predate graph recording (see offlineSync.ts); the
   // indicator asks what to do with them.
   unscopedMutationCount: number
+  // Those made in a graph that is deleted, by graph: they wait for its restore
+  // (see offlineSync.ts).
+  deletedGraphMutations: Array<{ graphId: string; name: string; count: number }>
   // True while a replay pass is walking the queue. The indicator uses it to say
   // "Syncing" only when a pass is actually running.
   syncInProgress: boolean
@@ -93,6 +96,7 @@ interface GlobalState {
   setOnline: (online: boolean) => void
   setPendingMutationCount: (count: number) => void
   setUnscopedMutationCount: (count: number) => void
+  setDeletedGraphMutations: (waiting: Array<{ graphId: string; name: string; count: number }>) => void
   setSyncInProgress: (inProgress: boolean) => void
   
   // Persistence actions
@@ -213,6 +217,7 @@ export const useGlobalStore = create<GlobalState>()(
       isOnline: true,
       pendingMutationCount: 0,
       unscopedMutationCount: 0,
+      deletedGraphMutations: [],
       syncInProgress: false,
 
       // Selection actions
@@ -368,6 +373,7 @@ export const useGlobalStore = create<GlobalState>()(
       setOnline: (online) => set({ isOnline: online }),
       setPendingMutationCount: (count) => set({ pendingMutationCount: count }),
       setUnscopedMutationCount: (count) => set({ unscopedMutationCount: count }),
+      setDeletedGraphMutations: (waiting) => set({ deletedGraphMutations: waiting }),
       setSyncInProgress: (inProgress) => set({ syncInProgress: inProgress }),
       
       // Persistence actions

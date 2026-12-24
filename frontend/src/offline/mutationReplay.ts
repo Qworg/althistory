@@ -29,6 +29,10 @@
  *    stays queued (it may be sent again) and the failure is reported through
  *    `onStorageError`; the pass stops so the rest stays in order. A write is only
  *    counted as `replayed` once it is gone from storage.
+ * 5. A write to a deleted graph (`GraphDeletedError`) can be sent once the
+ *    graph is restored. It stays queued with every later write to that graph,
+ *    in order, and `onGraphDeleted` is told; it is not retried. Writes to other
+ *    graphs still replay.
  *
  * What this does NOT do
  * ---------------------
@@ -65,6 +69,18 @@ export class HttpMutationError extends Error {
   ) {
     super(message)
     this.name = 'HttpMutationError'
+  }
+}
+
+/** The write's graph was deleted, and can be restored: the write waits for that. */
+export class GraphDeletedError extends HttpMutationError {
+  constructor(
+    public readonly graphId: string,
+    /** What the graph is called. */
+    public readonly graphName: string,
+  ) {
+    super(404, `The graph ${graphId} is deleted`)
+    this.name = 'GraphDeletedError'
   }
 }
 
@@ -119,6 +135,8 @@ export interface ReplayResult {
    * will not change that, so it is not `retryable`: a person has to decide.
    */
   held: boolean
+  /** True when writes were left because their graph is deleted. They wait for its restore, not for a retry. */
+  deleted?: boolean
 }
 
 export interface ReplayOptions {
@@ -129,6 +147,10 @@ export interface ReplayOptions {
    * it never marks its `entityKey` as failed.
    */
   holdWhen?: (mutation: QueuedMutation) => boolean
+  /** Graphs known to be deleted: their writes are left queued without asking the server. */
+  deletedGraphs?: readonly string[]
+  /** The graph of this write is deleted; it and the graph's later writes stay queued. */
+  onGraphDeleted?: (error: GraphDeletedError) => void
   /** Connectivity check between writes. Defaults to always-online. */
   isOnline?: () => boolean
   onRejected?: (rejected: RejectedMutation) => void
@@ -194,6 +216,8 @@ async function executeReplayPass(
   const failedEntityKeys = new Set<string>()
   let retryable = false
   let held = false
+  const deletedGraphs = new Set<string | null | undefined>(options.deletedGraphs)
+  let deleted = false
 
   // Snapshot so writes enqueued during replay are not part of this pass.
   const snapshot = readMutationQueue()
@@ -204,6 +228,11 @@ async function executeReplayPass(
     if (options.holdWhen?.(mutation)) {
       held = true
       break
+    }
+
+    if (deletedGraphs.has(mutation.graphId)) {
+      deleted = true
+      continue
     }
 
     if (mutation.entityKey !== undefined && failedEntityKeys.has(mutation.entityKey)) {
@@ -227,6 +256,13 @@ async function executeReplayPass(
     } catch (error) {
       const status = getHttpStatus(error)
       const message = error instanceof Error ? error.message : String(error)
+
+      if (error instanceof GraphDeletedError) {
+        deleted = true
+        deletedGraphs.add(error.graphId)
+        options.onGraphDeleted?.(error)
+        continue
+      }
 
       if (!isRetryableStatus(status)) {
         const rejection: RejectedMutation = {
@@ -262,7 +298,7 @@ async function executeReplayPass(
     replayed.push(mutation.id)
   }
 
-  return { replayed, rejected, remaining: readMutationQueue().length, retryable, held }
+  return { replayed, rejected, remaining: readMutationQueue().length, retryable, held, deleted }
 }
 
 /**

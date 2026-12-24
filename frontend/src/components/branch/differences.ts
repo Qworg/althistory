@@ -12,7 +12,8 @@ import {
   type EventComparisonItem,
   type FieldChange,
 } from '@/utils/divergenceAnalysis'
-import type { GraphContents } from '@/types'
+import type { GraphContents, UnreadableRecord } from '@/types'
+import { joinList, quoted } from './branchUi'
 import { fieldOf, showField, type MergeRecord } from './mergeFields'
 
 export type DiffStatus = EventComparisonItem['status']
@@ -41,13 +42,45 @@ export function describeChanges(
 }
 
 /** What the ids in the records are called; the second side's names win, as it is the one described. */
-export function namesOf(...sides: ReadonlyArray<Pick<GraphContents, 'events' | 'arcs'>>): Map<string, string> {
+export function namesOf(...sides: ReadonlyArray<Pick<GraphContents, 'events' | 'arcs' | 'pressures'>>): Map<string, string> {
   const known = new Map<string, string>()
-  for (const { events, arcs } of sides) {
+  for (const { events, arcs, pressures = [] } of sides) {
+    for (const pressure of pressures) known.set(pressure.id, pressure.description)
     for (const event of events) known.set(event.id, event.description)
     for (const arc of arcs) known.set(arc.id, arc.name)
   }
   return known
+}
+
+const KIND_WORDS: Record<UnreadableRecord['type'], string> = {
+  event: 'event',
+  arc: 'arc',
+  relationship: 'causal link',
+  pressure: 'inferred pressure',
+}
+
+/** "the event “The strike” and the arc a-12": records that cannot be read, by name where another side has it. */
+export function describeUnreadable(records: readonly UnreadableRecord[], names: ReadonlyMap<string, string>): string {
+  const said = records.slice(0, 5).map(({ type, id }) => {
+    const name = names.get(id)
+    return `the ${KIND_WORDS[type]} ${name === undefined ? id : quoted(name)}`
+  })
+  return joinList(records.length > said.length ? [...said, `${records.length - said.length} more`] : said)
+}
+
+/** `contents` without the records of `unreadable`: what cannot be read on one side is not compared. */
+export function withoutRecords(contents: GraphContents, unreadable: readonly UnreadableRecord[]): GraphContents {
+  if (unreadable.length === 0) return contents
+  const left = new Set(unreadable.map(({ type, id }) => `${type}:${id}`))
+  const kept = <T extends { id: string }>(type: UnreadableRecord['type'], records: T[]): T[] =>
+    records.filter(({ id }) => !left.has(`${type}:${id}`))
+  return {
+    ...contents,
+    events: kept('event', contents.events),
+    arcs: kept('arc', contents.arcs),
+    relationships: kept('relationship', contents.relationships),
+    pressures: kept('pressure', contents.pressures ?? []),
+  }
 }
 
 /** An arc or a causal link that is not the same in both. */

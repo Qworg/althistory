@@ -1,0 +1,141 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { apiClient, APIError } from '@/services/api'
+import { useGlobalStore } from '@/stores/globalStore'
+import type { Graph } from '@/types'
+import { DeletedGraphPrompt } from './DeletedGraphPrompt'
+import { clearMutationQueue, enqueueMutation, readMutationQueue } from './mutationQueue'
+import { OfflineIndicator } from './OfflineIndicator'
+import { releaseGraphWrites, startOfflineSync, submitMutation } from './offlineSync'
+
+vi.mock('./connectivity', () => ({
+  isOnline: vi.fn(() => true),
+  subscribeConnectivity: vi.fn(() => () => {}),
+}))
+
+type State = 'there' | 'deleted' | 'gone'
+let graphs: Record<string, State>
+let sent: string[]
+let fetchMock: ReturnType<typeof vi.fn>
+let stop: () => void
+
+const answer = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status })
+const queueEvent = (description: string, graphId: string) =>
+  enqueueMutation({ method: 'POST', url: '/events', body: { description }, graphId })
+const waiting = () => readMutationQueue().map(({ body }) => (body as { description: string }).description)
+const notices = () => useGlobalStore.getState().errors.map(({ message }) => message)
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 30)))
+const start = async () => {
+  stop = startOfflineSync({ retryBaseDelayMs: 5 })
+  await settle()
+}
+const open = () => {
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DeletedGraphPrompt />
+      <OfflineIndicator />
+      <main id="main-view" tabIndex={-1} />
+    </QueryClientProvider>
+  )
+  return userEvent.setup()
+}
+
+/** They used to be thrown away as "the graph no longer exists", though it could be restored. */
+describe('edits made offline in a graph that was deleted meanwhile', () => {
+  beforeEach(() => {
+    clearMutationQueue()
+    localStorage.clear()
+    graphs = { engine: 'deleted', vael: 'there' }
+    sent = []
+    fetchMock = vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url.includes('/graphs?status=deleted')) {
+        const data = Object.keys(graphs).filter((id) => graphs[id] === 'deleted').map((id) => ({ id, name: `Graph ${id}` }))
+        return answer(200, { data })
+      }
+      const probed = /\/graphs\/(\w+)$/.exec(url)
+      if (probed) return answer(graphs[probed[1]!] === 'there' ? 200 : 404)
+      if (graphs[(init.headers as Record<string, string>)['X-Graph-Id']!] !== 'there') return answer(404)
+      sent.push((JSON.parse(String(init.body)) as { description: string }).description)
+      return answer(201)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.spyOn(apiClient.graphs, 'restore').mockImplementation(async (id) => {
+      graphs[id] = 'there'
+      return { id } as Graph
+    })
+    useGlobalStore.setState({ errors: [], isOnline: true, pendingMutationCount: 0, deletedGraphMutations: [] })
+  })
+  afterEach(() => {
+    stop()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    localStorage.clear()
+  })
+
+  it('stay, in order, with those of other graphs sent; and are sent once the graph is restored', async () => {
+    queueEvent('first', 'engine')
+    queueEvent('second', 'engine')
+    queueEvent('elsewhere', 'vael')
+    await start()
+    expect(waiting()).toEqual(['first', 'second'])
+    expect(sent).toEqual(['elsewhere'])
+    expect(notices()).toEqual([])
+    const asked = fetchMock.mock.calls.length
+    await settle()
+    expect(fetchMock).toHaveBeenCalledTimes(asked)
+
+    const user = open()
+    const prompt = screen.getByRole('group', { name: 'Changes made in the deleted graph Graph engine' })
+    expect(prompt).toHaveTextContent('2 changes saved on this device were made in “Graph engine”, which has been deleted. They stay here')
+    expect(screen.getByTestId('offline-indicator')).toHaveTextContent('2 changes wait for a deleted graph')
+
+    // An edit of another graph does not queue up behind them.
+    const send = vi.fn(async () => 'sent')
+    const outcome = await submitMutation({ method: 'POST', url: '/events', body: {}, graphId: 'vael' }, { send })
+    expect(outcome).toMatchObject({ delivery: 'sent' })
+
+    await user.click(within(prompt).getByRole('button', { name: 'Restore the graph' }))
+    await waitFor(() => expect(sent).toEqual(['elsewhere', 'first', 'second']))
+    await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
+    expect(document.getElementById('main-view')).toHaveFocus()
+    expect(waiting()).toEqual([])
+  })
+
+  it('are reported as lost once the graph is deleted permanently', async () => {
+    queueEvent('first', 'engine')
+    await start()
+    graphs.engine = 'gone'
+    releaseGraphWrites('engine')
+    await settle()
+    expect(waiting()).toEqual([])
+    expect(notices()).toEqual([expect.stringContaining('no longer exists')])
+  })
+
+  it('go when the person discards them, after a second question', async () => {
+    queueEvent('first', 'engine')
+    await start()
+    const user = open()
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(waiting()).toEqual(['first'])
+    await user.click(screen.getByRole('button', { name: 'Discard 1 change?' }))
+    expect(waiting()).toEqual([])
+    expect(notices()).toEqual(['Discarded 1 saved change made in “Graph engine”.'])
+  })
+
+  it('stay when the restore fails, which says why; and are sent when someone else restored it', async () => {
+    queueEvent('first', 'engine')
+    await start()
+    const user = open()
+    vi.mocked(apiClient.graphs.restore).mockRejectedValueOnce(new APIError('The graph is busy', 503))
+    await user.click(screen.getByRole('button', { name: 'Restore the graph' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t restore it: The graph is busy')
+    expect(waiting()).toEqual(['first'])
+
+    graphs.engine = 'there'
+    vi.mocked(apiClient.graphs.restore).mockRejectedValueOnce(new APIError('The graph is not deleted', 409))
+    await user.click(screen.getByRole('button', { name: 'Restore the graph' }))
+    await waitFor(() => expect(sent).toEqual(['first']))
+  })
+})

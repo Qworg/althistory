@@ -108,6 +108,48 @@ describe('viewing a version (#184)', () => {
     expect(screen.queryByText(/Since version 3/)).not.toBeInTheDocument()
   })
 
+  it('shows inferred pressures that differ, though nothing else does', async () => {
+    const pressure = (id: string, description: string, confidence_score = 0.5) => ({ id, description, confidence_score, pressure_type: 'economic' as const })
+    contents[3] = { ...NOW, pressures: [pressure('p1', 'Debt'), pressure('p2', 'Unrest')] }
+    contents[7] = { ...NOW, pressures: [pressure('p1', 'Debt', 0.9), pressure('p3', 'Reform')] }
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'View version 3' }))
+    const dialog = screen.getByRole('dialog')
+    expect(await within(dialog).findByText(/Since version 3: 1 added, 1 changed and 1 deleted\./)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Nothing differs/)).not.toBeInTheDocument()
+    const rows = within(dialog).getAllByRole('listitem').map((row) => row.textContent)
+    expect(rows).toEqual([
+      expect.stringMatching(/Changed since.*Debt.*\(inferred pressure\).*Confidence: .*0\.5.* → .*0\.9/),
+      expect.stringMatching(/Added since.*Reform/),
+      expect.stringMatching(/Deleted since.*Unrest/),
+    ])
+  })
+
+  it('names the records of a damaged version, compares the rest, and does not offer to restore it', async () => {
+    contents[3] = { ...THEN, events: [THEN.events[1]!], unreadable: [{ type: 'event', id: 'e1' }] }
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'View version 3' }))
+    const dialog = screen.getByRole('dialog')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      '1 record of version 3 can’t be read: the event “The engine is paid for”. It is left out below, and the version can’t be restored or branched from.'
+    )
+    // Neither "added since" nor "changed since": nothing is known of it.
+    const rows = within(dialog).getAllByRole('listitem').map((row) => row.textContent)
+    expect(rows.filter((row) => /The engine is paid for(?! →)/.test(row ?? ''))).toEqual([])
+    expect(dialog).not.toHaveTextContent('Restoring it undoes all of this.')
+    expect(within(dialog).getByRole('button', { name: 'Restore version 3…' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Branch from version 3…' })).toBeDisabled()
+  })
+
+  it('says before a restore that the version is damaged', async () => {
+    contents[3] = { ...THEN, events: [THEN.events[1]!], unreadable: [{ type: 'event', id: 'e1' }] }
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: /Restore.*version 3/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Restore version 3?' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Version 3 can’t be restored: 1 record of it can’t be read, the event e1.')
+    expect(within(dialog).getByRole('button', { name: 'Restore version 3' })).toBeDisabled()
+  })
+
   it('draws a large version a page at a time', async () => {
     contents[3] = { events: Array.from({ length: 5000 }, (_, i) => event(`x${i}`, `Event ${i}`, 1000 + (i % 900))), arcs: [], relationships: [] }
     contents[7] = { events: [], arcs: [], relationships: [] }

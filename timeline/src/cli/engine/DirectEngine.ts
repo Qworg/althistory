@@ -397,8 +397,8 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     await this.requireGraph(sourceId);
     await this.requireGraph(targetId);
-    const sourceData = await container.graphRepository.checkout(sourceId);
-    const targetData = await container.graphRepository.checkout(targetId);
+    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { strict: true });
+    const targetData = await container.graphRepository.checkout(targetId, undefined, { strict: true });
 
     const sourceEvents = Object.keys(sourceData.events);
     const targetEvents = Object.keys(targetData.events);

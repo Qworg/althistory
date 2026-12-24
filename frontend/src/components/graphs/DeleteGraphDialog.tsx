@@ -68,13 +68,16 @@ interface PermanentDeleteDialogProps {
   onDeleted: () => void
 }
 
+/** A name as it can be typed: the page shows a run of spaces as one. The server compares it the same way. */
+const asTyped = (name: string): string => name.normalize('NFC').replace(/\s+/g, ' ').trim()
+
 /** The one deletion that cannot be undone: asked for by typing the graph's name. */
 export function PermanentDeleteDialog({ graph, graphs, onClose, onDeleted }: PermanentDeleteDialogProps) {
   const [typed, setTyped] = useState('')
   const [error, setError] = useState<string | null>(null)
   const deletion = useDeleteGraphPermanently()
   const id = useId()
-  const matches = typed.trim() === graph.name.trim()
+  const matches = asTyped(typed) === asTyped(graph.name)
   const hasBranches = graphs.some((each) => each.parentGraphId === graph.id)
 
   const submit = async (event: FormEvent) => {
@@ -96,6 +99,8 @@ export function PermanentDeleteDialog({ graph, graphs, onClose, onDeleted }: Per
       title={`Permanently delete ${quoted(graph.name)}?`}
       size="md"
       busy={deletion.isPending}
+      // A deleted graph is never the open one: a change of that is nothing to this dialog.
+      graphNotice={false}
       footer={
         <div className="flex flex-wrap justify-end gap-3">
           <button type="button" onClick={onClose} disabled={deletion.isPending} className={SECONDARY_BUTTON}>
@@ -114,7 +119,8 @@ export function PermanentDeleteDialog({ graph, graphs, onClose, onDeleted }: Per
     >
       <form id={`${id}-form`} onSubmit={submit} className="space-y-3 text-sm text-ink">
         <p>
-          Its {contentsOf(graph)} are removed for good. This cannot be undone.
+          Its {contentsOf(graph)} are removed for good, with the server’s backups and exports of it. Files you downloaded
+          stay. This cannot be undone.
           {hasBranches && ' Its branches stay, but can never be compared or merged with it again.'}
         </p>
         <div>

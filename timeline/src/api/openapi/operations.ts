@@ -232,29 +232,33 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'Delete a graph. It keeps its events, arcs, links and versions, is not found by any other route, and can be restored.',
     response: 'GenericObject',
     auth: 'required',
+    waitsForGraph: true,
   },
   'POST /api/graphs/:id/restore': {
     summary:
       'Bring a deleted graph back as it was: the same id, contents, versions and status. `GET /api/graphs?status=deleted` lists the deleted graphs.',
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       404: 'The graph does not exist, or was permanently deleted.',
       409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`).',
-      503: 'Its contents could not be checked against its newest version (code `GRAPH_REPAIR_FAILED`); it stays deleted.',
+      503: 'Its contents could not be checked against its newest version (code `GRAPH_REPAIR_FAILED`), and it stays deleted; or it is busy with another change (code `GRAPH_BUSY`): try again after `Retry-After`.',
     },
   },
   'POST /api/graphs/:id/delete-permanently': {
     summary:
-      'Remove a deleted graph, its contents and its versions for good. Needs `admin`, and the name of the graph in the body.',
+      'Remove a deleted graph for good: its contents, its versions, its backups and the finished exports made from it. ' +
+      'Needs `admin`, and the name of the graph in the body.',
     request: 'PermanentDeletionRequest',
     requestRequired: true,
     response: 'GenericObject',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
-      400: 'The name is not the name of the graph.',
+      400: 'The name is not the name of the graph (a run of spaces counts as one).',
       404: 'The graph does not exist.',
-      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first.',
+      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first. Or a copy, an export, a branch, a merge or a read of the whole graph is under way (code `GRAPH_IN_USE`): nothing was removed; ask again when it is done.',
     },
   },
   'POST /api/graphs/:id/activate': {
@@ -297,6 +301,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: {
       400: 'The version is not a non-negative integer.',
       404: 'The graph or the version does not exist.',
+      500: 'A record of that version cannot be read (code `DATA_CORRUPTION`, which names it): nothing was changed.',
     },
   },
   'POST /api/graphs/:id/branch': {
@@ -309,6 +314,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: {
       400: 'The name is missing, or the version is not a non-negative integer.',
       404: 'The graph or the version does not exist.',
+      500: 'A record of the graph as it is branched cannot be read (code `DATA_CORRUPTION`, which names it): no branch was made.',
     },
   },
   'GET /api/graphs/:id/branches': {
@@ -339,7 +345,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/data': {
-    summary: 'The contents of a graph at its head, or at one of its versions.',
+    summary:
+      'The contents of a graph at its head, or at one of its versions. Records whose files are missing or damaged are ' +
+      'left out, and named beside `data`: `unreadable: [{ type, id }]` (absent when there are none).',
     response: 'GraphData',
     auth: 'required',
     query: [

@@ -150,6 +150,8 @@ describe('Batch Routes', () => {
         graphContextStore: { getStore: vi.fn().mockResolvedValue({}) },
         changeFeedService: { publish },
         graphWriteVersioningService,
+        // The batch asks again, in its turn, whether the graph is still there.
+        graphService: { requireGraph: async () => undefined },
         graphScopedRepositories: (graphId: string) => {
           scopedGraphIds.push(graphId);
           return Promise.resolve({

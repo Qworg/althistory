@@ -18,6 +18,7 @@ import {
   useActiveGraphId,
   useActiveGraph,
   useGraphHeadVersion,
+  useGraphContents,
 } from '@/hooks/useGraphs'
 import { useEvents, useArcs, useCausalRelationships } from '@/hooks/useAPI'
 import { ModalBase } from '@/components/modals/ModalBase'
@@ -25,7 +26,10 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { GraphVersion } from '@/types'
 import { buildVersionNameLookup, describeVersionChanges, summarizeVersion } from './versionSummary'
 import { describeRestore, groupVersionSessions } from './versionSessions'
-import { VersionViewDialog } from './VersionViewDialog'
+import { DamagedNotice, VersionViewDialog } from './VersionViewDialog'
+import { describeUnreadable, namesOf } from '@/components/branch/differences'
+import { countNoun } from '@/components/branch/branchUi'
+import { APIError } from '@/services/api'
 import { BranchFromVersionDialog } from './BranchFromVersionDialog'
 
 /** Sessions longer than this show their newest edits and fold the rest. */
@@ -159,7 +163,10 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
     } catch (err) {
       console.error('Rollback failed:', err)
       const reason = err instanceof Error && err.message.trim() ? err.message.trim() : 'The server did not say why.'
-      setRestoreError(/[.!?]$/.test(reason) ? reason : `${reason}.`)
+      const said = /[.!?]$/.test(reason) ? reason : `${reason}.`
+      // A damaged version is refused however often it is tried, and the server says so.
+      const damaged = err instanceof APIError && err.code === 'DATA_CORRUPTION'
+      setRestoreError(damaged ? said : `Couldn't restore version ${target}: ${said} Nothing was changed; try again.`)
     }
   }, [restoreTarget, rollbackMutation])
 
@@ -375,6 +382,10 @@ function RestoreVersionDialog({
   const descriptionId = useId()
   const graph = graphName ? `“${graphName}”` : 'this graph'
   const next = headVersion !== null ? headVersion + 1 : null
+  // Read before it is asked for, so that a damaged version says so here. Not
+  // waited for: the server refuses one whatever this finds.
+  const { data: contents } = useGraphContents(graphId, target)
+  const damaged = contents?.unreadable ?? []
   const kept =
     headVersion === null || headVersion <= target
       ? null
@@ -395,7 +406,7 @@ function RestoreVersionDialog({
       <button
         type="button"
         onClick={onConfirm}
-        disabled={isRestoring}
+        disabled={isRestoring || damaged.length > 0}
         aria-describedby={descriptionId}
         className="inline-flex items-center justify-center rounded-md bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -429,12 +440,17 @@ function RestoreVersionDialog({
           </ul>
         )}
         <p>Earlier versions are kept, so you can switch back.</p>
+        {contents && damaged.length > 0 && (
+          <DamagedNotice>
+            Version {target} can’t be restored: {countNoun(damaged.length, 'record')} of it can’t be read, {describeUnreadable(damaged, namesOf(contents))}.
+          </DamagedNotice>
+        )}
         {error && (
           <p
             role="alert"
             className="rounded-md border border-red-200 bg-red-50 p-3 text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
           >
-            Couldn't restore version {target}: {error} Nothing was changed; try again.
+            {error}
           </p>
         )}
       </div>
