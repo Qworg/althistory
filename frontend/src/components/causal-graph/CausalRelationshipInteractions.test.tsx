@@ -555,12 +555,12 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     expect(onRelationshipEdit).toHaveBeenCalledWith(mockCausalRelationships[0])
   })
 
-  // The server's reason is shown, under the heading its status calls for
+  // The server's reason is shown, in the form
   it.each([
-    ['a network failure', new Error('Network error'), 'network'],
-    ['a 409', Object.assign(new Error('Causal relationship already exists between these events'), { status: 409 }), 'request'],
-    ['a 400', Object.assign(new Error('Evidence is too long'), { status: 400 }), 'validation'],
-  ] as const)('reports %s with the reason the server gave, once, and keeps the form', async (_name, failure, type) => {
+    ['a network failure', new Error('Network error'), 'The server didn’t answer.'],
+    ['a 409', Object.assign(new Error('Causal relationship already exists between these events'), { status: 409 }), 'Causal relationship already exists between these events.'],
+    ['a 400', Object.assign(new Error('Evidence is too long'), { status: 400 }), 'Evidence is too long.'],
+  ] as const)('reports %s with the reason the server gave, once, and keeps the form', async (_name, failure, reason) => {
     vi.mocked(apiClient.causal.createLink).mockRejectedValue(failure)
     const onCausalLinkCreate = vi.fn()
 
@@ -600,15 +600,10 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     await user.type(await screen.findByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
     await user.click(await screen.findByRole('button', { name: 'Create Relationship' }))
 
-    await waitFor(() => {
-      expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: `Failed to create causal relationship: ${failure.message}`,
-        type
-      })
-    })
+    expect(await screen.findByRole('alert')).toHaveTextContent(`The link could not be made: ${reason}`)
     // Reported once, and the form stays open with what the user typed, so
     // they can try again without writing the evidence out a second time.
-    expect(mockGlobalStore.addError).toHaveBeenCalledTimes(1)
+    expect(mockGlobalStore.addError).not.toHaveBeenCalled()
     expect(screen.getByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
     // Nothing was saved, so the caller is not told of a new link
