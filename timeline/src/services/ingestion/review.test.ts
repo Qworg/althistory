@@ -11,7 +11,11 @@ const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((dir) => fs.rmSync(dir, { recursive: true, force: true })));
 
 const unused = { sourceType: 'wikipedia' as const, extract: vi.fn() };
-function setUp(file?: string, held: Array<{ description: string; timestamp: string }> = []) {
+function setUp(
+  file?: string,
+  held: Array<{ description: string; timestamp: string }> = [],
+  graphKept?: (graphId: string) => Promise<boolean>
+) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-'));
   dirs.push(dir);
   const jobs = file ?? path.join(dir, 'ingestion-jobs');
@@ -25,6 +29,7 @@ function setUp(file?: string, held: Array<{ description: string; timestamp: stri
     importExecutor: { initialize: async () => undefined, executeImport } as ImportExecutor,
     jobStore: new FileIngestionJobStore(jobs),
     existingEvents: async () => held,
+    graphKept,
   });
   return { orchestrator, executeImport, jobs };
 }
@@ -170,5 +175,71 @@ describe('saved reviews are bounded', () => {
     await orchestrator.approve(jobId, {});
     expect(orchestrator.getJob(jobId)?.extraction.events).toEqual([]);
     expect(fs.readFileSync(path.join(jobs, `${jobId}.json`), 'utf8')).not.toContain('William');
+  });
+});
+
+describe('an approval into a new graph', () => {
+  const newGraph = () => ({
+    create: vi.fn(async () => 'made'),
+    release: vi.fn(async () => undefined),
+    remove: vi.fn(async () => undefined),
+  });
+  const approve = (orchestrator: IngestionOrchestrator, jobId: string, graph: ReturnType<typeof newGraph>) =>
+    orchestrator.approve(jobId, {}, undefined, undefined, graph);
+
+  it('shows the graph only once the import has succeeded', async () => {
+    const { orchestrator, executeImport } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    const graph = newGraph();
+    executeImport.mockImplementation(async () => {
+      expect(graph.release).not.toHaveBeenCalled();
+      return { success: true, warnings: [] } as never;
+    });
+    await approve(orchestrator, jobId, graph);
+    expect(graph.release).toHaveBeenCalledWith('made');
+    expect(graph.remove).not.toHaveBeenCalled();
+  });
+
+  it('removes a graph it cannot show, and keeps the review', async () => {
+    const { orchestrator } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    const graph = newGraph();
+    graph.release.mockRejectedValue(new Error('gone'));
+    await expect(approve(orchestrator, jobId, graph)).rejects.toThrow('gone');
+    expect(graph.remove).toHaveBeenCalledWith('made');
+    expect(orchestrator.getJob(jobId)?.status).toBe('review');
+  });
+
+  /** A server that stopped while importing into a new graph, or before it had made one. */
+  async function cutOff(at: 'create' | 'import') {
+    const first = setUp();
+    const { jobId } = await first.orchestrator.ingest(request);
+    const graph = newGraph();
+    const never = (): Promise<never> => new Promise(() => undefined);
+    if (at === 'create') graph.create.mockImplementation(never);
+    else first.executeImport.mockImplementation(never);
+    void approve(first.orchestrator, jobId, graph);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { jobs: first.jobs, jobId };
+  }
+
+  it('needs no confirmation once the start-up sweep has removed the half-made graph', async () => {
+    const { jobs, jobId } = await cutOff('import');
+    const second = setUp(jobs, [], async () => false);
+    await approve(second.orchestrator, jobId, newGraph());
+    expect(second.orchestrator.getJob(jobId)?.status).toBe('imported');
+  });
+
+  it('needs confirmation when the graph is there', async () => {
+    const { jobs, jobId } = await cutOff('import');
+    const second = setUp(jobs, [], async (id) => id === 'made');
+    await expect(approve(second.orchestrator, jobId, newGraph())).rejects.toThrow(/may already have been/);
+  });
+
+  it('needs none when the server stopped before there was a graph', async () => {
+    const { jobs, jobId } = await cutOff('create');
+    const second = setUp(jobs, [], async () => true);
+    await approve(second.orchestrator, jobId, newGraph());
+    expect(second.executeImport).toHaveBeenCalledOnce();
   });
 });

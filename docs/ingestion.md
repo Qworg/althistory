@@ -12,7 +12,9 @@ Written from the implementation: `timeline/src/services/ingestion/`
 1. **Extract** dated events (and, optionally, arcs and causal links) from a
    source — pasted text, a web page, or Wikidata.
 2. **Validate** what came out and report what it could not use.
-3. **Persist** it, either immediately (CLI) or after a review step (API).
+3. **Persist** it: immediately (the CLI or MCP working on the files, without
+   the app), or after a review step (the API, which the CLI and MCP use while
+   the app is running).
 
 The extractor produces *events*, not prose. Each one has a description, an
 actor, a target, a timestamp and a confidence. Nothing is invented: if the
@@ -165,8 +167,19 @@ cat article.txt | althistory ingest text
 
 # A web page (HTTPS only)
 althistory ingest url https://en.wikipedia.org/wiki/French_Revolution
-althistory ingest wikidata Q6534
+althistory ingest wikidata --preset historical-events --limit 50
 ```
+
+With the app running these commands only stage the extraction. Write it with:
+
+```bash
+althistory ingest jobs                              # what is waiting
+althistory ingest review <jobId>
+althistory ingest approve <jobId> -g <graphId>      # or --graph-name "<name>"
+```
+
+The flags below from `--provider` to `--min-confidence` work only without the
+app; with it they are refused.
 
 | Flag | Meaning |
 | --- | --- |
@@ -206,9 +219,10 @@ naming the field (`context.defaultTimeRange.start`).
 | `POST /api/ingest/text` | Extract from pasted text. Answers a **preview**. |
 | `POST /api/ingest/url` | Extract from a Wikipedia page (`strategy: "wikipedia"` or `"auto"`). |
 | `POST /api/ingest/wikidata` | Extract from a Wikidata item. |
+| `GET /api/ingest/jobs` | The key's own jobs, newest first. |
 | `GET /api/ingest/jobs/:id` | The job's status. |
 | `GET /api/ingest/jobs/:id/preview` | What was extracted, for review. |
-| `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to a graph. |
+| `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to the `X-Graph-Id` graph, or to a new one (`graphName`, needs `write:graphs`; hidden until the import succeeds, and removed if it fails or the server stops first). |
 | `DELETE /api/ingest/jobs/:id` | Discard it. |
 
 ### Fetching from Wikipedia and Wikidata
@@ -250,9 +264,12 @@ Jobs are kept as one file each in `ingestion-jobs/` in the data directory, so a
 review survives a restart of the server. They are dropped a week after they last
 changed, at most 200 (or 50 MB) are held, and once a review is imported its text
 and rows are dropped. An extraction that was still running when the server
-stopped is lost. If the server stopped during an import, the job comes back with
-`"interrupted": true`: it may already be in the graph, and approving it again
-needs `"confirmReimport": true`.
+stopped is lost. If the server stopped during an import into an existing
+graph, the job comes back with `"interrupted": true`: it may already be in the
+graph, and approving it again needs `"confirmReimport": true` (`ingest approve
+--confirm-reimport`, or `confirmReimport` for `althistory_approve_ingestion`).
+An import into a new graph that was cut off leaves nothing: the next start
+removes the hidden graph, and the job is approved again as usual.
 
 In the approval, `approvedEventIds` (and the arc and relationship lists) says
 what to import: a list that is present is the choice, even when empty, and an

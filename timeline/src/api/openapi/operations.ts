@@ -287,6 +287,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     responses: {
       409: 'The merge was refused: conflicts that need a resolution, or anomalies in the result.',
+      429: 'The key asked for more than 10 merges in a minute. A preview (dryRun) is not counted.',
     },
   },
   'GET /api/graphs/:id/data': {
@@ -1017,10 +1018,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/preview': {
-    summary: 'What an import would change, without changing it.',
+    summary: 'What the import with the same body would change, without changing it.',
     request: 'ImportPreviewRequest',
     requestRequired: true,
-    response: 'GenericObject',
+    response: 'ImportPreview',
     envelope: 'bare',
     auth: 'required',
   },
@@ -1044,9 +1045,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/jobs/:jobId/cancel': {
-    summary: 'Cancel a running import job.',
+    summary:
+      'Ask an import job to stop. It stops before anything it writes counts: its status becomes `cancelled`, a new graph is removed, and a merge or replace leaves its target as it was.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      404: 'No import job has that id, or another key started it.',
+      409: 'Too late (code `IMPORT_NOT_CANCELLABLE`): the import is saving its result and will finish, or it has ended. The job is in `job`.',
+    },
   },
 
   // --- ingest --------------------------------------------------------------
@@ -1101,6 +1107,13 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
   },
+  'GET /api/ingest/jobs': {
+    summary:
+      "The key's own extraction jobs, newest first: `{ jobs: [{ id, source, status, createdAt, events, arcs, relationships }] }`.",
+    response: 'GenericObject',
+    envelope: 'bare',
+    auth: 'required',
+  },
   'GET /api/ingest/jobs/:id/preview': {
     summary: 'The entities an extraction found, for review.',
     response: 'IngestPreview',
@@ -1114,7 +1127,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/ingest/jobs/:id/approve': {
-    summary: 'Approve the entities an extraction found, so they are imported.',
+    summary:
+      'Approve the entities an extraction found, so they are imported, into the X-Graph-Id graph or a new one (`graphName`).',
     request: 'IngestApproveRequest',
     response: 'GenericObject',
     envelope: 'bare',

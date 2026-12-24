@@ -75,6 +75,10 @@ export interface IngestionJob {
   status: 'extracting' | 'review' | 'importing' | 'imported' | 'failed';
   /** The server stopped while this review was being imported: it may be in the graph already. */
   interrupted?: boolean;
+  /** The graph an import under way is writing into ('' when it names none); absent before there is one. */
+  writingInto?: string;
+  /** The graphs that imports cut off by a restart were writing into. */
+  maybeImportedInto?: string[];
   progress?: number;
   createdAt: string;
   updatedAt: string;
@@ -95,6 +99,7 @@ type ExtractionResultSource = 'wikipedia' | 'wikidata' | 'text' | 'llm';
 export interface IngestionJobStore {
   set(job: IngestionJob): void;
   get(id: string): IngestionJob | undefined;
+  list(): IngestionJob[];
   delete(id: string): boolean;
 }
 
@@ -133,6 +138,10 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
       return undefined;
     }
     return job;
+  }
+
+  list(): IngestionJob[] {
+    return [...this.jobs.values()];
   }
 
   delete(id: string): boolean {
@@ -224,7 +233,7 @@ export class FileIngestionJobStore extends InMemoryIngestionJobStore {
         continue;
       }
       // An import cut off by it may have written: only a confirmed approval runs it again.
-      super.set(job.status === 'importing' ? { ...job, status: 'review', interrupted: true } : job);
+      super.set(job.status === 'importing' ? cutOffImport(job) : job);
     }
   }
 
@@ -250,6 +259,18 @@ export class FileIngestionJobStore extends InMemoryIngestionJobStore {
       });
     }
   }
+}
+
+/** A job whose import a restart cut off, awaiting review again. */
+function cutOffImport({ writingInto, ...job }: IngestionJob): IngestionJob {
+  // With no graph yet, nothing can have been written.
+  if (writingInto === undefined) return { ...job, status: 'review' };
+  return {
+    ...job,
+    status: 'review',
+    interrupted: true,
+    maybeImportedInto: [...(job.maybeImportedInto ?? []), writingInto],
+  };
 }
 
 const SAFE_JOB_ID = /^[A-Za-z0-9_-]+$/;
@@ -300,6 +321,15 @@ export class IngestionJobStateError extends AppError {
   }
 }
 
+/** A graph made for one approval, and removed again if the import does not go in. */
+export interface NewTargetGraph {
+  /** Make the graph, hidden. */
+  create(): Promise<string>;
+  /** Show it: the import into it has succeeded. */
+  release(graphId: string): Promise<void>;
+  remove(graphId: string): Promise<void>;
+}
+
 export class IngestionValidationError extends Error {
   readonly issues: ValidationIssue[];
 
@@ -332,6 +362,8 @@ export interface IngestionOrchestratorDeps {
   importExecutor: ImportExecutor;
   jobStore?: IngestionJobStore;
   /** The events a graph already holds, so an approval can say which it repeats. */
+  /** Whether a graph is there to be opened: asked after a restart cut off an import into it. */
+  graphKept?: (graphId: string) => Promise<boolean>;
   existingEvents?: (graphId: string) => Promise<Array<{ description: string; timestamp: string | Date }>>;
   now?: () => Date;
   idFactory?: () => string;
@@ -342,10 +374,10 @@ export class IngestionOrchestrator {
   private readonly importExecutor: ImportExecutor;
   private readonly jobStore: IngestionJobStore;
   private readonly existingEvents: IngestionOrchestratorDeps['existingEvents'];
+  private readonly graphKept: IngestionOrchestratorDeps['graphKept'];
   private readonly now: () => Date;
   private readonly idFactory: () => string;
   private initPromise: Promise<void> | null = null;
-  /** Reviews being imported now. */
   private readonly approving = new Set<string>();
 
   constructor(deps: IngestionOrchestratorDeps) {
@@ -353,6 +385,7 @@ export class IngestionOrchestrator {
     this.importExecutor = deps.importExecutor;
     this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore(200, deps.now);
     this.existingEvents = deps.existingEvents;
+    this.graphKept = deps.graphKept;
     this.now = deps.now ?? (() => new Date());
     this.idFactory = deps.idFactory ?? (() => newTempId('ingest'));
   }
@@ -440,6 +473,14 @@ export class IngestionOrchestrator {
     return job;
   }
 
+  /** The key's own jobs, newest first. */
+  listJobs(ownerKeyId?: string): IngestionJob[] {
+    return this.jobStore
+      .list()
+      .filter((job) => job.ownerKeyId === undefined || job.ownerKeyId === ownerKeyId)
+      .reverse();
+  }
+
   getPreview(jobId: string, ownerKeyId?: string): IngestionPreview {
     const job = this.requireJob(jobId, ownerKeyId);
     return {
@@ -475,8 +516,15 @@ export class IngestionOrchestrator {
      * them: the reviewer's dates are read and checked with these, not the
      * ones (if any) the job was extracted with. Left out, the job's.
      */
-    target?: { calendar?: WorldCalendarSet }
+    target?: { calendar?: WorldCalendarSet },
+    /** Makes the graph to write into, once the approval has passed every check. */
+    newGraph?: NewTargetGraph
   ): Promise<ImportResult> {
+    // Awaited only for a review a restart cut off, and before the job is looked
+    // at: an ordinary approval is saved as `importing` in the turn it arrives.
+    const pending = this.requireJob(jobId, ownerKeyId);
+    const cutOff =
+      request.confirmReimport !== true && pending.maybeImportedInto ? await this.mayBeImported(pending) : false;
     const job = this.requireJob(jobId, ownerKeyId);
     // A second approval while the first is still writing would import twice.
     if (this.approving.has(job.id)) {
@@ -485,7 +533,7 @@ export class IngestionOrchestrator {
     if (job.status !== 'review') {
       throw new IngestionJobStateError(`Ingestion job ${job.id} is not awaiting review (status: ${job.status})`);
     }
-    if (job.interrupted && !request.confirmReimport) {
+    if (cutOff) {
       throw new IngestionJobStateError(
         `Ingestion job ${job.id} may already have been imported: the server stopped during its import. ` +
           'Check the graph, then approve again with "confirmReimport": true.'
@@ -513,38 +561,59 @@ export class IngestionOrchestrator {
       throw new ValidationError('Nothing was chosen to import', 'approvedEventIds');
     }
 
-    const exportData = toAlthistoryExport(selected, {
-      graphId: request.targetGraphId,
-      graphName: 'Ingestion import',
-      userId: request.userId,
-      now: this.now,
-    });
-
     // Saved before anything is awaited, so a restart knows an import had begun.
     this.approving.add(job.id);
+    job.writingInto = newGraph ? undefined : (request.targetGraphId ?? '');
     this.record(job, 'importing');
     try {
       await this.ensureInitialized();
-      // Read before the import, which would otherwise match itself.
-      const repeated = await this.countRepeats(selected, request.targetGraphId);
-      const result = await this.importExecutor.executeImport(exportData, {
-        graphId: request.targetGraphId,
-        mode: request.mode ?? 'merge',
-        conflictResolution: request.conflictResolution ?? 'skip',
-        userId: request.userId,
-      });
-      if (result.success && repeated > 0) {
-        result.warnings = [
-          ...(result.warnings ?? []),
-          {
-            path: 'data.events',
-            code: 'ALREADY_IN_GRAPH',
-            message:
-              repeated === 1
-                ? '1 imported event repeats one already in the graph (same description and date)'
-                : `${repeated} imported events repeat ones already in the graph (same description and date)`,
-          },
-        ];
+      // Hidden until the import succeeds: a server stopped before then removes it at its next start.
+      const created = newGraph ? await newGraph.create() : undefined;
+      const graphId = created ?? request.targetGraphId;
+      let result: ImportResult;
+      try {
+        if (created) {
+          job.writingInto = created;
+          this.record(job, 'importing');
+        }
+        const exportData = toAlthistoryExport(selected, {
+          graphId,
+          graphName: 'Ingestion import',
+          userId: request.userId,
+          now: this.now,
+        });
+        // Read before the import, which would otherwise match itself.
+        const repeated = await this.countRepeats(selected, graphId);
+        result = await this.importExecutor.executeImport(exportData, {
+          graphId,
+          mode: request.mode ?? 'merge',
+          conflictResolution: request.conflictResolution ?? 'skip',
+          userId: request.userId,
+        });
+        if (result.success && repeated > 0) {
+          result.warnings = [
+            ...(result.warnings ?? []),
+            {
+              path: 'data.events',
+              code: 'ALREADY_IN_GRAPH',
+              message:
+                repeated === 1
+                  ? '1 imported event repeats one already in the graph (same description and date)'
+                  : `${repeated} imported events repeat ones already in the graph (same description and date)`,
+            },
+          ];
+        }
+        if (created && result.success) await newGraph!.release(created);
+      } catch (error) {
+        if (created) await newGraph!.remove(created);
+        throw error;
+      }
+      delete job.writingInto;
+      if (created && !result.success) {
+        // As for a thrown error: nothing is left, and the review can be approved again.
+        await newGraph!.remove(created);
+        this.record(job, 'review');
+        return result;
       }
 
       job.importResult = result;
@@ -554,10 +623,12 @@ export class IngestionOrchestrator {
         job.validationIssues = [];
       }
       delete job.interrupted;
+      delete job.maybeImportedInto;
       this.record(job, result.success ? 'imported' : 'failed');
 
       return result;
     } catch (error) {
+      delete job.writingInto;
       this.record(job, 'review');
       throw error;
     } finally {
@@ -569,6 +640,15 @@ export class IngestionOrchestrator {
     job.status = status;
     job.updatedAt = this.now().toISOString();
     this.jobStore.set(job);
+  }
+
+  /** Whether an import a restart cut off may be in a graph that is still there. */
+  private async mayBeImported(job: IngestionJob): Promise<boolean> {
+    for (const graphId of job.maybeImportedInto ?? []) {
+      // No graph named, or one that cannot be read, counts as there.
+      if (!graphId || !this.graphKept || (await this.graphKept(graphId).catch(() => true))) return true;
+    }
+    return false;
   }
 
   /** How many chosen events the graph already holds, by description and date. A graph that cannot be read has none. */

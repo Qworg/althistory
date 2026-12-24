@@ -287,7 +287,7 @@ export interface GraphCopyState {
 export interface EntityFilter {
   actors?: string[]
   targets?: string[]
-  event_types?: string[]
+  /** Causal links less sure than this are left out of the copy. */
   confidence_threshold?: number
 }
 
@@ -564,7 +564,7 @@ export interface GraphMergeResponse {
 export type ExportJobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
 
 export interface ExportFilters {
-  timeRange?: { start: string; end: string }
+  timeRange?: { start?: string; end?: string }
   actors?: string[]
   targets?: string[]
   arcIds?: string[]
@@ -712,6 +712,8 @@ export interface ImportConflict {
   incomingEntity: Record<string, unknown>
   suggestedResolution: ConflictResolution
   message: string
+  /** The graph already holds the same record, so there is nothing to choose. */
+  identical?: true
 }
 
 export interface EntityCounts {
@@ -724,8 +726,12 @@ export interface EntityCounts {
 export interface ImportPreview {
   toCreate: EntityCounts
   toUpdate: EntityCounts
+  /** What the graph already holds and keeps as it is. */
+  toSkip?: EntityCounts
   toDelete: EntityCounts
   conflicts: ImportConflict[]
+  /** Why the import would be refused as it stands. */
+  errors?: ImportError[]
   warnings: ImportWarning[]
 }
 
@@ -759,6 +765,10 @@ export interface ImportJob {
   completedAt?: string
   result?: ImportResult
   error?: string
+  /** False once it is saving its result, once a cancel was asked for, and once it has ended. */
+  cancellable?: boolean
+  /** A cancel was asked for, and it has not stopped yet. */
+  cancelling?: boolean
 }
 
 export interface AsyncImportResponse {
