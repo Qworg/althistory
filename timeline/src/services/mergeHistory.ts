@@ -10,12 +10,14 @@
  * the next one from the version the last merge took in, and a branch of a
  * branch, or two branches of one graph, from wherever their lines meet.
  *
- * **A merge that was undone does not count.** Restoring the version from
- * before a merge records a new version (history is never rewritten), which
- * still comes after the merge. Read plainly, everything the branch brought
- * would then look like something the target had and removed, and merging the
- * branch again would quietly bring nothing. So a restore puts back what had
- * been merged as of the version it restores.
+ * **A merge that was undone does not count, nor does what was built on it.**
+ * Restoring the version from before a merge records a new version (history is
+ * never rewritten), and the versions from that merge on are no longer part of
+ * the graph's history: it does not follow them, whoever else does. Were they
+ * counted, a branch that had already taken one in would find its own work in
+ * the common version and missing from the target, and lose it. A restore that
+ * undoes no merge is an edit of the graph's own like any other: what it took
+ * away is deleted in the next merge, as if each record had been.
  *
  * Two graphs can share more than one newest version (two branches both merged
  * into both of them). All are returned: a record they disagree on has no one
@@ -37,7 +39,7 @@ export interface HistoryReader {
   getTreeAt?(graphId: string, version: number): Promise<TreeObject | null>;
 }
 
-export type MergeBase =
+export type MergeBase = (
   | {
       found: true;
       /** The newest common versions, usually one. `readFrom` is the version to read each one's content at. */
@@ -46,17 +48,21 @@ export type MergeBase =
       upToDate: boolean;
     }
   /** `unrelated`: no version in common. `unreadable`: there is one, but its content cannot be read. */
-  | { found: false; reason: 'unrelated' | 'unreadable' };
+  | { found: false; reason: 'unrelated' | 'unreadable' }
+) & {
+  /** Graphs whose history has versions missing: a merge or restore among them would not be known of. */
+  gaps: Array<{ graphId: string; missing: number }>;
+};
 
-/** A graph's versions that matter here: its merges and restores in order, and its first. */
+/** A graph's versions, oldest first, and what each follows in the graph itself. */
 interface GraphLine {
-  first: VersionRef | undefined;
-  turns: VersionRef[];
   refs: VersionRef[];
+  /** For each of `refs`, the versions of this graph it follows directly. */
+  follows: number[][];
 }
 
-/** The newest version of each graph that a version follows (itself included). */
-type Ancestry = Map<string, number>;
+const EMPTY: ReadonlySet<number> = new Set();
+const keyOf = ({ graphId, version }: HistoryPoint): string => `${graphId}@${version}`;
 
 /** What a restore restored: its field, or for one recorded before that, its description. */
 function restoredBy(ref: VersionRef): number | undefined {
@@ -66,8 +72,58 @@ function restoredBy(ref: VersionRef): number | undefined {
   return said ? Number(said[1]) : undefined;
 }
 
+/** The place in `refs` of the newest version that is not after `version`, or -1. */
+function placeOf(refs: readonly VersionRef[], version: number): number {
+  let [low, high] = [0, refs.length];
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (refs[middle].version <= version) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
+/** What each version of a graph follows in the graph: the one before it, and for a restore, see the file's comment. */
+function followsOf(refs: readonly VersionRef[]): number[][] {
+  const follows: number[][] = [];
+  // The merges each version holds, as places in `refs`. One that changes none shares the set.
+  const merges: Array<ReadonlySet<number>> = [];
+  refs.forEach((ref, i) => {
+    const restored = restoredBy(ref);
+    const place = restored === undefined ? -1 : placeOf(refs, restored);
+    const before = i > 0 ? merges[i - 1] : EMPTY;
+    let held = before;
+    if (restored === undefined || i === 0) {
+      follows.push(i > 0 ? [i - 1] : []);
+    } else {
+      held = place >= 0 ? merges[place] : EMPTY;
+      const kept = (at: ReadonlySet<number>): boolean => at === held || [...at].every((merge) => held.has(merge));
+      const back = place >= 0 && place < i ? [place] : [];
+      if (kept(before)) {
+        follows.push([i - 1, ...back]);
+      } else {
+        // Everything it followed that holds no merge this undoes.
+        const verdicts = new Map<ReadonlySet<number>, boolean>();
+        const seen = new Set<number>([i - 1]);
+        for (const at of seen) for (const older of follows[at]) seen.add(older);
+        for (const at of seen) {
+          const set = merges[at];
+          let verdict = verdicts.get(set);
+          if (verdict === undefined) verdicts.set(set, (verdict = kept(set)));
+          if (verdict) back.push(at);
+        }
+        follows.push(back);
+      }
+    }
+    merges.push(typeof ref.mergeParent?.version === 'number' ? new Set([...held, i]) : held);
+  });
+  return follows.map((places) => places.map((place) => refs[place].version));
+}
+
+const KINDS = ['events', 'arcs', 'relationships', 'pressures'] as const;
+
 function sameTree(a: TreeObject, b: TreeObject): boolean {
-  return (['events', 'arcs', 'relationships', 'pressures'] as const).every((kind) => {
+  return KINDS.every((kind) => {
     const ids = Object.keys(a[kind]);
     return ids.length === Object.keys(b[kind]).length && ids.every((id) => a[kind][id] === b[kind][id]);
   });
@@ -88,11 +144,7 @@ class History {
         // A graph removed for good has no versions left to read.
         const read = await this.reader.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
         const refs = [...(read?.versions ?? [])].sort((a, b) => a.version - b.version);
-        return {
-          refs,
-          first: refs[0]?.version === 0 ? refs[0] : undefined,
-          turns: refs.filter((ref) => ref.mergeParent !== undefined || ref.operation === 'rollback'),
-        };
+        return { refs, follows: followsOf(refs) };
       })();
       this.lines.set(graphId, line);
     }
@@ -104,6 +156,9 @@ class History {
    * a branch. A branch's first version is a copy of that parent version, which
    * is what checks the recorded number: branches made before the number named
    * a version (it was the graph's edit counter) are placed by their time.
+   * With no first version to check by, the number is believed only where the
+   * parent was empty, which is when a branch has none; otherwise the branch is
+   * taken to start from nothing, so the merge deletes nothing on its word.
    */
   private fork(graphId: string): Promise<HistoryPoint | null> {
     let fork = this.forks.get(graphId);
@@ -119,15 +174,14 @@ class History {
     const parentId = graph?.parentGraphId;
     if (!graph || !parentId || parentId === graphId) return null;
     const point = graph.branchPoint;
-    const { first } = await this.line(graphId);
-    const made = first?.operation === 'branch' ? first : undefined;
-    // Nothing to copy: the parent had no version, or an empty one.
-    if (!made)
-      return typeof point === 'number'
-        ? { graphId: parentId, version: point }
-        : point === null
-          ? { graphId: parentId, version: -1 }
-          : null;
+    const first = (await this.line(graphId)).refs[0];
+    const made = first?.version === 0 && first.operation === 'branch' ? first : undefined;
+    if (!made) {
+      if (point === undefined) return null;
+      const at = typeof point === 'number' ? await this.reader.getTreeAt?.(parentId, point) : null;
+      const empty = at && KINDS.every((kind) => Object.keys(at[kind]).length === 0);
+      return { graphId: parentId, version: empty ? (point as number) : -1 };
+    }
 
     const copy = { graphId, version: made.version };
     const own = await this.reader.getTreeAt?.(graphId, made.version);
@@ -145,43 +199,52 @@ class History {
     return { graphId: parentId, version };
   }
 
-  /** The source versions merged into a graph as of one of its versions, undone merges left out. */
-  private async mergedInto({ graphId, version }: HistoryPoint): Promise<HistoryPoint[]> {
-    const { turns } = await this.line(graphId);
-    // What had been merged after each turn, oldest first.
-    const states: Array<{ version: number; merged: HistoryPoint[] }> = [];
-    const asOf = (at: number): HistoryPoint[] => {
-      for (let i = states.length - 1; i >= 0; i -= 1) if (states[i].version <= at) return states[i].merged;
-      return [];
-    };
-    for (const ref of turns) {
-      if (ref.version > version) break;
-      const restored = restoredBy(ref);
-      const before = restored !== undefined ? asOf(restored) : asOf(ref.version);
-      const from = ref.mergeParent;
-      const merged =
-        from && typeof from.version === 'number'
-          ? [...before, { graphId: from.graphId, version: from.version }]
-          : before;
-      states.push({ version: ref.version, merged });
+  /** The versions one follows directly, in its graph and in others. */
+  private async before({ graphId, version }: HistoryPoint): Promise<HistoryPoint[]> {
+    const start = { graphId, version: -1 };
+    if (version < 0) {
+      const fork = await this.fork(graphId);
+      return fork ? [fork] : [];
     }
-    return asOf(version);
+    const { refs, follows } = await this.line(graphId);
+    // Of a graph removed for good, only the order of its versions is known.
+    if (refs.length === 0) return [{ graphId, version: version - 1 }];
+    const place = placeOf(refs, version);
+    if (place < 0) return [start];
+    const ref = refs[place];
+    if (ref.version < version) return [{ graphId, version: ref.version }];
+    const found = follows[place].map((each) => ({ graphId, version: each }));
+    if (place === 0) found.push((version === 0 && ref.operation === 'branch' && (await this.fork(graphId))) || start);
+    const from = ref.mergeParent;
+    if (from && typeof from.version === 'number') found.push({ graphId: from.graphId, version: from.version });
+    return found;
   }
 
-  async ancestry(start: HistoryPoint): Promise<Ancestry> {
-    const newest: Ancestry = new Map();
-    const seen = new Set<string>();
-    const queue = [start];
-    for (let point = queue.pop(); point; point = queue.pop()) {
-      const key = `${point.graphId}@${point.version}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      newest.set(point.graphId, Math.max(newest.get(point.graphId) ?? -Infinity, point.version));
-      queue.push(...(await this.mergedInto(point)));
-      const fork = await this.fork(point.graphId);
-      if (fork) queue.push(fork);
+  /** Everything a version follows, itself included. */
+  async ancestry(start: HistoryPoint): Promise<Map<string, HistoryPoint>> {
+    const found = new Map([[keyOf(start), start]]);
+    for (const point of found.values()) {
+      for (const older of await this.before(point)) if (!found.has(keyOf(older))) found.set(keyOf(older), older);
     }
-    return newest;
+    return found;
+  }
+
+  /** The newest of versions that include all that each of them follows: those no other one follows. */
+  async newestOf(points: ReadonlyMap<string, HistoryPoint>): Promise<HistoryPoint[]> {
+    const older = new Set<string>();
+    for (const point of points.values()) for (const each of await this.before(point)) older.add(keyOf(each));
+    return [...points].filter(([key]) => !older.has(key)).map(([, point]) => point);
+  }
+
+  /** The versions missing from the histories read: numbered, but lost or not readable. */
+  async gaps(): Promise<Array<{ graphId: string; missing: number }>> {
+    const found: Array<{ graphId: string; missing: number }> = [];
+    for (const [graphId, line] of this.lines) {
+      const { refs } = await line;
+      const missing = refs.length > 0 ? refs[refs.length - 1].version + 1 - refs.length : 0;
+      if (missing > 0) found.push({ graphId, missing });
+    }
+    return found;
   }
 
   /** Where to read a version's content: itself, or the branch that began as a copy of it. */
@@ -203,30 +266,15 @@ export async function findMergeBase(
 ): Promise<MergeBase> {
   const history = new History(reader);
   const [ofTarget, ofSource] = [await history.ancestry(target), await history.ancestry(source)];
-
-  const shared: Array<HistoryPoint & { follows: Ancestry }> = [];
-  for (const [graphId, version] of ofTarget) {
-    const other = ofSource.get(graphId);
-    if (other === undefined) continue;
-    const point = { graphId, version: Math.min(version, other) };
-    shared.push({ ...point, follows: await history.ancestry(point) });
-  }
-  // The newest only: a shared version that another shared version follows is older.
-  const newest = shared.filter(
-    (point) =>
-      !shared.some((other) => other !== point && (other.follows.get(point.graphId) ?? -Infinity) >= point.version)
-  );
-  if (newest.length === 0) return { found: false, reason: 'unrelated' };
+  const newest = await history.newestOf(new Map([...ofTarget].filter(([key]) => ofSource.has(key))));
+  const gaps = await history.gaps();
+  if (newest.length === 0) return { found: false, reason: 'unrelated', gaps };
 
   const points: Array<HistoryPoint & { readFrom: HistoryPoint }> = [];
   for (const { graphId, version } of newest) {
     const readFrom = await history.readableAt({ graphId, version });
-    if (!readFrom) return { found: false, reason: 'unreadable' };
+    if (!readFrom) return { found: false, reason: 'unreadable', gaps };
     points.push({ graphId, version, readFrom });
   }
-  return {
-    found: true,
-    points,
-    upToDate: source.version >= 0 && (ofTarget.get(source.graphId) ?? -Infinity) >= source.version,
-  };
+  return { found: true, points, upToDate: source.version >= 0 && ofTarget.has(keyOf(source)), gaps };
 }

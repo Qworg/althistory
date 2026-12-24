@@ -97,6 +97,55 @@ describe('findMergeBase', () => {
     }
   });
 
+  it('does not count what followed an undone merge, even where the other side has taken it in', async () => {
+    // T@1 merges S@1, S@2 merges T@1 back, then T is restored to before its merge.
+    const S: Fixture = {
+      parentGraphId: 'T',
+      branchPoint: 0,
+      versions: [branched('x'), {}, { operation: 'merge', mergeParent: { graphId: 'T', version: 1 } }, {}],
+    };
+    const undone: Made[] = [
+      { tree: 'x' },
+      { operation: 'merge', mergeParent: { graphId: 'S', version: 1 } },
+      { operation: 'rollback', restoredVersion: 0 },
+      {},
+    ];
+    const graphs = { T: { versions: undone }, S };
+    expect(await baseOf(graphs, ['T', 3], ['S', 3])).toEqual(['T@0']);
+    expect(await baseOf(graphs, ['S', 3], ['T', 3])).toEqual(['T@0']);
+  });
+
+  it('counts a restore that undid only edits as an edit of the graph’s own', async () => {
+    const graphs = {
+      T: {
+        versions: [
+          { tree: 'x' },
+          { tree: 'y' },
+          { tree: 'z' },
+          { operation: 'rollback', restoredVersion: 0 },
+        ] as Made[],
+      },
+      S: { parentGraphId: 'T', branchPoint: 2, versions: [branched('z'), {}] },
+    };
+    expect(await baseOf(graphs, ['S', 1], ['T', 3])).toEqual(['T@2']);
+  });
+
+  it('believes an old branch with no first version only where the parent was empty, and tells of lost versions', async () => {
+    const graphs = {
+      T: { versions: [{ tree: 'x' }, { tree: 'y' }, { tree: 'z' }] },
+      S: { parentGraphId: 'T', branchPoint: 2, versions: [{ operation: 'create' }] as Made[] },
+    };
+    expect(await baseOf(graphs, ['T', 2], ['S', 0])).toEqual(['T@-1']);
+
+    const reader = historyOf(graphs);
+    const read = reader.getVersionHistory;
+    reader.getVersionHistory = async (...args) => ({
+      versions: (await read(...args)).versions.filter(({ graphId, version }) => graphId !== 'T' || version !== 1),
+    });
+    const found = await findMergeBase(reader, { graphId: 'T', version: 2 }, { graphId: 'S', version: 0 });
+    expect(found.gaps).toEqual([{ graphId: 'T', missing: 1 }]);
+  });
+
   it('returns both newest common versions of two branches merged into each other', async () => {
     const from = (graphId: string): Made => ({ operation: 'merge', mergeParent: { graphId, version: 1 } });
     const graphs = {

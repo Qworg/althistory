@@ -18,6 +18,7 @@ import type { Event } from '../models/Event';
 import type { CausalRelationship } from '../models/relationships';
 import {
   CausalParadoxError,
+  DataCorruptionError,
   IntegrityError,
   NotFoundError,
   TemporalConstraintError,
@@ -28,9 +29,6 @@ import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { asRecord } from './LiveStoreSyncService';
 import { arcOfEvent } from './threeWayMerge';
-
-/** How far back a deletion is looked for: each version read costs a read of its tree. */
-const VERSIONS_SEARCHED = 500;
 
 export interface RestoredEvent {
   event: Event;
@@ -45,6 +43,19 @@ export interface RestoredEvent {
 }
 
 type Entity = Record<string, unknown>;
+
+/** The deletion can be named but not taken back: never answered with an older state of the event. */
+function unreadable(graphId: string, eventId: string, version: number, cause?: unknown): DataCorruptionError {
+  return new DataCorruptionError(
+    `Event ${eventId} cannot be restored: version ${version} of the graph, the last to hold it, cannot be read`,
+    `graphs/${graphId}/versions/${version}.json`,
+    'unreadable_version',
+    undefined,
+    undefined,
+    cause instanceof Error ? cause : undefined
+  );
+}
+
 export async function restoreDeletedEvent(
   container: Pick<Container, 'graphRepository' | 'graphScopedRepositories' | 'graphWriteVersioningService'>,
   graphId: string,
@@ -56,42 +67,42 @@ export async function restoreDeletedEvent(
     throw new IntegrityError(`Event ${eventId} is in the graph: there is nothing to restore`, 'event_exists');
   }
 
-  // The newest version that holds it is the one its deletion followed.
-  const { versions } = await graphRepository.getVersionHistory(graphId, VERSIONS_SEARCHED + 1, 0);
-  let from: number | undefined;
-  let deletedIn: number | undefined;
-  for (const { version } of versions) {
-    if ((await graphRepository.getTreeAt(graphId, version))?.events[eventId]) {
-      from = version;
-      break;
-    }
-    deletedIn = version;
-  }
-  if (from === undefined || deletedIn === undefined) {
+  // Each version records what it deleted, so only the one before the newest
+  // deletion is read.
+  const { versions } = await graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
+  const deletion = versions.find(({ changes }) =>
+    changes.deleted.some((it) => it.type === 'event' && it.id === eventId)
+  );
+  if (!deletion) {
     throw new NotFoundError(
       `No deletion of an event with ID ${eventId} was found in the graph's history`,
       'Event',
       eventId
     );
   }
+  const from = deletion.version - 1;
+  const then = await graphRepository.getTreeAt(graphId, from);
+  if (!then?.events[eventId]) throw unreadable(graphId, eventId, from);
 
   // Links the graph has lost since, and the pressures as they were and as they are.
-  const [then, now] = [
-    await graphRepository.getTreeAt(graphId, from),
-    await graphRepository.getTreeAt(graphId, versions[0].version),
-  ];
-  const lost = Object.keys(then?.relationships ?? {}).filter((id) => !now?.relationships[id]);
-  const before = await graphRepository.checkoutSelected(
-    graphId,
-    { events: [eventId], relationships: lost, pressures: 'all' },
-    {},
-    from
-  );
+  const now = await graphRepository.getTreeAt(graphId, versions[0].version);
+  const lost = Object.keys(then.relationships).filter((id) => !now?.relationships[id]);
+  const taken = new Set(deletion.changes.deleted.filter((it) => it.type === 'relationship').map((it) => it.id));
+  const before = await graphRepository
+    .checkoutSelected(
+      graphId,
+      { events: [eventId], relationships: lost, pressures: 'all' },
+      { strict: (type, id) => type === 'event' || (type === 'relationship' && taken.has(id)) },
+      from
+    )
+    .catch((error: unknown) => {
+      throw unreadable(graphId, eventId, from, error);
+    });
   const { pressures: currentPressures } = await graphRepository.checkoutSelected(graphId, { pressures: 'all' });
   const stored = before.events[eventId];
   const timestamp = stored ? toInstant(stored.timestamp as string) : undefined;
   if (!stored || !timestamp || Number.isNaN(timestamp.getTime())) {
-    throw new NotFoundError(`Event ${eventId} cannot be read from version ${from}`, 'Event', eventId);
+    throw unreadable(graphId, eventId, from);
   }
 
   let record: Entity = { ...stored, id: eventId, metadata: asRecord(stored.metadata) };
@@ -196,7 +207,7 @@ export async function restoreDeletedEvent(
       links: [...links.map(({ id }) => id), ...elsewhere.keys()],
       lostLinks,
       ...(releasedFromArc ? { releasedFromArc } : {}),
-      deletedInVersion: deletedIn,
+      deletedInVersion: deletion.version,
     };
   } catch (error) {
     // Not versioned, so not kept: its links go with it.

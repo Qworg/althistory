@@ -28,7 +28,7 @@ import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../reposito
 import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
-import { describeChanges, mergeThreeWay, recordKey, sameRecord } from './threeWayMerge';
+import { describeChanges, mergeThreeWay, recordKey } from './threeWayMerge';
 import type { ExportProblem } from './mergeExportCheck';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
@@ -112,22 +112,6 @@ function countChanges(changes: EntityChanges): Record<MergeChange['change'], Mer
     return counts;
   };
   return { added: count(changes.added), modified: count(changes.modified), deleted: count(changes.deleted) };
-}
-
-/** The records two common versions disagree on, by `type:id`; those only the second has are added to the first. */
-function noteDisagreements(base: ResolvedGraphData, other: ResolvedGraphData, unsettled: Set<string>): void {
-  const kinds = [
-    ['event', 'events'],
-    ['arc', 'arcs'],
-    ['relationship', 'relationships'],
-    ['pressure', 'pressures'],
-  ] as const;
-  for (const [type, section] of kinds) {
-    for (const id of new Set([...Object.keys(base[section]), ...Object.keys(other[section])])) {
-      if (!sameRecord(type, ownValue(base[section], id), ownValue(other[section], id)))
-        unsettled.add(recordKey(type, id));
-    }
-  }
 }
 
 /** A blended payload read and checked against the two records it blends. */
@@ -661,6 +645,11 @@ export class GraphService {
     }
     const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
     const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
+    // A deleted graph keeps its files, and would be merged from or into unseen.
+    if (targetGraph.status === 'deleted') throw new NotFoundError('Target graph not found', 'Graph', targetGraphId);
+    if (sourceGraph.status === 'deleted') {
+      throw new NotFoundError('Source graph not found', 'Graph', request.sourceGraphId);
+    }
 
     // Reject malformed manual resolutions before doing any merge work, rather
     // than leave out what cannot be read and lose the choice it stood for.
@@ -809,23 +798,21 @@ export class GraphService {
       { graphId: targetGraph.id, version: targetVersion ?? -1 },
       { graphId: sourceGraph.id, version: sourceVersion ?? -1 }
     );
-    let base: ResolvedGraphData | null = null;
-    const unsettled = new Set<string>();
+    let bases: ResolvedGraphData[] | null = null;
     let reason = found.found ? null : found.reason;
     if (found.found) {
       try {
+        bases = [];
         for (const { readFrom } of found.points) {
-          const data =
+          bases.push(
             readFrom.version < 0
               ? { events: {}, arcs: {}, relationships: {}, pressures: {} }
-              : await read(readFrom.graphId, readFrom.version);
-          if (base) noteDisagreements(base, data, unsettled);
-          else base = data;
+              : await read(readFrom.graphId, readFrom.version)
+          );
         }
       } catch {
         // The common version is damaged: nobody can say who changed what.
-        base = null;
-        unsettled.clear();
+        bases = null;
         reason = 'unreadable';
       }
     }
@@ -848,8 +835,15 @@ export class GraphService {
       return conflict && (strategy === 'keep-source' || strategy === 'keep-target') ? strategy : undefined;
     };
     const result = mergeThreeWay({
-      base,
-      unsettled,
+      bases,
+      ...(bases
+        ? {
+            deletedLinks: {
+              target: await this.linksDeletedAlone(targetGraph.id, bases[0], targetData),
+              source: await this.linksDeletedAlone(sourceGraph.id, bases[0], sourceData),
+            },
+          }
+        : {}),
       target: targetData,
       source: sourceData,
       targetGraphId: targetGraph.id,
@@ -868,6 +862,16 @@ export class GraphService {
     const anomalies = this.detectMergeAnomalies(result.merged, result.changes);
     const warnings: MergeWarning[] = [];
     if (reason) warnings.push(twoWayWarning(reason, targetGraph.name, sourceGraph.name));
+    for (const { graphId, missing } of found.gaps) {
+      const name = [targetGraph, sourceGraph].find(({ id }) => id === graphId)?.name;
+      warnings.push({
+        code: 'HISTORY_INCOMPLETE',
+        message:
+          `${missing === 1 ? 'A version' : `${missing} versions`} of ${name ? `“${name}”` : 'a graph both were made from'} ` +
+          'cannot be read. If one of them was a merge, this merge may bring back or undo what it settled: check the ' +
+          'changes before merging.',
+      });
+    }
     if (!sameCalendarSet(storedCalendarSet(targetGraph.calendar), storedCalendarSet(sourceGraph.calendar))) {
       warnings.push(calendarWarning(targetGraph, sourceGraph));
     }
@@ -912,10 +916,42 @@ export class GraphService {
       conflicts: result.conflicts,
       anomalies,
       warnings,
-      mode: base ? 'three-way' : 'two-way',
-      base: base && found.found ? found.points.map(({ graphId, version }) => ({ graphId, version })) : null,
+      mode: bases ? 'three-way' : 'two-way',
+      base: bases && found.found ? found.points.map(({ graphId, version }) => ({ graphId, version })) : null,
       upToDate: found.found && found.upToDate,
     };
+  }
+
+  /**
+   * The links of `base` a graph deleted before it deleted an event they
+   * joined. The two versions alone cannot tell them from the links the event
+   * took with it, which come back if the merge keeps the event.
+   */
+  private async linksDeletedAlone(
+    graphId: string,
+    base: ResolvedGraphData,
+    now: ResolvedGraphData
+  ): Promise<ReadonlySet<string>> {
+    const left = new Map<string, string[]>();
+    for (const [id, link] of Object.entries(base.relationships)) {
+      if (hasOwn(now.relationships, id)) continue;
+      const ends = [String(link.cause_event_id), String(link.effect_event_id)];
+      if (ends.some((event) => hasOwn(base.events, event) && !hasOwn(now.events, event))) left.set(id, ends);
+    }
+    const alone = new Set<string>();
+    if (left.size === 0) return alone;
+    const { versions } = await this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
+    for (const { changes } of versions) {
+      if (left.size === 0) break;
+      const events = new Set(changes.deleted.filter(({ type }) => type === 'event').map(({ id }) => id));
+      for (const { type, id } of changes.deleted) {
+        const ends = type === 'relationship' ? left.get(id) : undefined;
+        if (!ends) continue;
+        if (!ends.some((event) => events.has(event))) alone.add(id);
+        left.delete(id);
+      }
+    }
+    return alone;
   }
 
   /**

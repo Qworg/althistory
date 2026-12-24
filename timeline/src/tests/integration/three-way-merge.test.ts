@@ -6,7 +6,7 @@
  * children) is what the merge has to tell from an edit.
  */
 
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
 import * as fs from 'fs/promises';
@@ -397,6 +397,36 @@ describe('merging a branch', () => {
       await expectWhole(target);
     });
 
+    it('say a date as the world’s calendar does when a merge is refused', async () => {
+      const target = await newGraph({ calendar: { epochYear: 1000, eraLabel: 'AR', name: 'the Reckoning' } });
+      const arc = await addArc(target, 'arc', 1800, 1900);
+      const branch = await branchOf(target);
+      await addEvent(branch, 'late', 1890, { metadata: { arcId: arc } });
+      await send('put', `/arcs/${arc}`, target, { end_time: '1850-01-01T00:00:00.000Z' });
+      const [{ message }] = (await merge(target, branch, { dryRun: true })).body.anomalies;
+      expect(message).toContain('AR');
+      expect(message).not.toMatch(/T\d\d:|1890/);
+    });
+
+    it('take a child added on one side under an arc the other moved or lifted', async () => {
+      const target = await newGraph();
+      const [outer, top] = [await addArc(target, 'outer', 1800, 1900), await addArc(target, 'top', 1800, 1900)];
+      const inner = await addArc(target, 'inner', 1810, 1890, { level: 1, metadata: { parentArcId: outer } });
+      const branch = await branchOf(target);
+      await send('delete', `/arcs/${outer}`, branch);
+      const kid = await addArc(branch, 'kid', 1820, 1880, { level: 1, metadata: { parentArcId: inner } });
+      const first = await merge(target, branch);
+      expect(first.status, first.text).toBe(200);
+      expect((await head(target)).arcs[kid].level).toBe(1);
+
+      await send('put', `/arcs/${inner}`, target, { metadata: { parentArcId: top } });
+      await send('put', `/arcs/${kid}`, branch, { name: 'kid, renamed' });
+      const second = await merge(target, branch);
+      expect(second.status, second.text).toBe(200);
+      expect((await head(target)).arcs[kid]).toMatchObject({ name: 'kid, renamed', level: 2 });
+      await expectWhole(target);
+    });
+
     it('refuse a merge that would leave an event outside its arc', async () => {
       const target = await newGraph();
       const arc = await addArc(target, 'arc', 1800, 1900);
@@ -412,6 +442,8 @@ describe('merging a branch', () => {
         expect(response.body.anomalies).toHaveLength(1);
         expect(response.body.anomalies[0]).toMatchObject({ type: 'invalid_export' });
         expect(response.body.anomalies[0].message).toContain(late);
+        expect(response.body.anomalies[0].message).toContain('Jan 1, 1890');
+        expect(response.body.anomalies[0].message).not.toMatch(/T\d\d:/);
       }
       expect((await container.graphRepository.getVersionHistory(target)).total).toBe(versions);
     });
@@ -508,6 +540,69 @@ describe('merging a branch', () => {
     );
   });
 
+  it('does not take a branch’s own work from it when the baseline undid the merge that brought it', async () => {
+    const target = await newGraph();
+    await addEvent(target, 'one');
+    const branch = await branchOf(target);
+    await addEvent(branch, 'branch work');
+    expect((await merge(target, branch)).status).toBe(200);
+    expect((await merge(branch, target)).status).toBe(200);
+    await addEvent(branch, 'more');
+    await send('post', `/graphs/${target}/rollback/0`, target);
+
+    const back = await merge(branch, target);
+    expect(back.body.changes).toEqual([]);
+    expect(await said(branch)).toEqual(['branch work', 'more', 'one']);
+    expect((await merge(target, branch)).status).toBe(200);
+    expect(await said(target)).toEqual(['branch work', 'more', 'one']);
+  });
+
+  it('takes a restore that undid only edits as the baseline’s own change, and lists what it deletes', async () => {
+    const target = await newGraph();
+    await addEvent(target, 'one');
+    const later = await addEvent(target, 'two');
+    const branch = await branchOf(target);
+    await send('post', `/graphs/${target}/rollback/0`, target);
+    const back = await merge(branch, target, { dryRun: true });
+    expect(back.body.changes).toEqual([{ entityType: 'event', entityId: later, change: 'deleted', label: 'two' }]);
+  });
+
+  it('keeps a link deleted before its event deleted when the event is brought back', async () => {
+    const target = await newGraph();
+    const [a, b] = [await addEvent(target, 'a', 1840), await addEvent(target, 'b', 1850)];
+    await addLink(target, a, b);
+    const branch = await branchOf(target);
+    await send('delete', '/causal/link', target, { causeEventId: a, effectEventId: b });
+    await send('delete', `/events/${b}`, target);
+    await editEvent(branch, b, { description: 'b, edited' });
+    const result = await merge(target, branch, { conflictResolution: 'keep-source' });
+    expect(result.status, result.text).toBe(200);
+    expect(await said(target)).toEqual(['a', 'b, edited']);
+    expect((await head(target)).relationships).toEqual({});
+  });
+
+  it('refuses a deleted graph, as target and as source', async () => {
+    const target = await newGraph();
+    await addEvent(target, 'one');
+    const branch = await branchOf(target);
+    await addEvent(branch, 'two');
+    await container.graphRepository.update(branch, { status: 'deleted' });
+    expect((await merge(target, branch)).status).toBe(404);
+    expect((await merge(branch, target)).status).toBe(404);
+    expect(await said(target)).toEqual(['one']);
+  });
+
+  it('warns when a version of the history it reads is lost', async () => {
+    const target = await newGraph();
+    for (const each of ['one', 'two', 'three']) await addEvent(target, each);
+    const branch = await branchOf(target);
+    await addEvent(branch, 'four');
+    await fs.rm(path.join(dir, 'graphs', target, 'versions', '1.json'));
+    const { body } = await merge(target, branch, { dryRun: true });
+    expect(body.warnings).toMatchObject([{ code: 'HISTORY_INCOMPLETE' }]);
+    expect(body.warnings[0].message).toMatch(/^A version of “/);
+  });
+
   it('merges a branch made of an empty graph', async () => {
     const target = await newGraph();
     const branch = await branchOf(target);
@@ -575,6 +670,44 @@ describe('merging a branch', () => {
       const result = await merge(target, branch);
       expect(result.body.conflicts).toEqual([]);
       expect(await said(target)).toEqual(['edited']);
+    });
+
+    it('finds the deletion without reading the history, and says at once that there was none', async () => {
+      const graph = await newGraph();
+      const event = await addEvent(graph, 'the event');
+      const other = await addEvent(graph, 'other');
+      await send('delete', `/events/${event}`, graph);
+      for (let i = 0; i < 12; i++) await editEvent(graph, other, { description: `edit ${i}` });
+      const trees = vi.spyOn(container.graphRepository, 'getTreeAt');
+      try {
+        expect((await restore(graph, 'event_never_there')).status).toBe(404);
+        expect(trees).not.toHaveBeenCalled();
+        expect((await restore(graph, event)).body.data.deletedInVersion).toBe(2);
+        expect(trees.mock.calls.length).toBeLessThanOrEqual(2);
+      } finally {
+        trees.mockRestore();
+      }
+    });
+
+    it('takes back a deletion made by restoring an older version', async () => {
+      const graph = await newGraph();
+      await addEvent(graph, 'first');
+      const event = await addEvent(graph, 'later');
+      await send('post', `/graphs/${graph}/rollback/0`, graph);
+      expect((await restore(graph, event)).status).toBe(201);
+      expect(await said(graph)).toEqual(['first', 'later']);
+    });
+
+    it('is refused, not answered with an older state, when the last one cannot be read', async () => {
+      const graph = await newGraph();
+      const event = await addEvent(graph, 'as made');
+      await editEvent(graph, event, { description: 'as edited' });
+      await send('delete', `/events/${event}`, graph);
+      await fs.writeFile(path.join(dir, 'graphs', graph, 'versions', '1.json'), 'torn');
+      const response = await restore(graph, event);
+      expect(response.status).toBe(500);
+      expect(response.text).toContain('version 1');
+      expect(await said(graph)).toEqual([]);
     });
 
     it('says which links, and which arc, could not come back', async () => {

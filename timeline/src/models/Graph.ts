@@ -515,7 +515,11 @@ export interface MergeConflict {
 /** How a merge compared its two graphs: from the version they last had in common, or with none. */
 export type MergeMode = 'three-way' | 'two-way';
 
-export type MergeWarningCode = 'UNRELATED_HISTORIES' | 'CALENDAR_MISMATCH' | 'TARGET_ALREADY_INVALID';
+export type MergeWarningCode =
+  | 'UNRELATED_HISTORIES'
+  | 'CALENDAR_MISMATCH'
+  | 'TARGET_ALREADY_INVALID'
+  | 'HISTORY_INCOMPLETE';
 
 export interface MergeWarning {
   code: MergeWarningCode;

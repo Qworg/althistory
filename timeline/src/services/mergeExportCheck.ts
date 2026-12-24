@@ -6,6 +6,7 @@
  * export is checked by each step an import runs, and nothing is written.
  */
 
+import { formatHistoricalTimestamp, storedCalendarSet, toInstant } from '@althistory/calendar';
 import type { AlthistoryExport } from './ExportService';
 import { ImportService, withRecordedParents } from './ImportService';
 import { emptyGraphState, judgeEveryCheck, planImport } from './importPlan';
@@ -33,12 +34,27 @@ const SECTIONS = {
   inferredPressures: 'pressure',
 } as const;
 
+/** A stored moment, as the importer's messages quote it. */
+const STORED_MOMENT = /(?<![\w-])[+-]?\d{4,}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g;
+
 export function createExportCheck(dataDir: string): (document: AlthistoryExport) => Promise<ExportProblem[]> {
   const importer = new DocumentCheck({ dataDir });
 
   return async (exported) => {
     const problems = new Map<string, ExportProblem>();
     const document = withRecordedParents(exported);
+    const shownIn = storedCalendarSet(document.metadata.calendar);
+    /** A message for the person merging: its dates as the graph shows them, not as they are stored. */
+    const inWords = (message: string): string => {
+      const said = message.replace(STORED_MOMENT, (text) => {
+        const moment = toInstant(text);
+        return Number.isNaN(moment.getTime()) ? text : formatHistoricalTimestamp(moment, 'en-US', shownIn);
+      });
+      // A message that gave a world's date and then the stored one now says it twice.
+      return shownIn
+        ? said.replace(/([^()"]+) \(([^()]+)\)/g, (all, a: string, b: string) => (a.endsWith(b) ? a : all))
+        : said;
+    };
     const add = (errors: ReadonlyArray<{ path: string; message: string; code: string }>): void => {
       for (const { path, message, code } of errors) {
         const at = /^\$\.data\.(events|arcs|causalRelationships|inferredPressures)\[(\d+)\]/.exec(path);
@@ -49,7 +65,8 @@ export function createExportCheck(dataDir: string): (document: AlthistoryExport)
             ? { entityType: SECTIONS[section], entityId: listed.id }
             : undefined;
         const key = `${code}|${record ? `${record.entityType}:${record.entityId}` : ''}|${message}`;
-        if (!problems.has(key)) problems.set(key, { key, code, message, ...(record ? { record } : {}) });
+        if (!problems.has(key))
+          problems.set(key, { key, code, message: inWords(message), ...(record ? { record } : {}) });
       }
     };
 

@@ -516,7 +516,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         items: {
           type: 'object',
           properties: {
-            code: { type: 'string', enum: ['UNRELATED_HISTORIES', 'CALENDAR_MISMATCH', 'TARGET_ALREADY_INVALID'] },
+            code: {
+              type: 'string',
+              enum: ['UNRELATED_HISTORIES', 'CALENDAR_MISMATCH', 'TARGET_ALREADY_INVALID', 'HISTORY_INCOMPLETE'],
+            },
             message: { type: 'string' },
           },
         },

@@ -15,7 +15,13 @@
  * is kept keeps its links, and one edited on one side while the other deleted
  * its arc is an edit and a deletion, not a conflict.
  *
- * With no common version (`base: null`) nobody can say who changed what: every
+ * **An arc's level follows from its parent.** It is one more than the parent's,
+ * so moving an arc, or deleting one, changes the level of everything below it.
+ * Those are not edits either: a level that fits its parent is left out of every
+ * comparison, and once each arc's parent is known the levels are set from the
+ * top down.
+ *
+ * With no common version (`bases: null`) nobody can say who changed what: every
  * difference is a conflict, a record only the source has is added, and nothing
  * is deleted.
  */
@@ -36,14 +42,20 @@ const KINDS = [
 ] as const;
 
 export interface ThreeWayInput {
-  /** The common version, or null for a two-way merge. */
-  base: ResolvedGraphData | null;
-  /** Records the common versions disagree on, by `type:id`: they have no one original. */
-  unsettled?: ReadonlySet<string>;
+  /**
+   * The newest common versions, usually one; null for a two-way merge. A record
+   * they disagree on has no one original, so it is a conflict where the sides differ.
+   */
+  bases: readonly ResolvedGraphData[] | null;
   target: ResolvedGraphData;
   source: ResolvedGraphData;
   targetGraphId: string;
   sourceGraphId: string;
+  /**
+   * Links each side deleted by themselves, before (or without) an event they
+   * joined: a deletion of its own, not one that follows the event's.
+   */
+  deletedLinks?: Record<'target' | 'source', ReadonlySet<string>>;
   /** The choice for a record by `type:id`: for a conflict, or one that differs between the two. */
   choose: (key: string, conflict: MergeConflict | undefined) => ManualResolution | undefined;
 }
@@ -150,16 +162,50 @@ function ancestorsOf(arc: Entity, find: (id: string) => Entity | undefined): str
   return chain;
 }
 
-function placed(arc: Entity, parent: string | null, level: unknown): Entity {
+function placed(arc: Entity, parent: string | null): Entity {
   const { parentArcId: recorded, ...metadata } = metadataOf(arc);
-  const next: Entity = { ...arc, level };
+  const next: Entity = { ...arc };
   if (parent || 'parent_arc_id' in arc) next.parent_arc_id = parent;
   if (recorded !== undefined) next.metadata = parent ? { ...metadata, parentArcId: parent } : metadata;
   return next;
 }
 
+/** The arcs whose level is not what their parent makes it (or whose parent is not there to say). */
+function oddLevels(arcs: ReadonlyMap<string, Entity>): Set<string> {
+  const odd = new Set<string>();
+  for (const [id, arc] of arcs) {
+    const parent = parentOfArc(arc);
+    if (Number(arc.level) !== (parent === null ? 0 : Number(arcs.get(parent)?.level) + 1)) odd.add(id);
+  }
+  return odd;
+}
+
+/** A graph's records to compare, and which of its arcs have a level that says something of its own. */
+interface Side {
+  tree: Tree;
+  odd: ReadonlySet<string>;
+}
+
+const sideOf = (tree: Tree, view = tree): Side => ({ tree: view, odd: oddLevels(tree.arc) });
+
+/** Whether two sides hold one state of a record. */
+function agree(type: EntityType, id: string, a: Side, b: Side): boolean {
+  const read = ({ tree, odd }: Side): Entity | undefined => {
+    const record = tree[type].get(id);
+    if (type !== 'arc' || !record || odd.has(id)) return record;
+    const { level: _follows, ...rest } = record;
+    return rest;
+  };
+  return sameRecord(type, read(a), read(b));
+}
+
 /** One side as it would read had its deletions touched only the records it deleted. */
-function beforeCascades(base: Tree, side: Tree, own: ReadonlySet<string>): Tree {
+function beforeCascades(
+  base: Tree,
+  side: Tree,
+  own: ReadonlySet<string>,
+  deletedLinks: ReadonlySet<string> | undefined
+): Tree {
   const gone = (type: 'event' | 'arc', id: string | null): boolean =>
     id !== null && base[type].has(id) && !side[type].has(id);
   const lost = [...base.event.keys()].some((id) => gone('event', id));
@@ -173,7 +219,11 @@ function beforeCascades(base: Tree, side: Tree, own: ReadonlySet<string>): Tree 
     pressure: new Map(side.pressure),
   };
   for (const [id, link] of base.relationship) {
-    if (!side.relationship.has(id) && endsOf(link, own).some((event) => gone('event', event))) {
+    if (
+      !side.relationship.has(id) &&
+      !deletedLinks?.has(id) &&
+      endsOf(link, own).some((event) => gone('event', event))
+    ) {
       view.relationship.set(id, link);
     }
   }
@@ -194,18 +244,16 @@ function beforeCascades(base: Tree, side: Tree, own: ReadonlySet<string>): Tree 
     for (const [id, arc] of side.arc) {
       const was = base.arc.get(id);
       if (!was) continue;
-      const chain = ancestorsOf(was, (arcId) => base.arc.get(arcId));
-      const lifted = chain.filter((arcId) => gone('arc', arcId)).length;
-      if (lifted === 0) continue;
-      // Moved up by the deletion and by nothing else; otherwise someone placed it.
-      const liftedTo = chain.find((arcId) => !gone('arc', arcId)) ?? null;
-      if (parentOfArc(arc) !== liftedTo || Number(arc.level) !== Number(was.level) - lifted) continue;
       const parent = parentOfArc(was);
+      if (!gone('arc', parent)) continue;
+      // Moved up by the deletion and by nothing else; otherwise someone placed it.
+      const chain = ancestorsOf(was, (arcId) => base.arc.get(arcId));
+      const liftedTo = chain.find((arcId) => !gone('arc', arcId)) ?? null;
+      if (parentOfArc(arc) !== liftedTo) continue;
       const { parentArcId: _now, ...metadata } = metadataOf(arc);
       const recorded = metadataOf(was).parentArcId;
       view.arc.set(id, {
         ...arc,
-        level: was.level,
         parent_arc_id: parent,
         metadata: recorded === undefined ? metadata : { ...metadata, parentArcId: recorded },
       });
@@ -233,14 +281,14 @@ function beforeCascades(base: Tree, side: Tree, own: ReadonlySet<string>): Tree 
 function dependentsOf(
   type: 'event' | 'arc',
   id: string,
-  side: Tree,
-  base: Tree,
+  side: Side,
+  base: Side,
   linksByEvent: Map<string, string[]>,
   placedByArc: Map<string, Array<{ entityType: EntityType; entityId: string }>>
 ): Array<{ entityType: EntityType; entityId: string }> {
   if (type === 'arc') return placedByArc.get(id) ?? [];
   return (linksByEvent.get(id) ?? [])
-    .filter((linkId) => !sameRecord('relationship', side.relationship.get(linkId), base.relationship.get(linkId)))
+    .filter((linkId) => !agree('relationship', linkId, side, base))
     .map((entityId) => ({ entityType: 'relationship' as const, entityId }));
 }
 
@@ -248,21 +296,34 @@ export function mergeThreeWay(input: ThreeWayInput): ThreeWayResult {
   const own: ReadonlySet<string> = new Set([input.targetGraphId, input.sourceGraphId]);
   const target = toTree(input.target);
   const actualSource = toTree(input.source);
-  const base = input.base ? toTree(input.base) : null;
-  const ours = base ? beforeCascades(base, target, own) : target;
-  const theirs = base ? beforeCascades(base, actualSource, own) : actualSource;
+  const bases = (input.bases ?? []).map(toTree);
+  const base: Tree | undefined = bases[0];
+  const [was, ...others] = bases.map((tree) => sideOf(tree));
+  const ours = base ? beforeCascades(base, target, own, input.deletedLinks?.target) : target;
+  const theirs = base ? beforeCascades(base, actualSource, own, input.deletedLinks?.source) : actualSource;
+  const [mySide, otherSide] = [sideOf(target, ours), sideOf(actualSource, theirs)];
+
+  // The records the common versions disagree on, by `type:id`.
+  const unsettled = new Set<string>();
+  for (const other of others) {
+    for (const [type] of KINDS) {
+      for (const id of new Set([...base[type].keys(), ...other.tree[type].keys()])) {
+        if (!agree(type, id, was, other)) unsettled.add(recordKey(type, id));
+      }
+    }
+  }
 
   // Who a record's state comes from: decided for each, then the conflicts by choice.
   const taken = new Map<string, 'target' | 'source'>();
   const conflicts = new Map<string, MergeConflict>();
   const conflict = (type: EntityType, id: string, reason: MergeConflict['reason']): void => {
-    const was = input.unsettled?.has(recordKey(type, id)) ? undefined : base?.[type].get(id);
+    const original = unsettled.has(recordKey(type, id)) ? undefined : base?.[type].get(id);
     conflicts.set(recordKey(type, id), {
       entityType: type,
       entityId: id,
       sourceVersion: theirs[type].get(id) ?? null,
       targetVersion: ours[type].get(id) ?? null,
-      ...(was ? { baseVersion: was } : {}),
+      ...(original ? { baseVersion: original } : {}),
       reason,
       // Neither side is right by itself; the edit is what would be lost for good by the other choice.
       suggestedResolution: reason === 'target-deleted' ? 'keep-source' : 'keep-target',
@@ -274,20 +335,19 @@ export function mergeThreeWay(input: ThreeWayInput): ThreeWayResult {
       const mine = ours[type].get(id);
       const other = theirs[type].get(id);
       const key = recordKey(type, id);
-      if (sameRecord(type, mine, other)) {
+      if (agree(type, id, mySide, otherSide)) {
         taken.set(key, 'target');
       } else if (!base) {
         if (mine && other) conflict(type, id, 'differs');
         else taken.set(key, mine ? 'target' : 'source');
-      } else if (input.unsettled?.has(key)) {
+      } else if (unsettled.has(key)) {
         conflict(type, id, 'differs');
       } else {
-        const was = base[type].get(id);
-        if (sameRecord(type, mine, was)) taken.set(key, 'source');
-        else if (sameRecord(type, other, was)) taken.set(key, 'target');
+        if (agree(type, id, mySide, was)) taken.set(key, 'source');
+        else if (agree(type, id, otherSide, was)) taken.set(key, 'target');
         else if (!mine) conflict(type, id, 'target-deleted');
         else if (!other) conflict(type, id, 'source-deleted');
-        else conflict(type, id, was ? 'both-changed' : 'both-added');
+        else conflict(type, id, base[type].has(id) ? 'both-changed' : 'both-added');
       }
     }
   }
@@ -314,15 +374,15 @@ export function mergeThreeWay(input: ThreeWayInput): ThreeWayResult {
       return { linksByEvent, placedByArc };
     };
     const sides = [
-      { deleted: target, reason: 'target-deleted', other: theirs, ...index(theirs) },
-      { deleted: actualSource, reason: 'source-deleted', other: ours, ...index(ours) },
+      { deleted: target, reason: 'target-deleted', other: otherSide, ...index(theirs) },
+      { deleted: actualSource, reason: 'source-deleted', other: mySide, ...index(ours) },
     ] as const;
     for (const type of ['event', 'arc'] as const) {
       for (const id of base[type].keys()) {
-        if (input.unsettled?.has(recordKey(type, id))) continue;
+        if (unsettled.has(recordKey(type, id))) continue;
         for (const { deleted, reason, other, linksByEvent, placedByArc } of sides) {
-          if (deleted[type].has(id) || !other[type].has(id)) continue;
-          const dependents = dependentsOf(type, id, other, base, linksByEvent, placedByArc);
+          if (deleted[type].has(id) || !other.tree[type].has(id)) continue;
+          const dependents = dependentsOf(type, id, other, was, linksByEvent, placedByArc);
           if (dependents.length === 0) continue;
           const key = recordKey(type, id);
           if (!conflicts.has(key)) {
@@ -337,18 +397,22 @@ export function mergeThreeWay(input: ThreeWayInput): ThreeWayResult {
 
   // The outcome, before what its deletions take with them.
   const merged: Tree = { event: new Map(), arc: new Map(), relationship: new Map(), pressure: new Map() };
-  const blended = new Set<string>();
+  const written: Written = { references: new Map(), levels: new Set() };
   for (const [type] of KINDS) {
     for (const id of new Set([...ours[type].keys(), ...theirs[type].keys()])) {
       const key = recordKey(type, id);
       const mine = ours[type].get(id);
       const other = theirs[type].get(id);
       const found = conflicts.get(key);
-      const choice = found || !sameRecord(type, mine, other) ? input.choose(key, found) : undefined;
+      const choice = found || !agree(type, id, mySide, otherSide) ? input.choose(key, found) : undefined;
       let state: Entity | undefined;
       if (typeof choice === 'object') {
-        blended.add(key);
         state = { ...(mine ?? other), ...choice.value, id };
+        const known = new Set([mine, other].flatMap((record) => (record ? referencesOf(type, record, own) : [])));
+        const chosen = referencesOf(type, state, own).filter((each) => !known.has(each));
+        if (chosen.length > 0) written.references.set(key, new Set(chosen));
+        const level = Number(state.level);
+        if (type === 'arc' && level !== Number(mine?.level) && level !== Number(other?.level)) written.levels.add(id);
       } else {
         const side = choice ? (choice === 'keep-source' ? 'source' : 'target') : (taken.get(key) ?? 'target');
         state = side === 'source' ? other : mine;
@@ -356,7 +420,8 @@ export function mergeThreeWay(input: ThreeWayInput): ThreeWayResult {
       if (state) merged[type].set(id, state);
     }
   }
-  afterDeletions(merged, [base, target], { arcs: [base, ours, theirs], blended, own });
+  afterDeletions(merged, [...bases, target, actualSource], [...bases, ours, theirs], written, own);
+  settleLevels(merged.arc, target.arc, mySide.odd, written.levels);
 
   const changes: EntityChanges = { added: [], modified: [], deleted: [] };
   for (const [type] of KINDS) {
@@ -385,41 +450,58 @@ function localLink(link: Entity, own: ReadonlySet<string>): Entity {
   return local;
 }
 
+/** What a person wrote into a combined record that neither side of it has. */
+interface Written {
+  /** The events and arcs it names, by `type:id` of the record. */
+  references: Map<string, ReadonlySet<string>>;
+  /** The arcs given a level. */
+  levels: Set<string>;
+}
+
+/** The events or the arc a link, an event or an arc names. */
+function referencesOf(type: EntityType, record: Entity, own: ReadonlySet<string>): string[] {
+  if (type === 'relationship') return endsOf(record, own);
+  const arc = type === 'event' ? arcOfEvent(record) : type === 'arc' ? parentOfArc(record) : null;
+  return arc === null ? [] : [arc];
+}
+
 /**
  * Apply to the outcome what each of its deletions takes with it, as the app's
- * own deletes do. Only a record that was there (in the common version or the
- * target) counts as deleted: a reference to something that never was is left,
- * for the checks on the result to refuse. So is one that a person wrote in a
- * blended record.
+ * own deletes do. Only a record that was there (in a common version or on
+ * either side) counts as deleted: a reference to something that never was is
+ * left, for the checks on the result to refuse. So is one that a person wrote
+ * in a combined record.
  */
 function afterDeletions(
   merged: Tree,
-  known: ReadonlyArray<Tree | null>,
-  context: { arcs: ReadonlyArray<Tree | null>; blended: ReadonlySet<string>; own: ReadonlySet<string> }
+  known: readonly Tree[],
+  arcs: readonly Tree[],
+  written: Written,
+  own: ReadonlySet<string>
 ): void {
   const gone = (type: 'event' | 'arc', id: string | null): boolean =>
-    id !== null && !merged[type].has(id) && known.some((tree) => tree?.[type].has(id));
+    id !== null && !merged[type].has(id) && known.some((tree) => tree[type].has(id));
+  /** Whether a record names something deleted, and not because a person wrote it so. */
+  const lost = (type: EntityType, id: string, record: Entity): boolean => {
+    const names = referencesOf(type, record, own).filter((each) =>
+      gone(type === 'relationship' ? 'event' : 'arc', each)
+    );
+    return names.length > 0 && !names.some((each) => written.references.get(recordKey(type, id))?.has(each));
+  };
 
-  for (const [id, link] of merged.relationship) {
-    if (context.blended.has(recordKey('relationship', id))) continue;
-    if (endsOf(link, context.own).some((event) => gone('event', event))) merged.relationship.delete(id);
-  }
+  for (const [id, link] of merged.relationship) if (lost('relationship', id, link)) merged.relationship.delete(id);
   for (const [id, event] of merged.event) {
-    if (!gone('arc', arcOfEvent(event)) || context.blended.has(recordKey('event', id))) continue;
+    if (!lost('event', id, event)) continue;
     const { arcId: _arc, arc_id: _older, ...metadata } = metadataOf(event);
     merged.event.set(id, { ...event, metadata });
   }
   // Read every arc's place before any is moved.
   const find = (id: string): Entity | undefined =>
-    merged.arc.get(id) ?? context.arcs.map((tree) => tree?.arc.get(id)).find((arc) => arc !== undefined);
+    merged.arc.get(id) ?? arcs.map((tree) => tree.arc.get(id)).find((arc) => arc !== undefined);
   const moves: Array<[string, Entity]> = [];
   for (const [id, arc] of merged.arc) {
-    if (context.blended.has(recordKey('arc', id))) continue;
-    const chain = ancestorsOf(arc, find);
-    const lifted = chain.filter((arcId) => gone('arc', arcId)).length;
-    if (lifted === 0) continue;
-    const parent = gone('arc', chain[0]) ? (chain.find((arcId) => !gone('arc', arcId)) ?? null) : chain[0];
-    moves.push([id, placed(arc, parent, Math.max(0, Number(arc.level) - lifted))]);
+    if (!lost('arc', id, arc)) continue;
+    moves.push([id, placed(arc, ancestorsOf(arc, find).find((arcId) => !gone('arc', arcId)) ?? null)]);
   }
   for (const [id, arc] of moves) merged.arc.set(id, arc);
   for (const [id, pressure] of merged.pressure) {
@@ -433,6 +515,41 @@ function afterDeletions(
       next = { ...next, [field]: names.filter((each) => !gone(type, String(each))) };
     }
     if (next !== pressure) merged.pressure.set(id, next);
+  }
+}
+
+/**
+ * Give every arc the level its parent makes it, from the top down. Left alone:
+ * a level that was wrong in the target already and that the merge does not
+ * touch, one a person wrote, and the arcs of a loop or under a parent that is
+ * not there, which the checks on the result refuse.
+ */
+function settleLevels(
+  arcs: Map<string, Entity>,
+  target: ReadonlyMap<string, Entity>,
+  odd: ReadonlySet<string>,
+  written: ReadonlySet<string>
+): void {
+  const settled = new Set<string>();
+  for (const start of arcs.keys()) {
+    const line: string[] = [];
+    let id: string | null = start;
+    while (id !== null && arcs.has(id) && !settled.has(id) && !line.includes(id)) {
+      line.push(id);
+      id = parentOfArc(arcs.get(id));
+    }
+    // It ends at the top, at an arc already settled, or nowhere (a loop, or no such arc).
+    const grounded = id === null || settled.has(id);
+    for (const each of line.reverse()) {
+      settled.add(each);
+      if (!grounded || written.has(each)) continue;
+      const arc = arcs.get(each)!;
+      const parent = parentOfArc(arc);
+      const was = target.get(each);
+      if (was && odd.has(each) && parentOfArc(was) === parent && was.level === arc.level) continue;
+      const level = parent === null ? 0 : Number(arcs.get(parent)?.level) + 1;
+      if (Number(arc.level) !== level && Number.isFinite(level)) arcs.set(each, { ...arc, level });
+    }
   }
 }
 

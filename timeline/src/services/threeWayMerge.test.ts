@@ -26,8 +26,8 @@ const merge = (
   target: ResolvedGraphData,
   source: ResolvedGraphData,
   choose: (key: string) => ManualResolution | undefined = () => undefined,
-  unsettled?: ReadonlySet<string>
-) => mergeThreeWay({ base, target, source, targetGraphId: 'T', sourceGraphId: 'S', choose, unsettled });
+  more: Partial<Parameters<typeof mergeThreeWay>[0]> = {}
+) => mergeThreeWay({ bases: base && [base], target, source, targetGraphId: 'T', sourceGraphId: 'S', choose, ...more });
 
 describe('sameRecord', () => {
   it('reads two spellings of one state as one', () => {
@@ -52,7 +52,8 @@ describe('mergeThreeWay', () => {
     const base = { ...empty(), events: { e: event('e'), f: event('f') } };
     const target = { ...empty(), events: { e: event('e', { actor: 'x' }), f: event('f', { actor: 'x' }) } };
     const source = { ...empty(), events: { e: event('e'), f: event('f', { actor: 'x' }) } };
-    const { conflicts } = merge(base, target, source, undefined, new Set(['event:e', 'event:f']));
+    const other = { ...empty(), events: { e: event('e', { actor: 'y' }) } };
+    const { conflicts } = merge(base, target, source, undefined, { bases: [base, other] });
     expect(conflicts.map((each) => [each.entityId, each.reason])).toEqual([['e', 'differs']]);
     expect(conflicts[0].baseVersion).toBeUndefined();
   });
@@ -112,6 +113,98 @@ describe('mergeThreeWay', () => {
    * conflicts it is what one side's edits followed by the other's would have
    * made; and whatever is chosen, nothing in it refers to what is not there.
    */
+  describe('levels', () => {
+    const arc = (id: string, parent: string | null, level: number, extra: Entity = {}): Entity => ({
+      id,
+      name: id,
+      parent_arc_id: parent,
+      level,
+      ...extra,
+    });
+    const arcsOf = (...arcs: Entity[]): ResolvedGraphData => ({
+      ...empty(),
+      arcs: Object.fromEntries(arcs.map((each) => [String(each.id), each])),
+    });
+    const levels = ({ merged }: ReturnType<typeof merge>) =>
+      Object.fromEntries(Object.values(merged.arcs).map((each) => [each.id, each.level]));
+
+    it('lift a child added below a lifted arc once, not twice', () => {
+      const base = arcsOf(arc('outer', null, 0), arc('inner', 'outer', 1));
+      const lifted = arcsOf(arc('inner', null, 0), arc('kid', 'inner', 1));
+      for (const [target, source] of [
+        [base, lifted],
+        [lifted, base],
+      ]) {
+        const result = merge(base, target, source);
+        expect(result.conflicts).toEqual([]);
+        expect(levels(result)).toEqual({ inner: 0, kid: 1 });
+      }
+      // Added on one side while the other deletes the arc above.
+      const grown = arcsOf(arc('outer', null, 0), arc('inner', 'outer', 1), arc('deep', 'inner', 2));
+      expect(levels(merge(base, grown, lifted))).toEqual({ inner: 0, kid: 1, deep: 1 });
+    });
+
+    it('follow an arc one side moved, for what the other added or edited below it', () => {
+      const base = arcsOf(arc('top', null, 0), arc('a', null, 0), arc('kid', 'a', 1));
+      const moved = arcsOf(arc('top', null, 0), arc('a', 'top', 1), arc('kid', 'a', 2));
+      const edited = arcsOf(
+        arc('top', null, 0),
+        arc('a', null, 0),
+        arc('kid', 'a', 1, { name: 'renamed' }),
+        arc('new', 'a', 1)
+      );
+      for (const [target, source] of [
+        [moved, edited],
+        [edited, moved],
+      ]) {
+        const result = merge(base, target, source);
+        expect(result.conflicts).toEqual([]);
+        expect(levels(result)).toEqual({ top: 0, a: 1, kid: 2, new: 2 });
+        expect(result.merged.arcs.kid.name).toBe('renamed');
+      }
+    });
+
+    it('that were wrong in the target already are left as they are', () => {
+      const base = arcsOf(arc('a', null, 0), arc('odd', 'a', 5));
+      const source = { ...base, events: { e: event('e') } };
+      const result = merge(base, base, source);
+      expect(result.changes.modified).toEqual([]);
+      expect(levels(result)).toEqual({ a: 0, odd: 5 });
+    });
+  });
+
+  it('takes a deletion chosen where two common versions disagree, with what hangs on it', () => {
+    const base = { ...empty(), events: { e: event('e') } };
+    const other = {
+      ...empty(),
+      events: { e: event('e'), f: event('f') },
+      relationships: { r: link('r', 'e', 'f') },
+    };
+    // `f` is in the second common version only, and is gone from the target.
+    const source = { ...other, events: { ...other.events, f: event('f', { actor: 'edited' }) } };
+    const { conflicts, merged } = merge(base, base, source, () => 'keep-target', { bases: [base, other] });
+    expect(conflicts.map((each) => each.entityId)).toContain('f');
+    expect(merged.relationships).toEqual({});
+  });
+
+  it('keeps a link’s own deletion when its event comes back, unless the other side changed the link', () => {
+    const base = { ...empty(), events: { a: event('a'), b: event('b') }, relationships: { r: link('r', 'a', 'b') } };
+    const target = { ...empty(), events: { a: event('a') } };
+    const deletedLinks = { target: new Set(['r']), source: new Set<string>() };
+    const edited = { ...base, events: { ...base.events, b: event('b', { actor: 'edited' }) } };
+    const bringBack = (source: ResolvedGraphData, more = {}) =>
+      Object.keys(
+        merge(base, target, source, (key) => (key === 'event:b' ? 'keep-source' : undefined), more).merged.relationships
+      );
+    expect(bringBack(edited, { deletedLinks })).toEqual([]);
+    expect(bringBack(edited)).toEqual(['r']);
+    const relinked = { ...edited, relationships: { r: link('r', 'a', 'b', { weight: 0.9 }) } };
+    // Deleted on one side and changed on the other: a choice of its own.
+    const asked = merge(base, target, relinked, () => 'keep-source', { deletedLinks });
+    expect(asked.conflicts.map(({ entityId, reason }) => [entityId, reason])).toContainEqual(['r', 'target-deleted']);
+    expect(Object.keys(asked.merged.relationships)).toEqual(['r']);
+  });
+
   it('matches edits made one after the other, and never leaves a loose end', () => {
     let seed = 20261223;
     const next = (below: number): number => {
@@ -156,6 +249,28 @@ describe('mergeThreeWay', () => {
         }
       };
 
+    const lineOf = (graph: ResolvedGraphData, id: string): string[] => {
+      const line: string[] = [];
+      for (let at: string | null = id; at && !line.includes(at); at = parentOfArc(graph.arcs[at])) line.push(at);
+      return line;
+    };
+    const moved = new Set<string>();
+    const moveArc = (id: string, under: string): Op => {
+      // A move that did nothing on its own side is none on the other either.
+      let made: boolean | undefined;
+      return (graph) => {
+        const there = !!graph.arcs[id] && !!graph.arcs[under];
+        made ??= there && parentOfArc(graph.arcs[id]) !== under && !lineOf(graph, under).includes(id);
+        if (!made || !there) return;
+        moved.add(id);
+        graph.arcs[id].parent_arc_id = under;
+        for (const [each, arc] of Object.entries(graph.arcs)) arc.level = lineOf(graph, each).length - 1;
+      };
+    };
+    /** Each side moved an arc below the other's: no order of the two edits gives both, and the merge is refused. */
+    const loops = (graph: ResolvedGraphData): boolean =>
+      Object.keys(graph.arcs).some((id) => parentOfArc(graph.arcs[lineOf(graph, id).pop()!]) !== null);
+
     let clean = 0;
     let conflicted = 0;
     for (let round = 0; round < 3000; round += 1) {
@@ -180,7 +295,8 @@ describe('mergeThreeWay', () => {
 
       const opsOf = (side: string): Op[] =>
         Array.from({ length: 1 + next(3) }, (_, i): Op => {
-          const [kind, at] = [next(6), next(5)];
+          const [kind, at] = [next(8), next(5)];
+          const under = `a${next(5)}`;
           const fresh = `${side}${round}-${i}`;
           if (kind === 0) return deleteEvent(`e${at}`);
           if (kind === 1) return deleteArc(`a${at}`);
@@ -192,6 +308,13 @@ describe('mergeThreeWay', () => {
                 graph.relationships[fresh] = link(fresh, 'e0', `e${at}`);
               }
             };
+          if (kind === 5)
+            return (graph) => {
+              const parent = graph.arcs[under] ? under : null;
+              const level = parent ? Number(graph.arcs[parent].level) + 1 : 0;
+              graph.arcs[fresh] = { id: fresh, name: fresh, parent_arc_id: parent, level };
+            };
+          if (kind === 6) return moveArc(`a${at}`, under);
           return (graph) => {
             graph.events[fresh] = event(fresh, graph.arcs[`a${at}`] ? { metadata: { arcId: `a${at}` } } : {});
           };
@@ -201,9 +324,14 @@ describe('mergeThreeWay', () => {
         for (const op of ops) op(copy);
         return copy;
       };
+      moved.clear();
       const [ours, theirs] = [opsOf('T'), opsOf('S')];
       const [target, source] = [apply(base, ours), apply(base, theirs)];
       const { conflicts, merged } = merge(base, target, source);
+      if (loops(merged)) continue;
+      // Moved, then deleted: its children were left where it had been moved to,
+      // which a replay on a side without it does not do.
+      if ([...moved].some((id) => !target.arcs[id] || !source.arcs[id])) continue;
       if (conflicts.length === 0) {
         clean += 1;
         const expected = apply(target, theirs);
@@ -222,6 +350,7 @@ describe('mergeThreeWay', () => {
 
       for (const choice of ['keep-target', 'keep-source'] as const) {
         const result = merge(base, target, source, () => choice).merged;
+        if (loops(result)) continue;
         for (const each of Object.values(result.relationships)) {
           expect(result.events[String(each.cause_event_id)], `round ${round}`).toBeDefined();
           expect(result.events[String(each.effect_event_id)], `round ${round}`).toBeDefined();
