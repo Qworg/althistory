@@ -40,6 +40,20 @@ describe('summarizeVersion', () => {
     expect(summarizeVersion(version({ version: 1 }), empty)).toBe('Created the graph')
   })
 
+  it('says what an import brought, and what a replace removed (#180)', () => {
+    expect(summarizeVersion(version({ operation: 'import', message: 'Imported 3 events, 1 arcs, 0 relationships' }), empty)).toBe(
+      'Imported 3 events and 1 arc from a file'
+    )
+    const replaced = version({
+      operation: 'import',
+      message: 'Imported 3 events, 0 arcs, 0 relationships (deleted 49 entities)',
+      changes: { ...changes, eventsAdded: 3, eventsDeleted: 19, arcsDeleted: 4, relationshipsDeleted: 26 },
+    })
+    expect(summarizeVersion(replaced, empty)).toBe(
+      'Replaced from a file: 3 events in it; 19 events, 4 arcs and 26 links removed'
+    )
+  })
+
   it('names an arc by its name', () => {
     const lookup = buildVersionNameLookup([], [
       { id: 'arc_17936600000_x', name: 'The Calculating Offices', description: '', start_time: '', end_time: '', level: 1, parent_arc_id: null, created_at: '', updated_at: '' },

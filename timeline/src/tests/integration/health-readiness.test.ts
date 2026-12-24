@@ -54,9 +54,29 @@ describe('GET /health readiness in local mode', () => {
   it('answers 200 at once, before any singleton is resolved', async () => {
     const response = await request(expressApp(app)).get('/health').expect(200);
     expect(response.body.status).toBe('healthy');
-    expect(response.body.checks).toEqual({ database: true, cache: true, dataDirectory: true, apiKeys: true });
+    expect(response.body.checks).toEqual({
+      database: true,
+      cache: true,
+      dataDirectory: true,
+      apiKeys: true,
+      graphIndex: true,
+    });
     // The lazily created global repositories are still not there; they no longer decide readiness.
     expect(response.body.services.eventRepository).toBe(false);
+  });
+
+  // A server that lists no graphs while they are on disk is not healthy (#161).
+  it('answers 503 when the graph index is damaged', async () => {
+    const index = path.join(testDataDir, 'graphs', 'index.json');
+    const whole = await fs.readFile(index, 'utf8');
+    await fs.writeFile(index, '{"graphs": ["');
+    try {
+      const response = await request(expressApp(app)).get('/health').expect(503);
+      expect(response.body.checks.graphIndex).toBe(false);
+    } finally {
+      await fs.writeFile(index, whole);
+    }
+    await request(expressApp(app)).get('/health').expect(200);
   });
 
   // Root ignores file permissions, so the check cannot be seen failing there.

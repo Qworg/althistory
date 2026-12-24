@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useGlobalStore } from '@/stores/globalStore'
 import * as connectivity from './connectivity'
+import { toMetadataPatch } from './metadataPatch'
 import {
   QueueStorageError,
   clearMutationQueue,
@@ -26,6 +27,65 @@ const mockedIsOnline = vi.mocked(connectivity.isOnline)
 const mockedSubscribe = vi.mocked(connectivity.subscribeConnectivity)
 
 let connectivityListener: ((online: boolean) => void) | null = null
+
+describe('a queued edit of some metadata keys (#158)', () => {
+  /** One event on a server that answers `GET` and `PUT`, starting from `metadata`. */
+  function serve(metadata: Record<string, unknown>, readStatus = 200) {
+    const event = { id: 'e1', description: 'server', metadata }
+    const writes: unknown[] = []
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return new Response(JSON.stringify({ success: true, data: event }), { status: readStatus })
+      const body = JSON.parse(String(init.body)) as Partial<typeof event>
+      writes.push(body)
+      Object.assign(event, body)
+      return new Response('{}', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    return { event, writes, fetchMock }
+  }
+  const queueEdit = (patch: Record<string, unknown>) =>
+    enqueueMutation({
+      method: 'PUT',
+      url: '/events/e1',
+      body: {},
+      metadataPatch: toMetadataPatch(patch),
+      entityKey: 'event:e1',
+      graphId: 'g1',
+    })
+
+  beforeEach(() => {
+    localStorage.clear()
+    clearMutationQueue()
+    mockedIsOnline.mockReturnValue(true)
+    useGlobalStore.setState({ errors: [] })
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it("keeps another person's change, and an earlier queued edit", async () => {
+    const { event, fetchMock } = serve({ evidence: 'changed by someone else meanwhile', note: 'old' })
+    queueEdit({ confidence: 0.9 })
+    queueEdit({ eventType: 'war', note: undefined })
+    const result = await replayQueuedMutations()
+    expect(result.replayed).toHaveLength(2)
+    expect(event.metadata).toEqual({ evidence: 'changed by someone else meanwhile', confidence: 0.9, eventType: 'war' })
+    expect(fetchMock.mock.calls.every(([, init]) => (init?.headers as Record<string, string>)['X-Graph-Id'] === 'g1')).toBe(true)
+  })
+
+  it('stays queued, and sends nothing, while the event cannot be read', async () => {
+    const { writes } = serve({}, 503)
+    queueEdit({ confidence: 0.9 })
+    expect(await replayQueuedMutations()).toMatchObject({ remaining: 1, retryable: true })
+    expect(writes).toEqual([])
+  })
+
+  it('is reported, not written, when the event is gone', async () => {
+    const { writes } = serve({}, 404)
+    queueEdit({ confidence: 0.9 })
+    expect(await replayQueuedMutations()).toMatchObject({ remaining: 0, rejected: [{ status: 404 }] })
+    expect(writes).toEqual([])
+    expect(useGlobalStore.getState().errors).toHaveLength(1)
+  })
+})
 
 describe('offline sync', () => {
   beforeEach(() => {

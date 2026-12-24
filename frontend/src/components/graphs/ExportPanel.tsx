@@ -14,6 +14,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import { reportApiError } from '@/services/rateLimitNotice'
 
 interface ExportPanelProps {
@@ -62,6 +63,9 @@ export const ExportPanel = memo(function ExportPanel({
     cancelExport,
     hasActiveJobs,
     completedJobs,
+    jobsError,
+    reloadJobs,
+    isReloadingJobs,
   } = useExportManagement(activeGraphId || undefined)
 
   // Handlers
@@ -73,7 +77,7 @@ export const ExportPanel = memo(function ExportPanel({
         includeProvenance,
       })
     } catch (error) {
-      reportApiError('Export failed', error)
+      reportApiError('The export failed, and nothing was changed', error)
     }
   }, [createExport, scope, filters, includeProvenance])
 
@@ -95,7 +99,7 @@ export const ExportPanel = memo(function ExportPanel({
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
     } catch (error) {
-      reportApiError('Export failed', error)
+      reportApiError('The export failed, and nothing was changed', error)
     }
   }, [syncExport, activeGraph])
 
@@ -376,6 +380,10 @@ export const ExportPanel = memo(function ExportPanel({
               </div>
               <div className="text-xs text-ink-secondary font-mono-code mt-1">{activeJob.progress}%</div>
             </div>
+          )}
+
+          {jobsError && (
+            <LoadFailed what="your recent exports" error={jobsError} onRetry={() => reloadJobs()} isRetrying={isReloadingJobs} />
           )}
 
           {/* Completed Exports */}

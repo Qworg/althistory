@@ -41,7 +41,8 @@ function focusablesIn(dialog: HTMLElement): HTMLElement[] {
  * stay untouched. Tab wraps within it before an outer trap can move focus.
  * An open popup inside the dialog (focus on an expanded aria-haspopup trigger,
  * or inside a menu / listbox) gets Escape first, so it closes before the
- * dialog does. A plain disclosure (aria-expanded without a popup) does not.
+ * dialog does; so does a control marked `data-own-escape`, which cancels only
+ * itself (an inline name field, say). A plain disclosure (aria-expanded without a popup) does not.
  *
  * @param anchorRef Any element rendered inside the dialog; the dialog is
  *   found from it, because ModalBase does not expose a ref.
@@ -78,7 +79,7 @@ export function useStackedDialogKeys(
         if (
           target &&
           dialog.contains(target) &&
-          target.closest('[aria-haspopup][aria-expanded="true"], [role="menu"], [role="listbox"]')
+          target.closest('[aria-haspopup][aria-expanded="true"], [role="menu"], [role="listbox"], [data-own-escape]')
         ) return
         event.preventDefault()
         event.stopPropagation()

@@ -45,7 +45,7 @@ describe('a date field in a graph without a world calendar', () => {
   it('takes 300000 BCE typed, as every other typed date is read', () => {
     const typed = vi.fn()
     render(<Form initial="" onValue={typed} />)
-    fireEvent.click(screen.getByRole('button', { name: /for a year before 1 CE or after 9999, write the date as text/i }))
+    fireEvent.click(screen.getByRole('button', { name: /type the date instead/i }))
     const input = screen.getByLabelText('Date')
     expect(input).toHaveAttribute('type', 'text')
     fireEvent.change(input, { target: { value: '300000 BCE' } })
@@ -55,6 +55,18 @@ describe('a date field in a graph without a world calendar', () => {
     fireEvent.change(input, { target: { value: '300000 BCE, maybe' } })
     fireEvent.blur(input)
     expect(screen.getByLabelText('Date')).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('takes a year or a month typed, as the event form does (#180)', () => {
+    const typed = vi.fn()
+    render(<Form initial="" onValue={typed} />)
+    fireEvent.click(screen.getByRole('button', { name: /type the date instead/i }))
+    fireEvent.change(screen.getByLabelText('Date'), { target: { value: '1843' } })
+    fireEvent.blur(screen.getByLabelText('Date'))
+    expect(screen.getByLabelText('Date')).not.toHaveAttribute('aria-invalid')
+    expect(dateFieldIso('1843', { calendar: null })).toBe('1843-01-01T00:00:00.000Z')
+    expect(dateFieldIso('1843-11', { calendar: null, edge: 'end' })).toBe('1843-11-30T23:59:59.999Z')
+    expect(dateFieldIso('1843-02-31', { calendar: null })).toBe('')
   })
 
   it('shows a deep date as text, and reads the text back to the same moment', () => {

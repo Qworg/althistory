@@ -1,3 +1,4 @@
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import React, { useRef, useEffect, useState, useCallback, useId, useMemo } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import cytoscape, { Core, NodeSingular, EdgeSingular, EventObject } from 'cytoscape'
@@ -295,6 +296,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     currentHighlight,
     navigationState,
     isLoading: pathExplorationLoading,
+    error: pathExplorationError,
     startExploration,
     stopExploration,
     navigateToPath,
@@ -319,6 +321,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   const {
     suggestions,
     isLoading: suggestionsLoading,
+    error: suggestionsError,
     loadSuggestions,
     acceptSuggestion,
     rejectSuggestion,
@@ -467,7 +470,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     // Saved through the app's mutation, which has the graph's links read
     // again: the new one is drawn without the caller doing anything.
-    const link = await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData })
+    const link = await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData, ...(activeGraphId ? { graphId: activeGraphId } : {}) })
     recorded.linkCreated(link, linkName(causeEvent.description, effectEvent.description))
 
     // Closed before the link is read back: the form must not flash "already
@@ -475,7 +478,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     setPendingLink(null)
 
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, addError, createLink, recorded, onCausalLinkCreate])
+  }, [linkProblem, addError, createLink, recorded, onCausalLinkCreate, activeGraphId])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return
@@ -1788,7 +1791,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                 onStopNavigation={closeTool}
               />
             ) : (
-              <ToolEmptyState onClose={closeTool}>
+              <ToolEmptyState
+                onClose={closeTool}
+                failed={pathExplorationError && toolTargetEventId ? { what: 'the paths from this event', error: pathExplorationError, onRetry: () => void startExploration(toolTargetEventId) } : null}
+              >
                 No causal paths lead on from this event within {chainDepth} {chainDepth === 1 ? 'link' : 'links'}.
               </ToolEmptyState>
             )}
@@ -1811,7 +1817,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                 onShowAllSuggestions={showAllSuggestions}
               />
             ) : (
-              <ToolEmptyState onClose={closeTool}>
+              <ToolEmptyState
+                onClose={closeTool}
+                failed={suggestionsError ? { what: 'the suggested links', error: suggestionsError, onRetry: () => void loadSuggestions(toolTargetEventId, true) } : null}
+              >
                 No suggested links for this event.
               </ToolEmptyState>
             )}
@@ -2211,10 +2220,19 @@ function CanvasToolButton({ label, pressed, exposePressed = true, unavailableRea
 }
 
 /** The panel shown when an open tool has nothing to show. */
-function ToolEmptyState({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+function ToolEmptyState({
+  children,
+  onClose,
+  failed = null,
+}: {
+  children: React.ReactNode
+  onClose: () => void
+  /** Set when the answer could not be loaded: said instead of the empty text, which would be an answer. */
+  failed?: { what: string; error: unknown; onRetry: () => void } | null
+}) {
   return (
     <div className="bg-card border border-line rounded-lg shadow-lg p-3 text-sm text-ink-secondary flex items-start justify-between gap-3">
-      <p>{children}</p>
+      {failed ? <LoadFailed {...failed} className="min-w-0 flex-1" /> : <p>{children}</p>}
       <button
         type="button"
         onClick={onClose}

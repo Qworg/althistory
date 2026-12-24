@@ -38,13 +38,18 @@ export function useCreateEventWithCause() {
   const { recorded } = useGraphEditHistory()
 
   return useCallback(
-    async (data: CreateEventRequest, extras?: EventSaveExtras): Promise<CreateEventOutcome> => {
+    async (
+      data: CreateEventRequest,
+      extras?: EventSaveExtras,
+      /** The graph the form was opened on: both writes go there. */
+      graphId?: string | null
+    ): Promise<CreateEventOutcome> => {
       // A link says why. Checked before the event is made, so a cause without
       // evidence does not leave an event whose link was then refused.
       if (extras?.cause && !extras.cause.evidence.trim()) {
         throw new Error('Evidence is required: say why that event caused this one.')
       }
-      const outcome = await createEvent.mutateAsync(data)
+      const outcome = await createEvent.mutateAsync({ ...data, ...(graphId ? { graphId } : {}) })
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
         recorded.queued(`create "${data.description}"`)
@@ -69,6 +74,7 @@ export function useCreateEventWithCause() {
             confidence,
             evidence: cause.evidence.trim(),
           },
+          ...(graphId ? { graphId } : {}),
         })
       } finally {
         // The event is there whether or not its link could be made.

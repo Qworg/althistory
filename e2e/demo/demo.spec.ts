@@ -46,7 +46,7 @@ test('an edit lasts for the tab, and Start over undoes it', async ({ page }) => 
   await dialog.getByLabel(/Actor/).fill('East India Company')
   await dialog.getByLabel(/Target/).fill('Calcutta')
   await dialog.getByLabel(/^Date/).fill('1857-03-01 09:00')
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Create Event' }).click()
   await expect(dialog).toHaveCount(0)
 
   await expect(page.getByText('20 events · 4 arcs · 24 links')).toBeVisible()
@@ -272,7 +272,7 @@ test('forks the history in the browser', async ({ page }) => {
   await create.getByLabel(/Actor/).fill('Charles Babbage')
   await create.getByLabel(/Target/).fill('Analytical Engine')
   await create.getByLabel(/^Date/).fill('1842-02-01 09:00')
-  await create.getByRole('button', { name: 'Save' }).click()
+  await create.getByRole('button', { name: 'Create Event' }).click()
   await expect(page.getByText('20 events · 4 arcs · 24 links')).toBeVisible()
   await expect(page.getByText(/diverges/).first()).toBeVisible()
   // It reads the history it came from at its branch point, which the demo holds (#149).
@@ -327,7 +327,7 @@ test('an edit to the history a branch came from does not move where the branch d
   await dialog.getByLabel(/Actor/).fill('East India Company')
   await dialog.getByLabel(/Target/).fill('Calcutta')
   await dialog.getByLabel(/^Date/).fill('1845-03-01 09:00')
-  await dialog.getByRole('button', { name: 'Save' }).click()
+  await dialog.getByRole('button', { name: 'Create Event' }).click()
   await expect(page.getByText('20 events · 4 arcs · 24 links')).toBeVisible()
 
   // Measured against the history as the branch found it, not as it is now (#111): here, and in the branch.

@@ -149,7 +149,7 @@ describe('TimelineView filtering', () => {
     await waitFor(() => {
       expect(screen.getByTestId('rendered-events')).toHaveTextContent('1')
     })
-    expect(screen.getByText('1 event · 0 arcs')).toBeInTheDocument()
+    expect(screen.getByText('1 of 3 events · 0 of 2 arcs')).toBeInTheDocument()
     expect(screen.getByTestId('rendered-arcs')).toHaveTextContent('0')
   })
 
@@ -162,7 +162,7 @@ describe('TimelineView filtering', () => {
     await waitFor(() => {
       expect(screen.getByTestId('rendered-events')).toHaveTextContent('1')
     })
-    expect(screen.getByText('1 event · 2 arcs')).toBeInTheDocument()
+    expect(screen.getByText('1 of 3 events · 2 arcs')).toBeInTheDocument()
   })
 
   it('re-filters the rendered events when the store filters change', async () => {

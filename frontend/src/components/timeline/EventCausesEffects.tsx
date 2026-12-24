@@ -1,6 +1,7 @@
 import { ArrowLeftIcon, ArrowRightIcon } from '@heroicons/react/24/outline'
 import type { Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import type { CausalNeighbour } from './eventInspectorUtils'
 
 export interface EventCausesEffectsProps {
@@ -20,7 +21,21 @@ export interface EventCausesEffectsProps {
   hiddenEffects?: number
   /** Offers "Add cause" and "Add effect" beside the lists (Req 5.1). */
   onAdd?: (direction: 'cause' | 'effect') => void
+  /** Bring one of those events into view; the line then offers it. */
+  onShowHidden?: (direction: 'cause' | 'effect') => void
+  /**
+   * Its links to events outside the part of the graph that is drawn, where
+   * only their number is known, not which way they run.
+   */
+  linksBeyond?: number
+  /** Draw those too. */
+  onShowBeyond?: () => void
+  /** Set when the links could not be loaded: said, rather than "no recorded causes". */
+  loadError?: { error: unknown; onRetry: () => void; isRetrying?: boolean } | null
 }
+
+const LINE_BUTTON =
+  'rounded-sm font-medium text-ink-secondary underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected'
 
 /** "2 causes are events not shown." */
 function hiddenLine(count: number, direction: 'cause' | 'effect'): string {
@@ -35,6 +50,7 @@ function NeighbourList({
   onSelectEvent,
   onAdd,
   hidden = 0,
+  onShowHidden,
 }: {
   label: string
   items: CausalNeighbour[]
@@ -43,6 +59,7 @@ function NeighbourList({
   onSelectEvent: (event: Event) => void
   onAdd?: (direction: 'cause' | 'effect') => void
   hidden?: number
+  onShowHidden?: (direction: 'cause' | 'effect') => void
 }) {
   const Icon = direction === 'cause' ? ArrowLeftIcon : ArrowRightIcon
   return (
@@ -82,7 +99,19 @@ function NeighbourList({
           ))}
         </ul>
       )}
-      {hidden > 0 && <p className="mt-1 text-sm text-ink-muted">{hiddenLine(hidden, direction)}</p>}
+      {hidden > 0 && (
+        <p className="mt-1 text-sm text-ink-muted">
+          {hiddenLine(hidden, direction)}
+          {onShowHidden && (
+            <>
+              {' '}
+              <button type="button" onClick={() => onShowHidden(direction)} className={LINE_BUTTON}>
+                {hidden === 1 ? 'Show it' : 'Show one'}
+              </button>
+            </>
+          )}
+        </p>
+      )}
       {onAdd && (
         <button
           type="button"
@@ -110,30 +139,60 @@ export function EventCausesEffects({
   hiddenCauses = 0,
   hiddenEffects = 0,
   onAdd,
+  onShowHidden,
+  linksBeyond = 0,
+  onShowBeyond,
+  loadError = null,
 }: EventCausesEffectsProps) {
   if (isLoading) {
     return <p className="text-sm text-ink-muted" role="status">Loading causal links…</p>
+  }
+  if (loadError) {
+    return (
+      <LoadFailed
+        what="the causal links"
+        error={loadError.error}
+        onRetry={loadError.onRetry}
+        isRetrying={loadError.isRetrying}
+      />
+    )
   }
   return (
     <div className={`grid grid-cols-1 gap-x-8 gap-y-4 ${layout === 'columns' ? '@md:grid-cols-2' : ''}`}>
       <NeighbourList
         label="Causes"
         items={causes}
-        empty="No recorded causes."
+        empty={linksBeyond > 0 ? 'None among the events drawn.' : 'No recorded causes.'}
         direction="cause"
         onSelectEvent={onSelectEvent}
         hidden={hiddenCauses}
         onAdd={onAdd}
+        onShowHidden={onShowHidden}
       />
       <NeighbourList
         label="Effects"
         items={effects}
-        empty="No recorded effects."
+        empty={linksBeyond > 0 ? 'None among the events drawn.' : 'No recorded effects.'}
         direction="effect"
         onSelectEvent={onSelectEvent}
         hidden={hiddenEffects}
         onAdd={onAdd}
+        onShowHidden={onShowHidden}
       />
+      {linksBeyond > 0 && (
+        <p className="col-span-full text-sm text-ink-muted">
+          {linksBeyond === 1 ? '1 of its links goes' : `${linksBeyond.toLocaleString()} of its links go`} to events not
+          drawn.
+          {onShowBeyond && (
+            <>
+              {' '}
+              <button type="button" onClick={onShowBeyond} className={LINE_BUTTON}>
+                Show them
+              </button>
+            </>
+          )}
+        </p>
+      )}
     </div>
   )
 }

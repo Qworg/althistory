@@ -23,6 +23,8 @@ const mocks = vi.hoisted(() => ({
   timelineProps: { current: null as Record<string, unknown> | null },
   comparisonProps: { current: null as Record<string, unknown> | null },
   relationships: [] as unknown[],
+  linksError: null as Error | null,
+  refetchLinks: vi.fn(),
 }))
 
 vi.mock('@/components/timeline/Timeline', () => ({
@@ -45,7 +47,10 @@ vi.mock('@/hooks/useAPI', async (importOriginal) => {
   return {
     ...actual,
     useInferredPressures: () => ({ data: [], isLoading: false, error: null, refetch: vi.fn() }),
-    useCausalRelationships: () => ({ data: mocks.relationships, isLoading: false, error: null }),
+    useCausalRelationships: () =>
+      mocks.linksError
+        ? { data: undefined, isLoading: false, isError: true, error: mocks.linksError, refetch: mocks.refetchLinks, isFetching: false }
+        : { data: mocks.relationships, isLoading: false, error: null },
     useDeleteEvent: () => ({ mutateAsync: vi.fn(), isPending: false }),
   }
 })
@@ -182,6 +187,7 @@ describe('TimelineView: the selected event and why it is there', () => {
     vi.clearAllMocks()
     mocks.timelineProps.current = null
     mocks.comparisonProps.current = null
+    mocks.linksError = null
     mocks.relationships = [link('r1', 'lloyds', 'wire-ev', 0.55), link('r2', 'wire-ev', 'moltke', 0.6)]
     useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue({ data: events, isLoading: false, error: null } as ReturnType<typeof useEvents>)
@@ -214,6 +220,31 @@ describe('TimelineView: the selected event and why it is there', () => {
     expect(within(within(inspector).getByRole('list', { name: 'Effects' })).getByRole('button')).toHaveTextContent(
       'Moltke plans mobilisation by engine'
     )
+  })
+
+  it('says the links could not be loaded, above the canvas and in the inspector, never that there are none (#161)', async () => {
+    mocks.linksError = Object.assign(new Error('Internal server error'), { status: 500 })
+    renderView()
+    expect(screen.getByRole('alert')).toHaveTextContent('causal links, so none are drawn')
+    select(wire)
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    expect(inspector).toHaveTextContent('Couldn’t load')
+    expect(inspector).not.toHaveTextContent('No recorded causes')
+    expect(inspector).not.toHaveTextContent('No recorded effects')
+    await userEvent.setup().click(within(inspector).getByRole('button', { name: 'Try again' }))
+    expect(mocks.refetchLinks).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a cause and an effect that are not among the events loaded, and opens them (#161)', async () => {
+    mocks.relationships = [link('r1', 'far-cause', 'wire-ev', 0.5), link('r2', 'wire-ev', 'far-effect', 0.5)]
+    renderView()
+    select(wire)
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    expect(inspector).not.toHaveTextContent('No recorded')
+    expect(within(inspector).getAllByRole('button', { name: /^Show it/ })).toHaveLength(2)
+    await userEvent.setup().click(within(inspector).getAllByRole('button', { name: /^Show it/ })[1]!)
+    // Selected by its id, which the view then reads and draws.
+    expect(useGlobalStore.getState().selectedEvents).toEqual(['far-effect'])
   })
 
   it('walks the causal chain: a cause or effect selects that event on the timeline', async () => {

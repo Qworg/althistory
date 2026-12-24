@@ -29,6 +29,10 @@ export interface CausalEventInspectorProps {
   /** Clear the selection (closes the inspector beside the graph). */
   onClose?: () => void
   isLoading?: boolean
+  /** Its links to events outside the drawn part of a large graph (the part's `linksOut`). */
+  linksBeyond?: number
+  /** Draw those events too. */
+  onShowBeyond?: () => void
 }
 
 /**
@@ -48,23 +52,13 @@ export const CausalEventInspector = memo(function CausalEventInspector({
   onAddLink,
   onClose,
   isLoading = false,
+  linksBeyond = 0,
+  onShowBeyond,
 }: CausalEventInspectorProps) {
   const neighbours = useMemo(
-    () => (event ? causesAndEffects(event.id, relationships, events) : { causes: [], effects: [] }),
+    () => (event ? causesAndEffects(event.id, relationships, events) : { causes: [], effects: [], hiddenCauseIds: [], hiddenEffectIds: [] }),
     [event, relationships, events]
   )
-  // Its links to events not shown, which its links list names as such.
-  const hidden = useMemo(() => {
-    if (!event) return { causes: 0, effects: 0 }
-    const shown = new Set(events.map((e) => e.id))
-    let causes = 0
-    let effects = 0
-    for (const r of relationships) {
-      if (r.effect_event_id === event.id && !shown.has(r.cause_event_id)) causes += 1
-      else if (r.cause_event_id === event.id && !shown.has(r.effect_event_id)) effects += 1
-    }
-    return { causes, effects }
-  }, [event, events, relationships])
   const reach = useMemo(() => {
     if (!event) return 0
     const links = relationships.map((r) => ({
@@ -188,8 +182,10 @@ export const CausalEventInspector = memo(function CausalEventInspector({
         onSelectEvent={onSelectEvent}
         isLoading={isLoading}
         layout="stacked"
-        hiddenCauses={hidden.causes}
-        hiddenEffects={hidden.effects}
+        hiddenCauses={neighbours.hiddenCauseIds.length}
+        hiddenEffects={neighbours.hiddenEffectIds.length}
+        linksBeyond={linksBeyond}
+        onShowBeyond={onShowBeyond}
         onAdd={onAddLink ? (direction) => onAddLink(event, direction) : undefined}
       />
       {(onEditLink || onDeleteLink) && ownLinks.length > 0 && (

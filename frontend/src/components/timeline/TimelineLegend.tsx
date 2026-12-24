@@ -62,9 +62,15 @@ function ConfidenceSwatch({ tier }: { tier: 'firm' | 'probable' | 'speculative' 
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
+/** "1 of 22 events" while some are hidden, "22 events" when all are shown. */
+const countOf = (shown: number, total: number | undefined, one: string, many: string) =>
+  total !== undefined && total > shown ? `${shown} of ${plural(total, one, many)}` : plural(shown, one, many)
+
 export interface TimelineLegendProps {
   /** What the canvas holds, after the filters. */
   counts: { events: number; arcs: number; links: number }
+  /** What the graph holds, given while a filter is on: "1 of 22 events". */
+  totals?: { events: number; arcs: number }
   /** Whether the canvas draws causal links (the link key is shown only then). */
   hasLinks: boolean
   /** Whether a selection's ripple is being traced. */
@@ -106,6 +112,7 @@ function TraceSwatch({ color }: { color: string }) {
  */
 export const TimelineLegend = memo(function TimelineLegend({
   counts,
+  totals,
   hasLinks,
   isTracing,
   undoKey,
@@ -147,7 +154,7 @@ export const TimelineLegend = memo(function TimelineLegend({
           </p>
         )}
         <p className="font-mono-code sm:ml-auto">
-          {plural(counts.events, 'event', 'events')} · {plural(counts.arcs, 'arc', 'arcs')}
+          {countOf(counts.events, totals?.events, 'event', 'events')} · {countOf(counts.arcs, totals?.arcs, 'arc', 'arcs')}
           {counts.links > 0 && ` · ${plural(counts.links, 'link', 'links')}`}
         </p>
       </div>

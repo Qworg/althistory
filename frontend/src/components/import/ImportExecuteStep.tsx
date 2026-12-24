@@ -7,6 +7,7 @@
 // React import not needed with new JSX transform
 import { ImportResult, EntityCounts } from '@/types'
 import { NoCausesHint } from './NoCausesHint'
+import { RestoreReplaced } from './RestoreReplaced'
 
 export interface ImportExecuteStepProps {
   isExecuting: boolean
@@ -24,6 +25,43 @@ export interface ImportExecuteStepProps {
   isTooLateToCancel?: boolean
   /** The last attempt was cancelled, and imported nothing. */
   isCancelled?: boolean
+  /** Set when the import replaces a graph: the last step then says what that deletes, and where the current state is kept. */
+  replaces?: { graphName: string; deletes: EntityCounts; currentVersion: number | null } | null
+}
+
+/** "19 events, 4 arcs and 26 links", leaving out what there is none of; null when there is nothing. */
+function listed({ events, arcs, relationships, pressures }: EntityCounts): string | null {
+  const parts = (
+    [
+      [events, 'event', 'events'],
+      [arcs, 'arc', 'arcs'],
+      [relationships, 'link', 'links'],
+      [pressures, 'pressure', 'pressures'],
+    ] as const
+  )
+    .filter(([count]) => count > 0)
+    .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`)
+  if (parts.length === 0) return null
+  return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`
+}
+
+/** What replacing a graph does to it, said before it is done. */
+function ReplaceWarning({ graphName, deletes, currentVersion }: NonNullable<ImportExecuteStepProps['replaces']>) {
+  const going = listed(deletes)
+  const count = deletes.events + deletes.arcs + deletes.relationships + deletes.pressures
+  return (
+    <div className="rounded-lg border border-danger/40 bg-danger/10 p-4 text-sm text-ink">
+      <p className="font-medium">
+        {going
+          ? `This deletes ${going} that ${count === 1 ? 'is' : 'are'} not in the file.`
+          : 'Nothing is deleted: everything in the graph is in the file too.'}
+      </p>
+      <p className="mt-1 text-ink-secondary">
+        What the file and “{graphName}” both hold is made as the file has it. The current state stays in Version history
+        {currentVersion !== null ? ` (version ${currentVersion})` : ''}.
+      </p>
+    </div>
+  )
 }
 
 function CountSummary({ title, counts }: { title: string; counts: EntityCounts }) {
@@ -69,6 +107,7 @@ export function ImportExecuteStep({
   onComplete,
   onCancel,
   isCancelling = false,
+  replaces = null,
   isTooLateToCancel = false,
   isCancelled = false,
 }: ImportExecuteStepProps) {
@@ -80,7 +119,8 @@ export function ImportExecuteStep({
     <div className="space-y-6">
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">
-          {!hasStarted && (isCancelled ? 'Import Cancelled' : 'Ready to Import')}
+          {!hasStarted &&
+            (isCancelled ? 'Import Cancelled' : replaces ? `Replace “${replaces.graphName}”?` : 'Ready to Import')}
           {isExecuting && 'Importing...'}
           {isSuccess && 'Import Complete'}
           {isFailed && 'Import Failed'}
@@ -89,7 +129,7 @@ export function ImportExecuteStep({
           {!hasStarted &&
             (isCancelled
               ? 'Nothing was imported. Your graphs are as they were.'
-              : 'Click the button below to start the import process')}
+              : !replaces && 'Click the button below to start the import process')}
           {isExecuting && 'Please wait while your data is being imported'}
           {isSuccess && 'Your data has been successfully imported'}
           {isFailed && 'There was an error during the import process'}
@@ -192,6 +232,9 @@ export function ImportExecuteStep({
             <NoCausesHint imported={result.imported} skipped={result.skipped} />
           </div>
 
+          {/* A replace can be taken back: the graph as it was is the version before. */}
+          {replaces && <RestoreReplaced graphId={result.graphId} version={result.graphVersion - 1} />}
+
           {/* Warnings */}
           {result.warnings.length > 0 && (
             <div className="bg-yellow-50 rounded-lg p-4">
@@ -256,7 +299,9 @@ export function ImportExecuteStep({
       )}
 
       {/* Pre-execute State */}
-      {!hasStarted && !isCancelled && (
+      {/* Also after a cancelled attempt: the button below replaces the graph all the same. */}
+      {!hasStarted && replaces && <ReplaceWarning {...replaces} />}
+      {!hasStarted && !replaces && !isCancelled && (
         <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
           <div className="flex">
             <svg
@@ -297,9 +342,11 @@ export function ImportExecuteStep({
           <button
             type="button"
             onClick={onExecute}
-            className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-on-accent bg-success hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
+            className={`inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-on-accent focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+              replaces ? 'bg-danger hover:bg-danger/90 focus:ring-danger' : 'bg-success hover:bg-success/90 focus:ring-green-500'
+            }`}
           >
-            {isCancelled ? 'Import Again' : 'Start Import'}
+            {replaces ? 'Replace graph' : isCancelled ? 'Import Again' : 'Start Import'}
           </button>
         )}
 

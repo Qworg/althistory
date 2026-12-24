@@ -70,16 +70,16 @@ describe('useUndoableEventDelete', () => {
     const links = [link('l1', 'e0', 'e1'), link('l2', 'e1', 'e2'), link('l3', 'e8', 'e9')]
 
     await act(() => result.current(event, links, []))
-    expect(deleteEvent).toHaveBeenCalledWith('e1')
+    expect(deleteEvent).toHaveBeenCalledWith({ id: 'e1' })
     const entry = record.mock.calls[0]![0]
     expect(entry.description).toBe('deleted "Babbage completes the Engine" and its 2 causal links')
 
     for (let round = 1; round <= 2; round++) {
       await expect(entry.undo()).resolves.toBe(true)
       expect(restoreEvent).toHaveBeenCalledTimes(round)
-      expect(restoreEvent).toHaveBeenLastCalledWith('e1')
+      expect(restoreEvent).toHaveBeenLastCalledWith({ id: 'e1' })
       await expect(entry.redo()).resolves.toBe(true)
-      expect(deleteEvent).toHaveBeenLastCalledWith('e1')
+      expect(deleteEvent).toHaveBeenLastCalledWith({ id: 'e1' })
     }
     expect(messages()).toEqual([])
   })
@@ -104,6 +104,17 @@ describe('useUndoableEventDelete', () => {
     expect(messages()).toEqual([
       '"Babbage completes the Engine" is back, but not in its arc, which was deleted or no longer covers its date.',
     ])
+  })
+
+  it('sends the delete, its undo and its redo to the graph the event was in', async () => {
+    const record = vi.fn<(entry: EditHistoryEntry) => void>()
+    const { result } = renderHook(() => useUndoableEventDelete(record))
+    await act(() => result.current(event, [], [], 'g1'))
+    const entry = record.mock.calls[0]![0]
+    await entry.undo()
+    await entry.redo()
+    expect(deleteEvent.mock.calls).toEqual([[{ id: 'e1', graphId: 'g1' }], [{ id: 'e1', graphId: 'g1' }]])
+    expect(restoreEvent).toHaveBeenCalledExactlyOnceWith({ id: 'e1', graphId: 'g1' })
   })
 
   it('records nothing for a delete queued offline', async () => {
