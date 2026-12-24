@@ -6,7 +6,7 @@
  * `linkFilter`, `maxPages`).
  */
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import type { WikipediaIngestOptions, WikipediaIngestRequest } from '@/types'
 
 export interface WikipediaIngestTabProps {
@@ -43,7 +43,9 @@ export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmit
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
   const typed = [url, linkFilter].some((field) => field.trim() !== '')
-  useEffect(() => {
+  // A layout effect, so the wizard knows before the next key: an Escape right
+  // after a paste would otherwise still close it.
+  useLayoutEffect(() => {
     onTypedChange?.(typed)
   }, [typed, onTypedChange])
 

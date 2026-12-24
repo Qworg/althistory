@@ -11,7 +11,7 @@
  * dates, with the world date under each.
  */
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import type { GraphCalendar, TextIngestContext, TextIngestRequest } from '@/types'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { calendarIn, worldBoundExamples } from '@althistory/calendar'
@@ -44,7 +44,9 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
   const typed = text.trim() !== '' || [defaultActors, startDate, endDate, locale].some((field) => field.trim() !== '')
-  useEffect(() => {
+  // A layout effect, so the wizard knows before the next key: an Escape right
+  // after a paste would otherwise still close it.
+  useLayoutEffect(() => {
     onTypedChange?.(typed)
   }, [typed, onTypedChange])
 

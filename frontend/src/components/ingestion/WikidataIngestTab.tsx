@@ -6,7 +6,7 @@
  * needs.
  */
 
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useState, type FormEvent } from 'react'
 import type { WikidataIngestRequest, WikidataQueryType } from '@/types'
 
 export interface WikidataIngestTabProps {
@@ -37,7 +37,9 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
   const typed = [personId, subjectId, customQuery].some((field) => field.trim() !== '')
-  useEffect(() => {
+  // A layout effect, so the wizard knows before the next key: an Escape right
+  // after a paste would otherwise still close it.
+  useLayoutEffect(() => {
     onTypedChange?.(typed)
   }, [typed, onTypedChange])
 
