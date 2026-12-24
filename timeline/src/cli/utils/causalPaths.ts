@@ -37,8 +37,13 @@ export function findPaths(
   const effects = new Map<string, string[]>();
   const causes = new Map<string, string[]>();
   for (const { causeId, effectId } of links) {
-    effects.set(causeId, [...(effects.get(causeId) ?? []), effectId]);
-    causes.set(effectId, [...(causes.get(effectId) ?? []), causeId]);
+    // Appended in place: copying the list per link was quadratic in one event's links.
+    const out = effects.get(causeId);
+    if (out) out.push(effectId);
+    else effects.set(causeId, [effectId]);
+    const into = causes.get(effectId);
+    if (into) into.push(causeId);
+    else causes.set(effectId, [causeId]);
   }
 
   // How many links each event is from the target, at the fewest. Events that
@@ -66,6 +71,8 @@ export function findPaths(
       return;
     }
     for (const next of effects.get(current) ?? []) {
+      // Every link looked at is work, the ones passed over too.
+      if (++steps > MAX_STEPS) tooMany = true;
       if (tooMany) return;
       const left = distance.get(next);
       if (left === undefined || visited.has(next)) continue;
@@ -73,10 +80,6 @@ export function findPaths(
       if (path.length + left > maxDepth) {
         tooDeep = true;
         continue;
-      }
-      if (++steps > MAX_STEPS) {
-        tooMany = true;
-        return;
       }
       visited.add(next);
       path.push(next);

@@ -1180,7 +1180,17 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     description: 'What to keep of a reviewed ingestion, and where to put it.',
     properties: {
-      approvedEventIds: { type: 'array', items: { type: 'string' } },
+      graphName: {
+        type: 'string',
+        description:
+          'Write into a new graph of this name instead of the X-Graph-Id one (not both). Needs `write:graphs`; the graph is removed if the import fails.',
+      },
+      approvedEventIds: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Only these events; left out, those staged as selected; empty, none. An unknown id, or nothing chosen, is a 400 and leaves the job in review.',
+      },
       approvedArcIds: { type: 'array', items: { type: 'string' } },
       approvedRelationshipIds: { type: 'array', items: { type: 'string' } },
       edits: {

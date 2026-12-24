@@ -109,7 +109,7 @@ export interface IEngine {
   updateArc(
     graphId: string,
     arcId: string,
-    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string }>
+    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string | null }>
   ): Promise<ArcDto>;
   deleteArc(graphId: string, arcId: string): Promise<void>;
   /** Put an event inside an arc, by recording the arc on the event. */

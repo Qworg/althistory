@@ -286,12 +286,13 @@ export class McpServer {
         }
 
         case 'althistory_ingest_text': {
-          // Through the app these two are refused, so they are only defaulted on without it.
-          const byDefault = this.engine.mode === 'direct';
           toolOutput = await this.engine.ingestText(optionalString(args.graphId), String(args.text), {
             mode: (args.mode as 'pattern' | 'llm' | 'hybrid' | undefined) ?? 'hybrid',
-            groupArcs: (args.groupArcs as boolean | undefined) ?? byDefault,
-            inferCauses: (args.inferCauses as boolean | undefined) ?? byDefault,
+            // Left to the engine that runs the call: the mode can change between here
+            // and there, and the app refuses these two.
+            groupArcs: args.groupArcs as boolean | undefined,
+            inferCauses: args.inferCauses as boolean | undefined,
+            enrichByDefault: true,
             dryRun: Boolean(args.dryRun),
           });
           break;
@@ -423,8 +424,11 @@ export class McpServer {
             description: optionalString(args.description),
             startTime: optionalString(args.startTime),
             endTime: optionalString(args.endTime),
-            parentArcId: optionalString(args.parentArcId),
+            parentArcId: args.removeParent === true ? null : optionalString(args.parentArcId),
           };
+          if (args.removeParent === true && args.parentArcId !== undefined) {
+            throw new ValidationErrorCLI('Give either parentArcId or removeParent, not both');
+          }
           requireChange(changes);
           toolOutput = await this.engine.updateArc(String(args.graphId), String(args.arcId), changes);
           break;

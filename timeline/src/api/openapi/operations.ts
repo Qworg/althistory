@@ -1121,7 +1121,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/ingest/jobs/:id/approve': {
-    summary: 'Approve the entities an extraction found, so they are imported.',
+    summary:
+      'Approve the entities an extraction found, so they are imported, into the X-Graph-Id graph or a new one (`graphName`).',
     request: 'IngestApproveRequest',
     response: 'GenericObject',
     envelope: 'bare',

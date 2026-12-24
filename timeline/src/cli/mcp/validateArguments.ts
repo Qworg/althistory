@@ -27,6 +27,11 @@ function fromJsonText(value: unknown): unknown {
 }
 
 function readValue(name: string, property: McpToolProperty, given: unknown): unknown {
+  // Text that a number says as well (a version: 2 or "v2").
+  if (Array.isArray(property.type)) {
+    if (typeof given === 'number' && Number.isSafeInteger(given) && given >= 0) return String(given);
+    return readValue(name, { ...property, type: 'string' }, given);
+  }
   const value = property.type === 'array' || property.type === 'object' ? fromJsonText(given) : given;
   const refuse = (expected: string): never => {
     throw new ValidationErrorCLI(`${name} must be ${expected} (got ${describe(value)})`);
@@ -50,7 +55,7 @@ function readValue(name: string, property: McpToolProperty, given: unknown): unk
         typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : Number.NaN;
       if (
         !Number.isFinite(number) ||
-        (property.type === 'integer' && !Number.isInteger(number)) ||
+        (property.type === 'integer' && !Number.isSafeInteger(number)) ||
         number < (property.minimum ?? -Infinity) ||
         number > (property.maximum ?? Infinity)
       ) {

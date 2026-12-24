@@ -2443,10 +2443,11 @@ export class ImportService {
    */
   shouldUseAsyncImport(data: AlthistoryExport): boolean {
     const totalEntities =
-      (data.data.events?.length || 0) +
-      (data.data.arcs?.length || 0) +
-      (data.data.causalRelationships?.length || 0) +
-      (data.data.inferredPressures?.length || 0);
+      // A document with no data section is the validator's to refuse, not a crash here.
+      (data.data?.events?.length || 0) +
+      (data.data?.arcs?.length || 0) +
+      (data.data?.causalRelationships?.length || 0) +
+      (data.data?.inferredPressures?.length || 0);
     return totalEntities > this.asyncImportThreshold;
   }
 

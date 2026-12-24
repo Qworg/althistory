@@ -87,8 +87,9 @@ export interface IngestionJobDto {
 export interface IngestionReviewDto {
   jobId: string;
   status: string;
-  events: EventDto[];
-  arcs: ArcDto[];
+  /** `selected` is false for a row staged for the reviewer to tick: an approval without ids leaves it out. */
+  events: (EventDto & { selected: boolean })[];
+  arcs: (ArcDto & { selected: boolean })[];
   relationships: CausalRelationshipDto[];
   validationIssues: { entityId: string; severity: string; message: string }[];
 }
@@ -217,6 +218,8 @@ export interface IngestTextOptions {
   temperature?: number;
   groupArcs?: boolean;
   inferCauses?: boolean;
+  /** Without the app, group and infer when the two above are left out (the app does neither). */
+  enrichByDefault?: boolean;
   minConfidence?: number;
   dryRun?: boolean;
   graphName?: string;

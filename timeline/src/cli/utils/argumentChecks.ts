@@ -33,7 +33,7 @@ export function numberArgument(
 ): Option {
   return new Option(flags, description).argParser((text: string) => {
     const value = text.trim() === '' ? Number.NaN : Number(text);
-    const whole = range.integer ? Number.isInteger(value) : Number.isFinite(value);
+    const whole = range.integer ? Number.isSafeInteger(value) : Number.isFinite(value);
     if (!whole || value < (range.min ?? -Infinity) || value > (range.max ?? Infinity)) {
       const bounds = range.max === undefined ? `of at least ${range.min}` : `from ${range.min} to ${range.max}`;
       throw new InvalidArgumentError(`Expected a ${range.integer ? 'whole ' : ''}number ${bounds}.`);

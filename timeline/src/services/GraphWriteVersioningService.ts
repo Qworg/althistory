@@ -631,9 +631,24 @@ export class GraphWriteVersioningService {
    * Several deletions as one version (a branch leaving out what came after its
    * divergence). The caller names every link that goes with a deleted event.
    */
-  async recordDeletions(graphId: string, deleted: EntityChanges['deleted'], description: string): Promise<void> {
+  async recordDeletions(
+    graphId: string,
+    deleted: EntityChanges['deleted'],
+    description: string,
+    /** Events kept, but changed by the same step (let go of a deleted arc). */
+    released: Event[] = []
+  ): Promise<void> {
     if (deleted.length === 0) return;
     const changes: EntityChanges = { added: [], modified: [], deleted: [...deleted] };
+    const head = await this.requireHeadEntities(
+      graphId,
+      'event',
+      released.map((event) => event.id)
+    );
+    for (const event of released) {
+      const data = overlay('event', head[event.id], eventToVersionData(event));
+      changes.modified.push({ type: 'event', id: event.id, data });
+    }
     this.releasePressures(changes, await this.headPressures(graphId));
     await this.commit(graphId, changes, 'delete', description);
   }

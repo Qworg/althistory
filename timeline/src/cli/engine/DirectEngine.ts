@@ -631,7 +631,7 @@ export class DirectEngine implements IEngine {
   async updateArc(
     graphId: string,
     arcId: string,
-    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string }>
+    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string | null }>
   ): Promise<ArcDto> {
     refuseOverTextLimits(data, ['name', 'description']);
     const container = await this.getInitializedContainer();
@@ -646,7 +646,8 @@ export class DirectEngine implements IEngine {
       ...(data.description !== undefined ? { description: data.description } : {}),
       ...(data.startTime !== undefined ? { start_time: await read(data.startTime, 'start') } : {}),
       ...(data.endTime !== undefined ? { end_time: await read(data.endTime, 'end') } : {}),
-      ...(data.parentArcId !== undefined ? { parentArcId: data.parentArcId } : {}),
+      // The hierarchy's field; null takes the arc out of its parent.
+      ...(data.parentArcId !== undefined ? { parent_arc_id: data.parentArcId } : {}),
     };
     const updated = await new ArcHierarchyService(container.graphWriteVersioningService)
       .updateArc(
@@ -1269,7 +1270,11 @@ export class DirectEngine implements IEngine {
     if (!llmClient && options.provider && options.mode !== 'pattern' && !extractionResult.llmError) {
       extractionResult.llmError = missingKey(options.provider, 'the text was read by pattern only');
     }
-    return this.persistExtractedEntities(target, extractionResult, options);
+    return this.persistExtractedEntities(target, extractionResult, {
+      ...options,
+      groupArcs: options.groupArcs ?? options.enrichByDefault,
+      inferCauses: options.inferCauses ?? options.enrichByDefault,
+    });
   }
 
   async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {

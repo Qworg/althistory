@@ -5,7 +5,7 @@
 import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from '../utils/causalPaths';
 
 export interface McpToolProperty {
-  type: string;
+  type: string | string[];
   description: string;
   enum?: string[];
   default?: unknown;
@@ -317,13 +317,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         groupArcs: {
           type: 'boolean',
-          description: 'Automatically cluster extracted events into hierarchical narrative arcs',
-          default: true,
+          description:
+            'Automatically cluster extracted events into hierarchical narrative arcs (on when left out, without the app)',
         },
         inferCauses: {
           type: 'boolean',
-          description: 'Automatically infer cause-and-effect relationships among events',
-          default: true,
+          description:
+            'Automatically infer cause-and-effect relationships among events (on when left out, without the app)',
         },
         dryRun: {
           type: 'boolean',
@@ -380,8 +380,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         },
         calendar: {
           type: 'object',
-          description:
-            'For an invented world, instead of the simple fields above: its own calendars, of any shape (the set althistory_create_graph takes; see docs/specs/world-calendars.md). With world.',
+          description: `An invented world's own calendars, of any shape, instead of the simple fields above. With world. ${CALENDAR_SET_NOTE}`,
         },
         startDate: {
           type: 'string',
@@ -685,6 +684,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         startTime: { type: 'string', description: `New start. ${STORED_DATE_NOTE}` },
         endTime: { type: 'string', description: `New end. ${STORED_DATE_NOTE}` },
         parentArcId: { type: 'string', description: 'The arc it now sits inside' },
+        removeParent: { type: 'boolean', description: 'Take it out of its parent, to the top level' },
       },
       required: ['graphId', 'arcId'],
     },
@@ -736,7 +736,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         graphId: { type: 'string', description: 'The graph' },
-        version: { type: 'string', description: 'A version from althistory_list_versions, as "v2" or "2"' },
+        version: { type: ['string', 'integer'], description: 'A version from althistory_list_versions, as "v2" or 2' },
       },
       required: ['graphId', 'version'],
     },
@@ -770,7 +770,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         eventIds: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Only these events from the review (default: all of them)',
+          description: 'Only these events from the review (default: those it shows as selected)',
         },
       },
       required: ['jobId'],

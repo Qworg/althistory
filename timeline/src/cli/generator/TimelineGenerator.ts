@@ -1153,6 +1153,26 @@ export class TimelineGenerator {
     const arcs = (await scoped.arcRepository.findAll()).filter(
       (a) => compareInstants(a.start_time, pivot.timestamp) > 0
     );
+    // A kept event may sit in an arc that goes: it is let go of, or it would name nothing.
+    const goneArcs = new Set(arcs.map((a) => a.id));
+    const released: Event[] = [];
+    for (const event of await scoped.eventRepository.findAll()) {
+      if (gone.has(event.id)) continue;
+      const { arcId, arc_id: legacy, arc_ids: listed, ...rest } = event.metadata ?? {};
+      const list = Array.isArray(listed) ? (listed as unknown[]) : [];
+      const kept = list.filter((id) => !goneArcs.has(String(id)));
+      const lets = (id: unknown): boolean => typeof id === 'string' && goneArcs.has(id);
+      if (!lets(arcId) && !lets(legacy) && kept.length === list.length) continue;
+      const updated = await scoped.eventRepository.update(event.id, {
+        metadata: {
+          ...rest,
+          ...(arcId !== undefined && !lets(arcId) ? { arcId } : {}),
+          ...(legacy !== undefined && !lets(legacy) ? { arc_id: legacy } : {}),
+          ...(kept.length > 0 ? { arc_ids: kept } : {}),
+        },
+      });
+      if (updated) released.push(updated);
+    }
     for (const event of later) await scoped.eventRepository.delete(event.id);
     for (const arc of arcs) await scoped.arcRepository.delete(arc.id);
     await container.graphWriteVersioningService.recordDeletions(
@@ -1162,7 +1182,8 @@ export class TimelineGenerator {
         ...links.map((r) => ({ type: 'relationship' as const, id: r.id })),
         ...arcs.map((a) => ({ type: 'arc' as const, id: a.id })),
       ],
-      `Left out ${later.length} events after the point of divergence`
+      `Left out ${later.length} events after the point of divergence`,
+      released
     );
     return later.length;
   }

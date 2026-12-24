@@ -429,7 +429,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           timestamp: String(cmdOpts?.timestamp),
           actor: cmdOpts?.actor as string | undefined,
           target: cmdOpts?.target as string | undefined,
-          importance: cmdOpts?.importance ? parseFloat(String(cmdOpts.importance)) : 1,
+          importance: cmdOpts?.importance ? Number(cmdOpts.importance) : 1,
         });
         const output = formatOutput(event, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
@@ -651,7 +651,8 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .option('-s, --start <date>', "New start: ISO-8601, or in a graph with world calendars the world's notation")
     .option('-e, --end <date>', 'New end; a day, month or year without a time ends at its last moment')
     .option('-p, --parent <parentArcId>', 'New parent arc ID')
-    .action(async (id: string, cmdOpts: Record<string, string | undefined>) => {
+    .option('--no-parent', 'Take the arc out of its parent, to the top level')
+    .action(async (id: string, cmdOpts: Record<string, string | undefined> & { parent?: string | false }) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
@@ -661,10 +662,12 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           description: cmdOpts.description,
           startTime: cmdOpts.start,
           endTime: cmdOpts.end,
-          parentArcId: cmdOpts.parent,
+          parentArcId: cmdOpts.parent === false ? null : cmdOpts.parent,
         };
         if (Object.values(data).every((value) => value === undefined)) {
-          throw new ValidationErrorCLI('Give at least one of --name, --description, --start, --end or --parent');
+          throw new ValidationErrorCLI(
+            'Give at least one of --name, --description, --start, --end, --parent or --no-parent'
+          );
         }
         const engine = await ctx.getEngine();
         const arc = await engine.updateArc(String(cmdOpts.graphId), id, data);
@@ -758,7 +761,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const link = await engine.createCausalLink(String(cmdOpts?.graphId), {
           causeId: String(cmdOpts?.cause),
           effectId: String(cmdOpts?.effect),
-          weight: cmdOpts?.weight ? parseFloat(String(cmdOpts.weight)) : 1.0,
+          weight: cmdOpts?.weight ? Number(cmdOpts.weight) : 1.0,
           type: (cmdOpts?.type as string) || 'direct',
           reasoning: evidence,
         });
@@ -905,10 +908,10 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           mode,
           provider,
           model: cmdOpts?.model as string | undefined,
-          temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+          temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -953,15 +956,15 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const engine = await ctx.getEngine();
         const result = await engine.ingestUrl(cmdOpts?.graphId as string | undefined, url, {
           followLinks: Boolean(cmdOpts?.followLinks),
-          depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : undefined,
-          maxPages: cmdOpts?.maxPages ? parseInt(String(cmdOpts.maxPages), 10) : undefined,
+          depth: cmdOpts?.depth ? Number(cmdOpts.depth) : undefined,
+          maxPages: cmdOpts?.maxPages ? Number(cmdOpts.maxPages) : undefined,
           filter: cmdOpts?.filter as string | undefined,
           provider: cmdOpts?.provider as 'openai' | 'anthropic' | undefined,
           model: cmdOpts?.model as string | undefined,
-          temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+          temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -1005,10 +1008,10 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const result = await engine.ingestWikidata(cmdOpts?.graphId as string | undefined, {
           preset: cmdOpts?.preset as string | undefined,
           sparql: cmdOpts?.sparql as string | undefined,
-          limit: cmdOpts?.limit ? parseInt(String(cmdOpts.limit), 10) : undefined,
+          limit: cmdOpts?.limit ? Number(cmdOpts.limit) : undefined,
           groupArcs: Boolean(cmdOpts?.groupArcs),
           inferCauses: Boolean(cmdOpts?.inferCauses),
-          minConfidence: cmdOpts?.minConfidence ? parseFloat(String(cmdOpts.minConfidence)) : undefined,
+          minConfidence: cmdOpts?.minConfidence ? Number(cmdOpts.minConfidence) : undefined,
           dryRun: Boolean(cmdOpts?.dryRun),
           graphName: cmdOpts?.graphName as string | undefined,
         });
@@ -1058,7 +1061,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
     .description('Write a staged extraction into a graph')
     .option('-g, --graph-id <id>', 'The graph to write into')
     .option('--graph-name <name>', 'Or the name of a new graph to create for it')
-    .option('--events <ids>', 'Only these events, by id, separated by commas (default: all of them)')
+    .option('--events <ids>', 'Only these events, by id, separated by commas (default: those the review has selected)')
     .action((jobId: string, cmdOpts: { graphId?: string; graphName?: string; events?: string }) =>
       inEngine(async (engine) => {
         const eventIds = cmdOpts.events
@@ -1147,12 +1150,12 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               calendar: partialCalendarFrom(withCalendarFile(cmdOpts ?? {})),
               startDate: cmdOpts?.startDate as string | undefined,
               endDate: cmdOpts?.endDate as string | undefined,
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 8,
-              depth: cmdOpts?.depth ? parseInt(String(cmdOpts.depth), 10) : 1,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 8,
+              depth: cmdOpts?.depth ? Number(cmdOpts.depth) : 1,
               style,
               provider,
               model: cmdOpts?.model as string | undefined,
-              temperature: cmdOpts?.temperature ? parseFloat(String(cmdOpts.temperature)) : undefined,
+              temperature: cmdOpts?.temperature ? Number(cmdOpts.temperature) : undefined,
               graphName: cmdOpts?.graphName as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
             },
@@ -1208,7 +1211,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               divergeAtEventId: String(cmdOpts?.divergeAtEvent || ''),
               counterfactualPrompt: String(cmdOpts?.counterfactualPrompt || ''),
               branchName: String(cmdOpts?.branchName || ''),
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 6,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 6,
               provider,
               model: cmdOpts?.model as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
@@ -1263,7 +1266,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               graphId: String(cmdOpts?.graphId || ''),
               arcId: cmdOpts?.arc as string | undefined,
               timeWindow: cmdOpts?.timeWindow as string | undefined,
-              eventCount: cmdOpts?.eventCount ? parseInt(String(cmdOpts.eventCount), 10) : 3,
+              eventCount: cmdOpts?.eventCount ? Number(cmdOpts.eventCount) : 3,
               provider,
               model: cmdOpts?.model as string | undefined,
               dryRun: Boolean(cmdOpts?.dryRun),
@@ -1751,6 +1754,8 @@ function silenceUsageErrors(command: Command): void {
 // When executed directly as entrypoint
 if (require.main === module || process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('althistory')) {
   runCLI().then((code) => {
-    process.exit(code);
+    // A pipe takes stdout in pieces, and exiting drops what is still queued
+    // (output was cut at 64 KB): each stream is drained first.
+    process.stdout.write('', () => process.stderr.write('', () => process.exit(code)));
   });
 }
