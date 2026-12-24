@@ -975,12 +975,13 @@ describe('VersionRepository Unit Tests', () => {
     });
 
     it('should keep an object a packed version names that no pack holds', async () => {
+      const tree = { events: { e1: 'packed-hash' }, arcs: {}, relationships: {}, pressures: {} };
       const packFile: PackFile = {
         id: 'pack-1',
         createdAt: new Date().toISOString(),
         versionRange: { start: 0, end: 0 },
         objects: {},
-        trees: {},
+        trees: { [sha(tree)]: tree },
         versions: [
           {
             graphId: 'graph-1',
@@ -989,7 +990,7 @@ describe('VersionRepository Unit Tests', () => {
             parentVersion: null,
             operation: 'create',
             changes: { added: [{ type: 'event', id: 'e1', hash: 'packed-hash' }], modified: [], deleted: [] },
-            treeHash: 'old-tree',
+            treeHash: sha(tree),
           },
         ],
       };

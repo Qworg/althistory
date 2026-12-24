@@ -75,7 +75,8 @@ export function renderExport(document: string, format: ExportFormat): string {
         parsed.events,
         parsed.arcs,
         parsed.relationships,
-        parsed.calendar
+        parsed.calendar,
+        parsed.unreadable
       );
     case 'dot':
       return exporter.generateDot(
@@ -190,6 +191,9 @@ function markdownLine(text: string): string {
   return text.replace(LINE_BREAKS, ' ');
 }
 
+/** How many unreadable records a Markdown export names. */
+const MAX_UNREADABLE_NAMED = 20;
+
 export class GraphExporter {
   generateMarkdown(
     graphId: string,
@@ -198,7 +202,8 @@ export class GraphExporter {
     events: Event[],
     arcs: Arc[],
     relationships: ExportRelationship[],
-    calendar?: WorldCalendarSet
+    calendar?: WorldCalendarSet,
+    unreadable: ReadonlyArray<{ type: string; id: string }> = []
   ): string {
     const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
     const sortedArcs = [...arcs].sort((a, b) => compareInstants(a.start_time, b.start_time));
@@ -213,6 +218,15 @@ export class GraphExporter {
     if (calendar) {
       md += `> **Calendar:** ${markdownLine(describeCalendarSet(calendar).split('\n').join('; '))}. Each date below is the world's date, then its place on the timeline in brackets; `;
       md += `tools take a date in the world's notation (as written here) or a timeline timestamp.\n\n`;
+    }
+
+    // Whoever reads only this (an agent, through MCP) would take them for records the graph does not have.
+    if (unreadable.length > 0) {
+      const named = unreadable
+        .slice(0, MAX_UNREADABLE_NAMED)
+        .map(({ type, id }) => `${markdownLine(type)} ${markdownCode(id, { inTable: false })}`);
+      if (unreadable.length > named.length) named.push(`${unreadable.length - named.length} more`);
+      md += `> **Incomplete:** ${unreadable.length} ${unreadable.length === 1 ? 'record' : 'records'} of the graph could not be read, because a file is damaged or missing, and ${unreadable.length === 1 ? 'is' : 'are'} not below: ${named.join(', ')}. ${unreadable.length === 1 ? 'It was' : 'They were'} not deleted.\n\n`;
     }
 
     if (description) {

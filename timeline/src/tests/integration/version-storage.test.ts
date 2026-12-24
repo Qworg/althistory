@@ -324,8 +324,10 @@ describe('version files stored as differences', () => {
     expect(data.parts.packs.bytes).toBeGreaterThan(0);
 
     // A file with two names is on disk once: it is counted as shared, whoever made the link.
-    const [record] = (await filesOf(graph, 'objects')).filter((file) => file.endsWith('.json'));
-    const file = path.join(dir, 'graphs', graph, 'objects', record);
+    // (One the branch does not share already.)
+    const files = (await filesOf(graph, 'objects')).map((name) => path.join(dir, 'graphs', graph, 'objects', name));
+    const links = await Promise.all(files.map(async (name) => (await fs.stat(name)).nlink));
+    const file = files[links.indexOf(1)];
     await fs.link(file, path.join(dir, 'also-here.json'));
     const { blocks } = await fs.stat(file);
     const engine = new DirectEngine();

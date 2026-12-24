@@ -340,7 +340,8 @@ and run `ingest url` again.
 (a damaged or missing file): it is no difference. The answer names it under
 `unreadable`, and stderr warns of it.
 An `export` leaves such a record out, counts it as `unreadable` in
-`adjustments`, and warns of it on stderr too.
+`adjustments`, and warns of it on stderr too. A Markdown export (the one the MCP
+tool `althistory_export_context` returns) names it at the top.
 
 The remote engine computes the graph diff and the causal paths itself: the
 daemon serves `GET /api/graphs/:id/data` and `GET /api/causal/relationships`,

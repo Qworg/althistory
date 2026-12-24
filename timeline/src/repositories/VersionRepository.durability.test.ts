@@ -397,7 +397,8 @@ describe('VersionRepository durability', () => {
       expect(
         errors.some(
           (message) =>
-            message.includes('versions/1.json out of the data directory') && message.includes('lacks version 1')
+            message.includes('versions/1.json back from a backup') &&
+            message.includes('only version 1 cannot be opened')
         )
       ).toBe(true);
       const gc = await repository.gc('g1').then(
@@ -406,7 +407,7 @@ describe('VersionRepository durability', () => {
       );
       expect(gc).toBeInstanceOf(UnreadableVersionError);
       expect((gc as UnreadableVersionError).damaged).toBe(true);
-      // Following the advice: the gap is skipped, commits and GC go on, history keeps the rest.
+      // Moved out: the gap is skipped, commits and GC go on, history keeps the rest.
       fs.renameSync(path.join(graphDir, 'versions', '1.json'), path.join(dir, 'moved-1.json'));
       expect((await addEvent('e40')).version).toBe(40);
       await repository.gc('g1');

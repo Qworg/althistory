@@ -723,6 +723,151 @@ describe('VersionRepository storage', () => {
       expect((await open().getLatestVersion('g'))?.version).toBe(3);
     });
 
+    it('restores a version from before an event whose record cannot be read, and takes that event out', async () => {
+      const repository = open();
+      await seed(repository);
+      await commit(repository, { added: [event('late', 'added')], modified: [event('e4', 'edited')] });
+      fs.unlinkSync(objectFile(`${sha({ type: 'event', data: event('late', 'added').data })}.json`));
+      fs.unlinkSync(objectFile(`${sha({ type: 'event', data: event('e4', 'edited').data })}.json`));
+      await open().rollback('g', 0);
+      const restored = await open().checkout('g', 2, { strict: true });
+      expect(restored.events).toEqual(plain.versions[0].data.events);
+      expect((await open().getVersionRef('g', 2))?.changes.deleted).toMatchObject([{ type: 'event', id: 'late' }]);
+    });
+
+    it.each(['version record', 'pack'])(
+      'collects no record that another version needs, though a %s that names it is gone',
+      async (what) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const repository = open(what === 'pack' ? 20 : 1000);
+        await seed(repository);
+        for (let i = 1; i <= 45; i++) await edit(repository, `edit ${i}`, `e${i}`);
+        // Later, so that the head does not need what those versions wrote.
+        await edit(repository, 'late', 'e5');
+        await edit(repository, 'late', 'e6');
+        const packs = path.join(graphDir, 'packs');
+        const file =
+          what === 'pack'
+            ? path.join(packs, fs.readdirSync(packs).find((name) => name.startsWith('pack_v0-'))!)
+            : recordAt(5);
+        const restore = without(file);
+        const before = [...(await readAll()).keys()];
+        expect(before.length).toBeGreaterThan(0);
+        expect(before.length).toBeLessThan(25);
+
+        const orphan = objectFile(`${'0'.repeat(64)}.json`);
+        fs.writeFileSync(orphan, 'x');
+        expect((await open().gc('g')).removedObjects).toBeGreaterThan(0);
+        expect(fs.existsSync(orphan)).toBe(false);
+        expect([...(await readAll()).keys()]).toEqual(before);
+        restore();
+        if (what === 'pack') expect(await readAll()).toEqual(new Map());
+      }
+    );
+
+    it('collects nothing, and says why, while the tree of a packed version cannot be opened', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await history();
+      const restore = without(recordAt(65), treeAt(66));
+      // Packed as an older release could: with the version, without its tree.
+      await open().packVersions('g', 66, 66);
+      const before = fs.readdirSync(path.join(graphDir, 'objects'));
+      await expect(open().gc('g')).rejects.toThrow(
+        /Version 66 of graph g cannot be opened.*nothing is removed.*backup/
+      );
+      expect(fs.readdirSync(path.join(graphDir, 'objects'))).toEqual(before);
+      restore();
+      await open().gc('g');
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('keeps the loose copy of a record that a pack holds damaged', async () => {
+      const repository = open();
+      await seed(repository);
+      for (let i = 1; i <= 6; i++) await edit(repository, `edit ${i}`);
+      const { hash } = (await repository.getVersionRef('g', 2))!.changes.modified[0];
+      const good = fs.readFileSync(objectFile(`${hash}.json`));
+      await repository.packVersions('g', 0, 4);
+      const pack = path.join(graphDir, 'packs', fs.readdirSync(path.join(graphDir, 'packs'))[0]);
+      const envelope = JSON.parse(fs.readFileSync(pack, 'utf-8'));
+      const content = JSON.parse(zlib.gunzipSync(Buffer.from(envelope.packed, 'base64')).toString());
+      content.objects[hash].data.description = 'rotten';
+      envelope.packed = zlib.gzipSync(JSON.stringify(content)).toString('base64');
+      fs.writeFileSync(pack, JSON.stringify(envelope));
+      fs.writeFileSync(objectFile(`${hash}.json`), good);
+      await open().gc('g');
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('takes a version file with the record of another version for damaged, and writes over no good one', async () => {
+      const repository = open();
+      await seed(repository, 10);
+      for (let i = 1; i <= 20; i++) await edit(repository, `edit ${i}`);
+      const good = fs.readFileSync(recordAt(9), 'utf-8');
+      const restore = without(recordAt(20));
+      fs.copyFileSync(recordAt(8), recordAt(20));
+      await expect(open().commit('g', changes({ added: [event('new', 'x')] }), 'update')).rejects.toThrow(
+        /Version 20 .* cannot be read.*damaged/
+      );
+      expect(fs.readFileSync(recordAt(9), 'utf-8')).toBe(good);
+      expect(await open().getVersionRef('g', 20)).toBeNull();
+      const listed = (await open().getVersionHistory('g', 100)).versions.map(({ version }) => version);
+      expect(listed).toEqual(range(0, 19).reverse());
+      restore();
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('does not remember a tree as lost when a file could not be read for a moment', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await history();
+      fs.unlinkSync(treeAt(30));
+      const readFile = fs.promises.readFile;
+      const busy = vi.spyOn(fs.promises, 'readFile').mockImplementation((async (
+        ...args: Parameters<typeof readFile>
+      ) => {
+        if (String(args[0]) === recordAt(30))
+          throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+        return readFile(...args);
+      }) as typeof readFile);
+      const repository = open();
+      await expect(repository.getTree('g', plain.versions[30].treeHash)).rejects.toThrow('Tree not found');
+      busy.mockRestore();
+      expect(sha(await repository.getTree('g', plain.versions[30].treeHash))).toBe(plain.versions[30].treeHash);
+    });
+
+    it.each(['trees and objects', 'file'])(
+      'reads a pack with damaged %s once, and again when a good copy is put back',
+      async (what) => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const seeded = open(10);
+        await seed(seeded);
+        for (let i = 1; i <= 25; i++) await edit(seeded, `edit ${i}`, `e${i % 7}`);
+        const packs = path.join(graphDir, 'packs');
+        const pack = path.join(packs, fs.readdirSync(packs).find((name) => name.startsWith('pack_v1-'))!);
+        const text = fs.readFileSync(pack, 'utf-8');
+        const { atime, mtime } = fs.statSync(pack);
+        const at = what === 'file' ? 1 : text.indexOf('"packed":"') + 400;
+        fs.writeFileSync(pack, `${text.slice(0, at)}${text[at] === 'A' ? 'B' : 'A'}${text.slice(at + 1)}`);
+        fs.utimesSync(pack, atime, mtime);
+
+        const repository = open();
+        const { hash } = JSON.parse(text).versions[3].changes.modified[0];
+        const reads = vi.spyOn(fs.promises, 'readFile');
+        for (let i = 0; i < 5; i++) expect(await repository.getObject('g', hash)).toBeNull();
+        expect(reads.mock.calls.filter(([file]) => file === pack)).toHaveLength(1);
+        reads.mockRestore();
+
+        // As `cp -p` puts it back: the same size and the same time. (The change
+        // time moves in steps of some milliseconds.)
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        fs.writeFileSync(pack, text);
+        fs.utimesSync(pack, atime, mtime);
+        expect(await repository.getObject('g', hash)).not.toBeNull();
+      }
+    );
+
     it('keeps an older pack a wider one covers, unless the wider one holds all of it', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const repository = open();

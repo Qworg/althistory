@@ -344,8 +344,12 @@ data/
   be read and holds everything the other does. The version history
   lists packed versions as well as loose ones. A garbage collection
   (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
-  that the head does not name, and temporary files a crash left behind. Only
-  the running app does it; the CLI has no command for it.
+  that the head does not name, records that no version it can open names, and
+  temporary files a crash left behind. It keeps what the trees of the versions
+  name, so a version record or a pack that is gone takes nothing with it that
+  another version needs; while the tree of a version cannot be read, it removes
+  nothing and says why. Only the running app does it; the CLI has no command
+  for it.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
   lock, so a collection can never run between a commit's object writes and its
@@ -365,8 +369,11 @@ data/
     not recorded stay in the live store but never reach the history (a later
     edit of each such entity versions it). If it is an older one, versions are
     still recorded and packing leaves it loose, but garbage collection
-    refuses to run; moving it out leaves a gap at `n` in the history
-    (checking `n` out fails) and lets collection run again.
+    refuses to run. Put the file back from a backup if there is one. If not,
+    leave it: only `n` cannot be opened, and a collection only frees disk
+    space. Moving it out lets collections run again, and they then remove for
+    good the records that only `n` has. A file that holds the record of
+    another version is damaged too.
   - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
     do not move it; fix the permissions, the open-file limit or the disk, and
     carry on. A version left loose this way while packing passed it stays

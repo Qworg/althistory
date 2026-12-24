@@ -109,6 +109,34 @@ describe('deleting and restoring a graph from the command line', () => {
     expect((await cli('graph', 'branch', graph, 'B', '--from-version', 'one')).code).toBe(ExitCode.VALIDATION_FAILED);
   });
 
+  it('names what could not be read at the top of the Markdown an agent reads, and nothing for a whole graph', async () => {
+    const graph = await newGraph('The Engine Age');
+    await addEvent(graph, 'kept');
+    const { data: lost } = await addEvent(graph, 'the lost one');
+    const engine = new DirectEngine();
+    try {
+      const read = async (): Promise<string> => {
+        const params = { name: 'althistory_export_context', arguments: { graphId: graph } };
+        const answer = await new McpServer(engine).handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params })
+        );
+        return JSON.parse(answer!).result.content[0].text as string;
+      };
+      expect(await read()).not.toContain('Incomplete');
+      const objects = path.join(dir, 'graphs', graph, 'objects');
+      for (const file of await fs.readdir(objects)) {
+        const text = await fs.readFile(path.join(objects, file), 'utf-8').catch(() => '');
+        if (text.startsWith('{"type":"event"') && text.includes('the lost one')) await fs.rm(path.join(objects, file));
+      }
+      const markdown = await read();
+      expect(markdown).toContain('| kept |');
+      expect(markdown).toContain(`**Incomplete:** 1 record of the graph could not be read`);
+      expect(markdown.slice(0, markdown.indexOf('## '))).toContain(`event \`${lost.id}\``);
+    } finally {
+      await engine.shutdown();
+    }
+  });
+
   it('lets an agent list the deleted graphs and restore one, and finds them with no other tool', async () => {
     const engine = new DirectEngine();
     try {
