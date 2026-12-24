@@ -24,7 +24,7 @@ import { DeleteGraphDialog } from './DeleteGraphDialog'
 import { DeletedGraphsTab } from './DeletedGraphsTab'
 import { quoted } from '@/components/branch/branchUi'
 import { WorldCalendarFields } from './WorldCalendarFields'
-import { type AxisTime, toAxisTime } from '@althistory/calendar'
+import { firstPosition } from './firstPosition'
 import { useCalendarDraft, type CalendarDraftState } from './useCalendarDraft'
 
 interface GraphManagerModalProps {
@@ -853,15 +853,6 @@ const BranchesTab = memo(function BranchesTab({
 })
 
 export default GraphManagerModal
-
-/** The UTC year of a graph's first event, for the calendar preview; undefined when it has none. */
-/** Where a graph's history begins on the timeline, for the calendar preview. */
-function firstPosition(graph: Graph): AxisTime | undefined {
-  const start = graph.metadata.temporalRange?.start
-  if (!start) return undefined
-  // Exactly: a deep moment's getTime() is a rounded double, which can name the day before.
-  return toAxisTime(start) ?? undefined
-}
 
 /**
  * A graph's number in Version history (its head commit): the same number the

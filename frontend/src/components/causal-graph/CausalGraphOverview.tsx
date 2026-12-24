@@ -3,9 +3,14 @@ import cytoscape, { Core, BoundingBox, type StylesheetStyle } from 'cytoscape'
 import { Event, CausalRelationship } from '@/types'
 import { readGraphCanvasTheme, panToCentre, type GraphCanvasTheme } from './causalGraphPresentation'
 
-/** The minimap's stylesheet: the main graph's palette, simplified. */
-function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
+/**
+ * The minimap's stylesheet: the main graph's palette, simplified. `zoom` is
+ * how far out the map is: its marks are drawn larger by as much, so they keep
+ * a size that can be seen however large the graph.
+ */
+function buildOverviewStylesheet(theme: GraphCanvasTheme, zoom = 1): StylesheetStyle[] {
   const c = theme.colors
+  const px = (size: number) => size / Math.min(1, zoom)
   return [
     // Simplified node styles for overview
     {
@@ -13,9 +18,9 @@ function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
       style: {
         'background-color': c.nodeFill,
         'border-color': c.nodeBorder,
-        'border-width': 1,
-        'width': 8,
-        'height': 8,
+        'border-width': px(1),
+        'width': px(8),
+        'height': px(8),
         'overlay-padding': '2px',
         'z-index': 10
       }
@@ -26,16 +31,16 @@ function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
       style: {
         'background-color': c.selectedFill,
         'border-color': c.selectedBorder,
-        'border-width': 2,
-        'width': 10,
-        'height': 10
+        'border-width': px(2),
+        'width': px(10),
+        'height': px(10)
       }
     },
     // Simplified edge styles
     {
       selector: 'edge',
       style: {
-        'width': 1,
+        'width': px(1),
         'line-color': c.edgeContributory,
         'target-arrow-color': c.edgeContributory,
         'target-arrow-shape': 'triangle',
@@ -50,10 +55,16 @@ function buildOverviewStylesheet(theme: GraphCanvasTheme): StylesheetStyle[] {
       style: {
         'line-color': c.edgeDirect,
         'target-arrow-color': c.edgeDirect,
-        'width': 2
+        'width': px(2)
       }
     }
   ]
+}
+
+/** Fits the whole graph into the map, its marks at a size that can be seen. */
+function fitOverview(overview: Core): void {
+  overview.fit(undefined, 10)
+  overview.style(buildOverviewStylesheet(readGraphCanvasTheme(), overview.zoom()))
 }
 
 export interface CausalGraphOverviewProps {
@@ -119,7 +130,8 @@ export function CausalGraphOverview({
       autoungrabify: !enableNavigation,
       autounselectify: true,
       
-      minZoom: 0.1,
+      // As far out as the graph needs: it always shows the whole of it.
+      minZoom: 1e-4,
       maxZoom: 1,
       wheelSensitivity: 0.1
     })
@@ -199,7 +211,7 @@ export function CausalGraphOverview({
     overviewCyRef.current.add([...overviewNodes, ...overviewEdges])
 
     // Fit to container
-    overviewCyRef.current.fit(undefined, 10)
+    fitOverview(overviewCyRef.current)
     // The map's extent changed, so the "in view" rectangle must follow
     drawViewportOverlayRef.current()
 
@@ -310,7 +322,7 @@ export function CausalGraphOverview({
           if (overviewNode.length > 0) overviewNode.position({ ...mainNode.position() })
         })
       })
-      overview.fit(undefined, 10)
+      fitOverview(overview)
     }
     const handleLayoutChange = () => {
       // The overview was just refitted, so its extent changed as well
@@ -333,12 +345,28 @@ export function CausalGraphOverview({
     }
   }, [mainCytoscapeInstance, isInitialized, showMinimap]) // Removed callback deps - using refs instead
 
+  // The map is made while its panel is closed, with no size to fit the graph
+  // to: it is fitted when the panel opens, and again when it is resized.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!isInitialized || !container || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const overview = overviewCyRef.current
+      if (!overview || container.clientWidth === 0 || container.clientHeight === 0) return
+      overview.resize()
+      fitOverview(overview)
+      drawViewportOverlayRef.current()
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [isInitialized])
+
   // Follow the theme (.dark / .high-contrast on <html>), like the main graph
   useEffect(() => {
     if (!isInitialized || typeof MutationObserver === 'undefined') return
     const observer = new MutationObserver(() => {
       const theme = readGraphCanvasTheme()
-      overviewCyRef.current?.style(buildOverviewStylesheet(theme))
+      overviewCyRef.current?.style(buildOverviewStylesheet(theme, overviewCyRef.current.zoom()))
       setPalette(theme.colors)
     })
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })

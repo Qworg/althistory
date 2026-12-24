@@ -46,6 +46,7 @@ import { syncGraphElements, placeNewNodes, eventPositions } from './causalGraphS
 import { layoutKeyOf, layoutNameOf, savedLayoutOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
 import { useActiveGraphId } from '@/hooks/useGraphs'
 import { useCreateCausalLink } from '@/hooks/useAPI'
+import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { toInstant } from '@althistory/calendar'
 
@@ -288,6 +289,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [updateSessionData])
   const addError = useGlobalStore(state => state.addError)
   const { mutateAsync: createLink } = useCreateCausalLink()
+  const { recorded } = useGraphEditHistory()
   const linking = useKeyAccess('write:relationships')
 
   // Path exploration hook
@@ -467,14 +469,15 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
     // Saved through the app's mutation, which has the graph's links read
     // again: the new one is drawn without the caller doing anything.
-    await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData, ...(activeGraphId ? { graphId: activeGraphId } : {}) })
+    const link = await createLink({ causeId: causeEvent.id, effectId: effectEvent.id, relationship: relationshipData, ...(activeGraphId ? { graphId: activeGraphId } : {}) })
+    recorded.linkCreated(link, linkName(causeEvent.description, effectEvent.description))
 
     // Closed before the link is read back: the form must not flash "already
     // exists" for the link it has just made.
     setPendingLink(null)
 
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, createLink, onCausalLinkCreate, activeGraphId])
+  }, [linkProblem, createLink, recorded, onCausalLinkCreate, activeGraphId])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return
@@ -1561,6 +1564,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [showMobileSidebar])
 
   const nodeTooltipId = useId()
+  const keysHintId = useId()
 
   // The event keyboard navigation last moved to, announced in full.
   const [keyboardEventId, setKeyboardEventId] = useState<string | null>(null)
@@ -1707,11 +1711,15 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           tabIndex={0}
           role="application"
           aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal relationships`}
-          aria-describedby={hoveredNode ? nodeTooltipId : undefined}
+          aria-describedby={hoveredNode ? `${keysHintId} ${nodeTooltipId}` : keysHintId}
           onKeyDown={handleGraphKeyDown}
           className={`w-full ${canvasClassName} bg-canvas rounded-lg border border-line focus:outline-none focus:ring-2 focus:ring-selected`}
           style={{ minHeight: `${canvasMinHeight}px` }}
         />
+
+        <p id={keysHintId} className="sr-only">
+          Arrow keys step through the events. The selected event’s panel lists its links, with Add cause and Add effect.
+        </p>
 
         {/* The canvas draws nodes, not DOM: announce the event the keyboard
             moves to, in full, the way the hover tooltip shows it. */}

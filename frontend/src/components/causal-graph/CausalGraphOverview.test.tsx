@@ -107,6 +107,50 @@ describe('CausalGraphOverview', () => {
     expect(added.map(({ data }) => data.id)).toEqual(['e1', 'e2', 'kept'])
   })
 
+  // #165: fitted while its panel was closed, it showed a corner of the graph.
+  it('fits the whole graph when its panel opens', async () => {
+    const observed: Array<() => void> = []
+    const Before = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(callback: () => void) {
+        observed.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    let size = 0
+    const sizes = (['clientWidth', 'clientHeight'] as const).map((name) => vi.spyOn(HTMLElement.prototype, name, 'get').mockImplementation(() => size))
+    try {
+      const main = createMockCytoscape()
+      Object.assign(main, { extent: vi.fn(() => ({ x1: 0, y1: 0, x2: 500, y2: 400, w: 500, h: 400 })) })
+      render(<CausalGraphOverview mainCytoscapeInstance={main as unknown as Core} events={[]} causalRelationships={[]} />)
+      const results = vi.mocked(cytoscape).mock.results
+      const overview = results[results.length - 1]!.value as unknown as ReturnType<typeof createMockCytoscape>
+      Object.assign(overview, { extent: vi.fn(() => ({ x1: 0, y1: 0, x2: 200, y2: 150, w: 200, h: 150 })) })
+      await waitFor(() => expect(observed).not.toHaveLength(0))
+      overview.fit.mockClear()
+      act(() => observed.forEach((resized) => resized()))
+      expect(overview.fit).not.toHaveBeenCalled()
+
+      size = 150
+      act(() => observed.forEach((resized) => resized()))
+      expect(overview.resize).toHaveBeenCalled()
+      expect(overview.fit).toHaveBeenCalledWith(undefined, 10)
+
+      // Fitted at a tenth of its size, a mark is drawn ten times larger: a
+      // large graph's events were too small to see.
+      overview.zoom = vi.fn(() => 0.1) as unknown as typeof overview.zoom
+      overview.style.mockClear()
+      act(() => observed.forEach((resized) => resized()))
+      const styles = overview.style.mock.calls[overview.style.mock.calls.length - 1]?.[0] as unknown as Array<{ selector: string; style: Record<string, unknown> }>
+      expect(styles[0]!.style.width).toBeCloseTo(80)
+    } finally {
+      sizes.forEach((spy) => spy.mockRestore())
+      globalThis.ResizeObserver = Before
+    }
+  })
+
   describe('"in view" rectangle', () => {
     const size = (w: number, h: number) => {
       const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')

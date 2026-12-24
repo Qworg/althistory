@@ -568,6 +568,7 @@ count rather than trusting one written here):
 | `src/tests/integration/cloud-startup-migration.test.ts` | The same migration, run by the real app's startup on a database an older release created. |
 | `src/tests/integration/cloud-request-timeout.test.ts` | A request answered 408 saved nothing: its Neo4j transaction is rolled back. |
 | `src/tests/integration/cloud-search-views.test.ts` | Search and the several-actor filters, the actor summary, and the causal neighbourhood and overview, within one graph; and each query's plan starts from an index seek. |
+| `src/tests/integration/cloud-restores.test.ts` | A deleted arc or causal link taken back: into Neo4j and the version history alike, once, and in its own graph. |
 
 `timeline/src/tests/configuration-doc.test.ts` fails if a suite
 `vitest.cloud.config.ts` runs is missing from this table.

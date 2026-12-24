@@ -324,7 +324,7 @@ describe('useAPI hooks', () => {
     })
 
     it('drops a deleted arc from the list and from the selection, without a reload', async () => {
-      vi.mocked(apiClient.arcs.delete).mockResolvedValue(undefined)
+      vi.mocked(apiClient.arcs.delete).mockResolvedValue({ movedChildArcs: [], unassignedEvents: [] })
       vi.mocked(apiClient.arcs.getAll).mockResolvedValueOnce([arc()]).mockResolvedValue([])
 
       const { result } = renderHook(() => ({ list: useArcs(), remove: useDeleteArc() }), { wrapper })

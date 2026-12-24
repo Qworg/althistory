@@ -72,6 +72,58 @@ describe('useEditHistory', () => {
     expect(result.current.canRedo).toBe(false)
   })
 
+  /** An entry whose undo and redo wait to be let go. */
+  const slow = (description: string) => {
+    let release = () => {}
+    const wait = () => new Promise<true>((resolve) => { release = () => resolve(true) })
+    return { edit: entry(description, { undo: vi.fn(wait), redo: vi.fn(wait) }), release: () => act(async () => release()) }
+  }
+
+  it('keeps an edit made while an undo is under way, and drops the one undone', async () => {
+    const { result } = renderHook(() => useEditHistory())
+    const { edit: first, release } = slow('first')
+    const during = entry('during')
+    act(() => result.current.record(first))
+    act(() => void result.current.undo())
+    act(() => result.current.record(during))
+    await release()
+    // The edit made since ends what can be redone, as ever.
+    expect(result.current.canRedo).toBe(false)
+    await act(() => result.current.undo())
+    expect(during.undo).toHaveBeenCalledTimes(1)
+    expect(first.undo).toHaveBeenCalledTimes(1)
+    expect(result.current.canUndo).toBe(false)
+  })
+
+  it('undoes one change per key, however quickly they are pressed, and stops where one is refused', async () => {
+    const { result } = renderHook(() => useEditHistory())
+    const oldest = entry('oldest')
+    const refused = entry('refused', { undo: vi.fn(async () => ({ standAside: 'Not this one.' })) })
+    const middle = entry('middle')
+    const { edit: latest, release } = slow('latest')
+    for (const edit of [oldest, refused, middle, latest]) act(() => result.current.record(edit))
+    act(() => {
+      for (let key = 0; key < 4; key++) fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true })
+    })
+    await release()
+    expect(middle.undo).toHaveBeenCalledTimes(1)
+    expect(result.current.lastMessage).toBe('Not this one.')
+    expect(oldest.undo).not.toHaveBeenCalled()
+    await act(() => result.current.undo())
+    expect(oldest.undo).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on past an entry that throws', async () => {
+    const { result } = renderHook(() => useEditHistory())
+    const older = entry('older')
+    act(() => result.current.record(older))
+    act(() => result.current.record(entry('broken', { undo: vi.fn(async () => { throw new Error('boom') }) })))
+    await act(() => result.current.undo())
+    expect(result.current.lastMessage).toMatch(/^Nothing was undone/)
+    await act(() => result.current.undo())
+    expect(older.undo).toHaveBeenCalledTimes(1)
+  })
+
   it('a new edit clears the redo stack', async () => {
     const { result } = renderHook(() => useEditHistory())
     act(() => result.current.record(entry('first')))

@@ -1,5 +1,5 @@
 import { reportApiError } from '@/services/rateLimitNotice'
-import { compareInstants, toInstant } from '@althistory/calendar'
+import { type DatePrecision, compareInstants, toInstant } from '@althistory/calendar'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router'
 import { Timeline } from '@/components/timeline/Timeline'
@@ -18,7 +18,6 @@ import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
 import {
-  useDeleteEvent,
   useUpdateEvent,
   useDeleteArc,
   useUpdateArc,
@@ -39,16 +38,22 @@ import { EventArcAssignmentDialog } from '@/components/timeline/EventArcAssignme
 import {
   findContainedEvents,
   findExcludedContainedEvents,
+  findCauseOrderViolations,
   findExcludedContainingArcs,
   findExcludedChildArcs,
   findEscapedParentArc,
   parentArcRefusal,
 } from './timelineInteractionUtils'
 import type { UpdateArcRequest } from '@/types'
-import { formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
+import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
-import { useEditHistory } from '@/hooks/useEditHistory'
+import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
+import { EditStatusBar } from './EditStatusBar'
+import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
+import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { useKeptRef } from '@/hooks/useKeptState'
+import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
 import { ActorLink } from './ActorLink'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { confidenceTier } from '@/components/timeline/confidenceTier'
@@ -99,6 +104,12 @@ type EditModalState = {
   type: 'event' | 'arc'
   item: Event | Arc
 } | null
+
+/** Whether both edges of an arc go the same way: it is moved, not resized. */
+function movesWhole(arc: Arc, bounds: { start: Date; end: Date }): boolean {
+  const start = compareInstants(bounds.start, toInstant(arc.start_time))
+  return start !== 0 && start === compareInstants(bounds.end, toInstant(arc.end_time))
+}
 
 /** No links yet: one array, so the memos that read it stay put. */
 const NO_LINKS: CausalRelationship[] = []
@@ -163,6 +174,13 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
+  // The filters the events drawn answer for: the canvas moves to the matches
+  // when it changes, so it waits for the server's where they are its to find.
+  // (The date bounds are in the server's part: a deep one is no plain Date.)
+  const filterKeyNow = filtersActive ? `${liveFilterKey ?? ''}${JSON.stringify({ ...activeFilters, dateRange: undefined })}` : ''
+  const shownFilterKeyRef = useRef(filterKeyNow)
+  if (!searchingServer) shownFilterKeyRef.current = filterKeyNow
+  const shownFilterKey = shownFilterKeyRef.current
 
   // The span the timeline draws (its axis, before padding): the events and
   // arcs shown. The window of a larger graph is fetched only inside it, since
@@ -242,6 +260,7 @@ export function TimelineView() {
   // What this browser's key may change here.
   const editEvents = useKeyAccess('write:events')
   const editArcs = useKeyAccess('write:arcs')
+  const editLinks = useKeyAccess('write:relationships')
   const makeGraphs = useNewGraphAccess()
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState>(null)
   const [editModal, setEditModal] = useState<EditModalState>(null)
@@ -260,7 +279,7 @@ export function TimelineView() {
   // time. Arc expansion is owned entirely by Timeline (it drives which
   // descendants enter the rendered hierarchy), so this view keeps no mirror of
   // it -- a second copy here would be state nothing reads.
-  const [createTimestamp, setCreateTimestamp] = useState<Date | null>(null)
+  const [createAt, setCreateAt] = useState<{ timestamp: Date; precision?: DatePrecision } | null>(null)
   // A span dragged out with Shift on the canvas: the arc form opens on it.
   const [createArcRange, setCreateArcRange] = useState<TimeRange | null>(null)
 
@@ -361,12 +380,16 @@ export function TimelineView() {
   const inGraph = useMemo(() => (activeGraphId ? { graphId: activeGraphId } : {}), [activeGraphId])
 
   // Mutation hooks
-  const deleteEventMutation = useDeleteEvent()
   const updateEventMutation = useUpdateEvent()
   const createEventWithCause = useCreateEventWithCause()
   const deleteArcMutation = useDeleteArc()
   const updateArcMutation = useUpdateArc()
   const createArcMutation = useCreateArc()
+
+  // The graph's history of changes: undo/redo, shared by every view of it. A
+  // different graph has different entities, so switching graphs discards it.
+  const editHistory = useGraphEditHistory()
+  const { record: recordEdit, recorded } = editHistory
 
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
@@ -497,6 +520,7 @@ export function TimelineView() {
   const hasInspectorSelection = Boolean(selectedEvent || selectedArc)
   // Where the inspector is a bottom sheet, bring the selected mark above it.
   useRevealSelectionAboveSheet(selectedEvent?.id ?? null)
+  const inspectorIsSheet = useInspectorIsSheet()
   useEffect(() => {
     if (!hasInspectorSelection) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -541,8 +565,8 @@ export function TimelineView() {
     [inspectedEvent, timelineLinks]
   )
 
-  const handleEventCreate = useCallback((timestamp: Date) => {
-    setCreateTimestamp(timestamp)
+  const handleEventCreate = useCallback((timestamp: Date, precision?: DatePrecision) => {
+    setCreateAt({ timestamp, precision })
   }, [])
 
   const handleArcCreateFromRange = useCallback((range: TimeRange) => {
@@ -554,25 +578,33 @@ export function TimelineView() {
     const outcome = await createArcMutation.mutateAsync({ ...data, ...inGraph })
     // Select the new arc: the inspector shows it, and the canvas opens the
     // arcs above a sub-arc rather than leave it folded under its parent.
-    if (outcome.delivery === 'sent') setSelectedArc(outcome.value)
-  }, [createArcMutation, setSelectedArc, inGraph])
+    if (outcome.delivery === 'sent') {
+      recorded.arcCreated(outcome.value)
+      setSelectedArc(outcome.value)
+    } else recorded.queued(`create the arc "${data.name}"`, outcome)
+  }, [createArcMutation, setSelectedArc, recorded, inGraph])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
     // An offline create that had to drop its cause link says so itself; a
     // failure is the form's to say, which stays open.
-    await createEventWithCause(
+    const outcome = await createEventWithCause(
       {
         description: eventData.description ?? '',
         actor: eventData.actor ?? '',
         target: eventData.target ?? '',
-        timestamp: eventData.timestamp ?? createTimestamp?.toISOString() ?? new Date().toISOString(),
+        timestamp: eventData.timestamp ?? createAt?.timestamp.toISOString() ?? new Date().toISOString(),
         ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
       },
       extras,
       activeGraphId
     )
-    setCreateTimestamp(null)
-  }, [createEventWithCause, createTimestamp, activeGraphId])
+    setCreateAt(null)
+    // Select the new event: the canvas brings it into view, wherever its date put it.
+    if (outcome.status === 'created') {
+      setSelectedEvent(outcome.event)
+      setSelectedArc(null)
+    }
+  }, [createEventWithCause, createAt, setSelectedEvent, setSelectedArc, activeGraphId])
 
   // Guardrails, read through refs so the drag preview, the commit, and an
   // undo/redo issued later all judge against the current graph -- not the one
@@ -581,6 +613,8 @@ export function TimelineView() {
   fetchedEventsRef.current = fetchedEvents
   const fetchedArcsRef = useRef(fetchedArcs)
   fetchedArcsRef.current = fetchedArcs
+  const relationshipsRef = useRef(relationships)
+  relationshipsRef.current = relationships
 
   /**
    * Why moving `event` to `newTimestamp` would be refused, or null.
@@ -593,7 +627,11 @@ export function TimelineView() {
    */
   const eventMoveViolation = useCallback((event: Event, newTimestamp: Date): string | null => {
     const excludedArcs = findExcludedContainingArcs(event, newTimestamp, fetchedArcsRef.current)
-    if (excludedArcs.length === 0) return null
+    if (excludedArcs.length === 0) {
+      const [first] = findCauseOrderViolations(event, newTimestamp, relationshipsRef.current, fetchedEventsRef.current)
+      if (!first) return null
+      return `${first.role === 'cause' ? 'before its cause' : 'after its effect'} "${first.other.description}"`
+    }
     return (
       `outside its containing ${excludedArcs.length === 1 ? 'arc' : 'arcs'} ` +
       excludedArcs.map((arc) => `"${arc.name}"`).join(', ')
@@ -602,7 +640,9 @@ export function TimelineView() {
 
   /** Why resizing `arc` to `newBounds` would be refused, or null. */
   const arcResizeViolation = useCallback(
-    (arc: Arc, newBounds: { start: Date; end: Date }): { verb: 'resize' | 'shrink'; reason: string } | null => {
+    (arc: Arc, newBounds: { start: Date; end: Date }): { verb: 'move' | 'resize' | 'shrink'; reason: string } | null => {
+      // Both edges changed: moved as a whole from the keyboard, not resized.
+      const moved = movesWhole(arc, newBounds)
       if (compareInstants(newBounds.start, newBounds.end) >= 0) {
         return { verb: 'resize', reason: 'the end of the arc must be after its start' }
       }
@@ -610,7 +650,7 @@ export function TimelineView() {
       const excludedEvents = findExcludedContainedEvents(arc, newBounds, fetchedEventsRef.current)
       if (excludedEvents.length > 0) {
         return {
-          verb: 'shrink',
+          verb: moved ? 'move' : 'shrink',
           reason:
             `${excludedEvents.length} contained ` +
             `${excludedEvents.length === 1 ? 'event' : 'events'} would fall outside the new range: ` +
@@ -638,7 +678,7 @@ export function TimelineView() {
               excludedChildren.map((child) => `"${child.name}"`).join(', ')
           )
         }
-        return { verb: 'resize', reason: violations.join(' and ') }
+        return { verb: moved ? 'move' : 'resize', reason: violations.join(' and ') }
       }
       return null
     },
@@ -657,138 +697,169 @@ export function TimelineView() {
   }, [arcResizeViolation])
 
   /**
-   * Validate and persist an event's new time; resolves to whether it was
-   * written. `precision` is how much of the new time is known: a drag puts
-   * the event at an exact instant (none), and undoing it restores the month
-   * or year the event was dated to.
+   * Persist an event's new time. `restored` is how much of the new time is
+   * known: a drag puts the event at a day (none), a month or a year, and
+   * undoing it restores the one the event was dated to.
    */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod): Promise<boolean> => {
+  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod) => {
+    // The precision goes with the time: a month an event was dated to no
+    // longer applies once it is dragged to an exact instant (left in place it
+    // would show the move as "May 1871"). Metadata is sent only when that
+    // changes, and then whole, as the API replaces it.
+    // (Its calendar, the one a month or year was given in, goes with it.)
+    const { datePrecision, dateCalendar, ...rest } = event.metadata ?? {}
+    const next: DatePeriod = restored?.datePrecision
+      ? { datePrecision: restored.datePrecision, ...(restored.dateCalendar ? { dateCalendar: restored.dateCalendar } : {}) }
+      : {}
+    // An undo restoring a month always says so: the copy of the event held
+    // here can be the one from before the move (an offline queue, a refetch
+    // still on its way), and would read as nothing to change.
+    const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
+    const metadata = changed ? { ...rest, ...next } : undefined
+    return updateEventMutation.mutateAsync({
+      id: event.id,
+      ...inGraph,
+      data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
+      ...(metadata ? { metadataPatch: { datePrecision: next.datePrecision, dateCalendar: next.dateCalendar } } : {}),
+    })
+  }, [updateEventMutation, inGraph])
+
+  /** Validate and persist an event moved by hand; resolves to what the write came to, null when there was none. */
+  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<{ outcome: unknown } | null> => {
     const reason = eventMoveViolation(event, newTimestamp)
     if (reason) {
       addError({
         type: 'validation',
         message: `Cannot move "${event.description}" ${reason}. The event was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      // The precision goes with the time: a month an event was dated to no
-      // longer applies once it is dragged to an exact instant (left in place it
-      // would show the move as "May 1871"). Metadata is sent only when that
-      // changes, and then whole, as the API replaces it.
-      // (Its calendar, the one a month or year was given in, goes with it.)
-      const { datePrecision, dateCalendar, ...rest } = event.metadata ?? {}
-      const next: DatePeriod = restored?.datePrecision
-        ? { datePrecision: restored.datePrecision, ...(restored.dateCalendar ? { dateCalendar: restored.dateCalendar } : {}) }
-        : {}
-      // An undo restoring a month always says so: the copy of the event held
-      // here can be the one from before the move (an offline queue, a refetch
-      // still on its way), and would read as nothing to change.
-      const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
-      const metadata = changed ? { ...rest, ...next } : undefined
-      await updateEventMutation.mutateAsync({
-        id: event.id,
-        ...inGraph,
-        data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
-        ...(metadata ? { metadataPatch: { datePrecision: next.datePrecision, dateCalendar: next.dateCalendar } } : {}),
-      })
-      return true
+      return { outcome: await writeEventTime(event, newTimestamp, period) }
     } catch (error) {
       reportApiError(`Failed to move "${event.description}"`, error)
-      return false
+      return null
     }
-  }, [eventMoveViolation, updateEventMutation, addError, inGraph])
+  }, [eventMoveViolation, writeEventTime, addError])
 
-  /** Validate and persist an arc's new bounds; resolves to whether it was written. */
-  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<boolean> => {
+  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }) => {
+    return updateArcMutation.mutateAsync({
+      id: arc.id,
+      ...inGraph,
+      data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
+    })
+  }, [updateArcMutation, inGraph])
+
+  /** Validate and persist an arc's new bounds; resolves as {@link moveEvent} does. */
+  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<{ outcome: unknown } | null> => {
     const violation = arcResizeViolation(arc, newBounds)
     if (violation) {
       addError({
         type: 'validation',
         message: `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      await updateArcMutation.mutateAsync({
-        id: arc.id,
-        ...inGraph,
-        data: {
-          start_time: newBounds.start.toISOString(),
-          end_time: newBounds.end.toISOString(),
-        },
-      })
-      return true
+      return { outcome: await writeArcBounds(arc, newBounds) }
     } catch (error) {
       reportApiError(`Failed to resize "${arc.name}"`, error)
-      return false
+      return null
     }
-  }, [arcResizeViolation, updateArcMutation, addError, inGraph])
+  }, [arcResizeViolation, writeArcBounds, addError])
 
-  // Undo/redo for drags and resizes. A different graph has different
-  // entities, so switching graphs discards the history.
-  const editHistory = useEditHistory({ resetKey: activeGraphId, keepAs: 'timeline' })
-  const recordEdit = editHistory.record
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
-  const deleteEventUndoably = useUndoableEventDelete(recordEdit)
+  const deleteEventUndoably = useUndoableEventDelete(recordEdit, recorded.queued)
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
   const editKeys = useMemo(() => editShortcutLabels(), [])
+  // A delete under way, held here: a second click on the button lands before
+  // the first has re-rendered anything, and sent the request twice (#179).
+  const deletingRef = useRef(false)
+  const [isDeleting, setIsDeleting] = useState(false)
+  const deleteOnce = useCallback(async (run: () => Promise<void>) => {
+    if (deletingRef.current) return
+    deletingRef.current = true
+    setIsDeleting(true)
+    try {
+      await run()
+    } finally {
+      deletingRef.current = false
+      setIsDeleting(false)
+    }
+  }, [])
+  const deleteArcUndoably = useCallback(async (arc: Arc) => {
+    const now = fetchedArcsRef.current.find((a) => a.id === arc.id) ?? arc
+    const outcome = await deleteArcMutation.mutateAsync({ id: arc.id, ...inGraph })
+    if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`, outcome)
+    else recorded.arcDeleted(now, outcome?.value)
+  }, [deleteArcMutation, recorded, inGraph])
 
   /**
-   * Re-apply a recorded event time to the event as it is NOW (it may have been
-   * edited elsewhere since). An event that has since been deleted cannot be
-   * restored; that step is reported and consumed so it does not block the rest
-   * of the history.
+   * How undoing a move writes it back. It puts back a state the graph was in,
+   * so the rules a drag is held to are not asked again (an event dragged into
+   * an arc could otherwise never go back out); what the server refuses stands
+   * aside. An entry recorded before the view was remounted for another calendar
+   * (it keeps the history) reaches this, refreshed on every render, not the
+   * replaced view's frozen data.
    */
-  const reapplyEventTime = useCallback(async (eventId: string, description: string, iso: string, restored?: DatePeriod) => {
-    const current = fetchedEventsRef.current.find((e) => e.id === eventId)
-    if (!current) {
-      addError({ type: 'general', message: `"${description}" no longer exists, so that change cannot be reversed.` })
-      return true
-    }
-    return moveEvent(current, toInstant(iso), restored)
-  }, [moveEvent, addError])
+  const writers = {
+    event: (current: Event, to: EventMoment) => writeEventTime(current, toInstant(to.timestamp), to as DatePeriod),
+    arc: (current: Arc, to: ArcBounds) => writeArcBounds(current, { start: toInstant(to.start_time), end: toInstant(to.end_time) }),
+    events: fetchedEventsRef,
+    arcs: fetchedArcsRef,
+  }
+  const moving = useKeptRef('timeline.moving', activeGraphId, writers)
+  moving.current = writers
 
-  const reapplyArcBounds = useCallback(async (arcId: string, name: string, bounds: { start: string; end: string }) => {
-    const current = fetchedArcsRef.current.find((a) => a.id === arcId)
-    if (!current) {
-      addError({ type: 'general', message: `"${name}" no longer exists, so that change cannot be reversed.` })
-      return true
-    }
-    return resizeArc(current, { start: toInstant(bounds.start), end: toInstant(bounds.end) })
-  }, [resizeArc, addError])
-
-  // What an undo entry does, as the view on screen does it: an entry recorded
-  // before the view was remounted for another calendar (it keeps the history)
-  // reaches this, refreshed on every render, not the replaced view's frozen data.
-  const reapply = useKeptRef('timeline.reapply', activeGraphId, { eventTime: reapplyEventTime, arcBounds: reapplyArcBounds })
-  reapply.current = { eventTime: reapplyEventTime, arcBounds: reapplyArcBounds }
-
-  const handleEventDrag = useCallback(async (event: Event, newTimestamp: Date) => {
+  const handleEventDrag = useCallback(async (event: Event, newTimestamp: Date, precision: DatePrecision = 'day') => {
     const from = event.timestamp
     const fromPeriod: DatePeriod = { datePrecision: event.metadata?.datePrecision, dateCalendar: event.metadata?.dateCalendar }
     const to = newTimestamp.toISOString()
-    if (!(await moveEvent(event, newTimestamp))) return
-    recordEdit({
-      // Written when shown, in the calendar shown then (a world's viewer may switch).
-      description: () => `moved "${event.description}" to ${formatHistoricalTimestamp(to)}`,
-      needs: 'write:events',
-      undo: () => reapply.current.eventTime(event.id, event.description, from, fromPeriod),
-      redo: () => reapply.current.eventTime(event.id, event.description, to),
-    })
-  }, [moveEvent, recordEdit, reapply])
+    // In a world, a month or a year is one of the calendar the axis is in.
+    const calendar = getActiveCalendar()
+    const toPeriod: DatePeriod | undefined =
+      precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
+    const moved = await moveEvent(event, newTimestamp, toPeriod)
+    if (!moved) return
+    const by: MovedBy<Event, EventMoment> = {
+      ...moved,
+      copy: () => moving.current.events.current.find((e) => e.id === event.id),
+      write: (current, moment) => moving.current.event(current, moment),
+    }
+    recordEdit(
+      eventMoved(
+        { graphId: activeGraphId },
+        event,
+        { timestamp: from, ...fromPeriod },
+        { timestamp: to, ...toPeriod },
+        // Written when shown, in the calendar shown then (a world's viewer may switch).
+        () => `moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`,
+        by
+      )
+    )
+  }, [moveEvent, recordEdit, moving, activeGraphId])
 
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
-    const from = { start: arc.start_time, end: arc.end_time }
-    const to = { start: newBounds.start.toISOString(), end: newBounds.end.toISOString() }
-    if (!(await resizeArc(arc, newBounds))) return
-    recordEdit({
-      description: () => `resized "${arc.name}" to ${formatHistoricalTimestamp(to.start)} – ${formatHistoricalEnd(to.end)}`,
-      needs: 'write:arcs',
-      undo: () => reapply.current.arcBounds(arc.id, arc.name, from),
-      redo: () => reapply.current.arcBounds(arc.id, arc.name, to),
-    })
-  }, [resizeArc, recordEdit, reapply])
+    const from = { start_time: arc.start_time, end_time: arc.end_time }
+    const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
+    const resized = await resizeArc(arc, newBounds)
+    if (!resized) return
+    const by: MovedBy<Arc, ArcBounds> = {
+      ...resized,
+      copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+      write: (current, bounds) => moving.current.arc(current, bounds),
+    }
+    recordEdit(
+      arcMoved(
+        { graphId: activeGraphId },
+        arc,
+        from,
+        to,
+        () => `${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`,
+        by
+      )
+    )
+  }, [resizeArc, recordEdit, moving, activeGraphId])
 
   // Context menu handlers
   const handleEventContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
@@ -825,14 +896,18 @@ export function TimelineView() {
       delete metadata.arcId
     }
 
-    await updateEventMutation.mutateAsync({
+    const outcome = await updateEventMutation.mutateAsync({
       id: eventId,
       ...inGraph,
       data: { metadata },
       metadataPatch: { arcId: arcId ?? undefined },
     })
+    const arcName = arcId ? fetchedArcs.find((arc) => arc.id === arcId)?.name : null
+    const what = arcName ? `assigned "${latest.description}" to the arc "${arcName}"` : `took "${latest.description}" out of its arc`
+    if (outcome?.delivery === 'queued') recorded.queued(what, outcome)
+    else recorded.eventEdited(latest, { ...latest, metadata }, what)
     setAssignmentTarget(null)
-  }, [assignmentTarget, fetchedEvents, updateEventMutation, inGraph])
+  }, [assignmentTarget, fetchedEvents, fetchedArcs, updateEventMutation, recorded, inGraph])
 
   // Edit action from context menu
   const handleEdit = useCallback(() => {
@@ -860,6 +935,25 @@ export function TimelineView() {
     }
   }, [contextMenu])
 
+  // "Add cause" / "Add effect", from the menu and the inspector
+  const [linking, setLinking] = useState<{ event: Event; direction: LinkDirection } | null>(null)
+  const handleLinkRequest = useCallback((direction: LinkDirection) => {
+    if (contextMenu?.type === 'event') {
+      setLinking({ event: contextMenu.item, direction })
+      setContextMenu(null)
+    }
+  }, [contextMenu])
+
+  // "Zoom to this event", which separates it from the ones around it
+  const [zoomTo, setZoomTo] = useState<{ eventId: string; token: number } | null>(null)
+  const handleZoomRequest = useCallback(() => {
+    if (contextMenu?.type === 'event') {
+      const { id } = contextMenu.item
+      setZoomTo((last) => ({ eventId: id, token: (last?.token ?? 0) + 1 }))
+      setContextMenu(null)
+    }
+  }, [contextMenu])
+
   // Delete action from context menu
   const handleDeleteRequest = useCallback(() => {
     if (contextMenu) {
@@ -872,11 +966,12 @@ export function TimelineView() {
   const handleDeleteConfirm = useCallback(async () => {
     if (!deleteConfirm) return
 
+    await deleteOnce(async () => {
     try {
       if (deleteConfirm.type === 'event') {
         await deleteEventUndoably(deleteConfirm.item as Event, relationships, fetchedEvents, activeGraphId)
       } else {
-        await deleteArcMutation.mutateAsync({ id: deleteConfirm.item.id, ...inGraph })
+        await deleteArcUndoably(deleteConfirm.item as Arc)
       }
       setDeleteConfirm(null)
       // Clear selection if deleted item was selected
@@ -888,7 +983,8 @@ export function TimelineView() {
     } catch (error) {
       reportApiError(`Failed to delete ${deleteConfirm.type}`, error)
     }
-  }, [deleteConfirm, deleteEventUndoably, relationships, fetchedEvents, deleteArcMutation, selectedEvent, selectedArc, setSelectedEvent, setSelectedArc, activeGraphId, inGraph])
+    })
+  }, [deleteConfirm, deleteOnce, deleteEventUndoably, relationships, fetchedEvents, deleteArcUndoably, selectedEvent, selectedArc, setSelectedEvent, setSelectedArc, activeGraphId])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
@@ -898,15 +994,18 @@ export function TimelineView() {
   // Save event changes. A failure is the form's to say, here and below: it stays open.
   const handleEventSave = useCallback(async (updates: Partial<Event>, extras?: EventSaveExtras) => {
     if (editModal?.type === 'event') {
-      await updateEventMutation.mutateAsync({
+      const before = fetchedEvents.find((event) => event.id === editModal.item.id) ?? (editModal.item as Event)
+      const outcome = await updateEventMutation.mutateAsync({
         id: editModal.item.id,
         ...inGraph,
         data: updates,
         ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
       })
+      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`, outcome)
+      else recorded.eventEdited(before, { ...before, ...updates })
       setEditModal(null)
     }
-  }, [editModal, updateEventMutation, inGraph])
+  }, [editModal, fetchedEvents, updateEventMutation, recorded, inGraph])
 
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
@@ -967,18 +1066,20 @@ export function TimelineView() {
         throw new ArcEditRefused(`Cannot move "${arc.name}" under that parent: ${reason}. The arc was left unchanged.`)
       }
     }
-    await updateArcMutation.mutateAsync({
+    const outcome = await updateArcMutation.mutateAsync({
       id: editModal.item.id,
       ...inGraph,
       data: updates
     })
+    if (outcome?.delivery === 'queued') recorded.queued(`edit the arc "${arc.name}"`, outcome)
+    else recorded.arcEdited(arc, { ...arc, ...updates })
     setEditModal(null)
-  }, [editModal, updateArcMutation, arcResizeViolation, inGraph, editedArcNow])
+  }, [editModal, updateArcMutation, arcResizeViolation, recorded, inGraph, editedArcNow])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
     if (editModal?.type === 'arc') {
-      await deleteArcMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
+      await deleteArcUndoably(editModal.item as Arc)
       setEditModal(null)
       if (selectedArc?.id === editModal.item.id) {
         setSelectedArc(null)
@@ -992,7 +1093,7 @@ export function TimelineView() {
         containerRef.current?.querySelector<HTMLElement>('[data-timeline-canvas]')?.focus({ preventScroll: true })
       }, 0)
     }
-  }, [editModal, deleteArcMutation, selectedArc, setSelectedArc, inGraph])
+  }, [editModal, deleteArcUndoably, selectedArc, setSelectedArc])
 
   // Close edit modal
   const handleEditModalClose = useCallback(() => {
@@ -1050,7 +1151,6 @@ export function TimelineView() {
     )
   }
 
-  const isDeleting = deleteEventMutation.isPending || deleteArcMutation.isPending
   // An event's links go with it, so the confirmation says how many.
   const linksOf = (id: string) => relationships.filter((r) => r.cause_event_id === id || r.effect_event_id === id).length
   const deleteConfirmLinks = deleteConfirm?.type === 'event' ? linksOf(deleteConfirm.item.id) : 0
@@ -1073,6 +1173,8 @@ export function TimelineView() {
 
   const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
+  // The sheet covers the status line under the canvas, and its Undo: it shows them then.
+  const statusInSheet = hasInspector && inspectorIsSheet
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
   const reserveRail = hasInspector || !filterPanelOpen
@@ -1177,6 +1279,9 @@ export function TimelineView() {
             widthMeasured={widthMeasured}
             height={dynamicHeight}
             fitToViewTrigger={sessionData.viewportState.timeline.fitToViewTrigger}
+            viewKey={activeGraphId ?? undefined}
+            filterKey={shownFilterKey}
+            zoomTo={zoomTo}
             onEventSelect={handleEventSelect}
             onArcSelect={handleArcSelect}
             onEventCreate={editEvents.allowed ? handleEventCreate : undefined}
@@ -1237,40 +1342,7 @@ export function TimelineView() {
         </>
         )}
 
-        {/* Last direct edit, with undo/redo. role="status" so the outcome of a
-            drag, an undo or a redo is announced, not only drawn. */}
-        {editHistory.lastMessage && (
-          <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary">
-            <span role="status" aria-live="polite" className="min-w-0 flex-1">
-              {editHistory.lastMessage.charAt(0).toUpperCase() + editHistory.lastMessage.slice(1)}
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void editHistory.undo()}
-                disabled={!editHistory.canUndo}
-                aria-keyshortcuts="Control+Z Meta+Z"
-                {...gated(editHistory.undoAccess)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-0.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Undo
-                <kbd className="font-mono-code text-xs text-ink-muted">{editKeys.undo}</kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => void editHistory.redo()}
-                disabled={!editHistory.canRedo}
-                aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
-                {...gated(editHistory.redoAccess)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-0.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Redo
-                <kbd className="font-mono-code text-xs text-ink-muted">{editKeys.redo}</kbd>
-              </button>
-            </div>
-          </div>
-        )}
-
+        {!statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
 
         {/* The pressure exploration: the detail modal, the evidence highlighting
             and the confidence tracker all live inside it. A section of this
@@ -1308,7 +1380,8 @@ export function TimelineView() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
-      <section aria-label="Selection inspector" className="text-ink">
+          {statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
+      <section aria-label="Selection inspector" className="text-ink [overflow-wrap:anywhere]">
         {inspectedEvent && inspector && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1441,6 +1514,7 @@ export function TimelineView() {
               effects={inspector.effects}
               onSelectEvent={handleEventSelect}
               isLoading={relationshipsLoading}
+              onAdd={(direction) => setLinking({ event: inspectedEvent, direction })}
               hiddenCauses={inspector.hiddenCauseIds.length}
               hiddenEffects={inspector.hiddenEffectIds.length}
               // Selected by its id, it is fetched and drawn (useTimelineEvents).
@@ -1536,7 +1610,10 @@ export function TimelineView() {
             // Only an event belongs to an arc; an arc has no such action.
             ...(contextMenu.type === 'event'
               ? [
+                  { id: 'add-cause', label: 'Add cause', onClick: () => handleLinkRequest('cause'), ...withheld(editLinks) },
+                  { id: 'add-effect', label: 'Add effect', onClick: () => handleLinkRequest('effect'), ...withheld(editLinks) },
                   { id: 'assign', label: 'Assign to arc', onClick: handleAssignRequest, ...withheld(editEvents) },
+                  { id: 'zoom', label: 'Zoom to this event', onClick: handleZoomRequest },
                   {
                     id: 'branch',
                     label: 'Branch from this event',
@@ -1562,9 +1639,7 @@ export function TimelineView() {
               : deleteConfirmLinks > 0
               ? `The event and its ${deleteConfirmLinks} causal ${deleteConfirmLinks === 1 ? 'link' : 'links'} are removed from this graph. `
               : 'The event is removed from this graph. ') +
-            (deleteConfirm.type === 'event'
-              ? `You can undo this straight afterwards, and the graph's Version history keeps the earlier version.`
-              : `Its previous version stays in the graph's Version history, so it can be restored from Versions.`)
+            `You can undo this straight afterwards, and the graph's Version history keeps the earlier version.`
           }
           graphId={activeGraphId}
           confirmLabel={`Delete ${deleteConfirm.type}`}
@@ -1603,6 +1678,18 @@ export function TimelineView() {
           onClose={handleEditModalClose}
           onSave={handleEventSave}
           onDelete={handleEventDelete}
+        />
+      )}
+
+      {/* A cause or an effect for an event that is there already */}
+      {linking && (
+        <AddLinkDialog
+          event={linking.event}
+          direction={linking.direction}
+          events={fetchedEvents}
+          relationships={relationships}
+          searchServer={timelineEvents.coverage !== null}
+          onClose={() => setLinking(null)}
         />
       )}
 
@@ -1657,13 +1744,14 @@ export function TimelineView() {
       )}
 
       {/* Create Event Modal (opened by double-clicking the timeline) */}
-      {createTimestamp && (
+      {createAt && (
         <EventDetailModal
           event={null}
           isOpen={true}
           graphId={activeGraphId}
-          initialTimestamp={createTimestamp.toISOString()}
-          onClose={() => setCreateTimestamp(null)}
+          initialTimestamp={createAt.timestamp.toISOString()}
+          initialPrecision={createAt.precision}
+          onClose={() => setCreateAt(null)}
           onSave={handleCreateEventSave}
         />
       )}

@@ -246,6 +246,8 @@ interface EventDetailModalProps {
    * point the user chose rather than at an empty field.
    */
   initialTimestamp?: string
+  /** How precisely that point was picked: a year picked on a view of centuries reads as a year. */
+  initialPrecision?: DatePrecision
   /** The graph the form writes to; left out, the one the tab had open as the form opened. */
   graphId?: string | null
   /** How many causal links go with the event if it is deleted, when the caller knows. */
@@ -317,6 +319,7 @@ export function EventDetailModal({
   relatedArcs = [],
   causalRelationships = [],
   initialTimestamp,
+  initialPrecision = 'day',
   graphId,
   linkCount,
   className = ''
@@ -416,7 +419,7 @@ export function EventDetailModal({
     readEvent.current = givenEvent.current
     const filled = filledFrom
       ? formOf(filledFrom, calendar)
-      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '' }
+      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, initialPrecision, calendar) : '' }
     baseEvent.current = filledFrom
     baseForm.current = filled
     formNow.current = filled
@@ -425,7 +428,7 @@ export function EventDetailModal({
     setEditsLost(false)
     setErrors({})
     setShowDeleteConfirm(false)
-  }, [eventId, isOpen, initialTimestamp, opened])
+  }, [eventId, isOpen, initialTimestamp, initialPrecision, opened])
 
   // The event as it is now, while the form is open: the caller's copy, or one
   // read again. An untouched field follows it; an edited one is kept, and the

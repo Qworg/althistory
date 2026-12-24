@@ -254,9 +254,9 @@ export function validateCausalRelationshipFields(
 const SELF_LINK = 'An event cannot be causally related to itself';
 
 /** The refusal of a link that would close a loop of links among events at one moment. */
-function cycleError(cause: Event, effect: Event, cycle: string[]): CausalParadoxError {
+function cycleError(cause: Event, effect: Event): CausalParadoxError {
   return new CausalParadoxError(
-    `Causal cycle detected: the link "${cause.id}" -> "${effect.id}" would close the cycle ${cycle.join(' -> ')}`,
+    `Causal cycle detected: "${effect.description}" already leads to "${cause.description}", so "${cause.description}" cannot also be its cause`,
     cause.id,
     effect.id,
     cause.timestamp,
@@ -425,7 +425,7 @@ export class CausalService {
     // one graph.
     if (isSimultaneous(cause.timestamp, effect.timestamp)) {
       const cycle = await this.findPathBetween(effect.id, cause.id);
-      if (cycle) throw cycleError(cause, effect, cycle);
+      if (cycle) throw cycleError(cause, effect);
     }
 
     // Create the relationship in the database
@@ -453,7 +453,7 @@ export class CausalService {
     }
     if (!isSimultaneous(cause.timestamp, effect.timestamp)) return [];
     const cycle = await this.findPathBetween(effect.id, cause.id);
-    return cycle ? [cycleError(cause, effect, cycle).message] : [];
+    return cycle ? [cycleError(cause, effect).message] : [];
   }
 
   /**
@@ -1553,12 +1553,12 @@ export class CausalService {
    * every other path uses too.
    */
   private preventTemporalParadox(
-    cause: Pick<Event, 'id' | 'timestamp'>,
-    effect: Pick<Event, 'id' | 'timestamp'>
+    cause: Pick<Event, 'id' | 'timestamp'> & { description?: string },
+    effect: Pick<Event, 'id' | 'timestamp'> & { description?: string }
   ): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
-        `Causal paradox detected: cause event "${cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.id}" at ${effect.timestamp.toISOString()}`,
+        `Causal paradox detected: cause event "${cause.description ?? cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.description ?? effect.id}" at ${effect.timestamp.toISOString()}`,
         cause.id,
         effect.id,
         cause.timestamp,

@@ -199,7 +199,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'timeline-undo',
     scope: 'timeline',
     combos: [['Ctrl', 'Z'], ['Cmd', 'Z']],
-    description: 'Undo the last drag or resize',
+    description: 'Undo the last change to an event, arc or link',
   },
   {
     id: 'timeline-redo',

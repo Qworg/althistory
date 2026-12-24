@@ -14,14 +14,13 @@ import type { Event } from '@/types'
  * here are the ones the component produces for real datasets.
  *
  * The headline these tests exist to pin down: windowing culls OFF-SCREEN marks.
- * It does not bound the mounted count independently of N. Timeline clamps
- * d3-zoom at 20x while the window is `1 + 2 * overscan = 2` visible spans wide,
- * so the narrowest window still covers 1/10 of the data extent and a uniform
- * dataset mounts about N/10 marks however far it is zoomed in.
+ * It does not bound the mounted count independently of N: the window is
+ * `1 + 2 * overscan = 2` visible spans wide, so at 20x it still covers 1/10 of
+ * the data extent and a uniform dataset mounts about N/10 marks there.
  */
 
-/** d3-zoom's `scaleExtent` ceiling in Timeline.tsx. */
-const MAX_ZOOM = 20
+/** As far as every timeline zooms in (a dense one goes further: timelineExtent's `maxZoomFor`). */
+const DEEP_ZOOM = 20
 /** The plot area: the mocked-free Timeline default margin of 56 with width 800. */
 const MARGIN_LEFT = 56
 const INNER_WIDTH = 728
@@ -79,14 +78,12 @@ function wheelZoom(svg: SVGSVGElement, deltaY: number, clientX: number): void {
   })
 }
 
-/** Zooms until d3's own scale clamps at `scaleExtent`'s upper bound. */
-function zoomToCap(svg: SVGSVGElement, clientX: number): void {
-  for (let i = 0; i < 20 && zoomScale(svg) < MAX_ZOOM; i++) {
-    wheelZoom(svg, -120, clientX)
-  }
-  // Asserting the cap, not assuming it: this is the zoom level the claim is
-  // about, so the test must land on it exactly.
-  expect(zoomScale(svg)).toBe(MAX_ZOOM)
+/** Zooms to 20x by the wheel, about the pixel at `clientX`. */
+function zoomDeep(svg: SVGSVGElement, clientX: number): void {
+  // One doubling per 50 of delta.
+  wheelZoom(svg, -50 * Math.log2(DEEP_ZOOM / zoomScale(svg)), clientX)
+  // Asserted, not assumed: this is the zoom level the claim is about.
+  expect(zoomScale(svg)).toBeCloseTo(DEEP_ZOOM, 6)
 }
 
 beforeEach(() => {
@@ -112,14 +109,14 @@ describe('windowing through the real zoom path', () => {
   // load of the whole suite, which is the default limit.
   vi.setConfig({ testTimeout: 30_000 })
 
-  it('mounts a proportional slice, not a bounded count, at the 20x zoom cap', () => {
+  it('mounts a proportional slice, not a bounded count, at 20x', () => {
     const small = render(<Timeline events={uniformEvents(1000, 4)} arcs={[]} width={800} height={400} />)
-    zoomToCap(requireSvg(), MARGIN_LEFT + INNER_WIDTH / 2)
+    zoomDeep(requireSvg(), MARGIN_LEFT + INNER_WIDTH / 2)
     const mountedAt1000 = renderedEventCount()
     small.unmount()
 
     render(<Timeline events={uniformEvents(2000, 4)} arcs={[]} width={800} height={400} />)
-    zoomToCap(requireSvg(), MARGIN_LEFT + INNER_WIDTH / 2)
+    zoomDeep(requireSvg(), MARGIN_LEFT + INNER_WIDTH / 2)
     const mountedAt2000 = renderedEventCount()
 
     // The window is (1 + 2 * 0.5) visible spans wide and the view is 20x, so
@@ -131,8 +128,7 @@ describe('windowing through the real zoom path', () => {
     expect(mountedAt2000).toBeLessThan(2000 / 8)
 
     // Doubling the dataset doubles the mounted count at the same zoom. This is
-    // the limit the stronger claim would have hidden: there is no zoom level
-    // this component can reach where the mounted count stops tracking N.
+    // the limit the stronger claim would have hidden.
     expect(mountedAt2000 / mountedAt1000).toBeGreaterThan(1.7)
     expect(mountedAt2000 / mountedAt1000).toBeLessThan(2.3)
   })
@@ -154,7 +150,7 @@ describe('windowing through the real zoom path', () => {
     expect(renderedEventCount()).toBe(eventCount)
 
     // Past that, marks leave the DOM as they leave the viewport.
-    zoomToCap(svg, MARGIN_LEFT + INNER_WIDTH / 2)
+    zoomDeep(svg, MARGIN_LEFT + INNER_WIDTH / 2)
     const zoomedCount = renderedEventCount()
     expect(zoomedCount).toBeLessThan(eventCount / 4)
     expect(zoomedCount).toBeGreaterThan(eventCount / 25)
@@ -179,7 +175,7 @@ describe('windowing through the real zoom path', () => {
 
     // Zoom on the sparse end, anchored on the right edge of the plot (the
     // extent's end), which the wheel keeps in place: the 2024 marks stay in view.
-    zoomToCap(requireSvg(), MARGIN_LEFT + INNER_WIDTH)
+    zoomDeep(requireSvg(), MARGIN_LEFT + INNER_WIDTH)
 
     expect(renderedEventCount()).toBe(5)
     expect(document.querySelector('[data-event-id="recent-a"]')).toBeInTheDocument()

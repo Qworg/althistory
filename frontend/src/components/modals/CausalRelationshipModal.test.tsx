@@ -117,8 +117,8 @@ describe('CausalRelationshipModal', () => {
     )
     
     expect(screen.getByText('Edit Causal Relationship')).toBeInTheDocument()
-    expect(screen.getByText(/Actor A → Target A/)).toBeInTheDocument()
-    expect(screen.getByText(/Actor B → Target B/)).toBeInTheDocument()
+    expect(screen.getByText(/ · Actor A → Target A$/)).toBeInTheDocument()
+    expect(screen.getByText(/ · Actor B → Target B$/)).toBeInTheDocument()
     expect(screen.getByDisplayValue('Strong evidence for this relationship')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: /relationship type/i })).toHaveValue('direct')
   })
@@ -147,8 +147,10 @@ describe('CausalRelationshipModal', () => {
       />
     )
 
+    // Each by what happened, then its date (two events can have the same actor and target).
     expect(screen.getByText('Clerks strike')).toBeInTheDocument()
     expect(screen.getByText('Offices petition')).toBeInTheDocument()
+    expect(screen.getByText('Mar 1, 1851 · Clerks → Offices')).toBeInTheDocument()
     expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
   })
 
@@ -670,7 +672,7 @@ describe('CausalRelationshipModal', () => {
 
       expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
       // The events shown are still the current ones.
-      expect(screen.getByText(/Actor A, renamed → Target A/)).toBeInTheDocument()
+      expect(screen.getByText(/ · Actor A, renamed → Target A$/)).toBeInTheDocument()
     })
 
     it('starts afresh for another pair', async () => {
