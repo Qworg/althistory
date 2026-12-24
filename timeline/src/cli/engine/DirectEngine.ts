@@ -783,14 +783,17 @@ export class DirectEngine implements IEngine {
     if (!effect) throw new NotFoundErrorCLI(`Effect event not found: ${data.effectId}`);
 
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
-      // In a world, each date as the world names it, its instant beside it; else as it was typed ("1871", "44 BCE").
+      // In a world, each by what happened and its date as the world writes it; else as it was typed ("1871", "44 BCE").
       const calendar = await this.calendarOf(graphId);
-      const when = (event: { timestamp: Date; metadata?: Record<string, unknown> }) =>
+      const named = (
+        end: string,
+        event: { description: string; timestamp: Date; metadata?: Record<string, unknown> }
+      ) =>
         calendar
-          ? `${formatHistoricalDateAt(event.timestamp, datePrecisionOf(event.metadata), 'en-US', calendar, dateCalendarOf(event.metadata))}, ${event.timestamp.toISOString()}`
-          : formatTypedDate(event.timestamp, datePrecisionOf(event.metadata));
+          ? `${end} "${event.description}" (${formatHistoricalDateAt(event.timestamp, datePrecisionOf(event.metadata), 'en-US', calendar, dateCalendarOf(event.metadata))})`
+          : `${end} timestamp (${formatTypedDate(event.timestamp, datePrecisionOf(event.metadata))})`;
       throw new ValidationErrorCLI(
-        `Temporal ordering violation: cause timestamp (${when(cause)}) must not be after effect timestamp (${when(effect)})`
+        `Temporal ordering violation: ${named('cause', cause)} must not be after ${named('effect', effect)}`
       );
     }
 

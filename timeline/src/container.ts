@@ -390,12 +390,15 @@ export class Container implements ServiceContainer {
         this.validationService,
         undefined,
         this.cacheInvalidationService,
-        { graphId }
+        { graphId, calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId) }
       );
       const repositories: GraphScopedRepositories = {
         eventRepository,
         arcRepository,
-        causalService: new CausalService({ graphId }),
+        causalService: new CausalService({
+          graphId,
+          calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId),
+        }),
         temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),
       };
       this._graphScopedRepositories.set(graphId, {
@@ -429,14 +432,19 @@ export class Container implements ServiceContainer {
       databaseManager,
       this.validationService,
       undefined,
-      this.cacheInvalidationService
+      this.cacheInvalidationService,
+      { calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId) }
     );
     const repositories: GraphScopedRepositories = {
       eventRepository,
       arcRepository,
       // Bound to this graph's store, so causal reads, writes and caches stay
       // inside the request's graph instead of the process-wide singleton.
-      causalService: new CausalService({ graphStore: store, graphId }),
+      causalService: new CausalService({
+        graphStore: store,
+        graphId,
+        calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId),
+      }),
       // Constructed from the scoped repositories, so temporal queries (e.g.
       // findEventsInRange) read this graph rather than the global store.
       temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),

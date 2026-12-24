@@ -13,6 +13,7 @@ import {
   type WorldCalendarSet,
   formatDateEntry,
   formatHistoricalDate as formatInLocale,
+  formatHistoricalTimestamp,
   readDateEntry,
   toAxisTime,
   toInstant,
@@ -37,6 +38,18 @@ export function formatHistoricalSpan(
   const from = formatHistoricalDate(start, calendar);
   const to = formatHistoricalDate(end, calendar);
   return from === to ? `on ${from}` : `from ${from} to ${to}`;
+}
+
+/**
+ * A moment as a refusal names it in a graph with world calendars: in the
+ * world's notation, with its time, and the last moment of a day as that day
+ * ("Thaw 1, 200 AR", not "Thaw 1, 200 AR, 19:99"), as the app shows an arc's end.
+ */
+export function formatWorldMoment(value: Date, calendar: WorldCalendarSet): string {
+  const at = toAxisTime(value);
+  if (at === null) return 'an unknown date';
+  const endsDay = (at + 1n) % BigInt(calendar.dayLength * 1000) === 0n;
+  return endsDay ? formatInLocale(value, 'en-US', calendar) : formatHistoricalTimestamp(value, 'en-US', calendar);
 }
 
 /**

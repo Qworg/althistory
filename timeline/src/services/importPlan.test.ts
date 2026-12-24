@@ -360,7 +360,8 @@ describe('planImport and judgeImportPlan', () => {
         calendar: vael,
       });
       const messages = judgeImportPlan(plan, emptyGraphState()).map((error) => error.message);
-      const named = (year: number): string => `${formatInWorld(vael, toAxisTime(Y(year))!)} (${Y(year)})`;
+      // In the world's dates alone (#177: the ISO instant stood beside each).
+      const named = (year: number): string => formatInWorld(vael, toAxisTime(Y(year))!);
       expect(messages).toEqual(
         expect.arrayContaining([
           expect.stringContaining(

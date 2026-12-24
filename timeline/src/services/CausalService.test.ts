@@ -171,7 +171,12 @@ describe('CausalService', () => {
         }),
       } as any);
 
-      await expect(causalService.createCausalLink(cause, effect, relationship)).rejects.toThrow(CausalParadoxError);
+      const refused = causalService.createCausalLink(cause, effect, relationship);
+      await expect(refused).rejects.toThrow(CausalParadoxError);
+      // By what happened, not by ids.
+      await expect(refused).rejects.toThrow(
+        'Causal cycle detected: "Test event effect1" already leads to "Test event cause1", so "Test event cause1" cannot also be its cause'
+      );
     });
 
     it('should reject invalid weight values', async () => {

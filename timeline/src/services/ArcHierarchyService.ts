@@ -39,19 +39,13 @@
  * of each, once per request or batch. Never the whole head.
  */
 
-import {
-  type WorldCalendarSet,
-  axisOf,
-  compareInstants,
-  formatInWorld,
-  isoOfAxisTime,
-  toInstant,
-} from '@althistory/calendar';
+import { type WorldCalendarSet, axisOf, compareInstants, isoOfAxisTime, toInstant } from '@althistory/calendar';
 import type { Arc, CreateArcRequest, UpdateArcRequest } from '@/models/Arc';
 import type { Event } from '@/models/Event';
 import type { ArcRepository } from '@/repositories/ArcRepository';
 import type { EventRepository } from '@/repositories/EventRepository';
 import { ValidationError } from '@/utils/errors';
+import { formatWorldMoment } from '@/utils/historicalDate';
 import { createLogger } from '@/utils/logger';
 import type { ArcEdit, GraphWriteVersioningService } from './GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
@@ -125,17 +119,17 @@ function instantOf(value: unknown): Date | undefined {
 }
 
 /**
- * A moment as a message names it: in a graph with world calendars, in its
- * calendar first and then in ISO 8601 (as `validate` names it); otherwise in
- * ISO 8601, exact past a Date's range (pitfall 8).
+ * A moment as a message names it: in a graph with world calendars, in the
+ * world's notation, the last moment of a day as that day ("Thaw 1, 200 AR", not
+ * "Thaw 1, 200 AR, 19:99"), as the app shows an arc's end; otherwise in ISO
+ * 8601, exact past a Date's range (pitfall 8).
  */
 export function momentText(calendar?: WorldCalendarSet): (date: Date | undefined) => string {
   return (date) => {
     if (!date) return '?';
     const at = axisOf(date);
     if (at === undefined || at === null) return String(date);
-    const iso = isoOfAxisTime(at);
-    return calendar ? `${formatInWorld(calendar, at)} (${iso})` : iso;
+    return calendar ? formatWorldMoment(date, calendar) : isoOfAxisTime(at);
   };
 }
 

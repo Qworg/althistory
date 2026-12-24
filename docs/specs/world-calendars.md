@@ -160,4 +160,10 @@ second's tick.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,
-exports and imports, and what a language model is told.
+exports and imports, and what a language model is told. A refusal about a
+date or an order (a cause after its effect, an arc outside its parent) names
+the events by what happened and the dates in the calendar's notation, without
+the instant beside them; the last moment of a day is written as that day. An
+import whose dates would read as another world's, or a document without
+calendars whose dates would go into a world, is allowed with a warning
+(`CALENDAR_MISMATCH`), in the preview and in the result.

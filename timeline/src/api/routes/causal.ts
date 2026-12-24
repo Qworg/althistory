@@ -67,7 +67,11 @@ async function graphScopedEventRepository(req: Request): Promise<EventRepository
  */
 async function graphScopedCausalService(req: Request): Promise<CausalService> {
   const store = await req.container.graphContextStore.getStore(requireGraphId(req));
-  return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
+  return new CausalService({
+    graphStore: store,
+    graphId: requireGraphId(req),
+    calendarOf: () => requestCalendar(req),
+  });
 }
 
 /** A score (strength, weight, confidence): a number from 0 to 1. */
