@@ -485,6 +485,7 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     const result = await replayQueuedMutations()
     expect(result.remaining).toBe(1)
     expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('HTTP 401')
+    expect(useGlobalStore.getState().errors.map((e) => e.type)).toEqual(['request'])
   })
 
   it('holds the queue while the key is known to be refused, and sends it with the next key (#178)', async () => {
@@ -510,5 +511,6 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     const result = await replayQueuedMutations()
     expect(result.rejected).toHaveLength(1)
     expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('lacks permission')
+    expect(useGlobalStore.getState().errors.map((e) => e.type)).toEqual(['request'])
   })
 })

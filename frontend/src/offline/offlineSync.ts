@@ -300,10 +300,10 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string): void {
+function addNotification(message: string, type: 'network' | 'request' = 'network'): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type: 'network', message })
+  addError({ type, message })
 }
 
 function notifyQueuedWrite(isOffline: boolean): void {
@@ -320,7 +320,7 @@ const unauthorizedNoticedFor = new Set<string>()
 function noticeReplayUnauthorized(key: string): void {
   if (unauthorizedNoticedFor.has(key)) return
   unauthorizedNoticedFor.add(key)
-  addNotification(REPLAY_UNAUTHORIZED_MESSAGE)
+  addNotification(REPLAY_UNAUTHORIZED_MESSAGE, 'request')
 }
 
 /** Forget which credentials were announced (tests). */
@@ -492,7 +492,8 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     // choice (send to the open graph, or discard), not for a retry.
     holdWhen: isUnscoped,
     onRejected: (rejected) => {
-      addNotification(formatRejection(rejected))
+      // The server answered: refused, not a failed connection.
+      addNotification(formatRejection(rejected), rejected.status === null ? 'network' : 'request')
     },
     onStorageError: (error) => {
       // The write was sent but is still on disk, so it may be sent again.
