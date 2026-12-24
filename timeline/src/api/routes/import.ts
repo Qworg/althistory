@@ -13,7 +13,14 @@
  */
 
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
-import { AuthenticatedRequest, authenticate, requireAuth, authorize, authorizeGraphAccess } from '../middleware';
+import {
+  AuthenticatedRequest,
+  authenticate,
+  requireAuth,
+  authorize,
+  authorizeGraphAccess,
+  authorizeNewGraph,
+} from '../middleware';
 import {
   ImportService,
   ImportMode,
@@ -769,6 +776,10 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
   const targetGraphAccess = createGraphAccessMiddleware(config, 'targetGraphId');
   const graphAccess = createGraphAccessMiddleware(config, 'graphId');
+  // `create-new` makes a graph, and is the mode taken when neither a mode nor a target is given.
+  const newGraphAccess = authorizeNewGraph(
+    ({ body }) => (body?.mode ?? defaultMode(body?.targetGraphId)) === 'create-new'
+  );
   const queryTargetAccess = createGraphAccessMiddleware(config, 'targetGraphId', 'query');
   // A graph a copy is still filling takes no import until the copy completes (#47).
   const notBeingCopied =
@@ -862,6 +873,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   router.post(
     '/preview',
     targetGraphAccess,
+    newGraphAccess,
     notBeingCopied('targetGraphId'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
@@ -921,6 +933,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   router.post(
     '/',
     targetGraphAccess,
+    newGraphAccess,
     notBeingCopied('targetGraphId'),
     csrfMiddleware,
     idempotencyMiddleware,

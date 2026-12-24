@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/utils'
 import { ApiKeyDashboard } from './ApiKeyDashboard'
+import { localDateTimeToIso, localDateTimeValue } from './expiry'
 import type { ApiKey } from '@/types'
 
-const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate, mockGraphs, mockUsage } = vi.hoisted(() => ({
+const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate, mockGraphs, mockUsage, mockStoreKey } = vi.hoisted(() => ({
   mockUsage: vi.fn(),
+  mockStoreKey: vi.fn(),
   mockUpdate: vi.fn(),
   mockGraphs: vi.fn(),
   mockGetAll: vi.fn(),
@@ -17,6 +19,7 @@ const { mockGetAll, mockGetStats, mockCreate, mockRevoke, mockDelete, mockUpdate
 }))
 
 vi.mock('@/services/api', () => ({
+  storeApiKey: mockStoreKey,
   apiClient: {
     keys: {
       getAll: mockGetAll,
@@ -141,7 +144,9 @@ describe('ApiKeyDashboard', () => {
     ).toBeInTheDocument()
     expect(screen.getByDisplayValue('alth_secret_value')).toBeInTheDocument()
 
+    // Not copied yet: Done asks first (#178).
     await user.click(screen.getByRole('button', { name: 'Done' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Have you saved the key?' })).getByRole('button', { name: 'Close' }))
 
     expect(screen.queryByDisplayValue('alth_secret_value')).not.toBeInTheDocument()
     expect(screen.getByText('API Key Management')).toBeInTheDocument()
@@ -366,5 +371,135 @@ describe('ApiKeyDashboard', () => {
     // Nothing changed: nothing sent, back to the list.
     expect(await screen.findByRole('button', { name: 'Create New Key' })).toBeInTheDocument()
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  describe('the one time a new key is shown (#178)', () => {
+    async function createOne() {
+      const user = userEvent.setup()
+      renderDashboard()
+      await user.click(await screen.findByRole('button', { name: 'Create New Key' }))
+      await user.type(screen.getByPlaceholderText('e.g., Production API Key'), 'New Key')
+      await user.click(screen.getByRole('button', { name: 'Create API Key' }))
+      await screen.findByDisplayValue('alth_secret_value')
+      return user
+    }
+
+    it('Escape asks before the key is gone for good', async () => {
+      const user = await createOne()
+      await user.keyboard('{Escape}')
+      const ask = screen.getByRole('dialog', { name: 'Have you saved the key?' })
+      expect(ask).toHaveAccessibleDescription(/has not been copied/)
+      expect(screen.getByDisplayValue('alth_secret_value')).toBeInTheDocument()
+
+      // Escape again only takes the question away.
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog', { name: 'Have you saved the key?' })).not.toBeInTheDocument()
+      expect(screen.getByDisplayValue('alth_secret_value')).toBeInTheDocument()
+    })
+
+    it('Done closes at once when the key was copied', async () => {
+      const user = await createOne()
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: vi.fn().mockResolvedValue(undefined) }, configurable: true })
+      await user.click(screen.getByRole('button', { name: 'Copy' }))
+      await screen.findByRole('button', { name: 'Copied!' })
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      expect(screen.queryByDisplayValue('alth_secret_value')).not.toBeInTheDocument()
+    })
+
+    it('selects the key to copy by hand where the browser has no clipboard', async () => {
+      const user = await createOne()
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+      await user.click(screen.getByRole('button', { name: 'Copy' }))
+      expect(await screen.findByText(/did not allow copying/)).toBeInTheDocument()
+      expect(screen.getByLabelText('API Key')).toHaveFocus()
+    })
+
+    it('is used in this browser when asked, saying what it replaces', async () => {
+      localStorage.setItem('api_key', 'alth_abc123_rest_of_the_secret')
+      const user = await createOne()
+      await user.click(screen.getByRole('button', { name: 'Use it in this browser…' }))
+      const ask = screen.getByRole('dialog', { name: 'Use this key in this browser?' })
+      expect(ask).toHaveAccessibleDescription(/takes the place of the key this browser uses now/)
+      expect(mockStoreKey).not.toHaveBeenCalled()
+      await user.click(within(ask).getByRole('button', { name: 'Use this key' }))
+      expect(mockStoreKey).toHaveBeenCalledWith('alth_secret_value')
+      expect(onClose).toHaveBeenCalled()
+    })
+  })
+
+  describe('the key this browser uses, in the list (#178)', () => {
+    it('is marked, and revoking or deleting it warns instead of asking the server', async () => {
+      localStorage.setItem('api_key', 'alth_abc123_rest_of_the_secret')
+      mockGetAll.mockResolvedValue({ keys: [makeKey({ permissions: ['admin'] }), makeKey({ id: 'key-9', name: 'Other', keyPrefix: 'alth_other0' })], total: 2 })
+      const user = userEvent.setup()
+      renderDashboard()
+
+      expect(await screen.findAllByText('This browser’s key')).toHaveLength(1)
+      for (const action of ['Revoke', 'Delete']) {
+        await user.click(screen.getAllByRole('button', { name: action })[0]!)
+        const warning = screen.getByRole('dialog', { name: '“Production Key” is the key this browser uses' })
+        expect(warning).toHaveAccessibleDescription(/would stop this page from working/)
+        await user.click(within(warning).getByRole('button', { name: 'Keep it' }))
+      }
+      expect(mockRevoke).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+
+      await user.click(screen.getAllByRole('button', { name: 'Revoke' })[1]!)
+      expect(screen.getByRole('dialog', { name: 'Revoke “Other”?' })).toHaveAccessibleDescription(
+        /Revoke keeps the key and its usage history in the list; Delete removes both/
+      )
+    })
+  })
+
+  describe('expiry (#178)', () => {
+    const stored = '2031-06-01T12:00:00.000Z'
+
+    it('is shown in the edit form, changed, and taken away', async () => {
+      mockGetAll.mockResolvedValue({ keys: [makeKey({ expiresAt: stored })], total: 1 })
+      mockUpdate.mockResolvedValue(makeKey())
+      const user = userEvent.setup()
+      renderDashboard()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      const field = screen.getByLabelText('Expiration (optional)')
+      expect(field).toHaveValue(localDateTimeValue(Date.parse(stored)))
+      fireEvent.change(field, { target: { value: '2032-01-02T03:04' } })
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(mockUpdate).toHaveBeenLastCalledWith('key-1', { expiresAt: localDateTimeToIso('2032-01-02T03:04') }))
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      fireEvent.change(screen.getByLabelText('Expiration (optional)'), { target: { value: '' } })
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(mockUpdate).toHaveBeenLastCalledWith('key-1', { expiresAt: null }))
+    })
+
+    it('a time gone by is refused in the form, and an untouched one is not sent', async () => {
+      mockGetAll.mockResolvedValue({ keys: [makeKey({ expiresAt: '2020-01-01T00:00:00.000Z' })], total: 1 })
+      mockUpdate.mockResolvedValue(makeKey())
+      const user = userEvent.setup()
+      renderDashboard()
+
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      fireEvent.change(screen.getByLabelText('Expiration (optional)'), { target: { value: '2021-01-01T00:00' } })
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      expect(screen.getByText('Give a time that is still to come. To stop the key now, revoke it.')).toBeInTheDocument()
+      expect(mockUpdate).not.toHaveBeenCalled()
+
+      fireEvent.change(screen.getByLabelText('Expiration (optional)'), { target: { value: localDateTimeValue(Date.parse('2020-01-01T00:00:00.000Z')) } })
+      await user.type(screen.getByLabelText(/Key name/), ' 2')
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      await waitFor(() => expect(mockUpdate).toHaveBeenCalledWith('key-1', { name: 'Production Key 2' }))
+    })
+
+    it('a sooner expiry of this browser’s own key is asked about', async () => {
+      localStorage.setItem('api_key', 'alth_abc123_rest_of_the_secret')
+      const user = userEvent.setup()
+      renderDashboard()
+      await user.click(await screen.findByRole('button', { name: 'Edit Production Key' }))
+      fireEvent.change(screen.getByLabelText('Expiration (optional)'), { target: { value: '2032-01-02T03:04' } })
+      await user.click(screen.getByRole('button', { name: 'Save changes' }))
+      expect(screen.getByRole('dialog', { name: 'Change the key this browser uses?' })).toHaveAccessibleDescription(/It would expire on/)
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
   })
 })

@@ -1375,20 +1375,31 @@ export class StreamHandler {
    * watching the graph list (`*`) also hears the changes to a graph as a whole
    * (made, renamed, deleted, replaced) for the graphs its key may access.
    * Each socket is sent a change at most once.
+   *
+   * The key is looked at as it is now: a key revoked, deleted, expired or
+   * narrowed since the last sweep hears nothing more, and its socket is told
+   * so at once rather than at the next sweep.
    */
   private deliver(record: ChangeRecord): void {
+    let stale = false;
     for (const { ws, context } of this.feedSessions.values()) {
       const subscriptions = context.subscriptions;
+      if (subscriptions.size === 0) continue;
       const direct = subscriptions.has(record.graphId);
-      const listed =
-        subscriptions.has(GRAPH_LIST_CHANNEL) &&
-        (record.kind === 'graph' || record.kind === 'replaced') &&
-        context.apiKey.canAccessGraph(record.graphId);
-      if (!direct && !listed) continue;
-      if (direct && !context.apiKey.canAccessGraph(record.graphId)) continue;
+      const onList = subscriptions.has(GRAPH_LIST_CHANNEL) && (record.kind === 'graph' || record.kind === 'replaced');
+      if (!direct && !onList) continue;
+      const { apiKey } = context;
+      const valid = apiKey.isValid();
+      const inScope = apiKey.canAccessGraph(record.graphId);
+      const mayHear = valid && inScope && direct && apiKey.hasPermission(STREAM_FEED_PERMISSION);
+      const mayList = valid && inScope && onList && apiKey.hasPermission(STREAM_GRAPH_LIST_PERMISSION);
+      // The list is filtered by graph as it is delivered; anything else held back is a subscription to end.
+      if ((direct && !mayHear) || (onList && !mayList && (!valid || inScope))) stale = true;
+      if (!mayHear && !mayList) continue;
       const visible = visibleTo(context.apiKey, record);
       if (visible) this.send(ws, { type: 'change', ...visible });
     }
+    if (stale) void this.revalidateFeedSessions();
   }
 
   /**

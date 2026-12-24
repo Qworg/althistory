@@ -3,6 +3,7 @@
  */
 
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
 import {
   AsyncJob,
   JobStatus,
@@ -18,6 +19,7 @@ import type { ExportAdjustments } from './exportable';
 import { GraphRepository } from '../repositories/GraphRepository';
 import type { ApiKey } from '../models/ApiKey';
 import { assertWebhookTarget, assertWebhookTargetResolved, WebhookResolver } from '../utils/webhookTarget';
+import { assertWebhookSecret, createWebhookSecret, webhookSignatureHeaders } from '../utils/webhookSignature';
 import { NotFoundError, ValidationError } from '../utils/errors';
 import { createLogger, ILogger } from '../utils/logger';
 
@@ -173,6 +175,22 @@ export class JobService extends EventEmitter {
     }
 
     await this.failOrphanedNonExportJobs();
+    await this.abandonInterruptedWebhooks();
+  }
+
+  /**
+   * Record the webhooks a stopped process left undelivered: their jobs had
+   * ended, nothing will deliver them now, and they would read as `pending`
+   * until the jobs expired.
+   */
+  private async abandonInterruptedWebhooks(): Promise<void> {
+    for (const job of await this.jobRepository.findAll({ type: 'export', status: ['completed', 'failed'] })) {
+      if (!job.webhookUrl || job.webhookSent || job.webhookDeliveryStatus) continue;
+      job.webhookDeliveryStatus = 'abandoned';
+      job.webhookDeliveryError = 'The server stopped before the webhook was delivered';
+      job.webhookSecret = undefined;
+      await this.jobRepository.update(job);
+    }
   }
 
   /**
@@ -300,6 +318,13 @@ export class JobService extends EventEmitter {
     if (request.webhook) {
       assertWebhookTarget(request.webhook);
     }
+    if (request.webhookSecret !== undefined) {
+      if (!request.webhook) throw new ValidationError('webhookSecret signs a webhook: give one', 'webhookSecret');
+      assertWebhookSecret(request.webhookSecret);
+    }
+    // Every webhook is signed: with the caller's secret, or with one made here
+    // and told to the caller once, in this answer.
+    const madeSecret = request.webhook && request.webhookSecret === undefined ? createWebhookSecret() : undefined;
 
     // A pinned version has to exist now, not when the worker picks the job up:
     // otherwise the same request is a 404 on GET /export and on /export/sync
@@ -335,6 +360,7 @@ export class JobService extends EventEmitter {
       type: 'export',
       parameters: params,
       webhookUrl: request.webhook,
+      webhookSecret: request.webhookSecret ?? madeSecret,
     });
 
     // Estimate export size
@@ -355,6 +381,7 @@ export class JobService extends EventEmitter {
       jobId: job.id,
       estimatedSize,
       estimatedTime,
+      ...(madeSecret ? { webhookSecret: madeSecret } : {}),
     };
   }
 
@@ -497,6 +524,12 @@ export class JobService extends EventEmitter {
         this.dispatchWebhook(job);
       }
     } catch (error) {
+      // Cancelled while it ran: the cancel is what stopped it, and is recorded
+      // already. It is not a failure, and nobody is told that it was.
+      if (job.status === 'cancelled') {
+        this.logger.info('Export job stopped: it was cancelled', { jobId: job.id });
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       job.fail(errorMessage);
       await this.jobRepository.update(job);
@@ -589,6 +622,12 @@ export class JobService extends EventEmitter {
       await writes;
     }
 
+    if (job.status === 'cancelled') {
+      // Nobody can download it, and no job would name it for the cleanup.
+      await fs.promises.unlink(filePath).catch((error: unknown) => {
+        this.logger.warn('Could not remove the file of a cancelled export', { jobId: job.id, error });
+      });
+    }
     await this.reportProgress(job, 100, 'Export complete');
 
     return {
@@ -701,7 +740,7 @@ export class JobService extends EventEmitter {
    * `webhookDeliveryStatus: 'abandoned'` rather than being lost.
    */
   private async sendWebhook(job: AsyncJob): Promise<void> {
-    if (!job.webhookUrl || job.webhookSent) return;
+    if (!job.webhookUrl || job.webhookSent || job.status === 'cancelled') return;
 
     const webhookUrl = job.webhookUrl;
     const payload = JSON.stringify({
@@ -720,12 +759,13 @@ export class JobService extends EventEmitter {
     for (let attempt = 1; attempt <= this.webhookMaxAttempts; attempt++) {
       attemptsMade = attempt;
 
-      const outcome = await this.attemptWebhook(webhookUrl, payload);
+      const outcome = await this.attemptWebhook(webhookUrl, payload, job.webhookSecret);
 
       if (outcome.delivered) {
         job.markWebhookSent();
         job.webhookDeliveryStatus = 'delivered';
         job.webhookDeliveryError = undefined;
+        job.webhookSecret = undefined;
         await this.jobRepository.update(job);
         this.logger.info('Webhook delivered', { jobId: job.id, attempts: attempt });
         this.emit('webhookDelivered', { jobId: job.id, attempts: attempt });
@@ -780,7 +820,7 @@ export class JobService extends EventEmitter {
    * Distinguishes a response that will not change on retry (4xx) from one that
    * might (5xx, 408, 429, timeout, connection error).
    */
-  private async attemptWebhook(webhookUrl: string, payload: string): Promise<WebhookAttemptResult> {
+  private async attemptWebhook(webhookUrl: string, payload: string, secret?: string): Promise<WebhookAttemptResult> {
     // Validate (and normalize) the caller-supplied destination, including the
     // addresses its hostname resolves to, before any request is made. An
     // invalid destination is terminal: retrying cannot make it valid. A name
@@ -811,6 +851,9 @@ export class JobService extends EventEmitter {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          // Signed as this attempt is sent, so a retry carries its own time.
+          // A job stored before webhooks were signed has no secret.
+          ...(secret ? webhookSignatureHeaders(secret, payload) : {}),
         },
         body: payload,
         signal: controller.signal,
@@ -879,6 +922,7 @@ export class JobService extends EventEmitter {
 
     job.webhookDeliveryStatus = 'failed';
     job.webhookDeliveryError = message;
+    job.webhookSecret = undefined;
 
     await this.jobRepository.update(job);
     this.emit('webhookDeliveryFailed', { jobId: job.id, attempts, error: message });
@@ -896,6 +940,7 @@ export class JobService extends EventEmitter {
 
     job.webhookDeliveryStatus = 'abandoned';
     job.webhookDeliveryError = message;
+    job.webhookSecret = undefined;
 
     await this.jobRepository.update(job);
     this.logger.warn('Webhook delivery abandoned on shutdown', {

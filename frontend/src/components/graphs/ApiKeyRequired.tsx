@@ -1,6 +1,9 @@
-import { memo, useCallback, useId, useState, type FormEvent } from 'react'
+import { memo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { storeApiKey, type ApiAccessProblem } from '@/services/api'
+import { forgetStoredApiKey, type ApiAccessProblem } from '@/services/api'
+import { currentApiKeyPrefix, currentKeySource, hasBuiltInKey } from '@/services/currentApiKey'
+import { waitingForAKey } from '@/offline/queuedChange'
+import { KeyEntryForm } from '@/components/api-keys/KeyEntryForm'
 
 /**
  * Stands in for the view when the server refuses this browser.
@@ -26,31 +29,8 @@ const COPY: Record<ApiAccessProblem, { heading: string; body: string }> = {
 }
 
 export const ApiKeyRequired = memo(function ApiKeyRequired({ problem }: { problem: ApiAccessProblem }) {
-  const queryClient = useQueryClient()
-  const [key, setKey] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const inputId = useId()
-  const errorId = useId()
-  const hintId = useId()
-
-  const handleSubmit = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault()
-      const trimmed = key.trim()
-      if (!trimmed) {
-        setError('Paste the key first. It starts with ak_.')
-        return
-      }
-      setError(null)
-      storeApiKey(trimmed)
-      setKey('')
-      // Every cached read was made without the key; start over with it.
-      void queryClient.resetQueries()
-    },
-    [key, queryClient]
-  )
-
   const { heading, body } = COPY[problem]
+  const prefix = currentApiKeyPrefix()
 
   return (
     <section
@@ -60,42 +40,45 @@ export const ApiKeyRequired = memo(function ApiKeyRequired({ problem }: { proble
       <h2 id="api-key-heading" className="font-display text-2xl font-semibold text-ink text-balance">
         {heading}
       </h2>
-      <p className="mt-1 text-sm text-ink-secondary">{body}</p>
-
-      <form onSubmit={handleSubmit} className="mt-5" noValidate>
-        <label htmlFor={inputId} className="block text-sm font-medium text-ink">
-          API key
-        </label>
-        <div className="mt-1 flex gap-2">
-          <input
-            id={inputId}
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            value={key}
-            onChange={(event) => setKey(event.target.value)}
-            placeholder="ak_…"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? `${errorId} ${hintId}` : hintId}
-            className="min-w-0 flex-1 rounded-md border border-line bg-card px-3 py-1.5 font-mono-code text-sm text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
-          />
-          <button
-            type="submit"
-            className="shrink-0 rounded-md bg-baseline px-3 py-1.5 text-sm font-medium text-on-accent hover:bg-baseline/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-selected"
-          >
-            Use this key
-          </button>
-        </div>
-        {error && (
-          <p id={errorId} role="alert" className="mt-2 text-sm text-danger">
-            {error}
-          </p>
+      <p className="mt-1 text-sm text-ink-secondary">
+        {body}
+        {problem !== 'missing' && prefix && (
+          <>
+            {' '}
+            It starts with <code className="font-mono-code text-ink">{prefix}</code>.
+          </>
         )}
-        <p id={hintId} className="mt-3 text-xs text-ink-muted">
-          The key stays in this browser. Someone with an admin key creates keys with{' '}
-          <code className="font-mono-code text-ink-secondary">POST /api/keys</code>.
-        </p>
-      </form>
+      </p>
+      <div className="mt-5">
+        <KeyEntryForm />
+      </div>
+      <BuiltInKeyOffer />
     </section>
   )
 })
+
+/**
+ * Offers the key the app was built with, in place of this browser's own. Only
+ * ever a choice: it used to take over by itself, and the person went on as
+ * someone else without being told (#178).
+ */
+export function BuiltInKeyOffer({ onUsed }: { onUsed?: () => void }) {
+  const queryClient = useQueryClient()
+  if (currentKeySource() !== 'stored' || !hasBuiltInKey()) return null
+  return (
+    <div className="mt-5 border-t border-line pt-4 text-sm text-ink-secondary">
+      <p>This app also has a key built in, which may be allowed more or less than yours.{waitingForAKey()}</p>
+      <button
+        type="button"
+        onClick={() => {
+          forgetStoredApiKey()
+          void queryClient.resetQueries()
+          onUsed?.()
+        }}
+        className="mt-2 rounded-md border border-line px-3 py-1.5 text-sm font-medium text-ink hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        Forget my key and use the built-in one
+      </button>
+    </div>
+  )
+}
