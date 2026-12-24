@@ -40,9 +40,11 @@
 import { DataSource } from '../ExportService';
 import { HttpClient, JsonValue, parseJsonBody, wikimediaUserAgent } from './http';
 import { newTempId } from './ids';
-import { extractCapitalizedEntities, extractDates, shapedConfidence, splitSentences } from './text-patterns';
+import { NotFoundError, UpstreamServiceError, ValidationError } from '../../utils/errors';
+import { extractDates, findDates, splitSentences } from './text-patterns';
 import { ExtractedEvent, ExtractionContext, ExtractionResult, Extractor, WikipediaExtractionInput } from './types';
-import { patternConfidence } from './TextExtractor';
+import { INCOMPLETE_CONFIDENCE, patternParties } from './TextExtractor';
+import { decodeHtmlEntities } from './WebDocumentExtractor';
 
 const MAX_LINK_DEPTH = 3;
 const DEFAULT_MAX_PAGES = 5;
@@ -103,6 +105,21 @@ const TRANSPARENT_TEMPLATE_NAMES = new Set([
   'quote',
   'blockquote',
   'center',
+  'sic',
+  'nihongo',
+]);
+
+/** Templates that render as a fixed piece of punctuation or space. */
+const PUNCTUATION_TEMPLATES = new Map<string, string>([
+  ['nbsp', ' '],
+  ['space', ' '],
+  ['spaces', ' '],
+  ['ndash', '\u2013'],
+  ['mdash', '\u2014'],
+  ['snd', ' \u2013 '],
+  ['spnd', ' \u2013 '],
+  ['spaced ndash', ' \u2013 '],
+  ["'s", "'s"],
 ]);
 
 /**
@@ -170,25 +187,32 @@ export function parseWikipediaUrl(rawUrl: string): WikipediaTarget {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`Invalid Wikipedia URL: ${rawUrl}`);
+    throw new ValidationError(`Invalid Wikipedia URL: ${rawUrl}`, 'url', rawUrl);
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ValidationError(`A Wikipedia URL starts with https://: ${rawUrl}`, 'url', rawUrl);
   }
 
   const host = parsed.hostname.toLowerCase();
   const isWikipedia = host === 'wikipedia.org' || host.endsWith('.wikipedia.org');
   if (!isWikipedia) {
-    throw new Error(`Not a Wikipedia URL: ${parsed.hostname}`);
+    throw new ValidationError(`Not a Wikipedia URL: ${parsed.hostname}`, 'url', rawUrl);
   }
 
   let title = '';
   if (parsed.pathname.startsWith('/wiki/')) {
-    title = decodeURIComponent(parsed.pathname.slice('/wiki/'.length));
+    try {
+      title = decodeURIComponent(parsed.pathname.slice('/wiki/'.length));
+    } catch {
+      throw new ValidationError(`Invalid Wikipedia URL: ${rawUrl}`, 'url', rawUrl);
+    }
   } else {
     title = parsed.searchParams.get('title') ?? '';
   }
 
   title = title.replace(/_/g, ' ').trim();
   if (!title) {
-    throw new Error(`Could not determine article title from URL: ${rawUrl}`);
+    throw new ValidationError(`Could not determine article title from URL: ${rawUrl}`, 'url', rawUrl);
   }
 
   return { host, title };
@@ -211,7 +235,14 @@ export function parseWikipediaPagePayload(payload: JsonValue, fallbackTitle: str
   }
   const error = payload.error;
   if (isJsonObject(error)) {
-    throw new Error(`Wikipedia API error: ${String(error.code ?? 'unknown')}`);
+    const code = String(error.code ?? 'unknown');
+    if (code === 'missingtitle') {
+      throw new NotFoundError(`Wikipedia has no page called "${fallbackTitle}" (missingtitle)`, 'page', fallbackTitle);
+    }
+    if (code === 'invalidtitle') {
+      throw new ValidationError(`"${fallbackTitle}" is not a Wikipedia page title`, 'url', fallbackTitle);
+    }
+    throw new UpstreamServiceError(`Wikipedia API error: ${code}`, 502, 'Wikipedia', 200);
   }
 
   const parse = payload.parse;
@@ -250,6 +281,51 @@ function readStringOrStar(value: JsonValue | undefined): string {
   return '';
 }
 
+/** Comments, references and blocks that are not prose. */
+function stripBlocks(value: string): string {
+  return value
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<ref[^>]*\/>/gi, '')
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
+    .replace(/<(gallery|math|timeline|score|syntaxhighlight)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+}
+
+/**
+ * Wiki links as their text. File, image and category links go altogether,
+ * matched by brackets: an image caption holds links of its own.
+ */
+function renderLinks(value: string): string {
+  const stack: string[] = [''];
+  const tokens = value.split(/(\[\[|\]\])/);
+  for (const token of tokens) {
+    if (token === '[[') stack.push('');
+    else if (token === ']]' && stack.length > 1) {
+      const body = stack.pop()!;
+      const hidden = /^\s*(?:file|image|category)\s*:/i.test(body);
+      const bar = body.lastIndexOf('|');
+      stack[stack.length - 1] += hidden ? '' : bar >= 0 ? body.slice(bar + 1) : body;
+    } else if (token !== ']]') stack[stack.length - 1] += token;
+  }
+  return stack.join(' ');
+}
+
+/** The inline markup left once templates and links are gone. */
+function stripInline(value: string): string {
+  return decodeHtmlEntities(
+    value
+      // `<br>` is a line break between text, so it becomes a separator rather
+      // than joining the two sides together.
+      .replace(/<br\s*\/?>/gi, ' ')
+      .replace(/'{2,}/g, '')
+      .replace(/<\/?[a-z][^<>]*>/gi, '')
+      .replace(/\[(?:https?:)?\/\/[^\s\]]+\s*([^\]]*)\]/g, '$1')
+      .replace(/__[A-Z]+__/g, '')
+  )
+    .replace(/\{\{|\}\}|\[\[|\]\]/g, '')
+    .replace(/\(\s*[;,]?\s*\)/g, '')
+    .replace(/[^\S\n]+/g, ' ');
+}
+
 /**
  * Strip the wiki markup that would otherwise leak into entity text.
  *
@@ -258,18 +334,32 @@ function readStringOrStar(value: JsonValue | undefined): string {
  * a citation template is removed.
  */
 export function cleanWikiText(value: string): string {
-  return (
-    renderWikiTemplates(value.replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '').replace(/<ref[^>]*\/>/gi, ''), 'prose')
-      // `<br>` is a line break between text, so it becomes a separator rather
-      // than joining the two sides together.
-      .replace(/<br\s*\/?>/gi, ' ')
-      .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2')
-      .replace(/\[\[([^\]]*)\]\]/g, '$1')
-      .replace(/'''?/g, '')
-      .replace(/<[^>]+>/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-  );
+  return stripInline(renderLinks(renderWikiTemplates(stripBlocks(value), 'prose')))
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Sections that list sources and links, not history. */
+const BACK_MATTER =
+  /^==\s*(?:see also|references|notes|footnotes|citations|bibliography|sources|works cited|external links|further reading|explanatory notes)\s*==\s*$/im;
+
+/**
+ * An article (or a section of it) as plain prose: one paragraph per line of the
+ * source, so a heading, a list item or a caption never runs into a sentence.
+ */
+export function wikiProse(wikitext: string): string {
+  let text = stripBlocks(wikitext);
+  const back = BACK_MATTER.exec(text);
+  if (back) text = text.slice(0, back.index);
+  text = renderWikiTemplates(text, 'prose');
+  // Tables, innermost first.
+  const table = /\{\|(?:(?!\{\|)[\s\S])*?\n\s*\|\}/g;
+  while (table.test(text)) text = text.replace(table, '');
+  return stripInline(renderLinks(text))
+    .split('\n')
+    .map((line) => line.replace(/^[*#;:]+\s*/, '').trim())
+    .filter((line) => line.length > 0 && !/^(?:=+.*=+|[|!{].*|-{4,})$/.test(line))
+    .join('\n\n');
 }
 
 /**
@@ -353,27 +443,6 @@ function splitTopLevel(text: string, separator: string): string[] {
   return parts;
 }
 
-/** The innermost (deepest, earliest) template invocation, or null. */
-function findInnermostTemplate(text: string): { start: number; end: number } | null {
-  let searchFrom = 0;
-  while (searchFrom < text.length) {
-    const start = text.indexOf('{{', searchFrom);
-    if (start === -1) return null;
-    const end = matchTemplateEnd(text, start);
-    if (end === -1) {
-      // Unclosed `{{`: skip past it rather than abandoning later templates.
-      searchFrom = start + 2;
-      continue;
-    }
-    const inner = findInnermostTemplate(text.slice(start + 2, end - 2));
-    if (inner) {
-      return { start: start + 2 + inner.start, end: start + 2 + inner.end };
-    }
-    return { start, end };
-  }
-  return null;
-}
-
 /** Render a `{{...}}` invocation to plain text for the given mode. */
 function renderTemplate(invocation: string, mode: TemplateRenderMode): string {
   const body = invocation.slice(2, -2);
@@ -390,6 +459,14 @@ function renderTemplate(invocation: string, mode: TemplateRenderMode): string {
     if (date) return date;
   }
 
+  const fixed = PUNCTUATION_TEMPLATES.get(name);
+  if (fixed !== undefined) return fixed;
+  // {{convert|5|km}} -> "5 km"; {{lang-fr|Bastille}} and {{lang|fr|Bastille}} -> the text.
+  if (name === 'convert') return positional.slice(0, 2).join(' ');
+  if (name === 'frac') return positional.join('/');
+  if (name === 'lang' || name.startsWith('lang-')) return positional[positional.length - 1] ?? '';
+  if (name === 'ill' || name === 'interlanguage link' || name === 'abbr') return positional[0] ?? '';
+
   const prefix = PREFIXED_TEMPLATE_NAMES.get(name);
   if (prefix && positional.length > 0) return `${prefix} ${positional.join(' ')}`;
 
@@ -401,8 +478,9 @@ function renderTemplate(invocation: string, mode: TemplateRenderMode): string {
 export type TemplateRenderMode = 'infobox' | 'prose';
 
 /**
- * Replace every template invocation in `text` with rendered content, working
- * innermost-first so nested templates resolve.
+ * Replace every template invocation in `text` with rendered content, in one
+ * pass, innermost first, however many there are. A `{{` that is never closed
+ * is dropped and its text kept.
  *
  * `mode` decides what happens to a template that is not a date template:
  * `infobox` keeps its positional arguments (an infobox field is a value to
@@ -410,16 +488,16 @@ export type TemplateRenderMode = 'infobox' | 'prose';
  * {@link TRANSPARENT_TEMPLATE_NAMES} and drops the rest.
  */
 export function renderWikiTemplates(text: string, mode: TemplateRenderMode): string {
-  let current = text;
-  for (let iteration = 0; iteration < 100; iteration += 1) {
-    const innermost = findInnermostTemplate(current);
-    if (!innermost) return current;
-    const rendered = renderTemplate(current.slice(innermost.start, innermost.end), mode);
-    const next = current.slice(0, innermost.start) + rendered + current.slice(innermost.end);
-    if (next === current) return current;
-    current = next;
+  // One buffer per open template, the outermost text first.
+  const stack: string[][] = [[]];
+  for (const token of text.split(/(\{\{|\}\})/)) {
+    if (token === '{{') stack.push([]);
+    else if (token === '}}' && stack.length > 1) {
+      const body = stack.pop()!.join('');
+      stack[stack.length - 1]!.push(renderTemplate(`{{${body}}}`, mode));
+    } else if (token !== '}}') stack[stack.length - 1]!.push(token);
   }
-  return current;
+  return stack.map((parts, depth) => (depth === 0 ? '' : '{{') + parts.join('')).join('');
 }
 
 /**
@@ -575,45 +653,17 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     articleUrl: string,
     context?: ExtractionContext
   ): ExtractedEvent[] {
-    const extractedAt = this.now().toISOString();
-    const sections = extractHistorySections(page.wikitext);
-    const events: ExtractedEvent[] = [];
-
-    for (const section of sections) {
-      const cleaned = cleanWikiText(section.body);
-      for (const sentence of splitSentences(cleaned)) {
-        const dates = extractDates(sentence);
-        if (dates.length === 0) continue;
-
-        const entities = extractCapitalizedEntities(sentence);
-        const actor = context?.defaultActors?.[0] ?? page.title;
-        const target = entities.find((entity) => entity !== page.title) ?? page.title;
-        const date = dates[0];
-        const baseConfidence = patternConfidence(date.precision, actor.length > 0, target.length > 0);
-
-        events.push({
-          tempId: newTempId('wiki'),
-          description: sentence,
-          actor,
-          target,
-          timestamp: date.iso,
-          datePrecision: date.precision,
-          confidence: shapedConfidence(Math.min(0.95, Number((baseConfidence + 0.05).toFixed(2))), sentence, target),
-          source: { type: 'wikipedia', url: articleUrl, articleTitle: page.title, extractedAt },
-          selected: true,
-          edited: false,
-        });
-      }
-    }
-
-    return events;
+    const prose = extractHistorySections(page.wikitext)
+      .map((section) => wikiProse(section.body))
+      .join('\n\n');
+    return this.sentenceEvents(prose, page, articleUrl, context, 0.05);
   }
 
   private extractFromInfoboxes(page: WikipediaPage, articleUrl: string): ExtractedEvent[] {
     const extractedAt = this.now().toISOString();
     const events: ExtractedEvent[] = [];
 
-    for (const template of extractTemplates(page.wikitext, 'Infobox')) {
+    for (const template of extractTemplates(stripBlocks(page.wikitext), 'Infobox')) {
       const fields = parseTemplateFields(template);
       // `location` is the field name the military-conflict infobox uses today;
       // `place` is the older/common one. `birth_place`/`death_place` are not
@@ -628,7 +678,10 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
         const dates = extractDates(value);
         if (dates.length === 0) continue;
         const date = dates[0];
-        const target = place || cleanWikiText(fields.conflict ?? '') || page.title;
+        // A birth, death or founding is the article's subject's own. An
+        // event's date with no place or conflict has nothing to aim at.
+        const ownLife = !/^(?:date|event_date|date_event|start_date|end_date)$/.test(field);
+        const target = place || cleanWikiText(fields.conflict ?? '') || (ownLife ? page.title : '');
 
         events.push({
           tempId: newTempId('wiki'),
@@ -637,9 +690,9 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
           target,
           timestamp: date.iso,
           datePrecision: date.precision,
-          confidence: 0.85,
+          confidence: target ? 0.85 : INCOMPLETE_CONFIDENCE,
           source: { type: 'wikipedia', url: articleUrl, articleTitle: page.title, extractedAt },
-          selected: true,
+          selected: target.length > 0,
           edited: false,
         });
       }
@@ -649,33 +702,38 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
   }
 
   private extractFromProse(page: WikipediaPage, articleUrl: string, context?: ExtractionContext): ExtractedEvent[] {
+    return this.sentenceEvents(wikiProse(page.wikitext), page, articleUrl, context, 0);
+  }
+
+  private sentenceEvents(
+    prose: string,
+    page: WikipediaPage,
+    articleUrl: string,
+    context: ExtractionContext | undefined,
+    bonus: number
+  ): ExtractedEvent[] {
     const extractedAt = this.now().toISOString();
-    const prose = cleanWikiText(stripSectionHeadings(page.wikitext));
     const events: ExtractedEvent[] = [];
 
     for (const sentence of splitSentences(prose)) {
-      const dates = extractDates(sentence);
-      if (dates.length === 0) continue;
+      const [date] = findDates(sentence).dates;
+      if (!date) continue;
 
-      const entities = extractCapitalizedEntities(sentence);
-      const actor = context?.defaultActors?.[0] ?? page.title;
-      const target = entities.find((entity) => entity !== page.title) ?? page.title;
-      const date = dates[0];
+      // The article's title is not the actor of its sentences: an actor or
+      // target the sentence does not plainly name is left empty.
+      const parties = patternParties(sentence, date.precision, context?.defaultActors?.[0]);
+      const complete = parties.actor.length > 0 && parties.target.length > 0;
 
       events.push({
         tempId: newTempId('wiki'),
         description: sentence,
-        actor,
-        target,
+        actor: parties.actor,
+        target: parties.target,
         timestamp: date.iso,
         datePrecision: date.precision,
-        confidence: shapedConfidence(
-          patternConfidence(date.precision, actor.length > 0, target.length > 0),
-          sentence,
-          target
-        ),
+        confidence: complete ? Math.min(0.95, Number((parties.confidence + bonus).toFixed(2))) : parties.confidence,
         source: { type: 'wikipedia', url: articleUrl, articleTitle: page.title, extractedAt },
-        selected: true,
+        selected: complete,
         edited: false,
       });
     }
@@ -712,10 +770,6 @@ export function extractHistorySections(wikitext: string): Array<{ heading: strin
   return sections;
 }
 
-function stripSectionHeadings(wikitext: string): string {
-  return wikitext.replace(/^=+.*?=+\s*$/gm, '');
-}
-
 /** Shapes that make a regex backtrack catastrophically on a long input. */
 const UNSAFE_LINK_FILTER_SHAPES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
   {
@@ -738,11 +792,14 @@ const UNSAFE_LINK_FILTER_SHAPES: ReadonlyArray<{ pattern: RegExp; reason: string
  */
 export function assertSafeLinkFilter(pattern: string): void {
   if (pattern.length > MAX_LINK_FILTER_LENGTH) {
-    throw new Error(`Unsafe link filter pattern: longer than ${MAX_LINK_FILTER_LENGTH} characters`);
+    throw new ValidationError(
+      `Unsafe link filter pattern: longer than ${MAX_LINK_FILTER_LENGTH} characters`,
+      'linkFilter'
+    );
   }
   for (const shape of UNSAFE_LINK_FILTER_SHAPES) {
     if (shape.pattern.test(pattern)) {
-      throw new Error(`Unsafe link filter pattern (${shape.reason}): ${pattern}`);
+      throw new ValidationError(`Unsafe link filter pattern (${shape.reason}): ${pattern}`, 'linkFilter', pattern);
     }
   }
 }
@@ -752,7 +809,7 @@ function compileLinkFilter(pattern: string): RegExp {
   try {
     return new RegExp(pattern, 'i');
   } catch {
-    throw new Error(`Invalid link filter pattern: ${pattern}`);
+    throw new ValidationError(`Invalid link filter pattern: ${pattern}`, 'linkFilter', pattern);
   }
 }
 

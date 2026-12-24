@@ -132,7 +132,8 @@ export type ImportWarningCode =
   | 'MISSING_CHECKSUM'
   | 'LINK_LEFT_OUT'
   | 'PRESSURE_LEFT_OUT'
-  | 'ARC_LEFT_OUT';
+  | 'ARC_LEFT_OUT'
+  | 'ALREADY_IN_GRAPH';
 
 export interface ImportSummary {
   eventCount: number;

@@ -20,10 +20,13 @@
  * cannot be imported twice.
  */
 
-import { type WorldCalendarSet, parseIsoInstant, readWorldTimestamp } from '@althistory/calendar';
+import { type WorldCalendarSet, parseIsoInstant, readWorldTimestamp, toAxisTime } from '@althistory/calendar';
+import * as fs from 'fs';
+import * as path from 'path';
+import { createLogger } from '../../utils/logger';
 import { exportVersionOf } from '../../utils/exportVersion';
 import * as crypto from 'crypto';
-import { AppError } from '../../utils/errors';
+import { AppError, ValidationError } from '../../utils/errors';
 import {
   AlthistoryExport,
   DataSource,
@@ -60,6 +63,8 @@ export interface ImportExecutor {
   executeImport(data: AlthistoryExport, options: ImportOptions): Promise<ImportResult>;
   destroy?(): Promise<void>;
 }
+
+const logger = createLogger('IngestionOrchestrator');
 
 /** Editable fields, spanning both event and arc shapes. */
 export type ExtractedEdit = Partial<ExtractedEvent> & Partial<ExtractedArc>;
@@ -116,6 +121,73 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
   }
 }
 
+/**
+ * The in-memory store, kept in a file, so a review survives a restart. A job
+ * older than a week is dropped. The file holds pasted text, so it lives in the
+ * data directory with the graphs.
+ */
+export class FileIngestionJobStore extends InMemoryIngestionJobStore {
+  private readonly all = new Map<string, IngestionJob>();
+
+  constructor(
+    private readonly file: string,
+    maxJobs: number = 200,
+    now: () => Date = () => new Date()
+  ) {
+    super(maxJobs);
+    for (const job of readJobs(file)) {
+      // An extraction cut off by the restart is never finished.
+      const stale = now().getTime() - Date.parse(job.updatedAt) > JOB_LIFETIME_MS;
+      if (stale || job.status === 'extracting') continue;
+      super.set(job);
+      this.all.set(job.id, job);
+    }
+  }
+
+  override set(job: IngestionJob): void {
+    super.set(job);
+    this.all.delete(job.id);
+    this.all.set(job.id, job);
+    for (const id of this.all.keys()) if (!super.get(id)) this.all.delete(id);
+    this.save();
+  }
+
+  override delete(id: string): boolean {
+    this.all.delete(id);
+    const deleted = super.delete(id);
+    if (deleted) this.save();
+    return deleted;
+  }
+
+  /** Whole or not at all. A write that fails leaves the job in memory, as before. */
+  private save(): void {
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      const temporary = `${this.file}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, JSON.stringify([...this.all.values()]), { mode: 0o600 });
+      fs.renameSync(temporary, this.file);
+    } catch (error) {
+      logger.warn('Ingestion reviews could not be saved; they will not survive a restart', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+const JOB_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+
+function readJobs(file: string): IngestionJob[] {
+  try {
+    const stored: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return Array.isArray(stored) ? (stored as IngestionJob[]) : [];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      logger.warn('Saved ingestion reviews could not be read', { file });
+    }
+    return [];
+  }
+}
+
 export class IngestionJobNotFoundError extends Error {
   constructor(id: string) {
     super(`Ingestion job not found: ${id}`);
@@ -167,6 +239,8 @@ export interface IngestionOrchestratorDeps {
   };
   importExecutor: ImportExecutor;
   jobStore?: IngestionJobStore;
+  /** The events a graph already holds, so an approval can say which it repeats. */
+  existingEvents?: (graphId: string) => Promise<Array<{ description: string; timestamp: string | Date }>>;
   now?: () => Date;
   idFactory?: () => string;
 }
@@ -175,6 +249,7 @@ export class IngestionOrchestrator {
   private readonly extractors: IngestionOrchestratorDeps['extractors'];
   private readonly importExecutor: ImportExecutor;
   private readonly jobStore: IngestionJobStore;
+  private readonly existingEvents: IngestionOrchestratorDeps['existingEvents'];
   private readonly now: () => Date;
   private readonly idFactory: () => string;
   private initPromise: Promise<void> | null = null;
@@ -183,6 +258,7 @@ export class IngestionOrchestrator {
     this.extractors = deps.extractors;
     this.importExecutor = deps.importExecutor;
     this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore();
+    this.existingEvents = deps.existingEvents;
     this.now = deps.now ?? (() => new Date());
     this.idFactory = deps.idFactory ?? (() => newTempId('ingest'));
   }
@@ -308,6 +384,14 @@ export class IngestionOrchestrator {
     if (job.status !== 'review') {
       throw new IngestionJobStateError(`Ingestion job ${job.id} is not awaiting review (status: ${job.status})`);
     }
+    const unknown = unknownIds(job.extraction, request);
+    if (unknown.length > 0) {
+      throw new ValidationError(
+        `The review holds no entity with these ids: ${unknown.slice(0, 5).join(', ')}`,
+        'approvedEventIds',
+        unknown
+      );
+    }
     const calendar = target ? target.calendar : job.calendar;
     const selected = selectForImport(job.extraction, request, calendar);
 
@@ -315,6 +399,11 @@ export class IngestionOrchestrator {
     const errors = issues.filter((issue) => issue.severity === 'error');
     if (errors.length > 0) {
       throw new IngestionValidationError(errors);
+    }
+
+    // Nothing chosen: nothing is imported, and the review is still there.
+    if (selected.events.length + selected.arcs.length === 0) {
+      throw new ValidationError('Nothing was chosen to import', 'approvedEventIds');
     }
 
     const exportData = toAlthistoryExport(selected, {
@@ -325,12 +414,27 @@ export class IngestionOrchestrator {
     });
 
     await this.ensureInitialized();
+    // Read before the import, which would otherwise match itself.
+    const repeated = await this.countRepeats(selected, request.targetGraphId);
     const result = await this.importExecutor.executeImport(exportData, {
       graphId: request.targetGraphId,
       mode: request.mode ?? 'merge',
       conflictResolution: request.conflictResolution ?? 'skip',
       userId: request.userId,
     });
+    if (result.success && repeated > 0) {
+      result.warnings = [
+        ...(result.warnings ?? []),
+        {
+          path: 'data.events',
+          code: 'ALREADY_IN_GRAPH',
+          message:
+            repeated === 1
+              ? '1 imported event repeats one already in the graph (same description and date)'
+              : `${repeated} imported events repeat ones already in the graph (same description and date)`,
+        },
+      ];
+    }
 
     job.importResult = result;
     job.status = result.success ? 'imported' : 'failed';
@@ -338,6 +442,16 @@ export class IngestionOrchestrator {
     this.jobStore.set(job);
 
     return result;
+  }
+
+  /** How many chosen events the graph already holds, by description and date. A graph that cannot be read has none. */
+  private async countRepeats(selected: ExtractionResult, graphId: string | undefined): Promise<number> {
+    if (!graphId || !this.existingEvents) return 0;
+    const key = (description: string, timestamp: string | Date): string =>
+      `${description.trim().toLowerCase()}\u0000${toAxisTime(timestamp)}`;
+    const held = await this.existingEvents(graphId).catch(() => []);
+    const known = new Set(held.map((event) => key(event.description, event.timestamp)));
+    return selected.events.filter((event) => known.has(key(event.description, event.timestamp))).length;
   }
 
   async destroy(): Promise<void> {
@@ -383,9 +497,22 @@ export function selectForImport(
   };
 }
 
+/** A list that is present says what to import, an empty one nothing; without one, the selected rows. */
 function hasApproved(approved: string[] | undefined, tempId: string, fallback: boolean): boolean {
-  if (approved && approved.length > 0) return approved.includes(tempId);
-  return fallback;
+  return approved ? approved.includes(tempId) : fallback;
+}
+
+/** Ids an approval names that the extraction does not hold. */
+function unknownIds(extraction: ExtractionResult, request: ApproveIngestionRequest): string[] {
+  const unknown = (ids: string[] | undefined, held: Array<{ tempId: string }>): string[] => {
+    const known = new Set(held.map((entity) => entity.tempId));
+    return (ids ?? []).filter((id) => !known.has(id));
+  };
+  return [
+    ...unknown(request.approvedEventIds, extraction.events),
+    ...unknown(request.approvedArcIds, extraction.arcs),
+    ...unknown(request.approvedRelationshipIds, extraction.relationships),
+  ];
 }
 
 /**
@@ -489,7 +616,9 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
       issues.push(issue(event.tempId, 'event', 'error', 'Event target is required'));
     }
     const time = strictTime(event.timestamp, calendar);
-    if (time === null) {
+    if (!event.timestamp.trim()) {
+      issues.push(issue(event.tempId, 'event', 'error', 'No date yet: give one to import this row'));
+    } else if (time === null) {
       issues.push(issue(event.tempId, 'event', 'error', `Invalid event timestamp: ${event.timestamp}`));
     } else if (!calendar && time > BigInt(Date.now())) {
       // (An invented world's timeline has no "now".)
@@ -574,6 +703,11 @@ function issue(
   return { entityTempId, entityType, severity, message };
 }
 
+/** How an entity was read: by a language model, by text rules, or taken from structured data. */
+export function extractionMethodOf(type: ExtractionResultSource): 'model' | 'rules' | 'data' {
+  return type === 'llm' ? 'model' : type === 'wikidata' ? 'data' : 'rules';
+}
+
 export interface ExportConversionOptions {
   graphId?: string;
   graphName: string;
@@ -597,6 +731,7 @@ export function toAlthistoryExport(extraction: ExtractionResult, options: Export
         ? { datePrecision: event.datePrecision, ...(event.dateCalendar ? { dateCalendar: event.dateCalendar } : {}) }
         : {}),
       extractionSource: event.source.type,
+      extractionMethod: extractionMethodOf(event.source.type),
       aiGenerated: event.source.type === 'llm',
       sourceUrl: event.source.url,
       articleTitle: event.source.articleTitle,

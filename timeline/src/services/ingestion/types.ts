@@ -27,6 +27,7 @@ export interface ExtractedEvent {
   description: string;
   actor: string;
   target: string;
+  /** Empty when no date was read: the reviewer gives one before the row can be imported. */
   timestamp: string;
   /**
    * How much of `timestamp` the source actually stated. "In March 1871" is
@@ -82,6 +83,8 @@ export interface ExtractionResult {
   skippedSentences?: number;
   /** The skipped sentences, up to 20, so a reviewer can see and date them. */
   skippedSentenceTexts?: string[];
+  /** Dates written in full that do not exist ("31 February 1900"), up to 20: reported, never changed. */
+  impossibleDates?: Array<{ date: string; sentence: string }>;
   /**
    * Why the language model's answer was not used, or not all of it: the
    * provider refused the request (a retired model, a bad key, a rate limit

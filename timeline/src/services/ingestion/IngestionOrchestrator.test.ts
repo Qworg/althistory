@@ -220,7 +220,7 @@ describe('IngestionOrchestrator.approve', () => {
     await orchestrator.approve(preview.jobId, {
       targetGraphId: 'graph-1',
       approvedEventIds: [first.tempId],
-      approvedArcIds: ['not-an-arc'],
+      approvedArcIds: [],
       approvedRelationshipIds: ['rel-1'],
     });
 
@@ -345,7 +345,7 @@ describe('IngestionOrchestrator.approve', () => {
 
     const preview = await orchestrator.ingest({
       source: 'text',
-      text: { text: 'The Treaty of Paris was signed on 10 February 1763. the town fell on 3 September 1939.' },
+      text: { text: 'William conquered England on 14 October 1066. the town fell on 3 September 1939.' },
     });
     expect(preview.extraction.events).toHaveLength(2);
     expect(preview.extraction.events.map((event) => event.selected)).toEqual([true, false]);

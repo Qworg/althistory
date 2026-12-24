@@ -574,6 +574,22 @@ describe('Ingestion routes: upstream failures', () => {
     consoleSpy.mockRestore();
   });
 
+  it.each([
+    [new TypeError('fetch failed'), 502, 'could not be reached'],
+    [new HttpRequestError(400, 'https://en.wikipedia.org/w/api.php'), 400, 'check the query'],
+  ])('answers an upstream that fails with %s with %i and a reason', async (failure, status, reason) => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await request(appWhoseWikipediaFails(failure))
+      .post('/api/ingest/url')
+      .set('X-API-Key', INGEST_KEY)
+      .send({ url: 'https://en.wikipedia.org/wiki/Battle_of_Hastings' });
+
+    expect(response.status).toBe(status);
+    expect(response.body.error.message).toContain(reason);
+    consoleSpy.mockRestore();
+  });
+
   it('answers a missing Wikipedia page with 404', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = appWhoseWikipediaFails(new HttpRequestError(404, 'https://en.wikipedia.org/w/api.php'));

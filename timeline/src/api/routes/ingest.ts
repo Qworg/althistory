@@ -22,6 +22,7 @@
  * `services/ingestion/index.ts`. It has no separate report file.
  */
 
+import * as path from 'path';
 import { Router, RequestHandler, Response, NextFunction } from 'express';
 import { getContainer } from '@/container';
 import {
@@ -60,7 +61,7 @@ import { WikidataExtractor } from '../../services/ingestion/WikidataExtractor';
 import {
   ApproveIngestionRequest,
   ExtractedEdit,
-  InMemoryIngestionJobStore,
+  FileIngestionJobStore,
   IngestionJobNotFoundError,
   IngestionOrchestrator,
   IngestionValidationError,
@@ -159,6 +160,18 @@ function stringArray(value: unknown): string[] | undefined {
   return strings.length > 0 ? strings : undefined;
 }
 
+/**
+ * The ids an approval names. A list that is present is what was chosen, even
+ * when empty; one that is not a list of ids is refused rather than read as absent.
+ */
+function idList(value: unknown, field: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new ValidationError(`${field} must be a list of ids`, field, value);
+  }
+  return value as string[];
+}
+
 function parseTimeRange(value: unknown): { start: string; end: string } | undefined {
   if (!isRecord(value)) return undefined;
   if (typeof value.start !== 'string' || typeof value.end !== 'string') return undefined;
@@ -240,9 +253,9 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
   const mode = body.mode;
   const conflictResolution = body.conflictResolution;
   return {
-    approvedEventIds: stringArray(body.approvedEventIds),
-    approvedArcIds: stringArray(body.approvedArcIds),
-    approvedRelationshipIds: stringArray(body.approvedRelationshipIds),
+    approvedEventIds: idList(body.approvedEventIds, 'approvedEventIds'),
+    approvedArcIds: idList(body.approvedArcIds, 'approvedArcIds'),
+    approvedRelationshipIds: idList(body.approvedRelationshipIds, 'approvedRelationshipIds'),
     edits: parseEdits(body.edits),
     targetGraphId: typeof body.targetGraphId === 'string' ? body.targetGraphId : undefined,
     mode: mode === 'merge' || mode === 'replace' || mode === 'create-new' ? mode : undefined,
@@ -264,7 +277,15 @@ async function withUpstreamErrors<T>(service: string, run: () => Promise<T>): Pr
   try {
     return await run();
   } catch (error) {
+    // A request that never got an answer (no network, a timeout) is the upstream's failure, not a fault here.
+    if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
+      if (error instanceof TypeError && error.message !== 'fetch failed') throw error;
+      throw new UpstreamServiceError(`${service} could not be reached`, 502, service, 0, undefined, error);
+    }
     if (!(error instanceof HttpRequestError)) throw error;
+    if (error.status === 400) {
+      throw new ValidationError(`${service} could not read the request (HTTP 400): check the query`, 'customQuery');
+    }
     if (error.status === 404) {
       throw new NotFoundError(`${service} has no page at that address`, 'page', error.url);
     }
@@ -321,7 +342,11 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         text: new TextExtractor({ llmClient }),
       },
       importExecutor: importService,
-      jobStore: new InMemoryIngestionJobStore(),
+      jobStore: new FileIngestionJobStore(path.join(config.dataDir, 'ingestion-jobs.json')),
+      existingEvents: async (graphId) => {
+        const { eventRepository } = await getContainer().graphScopedRepositories(graphId);
+        return eventRepository.findAll();
+      },
     });
   }
 
