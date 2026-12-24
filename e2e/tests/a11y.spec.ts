@@ -1,0 +1,179 @@
+import { createRequire } from 'node:module'
+import { test, expect, type Page } from '@playwright/test'
+import { defaultGraphs, installApiStub } from './support/api'
+
+/**
+ * What only a real browser can say about keyboard, screen reader, contrast and
+ * touch use (issues 170, 182, 183): axe with real layout and colours, focus
+ * that is seen when the system replaces the colours, and a finger's swipe.
+ *
+ * axe is the copy the frontend's unit suite already uses; the e2e package has
+ * no dependency of its own for it.
+ */
+const axePath = createRequire(new URL('../../frontend/package.json', import.meta.url)).resolve('axe-core/axe.min.js')
+
+interface AxeResults {
+  violations: Array<{ id: string; nodes: Array<{ target: unknown; failureSummary?: string }> }>
+}
+
+async function violations(page: Page): Promise<string[]> {
+  await page.addScriptTag({ path: axePath })
+  const results = await page.evaluate(async () => {
+    const { axe } = window as unknown as { axe: { run: (root: Document, options: object) => Promise<AxeResults> } }
+    return axe.run(document, { runOnly: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] })
+  })
+  return results.violations.flatMap(({ id, nodes }) => nodes.map((node) => `${id}: ${JSON.stringify(node.target)} ${node.failureSummary ?? ''}`))
+}
+
+function twoGraphs() {
+  const [main] = defaultGraphs()
+  return [main!, { ...main!, id: 'graph-alt', name: 'Alternative Branch' }]
+}
+
+const views = [
+  { path: '/timeline', ready: 'svg[data-timeline-canvas]', title: 'Timeline · Main Timeline · althistory' },
+  { path: '/causal-graph', ready: '[data-graph-canvas] canvas', title: 'Causal Graph · Main Timeline · althistory' },
+  { path: '/actor-perspective', ready: 'main h3', title: 'Actor Perspective · Main Timeline · althistory' },
+]
+
+async function open(page: Page, view: (typeof views)[number]) {
+  await installApiStub(page, { graphs: twoGraphs() })
+  await page.goto(view.path)
+  await expect(page.locator(view.ready).first()).toBeVisible()
+}
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test.describe(`axe, ${colorScheme}`, () => {
+    test.use({ colorScheme })
+    for (const view of views) {
+      test(`${view.path} has no violations, and a title that names it`, async ({ page }) => {
+        await open(page, view)
+        await expect(page).toHaveTitle(view.title)
+        expect(await violations(page)).toEqual([])
+      })
+    }
+
+    test('a selection, the filters, Settings and Help have no violations', async ({ page }) => {
+      await open(page, views[0]!)
+      await page.locator('.event-hit-area').first().click()
+      await page.getByRole('button', { name: 'Show Filters' }).click()
+      await expect(page.getByRole('combobox').first()).toBeFocused()
+      expect(await violations(page)).toEqual([])
+      await page.getByRole('button', { name: 'Settings' }).click()
+      expect(await violations(page)).toEqual([])
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: /^Help/ }).click()
+      await expect(page.getByRole('dialog', { name: 'Help & reference' })).toBeVisible()
+      expect(await violations(page)).toEqual([])
+    })
+  })
+}
+
+test.describe('forced colours', () => {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`show the focus and the current view, ${colorScheme}`, async ({ page }) => {
+      await page.emulateMedia({ forcedColors: 'active', colorScheme })
+      await open(page, views[0]!)
+
+      const [current, other] = await Promise.all(
+        ['Timeline', 'Causal Graph'].map((name) =>
+          page.getByRole('link', { name: new RegExp(`^${name}`) }).first().evaluate((link) => getComputedStyle(link).backgroundColor),
+        ),
+      )
+      expect(current).not.toBe(other)
+
+      await page.getByRole('button', { name: 'Graph', exact: true }).focus()
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('ArrowDown')
+      const items = page.getByRole('menuitem')
+      const outline = (index: number) => items.nth(index).evaluate((item) => `${getComputedStyle(item).outlineStyle} ${getComputedStyle(item).outlineWidth}`)
+      expect(await outline(1)).toBe('solid 3px')
+      expect(await outline(0)).not.toContain('solid')
+    })
+  }
+})
+
+test('switching graph by keyboard keeps the focus and says which graph is open', async ({ page }) => {
+  await open(page, views[0]!)
+  const picker = page.getByRole('button', { name: /Main Timeline/ }).first()
+  await picker.focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: /^Alternative Branch/ }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: /Alternative Branch/ }).first()).toBeFocused()
+  await expect(page.getByTestId('announcer')).toContainText('Now showing Alternative Branch')
+  await expect(page).toHaveTitle('Timeline · Alternative Branch · althistory')
+})
+
+test('single-key shortcuts can be switched off, and stay off', async ({ page }) => {
+  await open(page, views[0]!)
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByRole('menuitemcheckbox', { name: 'Single-key shortcuts' }).click()
+  await page.keyboard.press('Escape')
+  await page.reload()
+  await expect(page.locator('svg[data-timeline-canvas]')).toBeVisible()
+  await page.keyboard.press('e')
+  await page.keyboard.press('Shift+F')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Show Filters' })).toBeVisible()
+  // Alt+digit is not a single key, so it is the way left.
+  await page.keyboard.press('Alt+2')
+  await expect(page).toHaveURL(/causal-graph/)
+})
+
+test.describe('a phone held sideways', () => {
+  test.use({ viewport: { width: 844, height: 390 }, hasTouch: true })
+
+  test('a swipe up over the timeline scrolls the page, and one sideways pans the timeline', async ({ page }) => {
+    await open(page, views[0]!)
+    const session = await page.context().newCDPSession(page)
+    const swipe = async (from: [number, number], to: [number, number]) => {
+      const at = (i: number) => [{ x: from[0] + ((to[0] - from[0]) * i) / 10, y: from[1] + ((to[1] - from[1]) * i) / 10 }]
+      await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) })
+      for (let i = 1; i <= 10; i++) await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(i) })
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    // Zoomed in, so that there is somewhere to pan to.
+    await page.locator('svg[data-timeline-canvas]').focus()
+    for (let i = 0; i < 4; i++) await page.keyboard.press('+')
+    await expect(page.getByText(/^Swipe sideways to move in time/)).toBeAttached()
+
+    const ticks = () => page.locator('svg[data-timeline-canvas]').evaluate((svg) => svg.querySelector('[data-timeline-mark="event"]')?.getAttribute('transform') ?? 'none')
+    const before = await ticks()
+    await swipe([420, 300], [420, 140])
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(50)
+    expect(await ticks()).toBe(before)
+
+    // The page glides on after the finger lifts; let it come to rest first.
+    let last = -1
+    await expect.poll(async () => {
+      const now = await page.evaluate(() => window.scrollY)
+      const still = now === last
+      last = now
+      return still
+    }, { intervals: [250] }).toBe(true)
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await swipe([420, 250], [560, 256])
+    await expect.poll(ticks).not.toBe(before)
+    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+  })
+})
+
+test.describe('a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('offline, the notices leave the selected event’s Edit button free', async ({ page, context }) => {
+    await open(page, views[0]!)
+    await page.locator('.event-hit-area').first().click({ force: true })
+    const edit = page.getByRole('complementary', { name: 'Selection' }).getByRole('button', { name: 'Edit', exact: true })
+    await expect(edit).toBeVisible()
+    await context.setOffline(true)
+    const notices = page.getByRole('region', { name: 'Notifications' })
+    await expect(notices.getByText(/You are offline/)).toBeVisible()
+    // Playwright's own check: the button is what a tap on it would hit.
+    await edit.click({ trial: true, timeout: 5000 })
+    const sheet = await page.getByRole('complementary', { name: 'Selection' }).boundingBox()
+    const stack = await notices.boundingBox()
+    expect(stack!.y + stack!.height).toBeLessThanOrEqual(sheet!.y)
+  })
+})
