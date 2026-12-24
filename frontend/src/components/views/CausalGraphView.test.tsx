@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { READS, setBrowserKey } from '@/test/browserKey'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
@@ -269,5 +270,21 @@ describe('CausalGraphView', () => {
     expect(screen.getByText(/Click a node to inspect it/)).toBeInTheDocument()
     expect(screen.getByText('Tap a node to inspect it')).toBeInTheDocument()
     expect(screen.queryByText(/Draw Link \(D\) links two selected events/)).not.toBeInTheDocument()
+  })
+})
+
+describe('CausalGraphView with a key that may only read (#178)', () => {
+  afterEach(() => setBrowserKey(null))
+
+  it('holds back editing and deleting in the menus, with the reason', () => {
+    setBrowserKey(READS)
+    mockUseEvents.mockReturnValue({ data: sampleEvents, isLoading: false } as unknown as ReturnType<typeof useEvents>)
+    mockUseCausalRelationships.mockReturnValue({ data: sampleRelationships, isLoading: false } as unknown as ReturnType<typeof useCausalRelationships>)
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><CausalGraphView /></MemoryRouter></QueryClientProvider>)
+    fireEvent.click(screen.getByTestId('context-first-event'))
+    for (const name of [/^Edit/, /^Delete/]) {
+      expect(screen.getByRole('menuitem', { name })).toBeDisabled()
+      expect(screen.getByRole('menuitem', { name })).toHaveTextContent('it needs write:events')
+    }
   })
 })

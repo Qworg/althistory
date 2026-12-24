@@ -487,6 +487,22 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('HTTP 401')
   })
 
+  it('holds the queue while the key is known to be refused, and sends it with the next key (#178)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    localStorage.setItem('api_key', 'ak_refused0_x')
+    localStorage.setItem('api_key_refused', 'ak_refused0')
+    const fetchMock = okFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    localStorage.setItem('api_key', 'ak_another0_x')
+    expect((await replayQueuedMutations()).replayed).toHaveLength(1)
+    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
+    expect(headers['X-API-Key']).toBe('ak_another0_x')
+    localStorage.removeItem('api_key_refused')
+  })
+
   it('tells the person about a 403 instead of dropping the write silently', async () => {
     useGlobalStore.setState({ errors: [] })
     enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })

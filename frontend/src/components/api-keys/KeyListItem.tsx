@@ -43,8 +43,8 @@ function graphsText(allowed: ApiKey['allowedGraphs'], names?: ReadonlyMap<string
 }
 
 function limitsText({ requestsPerMinute, requestsPerHour, requestsPerDay }: ApiKey['rateLimit']): string {
-  const each = (n: number, per: string) => `${typeof n === 'number' ? n.toLocaleString() : '?'} a ${per}`
-  return [each(requestsPerMinute, 'minute'), each(requestsPerHour, 'hour'), each(requestsPerDay, 'day')].join(' · ')
+  const each = (n: number, per: string) => `${typeof n === 'number' ? n.toLocaleString() : '?'} ${per}`
+  return [each(requestsPerMinute, 'a minute'), each(requestsPerHour, 'an hour'), each(requestsPerDay, 'a day')].join(' · ')
 }
 
 export const KeyListItem = memo(function KeyListItem({

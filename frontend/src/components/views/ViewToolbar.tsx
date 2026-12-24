@@ -71,6 +71,8 @@ interface ToolbarAction {
   icon: React.ReactNode
   onClick: () => void
   disabled?: boolean
+  /** Disabled because this browser's key may not: `tooltip` says why, and so does pressing it. */
+  withheld?: boolean
   tooltip?: string
   shortcut?: string
   /** A toggle's state: rendered as aria-pressed with the selected styling. */
@@ -520,7 +522,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     (actions: ToolbarAction[]): ToolbarAction[] =>
       actions.map(action => {
         const access = keyAccess(keyInfo, ...(TOOLBAR_NEEDS[action.id] ?? []))
-        if (!access.allowed) return { ...action, disabled: true, tooltip: access.reason }
+        if (!access.allowed) return { ...action, disabled: true, withheld: true, tooltip: access.reason }
         return !activeGraphId && NEEDS_GRAPH_ACTION_IDS.has(action.id)
           ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
           : action
@@ -654,8 +656,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       <button
         key={action.id}
         type="button"
-        onClick={action.onClick}
-        disabled={action.disabled}
+        onClick={action.withheld ? () => sayWhyNot({ allowed: false, reason: action.tooltip }) : action.onClick}
+        disabled={action.disabled && !action.withheld}
+        aria-disabled={action.withheld || undefined}
         aria-pressed={action.pressed}
         className={`
           inline-flex items-center rounded-md text-xs sm:text-sm font-medium

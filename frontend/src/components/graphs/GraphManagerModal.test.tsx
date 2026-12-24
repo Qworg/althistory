@@ -1,3 +1,4 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
@@ -718,5 +719,18 @@ describe('GraphManagerModal', () => {
       const branchButton = screen.getByRole('button', { name: /Branch this graph/i })
       expect(branchButton).toBeDisabled()
     })
+  })
+
+  it('holds back making, changing and deleting graphs for a key that may only read (#178)', async () => {
+    setBrowserKey(READS)
+    render(<GraphManagerModal isOpen onClose={vi.fn()} />)
+    await userEvent.click(screen.getByText('Alternative Branch').closest('[data-graph-row]')!)
+    const heldBack = screen
+      .getAllByRole('button')
+      .filter((button) => button.getAttribute('aria-disabled') === 'true')
+      .map((button) => button.getAttribute('aria-label') ?? button.textContent)
+      .join(' | ')
+    for (const action of [/New Graph/, /Branch/, /Edit/, /Delete/]) expect(heldBack).toMatch(action)
+    setBrowserKey(null)
   })
 })

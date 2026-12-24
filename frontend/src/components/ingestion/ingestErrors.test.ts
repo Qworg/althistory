@@ -29,6 +29,13 @@ describe('describeIngestError', () => {
     expect(view.offerText).toBe(false)
   })
 
+  it('gives a refusal in its own words, which name the permission that is missing (#178)', () => {
+    const lacks = 'This browser’s key can’t extract history from text or Wikipedia (it needs ingest).'
+    const view = describeIngestError(new APIError(lacks, 403, 'PERMISSION_DENIED'), 'text')
+    expect(view.message).toBe(lacks)
+    expect(view.detail ?? '').not.toMatch(/write access to events/)
+  })
+
   it('separates an unreachable server from a failing one', () => {
     expect(describeIngestError(new APIError('Network error', 0, 'NETWORK_ERROR'), 'text').message).toMatch(/Couldn't reach/)
   })

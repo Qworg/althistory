@@ -60,7 +60,7 @@ export function NewKeyView({ isOpen, created, onDone, onUsed }: NewKeyViewProps)
         <div className="rounded-lg border border-warning/30 bg-warning/10 p-4">
           <h4 className="font-medium text-ink">Save this key now</h4>
           <p className="mt-1 text-sm text-ink-secondary">
-            This is the only time the full key is shown. Copy it and keep it somewhere safe.
+            This is the only time you'll see the full API key. Copy it and store it securely.
           </p>
         </div>
 

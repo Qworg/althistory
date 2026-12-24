@@ -1,3 +1,6 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
+import { useGlobalStore } from '@/stores/globalStore'
+import { APIError } from '@/services/api'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -470,6 +473,31 @@ describe('GraphSelector', () => {
       expect(createGraph).toHaveBeenCalledTimes(1)
       finish(mockNewGraph)
       await waitFor(() => expect(screen.queryByLabelText('New graph name')).not.toBeInTheDocument())
+    })
+
+    it('titles a refused create by what failed, not "Network error" (#178)', async () => {
+      useGlobalStore.setState({ errors: [] })
+      const createGraph = vi.fn().mockRejectedValue(new APIError('This browser’s key can’t create or change graphs (it needs write:graphs).', 403, 'PERMISSION_DENIED'))
+      vi.mocked(useGraphManagement).mockReturnValue(createMockGraphManagement({ createGraph }))
+      render(<GraphSelector />)
+      await user.click(screen.getByRole('button'))
+      await user.click(screen.getByText('New Graph'))
+      await user.type(screen.getByLabelText('New graph name'), 'X')
+      await user.keyboard('{Enter}')
+      await waitFor(() => expect(useGlobalStore.getState().errors).toHaveLength(1))
+      const notice = useGlobalStore.getState().errors[0]!
+      expect(notice.type).not.toBe('network')
+      expect(notice.message).toContain('it needs write:graphs')
+    })
+
+    it('holds New Graph back for a key that may only read (#178)', async () => {
+      setBrowserKey(READS)
+      render(<GraphSelector />)
+      await user.click(screen.getByRole('button'))
+      await user.click(screen.getByText('New Graph'))
+      expect(screen.queryByLabelText('New graph name')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'New Graph' })).toHaveAttribute('title', expect.stringContaining('write:graphs'))
+      setBrowserKey(null)
     })
 
     it('should create graph when Enter is pressed in input', async () => {

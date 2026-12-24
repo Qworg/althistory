@@ -1,3 +1,5 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
+import { openToolbarTool } from './toolbarTools'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, act, within, waitFor } from '@testing-library/react'
 import { apiClient } from '@/services/api'
@@ -97,6 +99,47 @@ describe('ViewToolbar', () => {
       expect(screen.getByRole('menuitem', { name: /^extract from text/i })).toHaveAttribute('aria-disabled', 'true')
       // Import can create a graph of its own
       expect(screen.getByRole('menuitem', { name: /^import an export file/i })).not.toHaveAttribute('aria-disabled')
+    })
+  })
+
+  describe('with a key that may only read (#178)', () => {
+    const addError = vi.fn()
+    beforeEach(() => vi.mocked(useGlobalStore.getState).mockReturnValue({ ...useGlobalStore.getInitialState?.(), errors: [], addError } as ReturnType<typeof useGlobalStore.getState>))
+    afterEach(() => setBrowserKey(null))
+
+    it('holds back every action that writes, imports, extracts, exports or simulates, with the reason', () => {
+      setBrowserKey(READS)
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      const create = screen.getByRole('button', { name: /create event/i })
+      expect(create).toHaveAttribute('aria-disabled', 'true')
+      expect(create).toHaveAttribute('title', expect.stringContaining('can’t change events (it needs write:events)'))
+      fireEvent.click(create)
+      fireEvent.click(screen.getByRole('button', { name: 'Create Arc' }))
+      expect(addError).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Bring in history' }))
+      for (const [name, needs] of [[/^extract from text/i, 'ingest'], [/^import an export file/i, 'import']] as const) {
+        expect(screen.getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true')
+        expect(document.body.innerHTML).toContain(`(it needs ${needs})`)
+      }
+      expect(screen.getByRole('button', { name: 'Read-only key' })).toBeInTheDocument()
+      expect(screen.queryByText('Edits save as you go')).not.toBeInTheDocument()
+    })
+
+    it('holds back only what is missing', () => {
+      setBrowserKey([...READS, 'write:events'])
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      expect(screen.getByRole('button', { name: /create event/i })).not.toHaveAttribute('aria-disabled')
+      expect(screen.getByRole('button', { name: 'Create Arc' })).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.queryByRole('button', { name: 'Read-only key' })).not.toBeInTheDocument()
+    })
+
+    it('does not open a dialog that another part of the app asks for either', () => {
+      setBrowserKey(READS)
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      act(() => openToolbarTool('create-event'))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
   })
 

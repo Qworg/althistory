@@ -237,8 +237,8 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
         title={pending?.action === 'revoke' ? `Revoke “${pending.key.name}”?` : `Delete “${pending?.key.name ?? ''}”?`}
         message={
           pending?.action === 'revoke'
-            ? `Requests made with it are refused from now on, and it can’t be brought back. ${REVOKE_OR_DELETE}`
-            : `Requests made with it are refused from now on, and this can’t be undone. ${REVOKE_OR_DELETE}`
+            ? `Are you sure you want to revoke this API key? Requests made with it are refused from now on. This action cannot be undone. ${REVOKE_OR_DELETE}`
+            : `Are you sure you want to permanently delete this API key? This action cannot be undone. ${REVOKE_OR_DELETE}`
         }
         confirmLabel={pending?.action === 'revoke' ? 'Revoke key' : 'Delete key'}
         loadingLabel={pending?.action === 'revoke' ? 'Revoking…' : 'Deleting…'}

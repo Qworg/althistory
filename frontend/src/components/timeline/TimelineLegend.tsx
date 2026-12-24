@@ -1,3 +1,4 @@
+import { useReadOnlyKey } from '@/hooks/useKeyAccess'
 import { memo, useId, useState } from 'react'
 import { LINK_DASH, type LinkType } from './timelineLinks'
 import { DEFAULT_PRESSURE_COLORS } from '@/types/pressure'
@@ -114,6 +115,7 @@ export const TimelineLegend = memo(function TimelineLegend({
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
 }: TimelineLegendProps) {
+  const readOnly = useReadOnlyKey()
   const [open, setOpen] = useState(false)
   const keyId = useId()
   const shownLinks = LINK_TYPES.filter(({ type }) => linkTypes.includes(type))
@@ -188,10 +190,12 @@ export const TimelineLegend = memo(function TimelineLegend({
           </ul>
         )}
         <p className="hidden [@media(pointer:fine)]:block">
-          Double-click to add an event · Drag to retime (Esc cancels, {undoKey} undoes) · Shift+drag to make an arc · Right-click for actions
+          {readOnly
+            ? 'Right-click for actions'
+            : `Double-click to add an event · Drag to retime (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
         </p>
         <p className="hidden [@media(pointer:coarse)]:block">
-          Hold an event, or an arc’s edge, then drag to retime or resize · Hold and lift for actions · Two fingers zoom
+          {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
         </p>
       </div>
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (
