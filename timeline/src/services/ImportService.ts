@@ -27,10 +27,13 @@ import {
   unreadDateReason,
 } from '@althistory/calendar';
 import { importedMetadata, readImportedTime } from '@/utils/importedTime';
+import { IMPORT_STAMPS, withoutImportStamps } from '@/utils/importStamps';
+import { NotFoundError } from '@/utils/errors';
 import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { JobRepository } from '../repositories/JobRepository';
-import { ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
-import { rethrowPassThrough } from '../utils/requestBudget';
+import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
+import type { AsyncJob } from '../models/AsyncJob';
+import { detachedFromRequest, rethrowPassThrough } from '../utils/requestBudget';
 import {
   AlthistoryExport,
   ExportData,
@@ -55,6 +58,7 @@ import {
   type StoredRecord,
   emptyGraphState,
   judgeImportPlan,
+  parentOf,
   planImport,
   planWarnings,
 } from './importPlan';
@@ -75,6 +79,15 @@ export const DEFAULT_ASYNC_IMPORT_THRESHOLD = 100;
 
 /** FIX B#4: Default stale job threshold (30 minutes) */
 export const DEFAULT_STALE_JOB_THRESHOLD_MS = 30 * 60 * 1000;
+
+/** The lists of a document's `data`, and what an entry of each is called. */
+const SECTION_ENTRIES = [
+  ['events', 'Event'],
+  ['arcs', 'Arc'],
+  ['causalRelationships', 'Relationship'],
+  ['inferredPressures', 'Pressure'],
+  ['crossGraphRefs', 'Cross-graph reference'],
+] as const;
 
 /** Maximum string length for sanitization */
 const MAX_STRING_LENGTH = 10000;
@@ -132,7 +145,8 @@ export type ImportWarningCode =
   | 'MISSING_CHECKSUM'
   | 'LINK_LEFT_OUT'
   | 'PRESSURE_LEFT_OUT'
-  | 'ARC_LEFT_OUT';
+  | 'ARC_LEFT_OUT'
+  | 'LIVE_STORE_NOT_REBUILT';
 
 export interface ImportSummary {
   eventCount: number;
@@ -161,6 +175,8 @@ export interface ImportConflict {
   incomingEntity: Record<string, unknown>;
   suggestedResolution: ConflictResolution;
   message: string;
+  /** The graph holds the same record: a `warning`, which needs no choice (it is kept unless one is made). */
+  identical?: true;
 }
 
 export type ImportConflictType = 'duplicate-id' | 'temporal-violation' | 'orphan-reference' | 'arc-boundary-violation';
@@ -177,8 +193,12 @@ export interface EntityCounts {
 export interface ImportPreview {
   toCreate: EntityCounts;
   toUpdate: EntityCounts;
+  /** What the graph already holds and keeps as it is. */
+  toSkip: EntityCounts;
   toDelete: EntityCounts;
   conflicts: ImportConflict[];
+  /** Why the import would be refused; empty when it would go in. */
+  errors: ImportError[];
   warnings: ImportWarning[];
 }
 
@@ -229,7 +249,76 @@ export interface ImportJob {
   completedAt?: string;
   result?: ImportResult;
   error?: string;
+  /**
+   * Whether a cancel would still stop it. False once it is recording its
+   * result (it then ends as it would have), once a cancel was asked for, and
+   * once it has ended.
+   */
+  cancellable: boolean;
+  /** A cancel was asked for, and the import has not stopped yet. */
+  cancelling?: boolean;
 }
+
+/** What became of a request to cancel an import. */
+export type ImportCancelRequest =
+  /** It stops before it records anything, and what it made is removed. */
+  | 'cancelling'
+  /** It is recording its result, or its end: it ends as it would have. */
+  | 'too-late'
+  /** No import with that id is running here (or none the caller may see). */
+  | 'not-running';
+
+/** An import this process is running as a job. */
+interface ActiveImport {
+  cancel: boolean;
+  /** Set when the service itself stopped it (a timeout, a shutdown): the job ends failed, saying so. */
+  stoppedBecause?: string;
+  /** Past the point of no return: what it writes now counts. */
+  tooLate: boolean;
+  requestedBy?: string;
+  /** Settles when the job's end has been recorded. */
+  done: Promise<void>;
+}
+
+/** Thrown into an import that was asked to stop, where it can still leave everything as it was. */
+class ImportStoppedError extends Error {
+  constructor() {
+    super('Import cancelled');
+    this.name = 'ImportStoppedError';
+  }
+}
+
+/**
+ * What an import job records just before its point of no return, so that a
+ * start after a crash can tell whether it landed (see `importRecovery.ts`).
+ */
+export interface PlannedImportEnd {
+  graphId: string;
+  /** The version a merge or replace is about to record; absent for a new graph, which counts once it is `active`. */
+  version?: number;
+  treeHash?: string;
+  /** What the job answers if it landed. */
+  result: ImportResult;
+}
+
+/** What an import job carries in `parameters.metadata`. */
+export interface ImportJobMetadata {
+  mode: ImportMode;
+  graphId?: string;
+  requestedBy?: string;
+  /** The graph a create-new import made, hidden until the import completes. */
+  newGraphId?: string;
+  planned?: PlannedImportEnd;
+}
+
+export function importJobMetadata(job: Pick<AsyncJob, 'parameters'>): Partial<ImportJobMetadata> {
+  return (job.parameters as unknown as { metadata?: Partial<ImportJobMetadata> }).metadata ?? {};
+}
+
+/** How far the progress must move before it is written again, in percent. */
+const PROGRESS_STEP = 5;
+/** How long `destroy` waits for the imports it stopped to undo themselves. */
+const SHUTDOWN_WAIT_MS = 5000;
 
 export interface ImportServiceConfig {
   dataDir: string;
@@ -238,6 +327,10 @@ export interface ImportServiceConfig {
    * store can be brought up to the new head (see `LiveStoreSyncService`).
    */
   onHeadReplaced?: HeadReplacedHook;
+  /** Remove every live entity of a graph: a new graph whose import stopped or failed. */
+  clearLiveStore?: (graphId: string) => Promise<void>;
+  /** Called once a graph an import made is complete and can be opened, to announce it. */
+  onGraphCreated?: (graph: { id: string; name: string }) => void;
   /** FIX A#9: Configurable threshold for async import (default: 100 entities) */
   asyncImportThreshold?: number;
   /** FIX B#4: Configurable stale job threshold in ms (default: 30 minutes) */
@@ -261,7 +354,15 @@ type ExistingGraphData = {
 
 /** An import worked out before anything is written: refused, or the plan to write (see `resolveImport`). */
 type ResolvedImport =
-  | { ok: false; errors: ImportError[]; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] }
+  | {
+      ok: false;
+      errors: ImportError[];
+      warnings: ImportWarning[];
+      summary: ImportSummary;
+      conflicts: ImportConflict[];
+      /** The plan that was refused, when the document could be planned. */
+      plan?: ImportPlan;
+    }
   | {
       ok: true;
       plan: ImportPlan;
@@ -270,6 +371,74 @@ type ResolvedImport =
       summary: ImportSummary;
       conflicts: ImportConflict[];
     };
+
+/** The fields of each kind of record that a document carries. */
+const RECORD_FIELDS: Record<ImportConflict['entityType'], readonly string[]> = {
+  event: ['description', 'actor', 'target', 'timestamp', 'sourceRef', 'metadata'],
+  arc: ['name', 'description', 'start_time', 'end_time', 'level', 'parent_arc_id', 'sourceRef', 'metadata'],
+  relationship: [
+    'cause_event_id',
+    'effect_event_id',
+    'weight',
+    'evidence',
+    'confidence',
+    'relationship_type',
+    'sourceRef',
+    'causeGraphId',
+    'effectGraphId',
+  ],
+  pressure: ['description', 'confidence_score', 'pressure_type', 'evidence_event_ids', 'affected_arc_ids'],
+};
+const TIME_FIELDS: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'end_time']);
+
+/**
+ * Whether the graph's record says what the document's does. What only the
+ * storing of it added is left aside: an import's stamps, and the references
+ * the document lists apart. An arc's parent is the one it names, in its field
+ * or (an arc made in the app) in its metadata alone.
+ */
+function sameRecord(kind: ImportConflict['entityType'], held: object, given: object): boolean {
+  const comparable = (record: object): string =>
+    JSON.stringify(
+      RECORD_FIELDS[kind].map((field) => {
+        if (field === 'parent_arc_id') return parentOf(record as Record<string, unknown>);
+        const value = (record as Record<string, unknown>)[field];
+        if (value === undefined || value === null || value === '') return null;
+        if (TIME_FIELDS.has(field)) {
+          const time = toInstant(value);
+          return isNaN(time.getTime()) ? value : time.toISOString();
+        }
+        if (field !== 'metadata') return value;
+        const {
+          crossGraphRefs: _refs,
+          parentArcId: _parent,
+          ...own
+        } = (withoutImportStamps(value) ?? {}) as Record<string, unknown>;
+        // None at all and an empty one say the same.
+        return Object.keys(own).length > 0 ? sorted(own) : null;
+      })
+    );
+  return comparable(held) === comparable(given);
+}
+
+/** A value with the keys of its objects in order, and those with no value left out. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== undefined && entry !== null)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, entry]) => [key, sorted(entry)])
+  );
+}
+
+/** How a repeated id is reported: something to settle, or the same record again. */
+function sameOrNot(message: string, identical: boolean): Pick<ImportConflict, 'severity' | 'message' | 'identical'> {
+  return identical
+    ? { severity: 'warning', message: `${message}, unchanged`, identical: true }
+    : { severity: 'error', message };
+}
 
 /** One line for a refused import: its first reason, and how many more there are. */
 function refusalSummary(errors: readonly ImportError[]): string {
@@ -284,7 +453,7 @@ function refusalSummary(errors: readonly ImportError[]): string {
  * `planDocument`): refused, or the plan both importers write.
  */
 export type PlannedDocument =
-  | { ok: false; errors: ImportError[]; conflicts: ImportConflict[] }
+  | { ok: false; errors: ImportError[]; conflicts: ImportConflict[]; plan?: ImportPlan }
   | { ok: true; plan: ImportPlan; graph: ImportGraphState; conflicts: ImportConflict[] };
 
 // ============================================================================
@@ -295,19 +464,23 @@ export class ImportService {
   private readonly graphRepository: GraphRepository;
   private readonly jobRepository: JobRepository;
   private readonly logger: ILogger;
-  private activeImports: Map<string, { cancel: boolean; graphId?: string; requestedBy?: string }> = new Map();
+  private readonly activeImports: Map<string, ActiveImport> = new Map();
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
   private isDestroyed = false;
   /** FIX A#9: Configurable threshold for async import */
   private readonly asyncImportThreshold: number;
   /** Brings a graph's live store up to its version head after an import. */
   private readonly onHeadReplaced?: HeadReplacedHook;
+  private readonly clearLiveStore?: ImportServiceConfig['clearLiveStore'];
+  private readonly onGraphCreated?: ImportServiceConfig['onGraphCreated'];
   /** FIX B#4: Configurable stale job threshold */
   private readonly staleJobThresholdMs: number;
 
   constructor(config: ImportServiceConfig) {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
     this.onHeadReplaced = config.onHeadReplaced;
+    this.clearLiveStore = config.clearLiveStore;
+    this.onGraphCreated = config.onGraphCreated;
     this.jobRepository = new JobRepository({ dataDir: config.dataDir });
     this.logger = createLogger('ImportService');
     // FIX A#9: Use configured threshold or default
@@ -334,7 +507,10 @@ export class ImportService {
 
   /**
    * FIX B#24: Destroy the service and stop cleanup interval
-   * CRITICAL #2: Mark active jobs as failed on shutdown
+   *
+   * Imports still running are asked to stop, and end failed with nothing
+   * written; one past its point of no return finishes. Waits a while for them;
+   * one that takes longer is settled by the next start (`importRecovery.ts`).
    */
   async destroy(): Promise<void> {
     this.isDestroyed = true;
@@ -342,62 +518,45 @@ export class ImportService {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
     }
-    // Cancel any active imports and mark jobs as failed
-    const failedJobs: string[] = [];
-    for (const [jobId, state] of this.activeImports) {
-      state.cancel = true;
-      this.logger.warn('Cancelling import on service destruction', { jobId });
-
-      // CRITICAL #2: Actually mark the job as failed in the repository
-      try {
-        const job = await this.jobRepository.findById(jobId);
-        if (job && job.status === 'processing') {
-          job.status = 'failed';
-          job.completedAt = new Date().toISOString();
-          job.error = 'Import service shutdown during processing';
-          job.progress = job.progress || 0;
-          job.progressMessage = 'Service shutdown';
-          await this.jobRepository.update(job);
-          failedJobs.push(jobId);
-        }
-      } catch (error) {
-        this.logger.error('Failed to mark job as failed during shutdown', { jobId, error });
-      }
+    const ending: Promise<void>[] = [];
+    for (const state of this.activeImports.values()) {
+      this.stop(state, 'The server stopped during the import, so nothing was imported. Import the file again.');
+      ending.push(state.done);
     }
-
-    if (failedJobs.length > 0) {
-      this.logger.info('Marked jobs as failed during shutdown', { count: failedJobs.length, jobIds: failedJobs });
+    if (ending.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHUTDOWN_WAIT_MS);
+      });
+      await Promise.race([Promise.all(ending), timeout]);
+      clearTimeout(timer);
     }
+    this.jobRepository.stop();
+  }
 
-    this.activeImports.clear();
+  /** Ask a running import to stop, unless what it writes already counts or a cancel was asked for. */
+  private stop(state: ActiveImport, because: string): void {
+    if (state.tooLate || state.cancel) return;
+    state.cancel = true;
+    state.stoppedBecause = because;
   }
 
   /**
-   * Clean up stale jobs (jobs that have been processing for too long)
+   * Stop jobs that have been processing for too long
    * FIX B#4: Uses configurable stale job threshold
+   *
+   * Only asked to stop: the import itself records its end once it has undone
+   * what it made, so a job never reads failed while it is still writing.
    */
   private async cleanupStaleJobs(): Promise<void> {
     const now = Date.now();
     const thresholdMinutes = Math.round(this.staleJobThresholdMs / 60000);
 
     for (const [jobId, state] of this.activeImports) {
-      try {
-        const job = await this.jobRepository.findById(jobId);
-        if (job && job.startedAt) {
-          const startedAt = new Date(job.startedAt).getTime();
-          if (now - startedAt > this.staleJobThresholdMs) {
-            this.logger.warn('Cleaning up stale import job', { jobId, startedAt: job.startedAt });
-            state.cancel = true;
-            job.status = 'failed';
-            job.completedAt = new Date().toISOString();
-            job.error = `Import timed out after ${thresholdMinutes} minutes`;
-            await this.jobRepository.update(job);
-            this.activeImports.delete(jobId);
-          }
-        }
-      } catch (error) {
-        this.logger.error('Error cleaning up stale job', { jobId, error });
-      }
+      const job = await this.jobRepository.findById(jobId);
+      if (!job?.startedAt || now - new Date(job.startedAt).getTime() <= this.staleJobThresholdMs) continue;
+      this.logger.warn('Stopping an import that has run too long', { jobId, startedAt: job.startedAt });
+      this.stop(state, `The import was stopped after ${thresholdMinutes} minutes. Nothing was imported.`);
     }
   }
 
@@ -633,7 +792,23 @@ export class ImportService {
         errors.push({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
       }
     }
-    if (errors.some((error) => error.code === 'INVALID_TYPE' && error.path.startsWith('$.data.'))) {
+    // So is an entry that is no record, or whose id no store can hold.
+    for (const [section, what] of SECTION_ENTRIES) {
+      const list = sections[section];
+      if (section === 'crossGraphRefs' && list !== undefined && list !== null && !Array.isArray(list)) {
+        errors.push({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
+      }
+      if (!Array.isArray(list)) continue;
+      list.forEach((entry: unknown, index) => {
+        const path = `$.data.${section}[${index}]`;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          errors.push({ path, message: `${what} must be an object`, code: 'INVALID_TYPE' });
+        } else if ((entry as { id?: unknown }).id === '__proto__') {
+          errors.push({ path: `${path}.id`, message: `${what} id cannot be '__proto__'`, code: 'INVALID_VALUE' });
+        }
+      });
+    }
+    if (errors.some((error) => error.path.startsWith('$.data.'))) {
       return this.createValidationResult(false, errors, warnings);
     }
 
@@ -854,23 +1029,10 @@ export class ImportService {
    * This warns users that their metadata might be overwritten during import
    */
   private validateMetadataProvenanceConflicts(exportData: ExportData, warnings: ImportWarning[]): void {
-    // Provenance fields that are auto-added during import
-    const provenanceFields = [
-      'imported',
-      'importedAt',
-      'sourceGraphId',
-      'sourceGraphVersion',
-      'importMode',
-      'importJobId',
-      'importedBy',
-      'originalId',
-      'originalCreatedAt',
-    ];
-
     const checkMetadata = (metadata: Record<string, unknown> | undefined, path: string): void => {
       if (!metadata || typeof metadata !== 'object') return;
 
-      for (const field of provenanceFields) {
+      for (const field of IMPORT_STAMPS) {
         if (field in metadata) {
           warnings.push({
             path: `${path}.metadata.${field}`,
@@ -1773,8 +1935,6 @@ export class ImportService {
   ): Promise<ResolvedImport> {
     const target = options.mode === 'create-new' ? undefined : options.graphId;
     let conflicts: ImportConflict[] = [];
-    const cancelled = (): boolean => this.shouldCancel(jobId);
-    const CANCELLED: ImportError[] = [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }];
 
     await this.updateJobProgress(jobId, 5, 'Validating format...');
     // Dates are read with the calendars of the graph they go into, and a link
@@ -1794,7 +1954,13 @@ export class ImportService {
     }
     const validation = await this.validateFormat(local, calendar ?? null);
     const { warnings, summary } = validation;
-    const refused = (errors: ImportError[]): ResolvedImport => ({ ok: false, errors, warnings, summary, conflicts });
+    const refused = (errors: ImportError[]): Extract<ResolvedImport, { ok: false }> => ({
+      ok: false,
+      errors,
+      warnings,
+      summary,
+      conflicts,
+    });
     const held = new Set(graph.events.map((event) => event.id));
     const heldArcs = new Set(graph.arcs.map((arc) => arc.id));
     const sections = (
@@ -1838,25 +2004,25 @@ export class ImportService {
       return true;
     });
     if (formatErrors.length > 0) return refused(formatErrors);
-    if (cancelled()) return refused(CANCELLED);
+    this.stopIfAsked(jobId);
     // Checked (its checksum too); from here on each date is the instant it names.
     const document = readImportedDates(local, calendar);
 
     await this.updateJobProgress(jobId, 15, 'Validating temporal constraints...');
     const temporalErrors = this.validateTemporalConstraints(document);
     if (temporalErrors.length > 0) return refused(temporalErrors);
-    if (cancelled()) return refused(CANCELLED);
+    this.stopIfAsked(jobId);
 
     // FIX #2: Validate cross-graph references
     await this.updateJobProgress(jobId, 20, 'Validating cross-graph references...');
     const crossGraphErrors = await this.validateCrossGraphReferences(document);
     if (crossGraphErrors.length > 0) return refused(crossGraphErrors);
-    if (cancelled()) return refused(CANCELLED);
+    this.stopIfAsked(jobId);
 
     await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
     const planned = await this.planDocument(document, options, graph);
     conflicts = planned.conflicts;
-    if (!planned.ok) return refused(planned.errors);
+    if (!planned.ok) return { ...refused(planned.errors), plan: planned.plan };
     // A link or a pressure left out with an event the import skips (or a
     // pressure's event or arc taken out of it) is said, not dropped silently.
     const leftOut = planWarnings(planned.plan).map((warning): ImportWarning => ({ ...warning }));
@@ -1929,7 +2095,7 @@ export class ImportService {
     // A cause after its effect, or a cycle, in the graph the import ends with
     // is refused, whatever settled the conflicts: no choice makes either valid.
     const paradoxes = judgeImportPlan(plan, state);
-    if (paradoxes.length > 0) return { ok: false, errors: paradoxes, conflicts };
+    if (paradoxes.length > 0) return { ok: false, errors: paradoxes, conflicts, plan };
     return { ok: true, plan, graph: state, conflicts };
   }
 
@@ -1943,6 +2109,7 @@ export class ImportService {
     importData: unknown,
     options: ImportOptions
   ): Promise<ImportValidationResult & { conflicts: ImportConflict[] }> {
+    await this.requireTarget(options);
     const resolved = await this.resolveImport(importData as AlthistoryExport, options);
     return {
       valid: resolved.ok,
@@ -2080,7 +2247,6 @@ export class ImportService {
           addConflict({
             id: `conflict-event-${event.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'event',
             entityId: event.id,
             existingEntity: existing,
@@ -2088,7 +2254,7 @@ export class ImportService {
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: event as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Event with ID "${event.id}" already exists`,
+            ...sameOrNot(`Event with ID "${event.id}" already exists`, sameRecord('event', existing, event)),
           });
         }
       });
@@ -2100,7 +2266,6 @@ export class ImportService {
           addConflict({
             id: `conflict-arc-${arc.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'arc',
             entityId: arc.id,
             existingEntity: existing,
@@ -2108,7 +2273,7 @@ export class ImportService {
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: arc as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Arc with ID "${arc.id}" already exists`,
+            ...sameOrNot(`Arc with ID "${arc.id}" already exists`, sameRecord('arc', existing, arc)),
           });
         }
       });
@@ -2139,7 +2304,6 @@ export class ImportService {
           addConflict({
             id: `conflict-rel-${rel.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'relationship',
             entityId: rel.id,
             existingEntity: existing,
@@ -2147,7 +2311,7 @@ export class ImportService {
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: rel as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Relationship with ID "${rel.id}" already exists`,
+            ...sameOrNot(`Relationship with ID "${rel.id}" already exists`, sameRecord('relationship', existing, rel)),
           });
         }
       });
@@ -2160,7 +2324,6 @@ export class ImportService {
           addConflict({
             id: `conflict-pressure-${pressure.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'pressure',
             entityId: pressure.id,
             existingEntity: existing,
@@ -2168,7 +2331,10 @@ export class ImportService {
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: pressure as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Pressure with ID "${pressure.id}" already exists`,
+            ...sameOrNot(
+              `Pressure with ID "${pressure.id}" already exists`,
+              sameRecord('pressure', existing, pressure)
+            ),
           });
         }
       });
@@ -2327,110 +2493,40 @@ export class ImportService {
   // ==========================================================================
 
   /**
-   * Generate a preview of what the import will do
+   * What the import would do with `options`, without doing it: the import's
+   * own checks and plan, so its counts are the ones the import ends with. A
+   * document or a plan the import would refuse says why in `errors`; one that
+   * cannot be planned at all counts nothing.
    */
   async preview(importData: AlthistoryExport, options: ImportOptions): Promise<ImportPreview> {
-    // As the import will read them: with the calendars of the graph it goes into.
-    const read = await this.readDates(importData, options);
-    const targetCalendar = options.mode === 'create-new' || !options.graphId ? undefined : (read.calendar ?? null);
-    importData = read.data;
-    const conflicts = options.graphId ? await this.detectConflicts(importData, options.graphId, options.mode) : [];
-
-    const exportData = importData.data;
-    const existingIds = {
-      events: new Set<string>(),
-      arcs: new Set<string>(),
-      relationships: new Set<string>(),
-      pressures: new Set<string>(),
+    await this.requireTarget(options);
+    const resolved = await this.resolveImport(importData, options);
+    const preview: ImportPreview = {
+      toCreate: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toUpdate: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toSkip: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toDelete: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      conflicts: resolved.conflicts,
+      errors: resolved.ok ? [] : resolved.errors,
+      warnings: resolved.warnings,
     };
-
-    // Load existing data if merging/replacing
-    if (options.graphId && options.mode !== 'create-new') {
-      try {
-        const graphData = await this.loadExistingGraph(options.graphId);
-        graphData.events.forEach((e) => existingIds.events.add(e.id));
-        graphData.arcs.forEach((a) => existingIds.arcs.add(a.id));
-        graphData.relationships.forEach((r) => existingIds.relationships.add(r.id));
-        graphData.pressures.forEach((p) => existingIds.pressures.add(p.id));
-      } catch {
-        // Graph doesn't exist
+    const { plan } = resolved;
+    if (!plan) return preview;
+    const planned = {
+      events: plan.events,
+      arcs: plan.arcs,
+      relationships: plan.links,
+      pressures: plan.pressures,
+    } as const;
+    for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
+      for (const { action } of planned[kind]) {
+        if (action === 'skip') preview.toSkip[kind]++;
+        else if (action === 'overwrite') preview.toUpdate[kind]++;
+        else preview.toCreate[kind]++;
       }
+      preview.toDelete[kind] = plan.deletes[kind].length;
     }
-
-    const toCreate: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-    const toUpdate: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-    const toDelete: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-
-    // Calculate creates vs updates for events
-    (exportData.events || []).forEach((e) => {
-      if (existingIds.events.has(e.id)) {
-        toUpdate.events++;
-      } else {
-        toCreate.events++;
-      }
-    });
-
-    // Calculate for arcs
-    (exportData.arcs || []).forEach((a) => {
-      if (existingIds.arcs.has(a.id)) {
-        toUpdate.arcs++;
-      } else {
-        toCreate.arcs++;
-      }
-    });
-
-    // Calculate for relationships
-    (exportData.causalRelationships || []).forEach((r) => {
-      if (existingIds.relationships.has(r.id)) {
-        toUpdate.relationships++;
-      } else {
-        toCreate.relationships++;
-      }
-    });
-
-    // Calculate for pressures
-    (exportData.inferredPressures || []).forEach((p) => {
-      if (existingIds.pressures.has(p.id)) {
-        toUpdate.pressures++;
-      } else {
-        toCreate.pressures++;
-      }
-    });
-
-    // For replace mode, calculate deletes
-    if (options.mode === 'replace') {
-      const incomingEventIds = new Set((exportData.events || []).map((e) => e.id));
-      const incomingArcIds = new Set((exportData.arcs || []).map((a) => a.id));
-      const incomingRelIds = new Set((exportData.causalRelationships || []).map((r) => r.id));
-      const incomingPressureIds = new Set((exportData.inferredPressures || []).map((p) => p.id));
-
-      existingIds.events.forEach((id) => {
-        if (!incomingEventIds.has(id)) toDelete.events++;
-      });
-      existingIds.arcs.forEach((id) => {
-        if (!incomingArcIds.has(id)) toDelete.arcs++;
-      });
-      existingIds.relationships.forEach((id) => {
-        if (!incomingRelIds.has(id)) toDelete.relationships++;
-      });
-      existingIds.pressures.forEach((id) => {
-        if (!incomingPressureIds.has(id)) toDelete.pressures++;
-      });
-    }
-
-    // Gather warnings (a document's calendars the target does not keep among them)
-    const validation = await this.validateFormat(
-      withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId),
-      targetCalendar
-    );
-
-    return {
-      toCreate,
-      toUpdate,
-      toDelete,
-      conflicts,
-      warnings: validation.warnings,
-    };
+    return preview;
   }
 
   // ==========================================================================
@@ -2441,125 +2537,155 @@ export class ImportService {
    * Check if import should be async based on entity count
    * FIX A#9: Uses configurable async import threshold
    */
-  shouldUseAsyncImport(data: AlthistoryExport): boolean {
+  shouldUseAsyncImport(document: AlthistoryExport): boolean {
+    // Asked before the document is checked: a section may be anything.
+    const data = (document as { data?: Partial<ExportData> } | null)?.data;
+    const lengthOf = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
     const totalEntities =
-      // A document with no data section is the validator's to refuse, not a crash here.
-      (data.data?.events?.length || 0) +
-      (data.data?.arcs?.length || 0) +
-      (data.data?.causalRelationships?.length || 0) +
-      (data.data?.inferredPressures?.length || 0);
+      lengthOf(data?.events) +
+      lengthOf(data?.arcs) +
+      lengthOf(data?.causalRelationships) +
+      lengthOf(data?.inferredPressures);
     return totalEntities > this.asyncImportThreshold;
+  }
+
+  /**
+   * The graph an import goes into exists. Checked before anything reads it as
+   * an empty one, or tries to write to it. 404 otherwise.
+   */
+  async requireTarget(options: Pick<ImportOptions, 'graphId' | 'mode'>): Promise<void> {
+    if (options.mode === 'create-new' || !options.graphId) return;
+    const graph = await this.graphRepository.findById(options.graphId);
+    if (!graph || graph.status === 'deleted') {
+      throw new NotFoundError(`Graph not found: ${options.graphId}`, 'Graph', options.graphId);
+    }
   }
 
   /**
    * Execute the import asynchronously (for large imports)
    * FIX #7: Real progress tracking
+   *
+   * `done` settles when the job has ended and its end is recorded.
    */
-  async executeImportAsync(importData: AlthistoryExport, options: ImportOptions): Promise<{ jobId: string }> {
-    // Create job
+  async executeImportAsync(
+    importData: AlthistoryExport,
+    options: ImportOptions
+  ): Promise<{ jobId: string; done: Promise<void> }> {
+    await this.requireTarget(options);
+    const metadata: ImportJobMetadata = {
+      mode: options.mode,
+      graphId: options.graphId,
+      requestedBy: options.userId,
+    };
     const job = await this.jobRepository.create({
       type: 'import',
       status: 'pending',
-      metadata: {
-        mode: options.mode,
-        graphId: options.graphId,
-        requestedBy: options.userId,
-      },
+      metadata: metadata as unknown as Record<string, unknown>,
     });
 
-    // Store cancel flag and graphId for cleanup
-    this.activeImports.set(job.id, {
+    const state: ActiveImport = {
       cancel: false,
-      graphId: options.graphId,
+      tooLate: false,
       requestedBy: options.userId,
-    });
-
-    // Execute in background
-    setImmediate(async () => {
+      done: Promise.resolve(),
+    };
+    this.activeImports.set(job.id, state);
+    // In the background, and not under the request's budget, which would
+    // cancel the import when the request's time ran out.
+    state.done = detachedFromRequest(async () => {
+      await new Promise((resolve) => setImmediate(resolve));
       try {
-        // Check if service was destroyed before starting
-        if (this.isDestroyed) {
-          this.activeImports.delete(job.id);
-          return;
-        }
-
-        const processingJob = await this.jobRepository.findById(job.id);
-        if (processingJob && !this.isDestroyed) {
-          processingJob.status = 'processing';
-          processingJob.startedAt = new Date().toISOString();
-          processingJob.progress = 0;
-          processingJob.progressMessage = 'Starting import...';
-          await this.jobRepository.update(processingJob);
-        }
-
-        // Check again after the initial update
-        if (this.isDestroyed) {
-          this.activeImports.delete(job.id);
-          return;
-        }
-
-        const result = await this.executeImportInternal(importData, options, job.id);
-
-        // Check if destroyed or cancelled during execution
-        if (this.isDestroyed) {
-          this.activeImports.delete(job.id);
-          return;
-        }
-
-        const state = this.activeImports.get(job.id);
-        const completedJob = await this.jobRepository.findById(job.id);
-        if (completedJob && !this.isDestroyed) {
-          if (state?.cancel) {
-            completedJob.status = 'cancelled';
-            completedJob.completedAt = new Date().toISOString();
-            completedJob.progress = 100;
-            completedJob.progressMessage = 'Import cancelled';
-          } else {
-            completedJob.status = result.success ? 'completed' : 'failed';
-            completedJob.completedAt = new Date().toISOString();
-            completedJob.result = result;
-            // A refused import says why in the job's error, as a failed one
-            // does; every reason is in `result.errors`.
-            if (!result.success) completedJob.error = refusalSummary(result.errors);
-            completedJob.progress = 100;
-            completedJob.progressMessage = result.success ? 'Import completed' : 'Import failed';
-          }
-          await this.jobRepository.update(completedJob);
-        }
-      } catch (error) {
-        // Skip update if service is destroyed
-        if (this.isDestroyed) {
-          this.activeImports.delete(job.id);
-          return;
-        }
-
-        const failedJob = await this.jobRepository.findById(job.id);
-        if (failedJob && !this.isDestroyed) {
-          failedJob.status = 'failed';
-          failedJob.completedAt = new Date().toISOString();
-          failedJob.error = error instanceof Error ? error.message : 'Unknown error';
-          failedJob.progress = 100;
-          failedJob.progressMessage = 'Import failed with error';
-          await this.jobRepository.update(failedJob);
-        }
+        await this.runImportJob(job, state, importData, options);
       } finally {
         this.activeImports.delete(job.id);
       }
     });
 
-    return { jobId: job.id };
+    return { jobId: job.id, done: state.done };
   }
 
   /**
-   * Cancel an in-progress import
+   * Run an import job and record its end: the one place that does. An import
+   * that wrote anything that counts is `completed`, whatever was asked of it
+   * meanwhile; `cancelled` means nothing of it was kept. Never rejects.
    */
-  cancelImport(jobId: string, requestedBy?: string): boolean {
-    const importState = this.activeImports.get(jobId);
-    if (importState && isRequester(importState.requestedBy, requestedBy)) {
-      importState.cancel = true;
-      return true;
+  private async runImportJob(
+    job: AsyncJob,
+    state: ActiveImport,
+    importData: AlthistoryExport,
+    options: ImportOptions
+  ): Promise<void> {
+    let result: ImportResult | undefined;
+    let failure: unknown;
+    try {
+      if (!state.cancel) {
+        job.start();
+        job.progressMessage = 'Starting import...';
+        await this.jobRepository.update(job);
+      }
+      result = await this.executeImportInternal(importData, options, job.id);
+    } catch (error) {
+      failure = error;
     }
-    return false;
+    // Decided and marked in one step: a cancel asked for after this is refused, not lost.
+    const stopped = state.cancel && !result?.success;
+    state.tooLate = true;
+
+    const metadata = importJobMetadata(job);
+    delete metadata.planned;
+    job.completedAt = new Date().toISOString();
+    if (result?.success) {
+      job.status = 'completed';
+      job.result = result as unknown as AsyncJob['result'];
+      job.progress = 100;
+      job.progressMessage = 'Import completed';
+    } else if (stopped && state.stoppedBecause === undefined) {
+      job.status = 'cancelled';
+      job.progressMessage = 'Import cancelled; nothing was imported';
+    } else {
+      job.status = 'failed';
+      job.progress = 100;
+      job.progressMessage = 'Import failed';
+      if (stopped) {
+        job.error = state.stoppedBecause;
+      } else if (result) {
+        // A refused import says why in the job's error, as a failed one
+        // does; every reason is in `result.errors`.
+        job.result = result as unknown as AsyncJob['result'];
+        job.error = refusalSummary(result.errors);
+      } else {
+        job.error = failure instanceof Error ? failure.message : 'Unknown error';
+      }
+    }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await this.jobRepository.update(job);
+        return;
+      } catch (error) {
+        if (attempt < 3 && !this.isDestroyed) {
+          await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+          continue;
+        }
+        this.logger.error('Could not record the end of an import job; the next start settles it', {
+          jobId: job.id,
+          status: job.status,
+          error,
+        });
+        return;
+      }
+    }
+  }
+
+  /**
+   * Ask an import to stop. Until its point of no return it stops at its next
+   * step and leaves everything as it was; after it, the import finishes.
+   */
+  cancelImport(jobId: string, requestedBy?: string): ImportCancelRequest {
+    const state = this.activeImports.get(jobId);
+    if (!state || !isRequester(state.requestedBy, requestedBy)) return 'not-running';
+    if (state.tooLate) return 'too-late';
+    state.cancel = true;
+    return 'cancelling';
   }
 
   /**
@@ -2571,9 +2697,10 @@ export class ImportService {
   async getImportJob(jobId: string, requestedBy?: string): Promise<ImportJob | null> {
     const job = await this.jobRepository.findById(jobId);
     if (!job) return null;
-    const metadata = (job.parameters as unknown as { metadata?: { requestedBy?: unknown } }).metadata;
-    const owner = typeof metadata?.requestedBy === 'string' ? metadata.requestedBy : undefined;
-    if (!isRequester(owner, requestedBy)) return null;
+    if (!isRequester(importJobMetadata(job).requestedBy, requestedBy)) return null;
+    const state = this.activeImports.get(jobId);
+    // An end is answered once it is recorded and the import has let go of its graph.
+    if (state && job.status !== 'pending' && job.status !== 'processing') await state.done;
     return {
       id: job.id,
       status: job.status,
@@ -2584,6 +2711,8 @@ export class ImportService {
       completedAt: job.completedAt,
       result: job.result as ImportResult | undefined,
       error: job.error,
+      cancellable: state !== undefined && !state.cancel && !state.tooLate,
+      ...(state?.cancel && !state.tooLate ? { cancelling: true } : {}),
     };
   }
 
@@ -2612,12 +2741,48 @@ export class ImportService {
     }
   }
 
+  /** Report progress from inside a write, without waiting: every `PROGRESS_STEP` percent, between `from` and `to`. */
+  private progressReporter(
+    jobId: string | undefined,
+    from: number,
+    to: number,
+    message: string
+  ): (done: number, total: number) => void {
+    let reported = from;
+    return (done, total) => {
+      const progress = Math.floor(from + ((to - from) * done) / Math.max(1, total));
+      if (progress < reported + PROGRESS_STEP) return;
+      reported = progress;
+      void this.updateJobProgress(jobId, progress, message);
+    };
+  }
+
+  /** Stop here if the job was asked to (FIX B#6). Nothing it has written so far counts. */
+  private stopIfAsked(jobId?: string): void {
+    if (jobId && this.activeImports.get(jobId)?.cancel) throw new ImportStoppedError();
+  }
+
   /**
-   * FIX B#6: Check if import should be cancelled
+   * The point of no return: stops here if the job was asked to, and otherwise
+   * refuses every later cancel. What the job is about to do is on the disk
+   * before it does it, so a start after a crash can tell whether it landed.
    */
-  private shouldCancel(jobId?: string): boolean {
-    if (!jobId) return false;
-    return this.activeImports.get(jobId)?.cancel === true;
+  private async commitToEnd(jobId: string | undefined, planned: PlannedImportEnd): Promise<void> {
+    if (!jobId) return;
+    this.stopIfAsked(jobId);
+    const state = this.activeImports.get(jobId);
+    if (state) state.tooLate = true;
+    const job = await this.jobRepository.findById(jobId);
+    if (!job) return;
+    try {
+      importJobMetadata(job).planned = planned;
+      job.progressMessage = 'Saving. It can no longer be cancelled.';
+      await this.jobRepository.update(job);
+    } catch (error) {
+      // Nothing was recorded, so a stop is still honest.
+      if (state) state.tooLate = false;
+      throw error;
+    }
   }
 
   /**
@@ -2674,52 +2839,27 @@ export class ImportService {
       jobId,
     });
 
-    // Check for cancellation at start
-    if (this.shouldCancel(jobId)) {
-      return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-    }
-
-    // Check the document, settle its conflicts and judge the graph the import
-    // ends with (10-30% progress): the plan that is written below, and the one
-    // the dry checks judge.
-    const resolved = await this.resolveImport(importData, options, jobId);
-    if (!resolved.ok) {
-      return { ...emptyResult(), errors: resolved.errors, warnings: resolved.warnings };
-    }
-    const { plan, document } = resolved;
-    const validation = { warnings: resolved.warnings };
-
-    // FIX B#6: Check cancellation
-    if (this.shouldCancel(jobId)) {
-      return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-    }
-
-    let createdNewGraphId: string | undefined;
-    const cleanupNewGraph = async (): Promise<void> => {
-      if (!createdNewGraphId) return;
-      try {
-        if (typeof this.graphRepository.hardDelete === 'function') {
-          await this.graphRepository.hardDelete(createdNewGraphId);
-        } else {
-          await this.graphRepository.delete(createdNewGraphId);
-        }
-        this.logger.info('Cleaned up newly created graph after failed/cancelled import', {
-          graphId: createdNewGraphId,
-        });
-      } catch (cleanupError) {
-        this.logger.warn('Failed to clean up newly created graph after import error', {
-          graphId: createdNewGraphId,
-          error: cleanupError,
-        });
-      }
-    };
-
+    await this.requireTarget(options);
+    let createdGraph: { id: string; name: string } | undefined;
     try {
-      let targetGraphId = options.graphId;
+      this.stopIfAsked(jobId);
 
-      // Create new graph if needed (40% progress)
-      await this.updateJobProgress(jobId, 35, 'Preparing graph...');
+      // Check the document, settle its conflicts and judge the graph the import
+      // ends with (5-30% progress): the plan that is written below, and the one
+      // the dry checks judge.
+      const resolved = await this.resolveImport(importData, options, jobId);
+      if (!resolved.ok) {
+        return { ...emptyResult(), errors: resolved.errors, warnings: resolved.warnings };
+      }
+      const { plan, document } = resolved;
+      this.stopIfAsked(jobId);
+
+      let targetGraphId = options.graphId;
+      await this.updateJobProgress(jobId, 30, 'Preparing graph...');
       if (options.mode === 'create-new' || !targetGraphId) {
+        // Hidden (`copying`: not listed, not opened) until it is complete, so
+        // an import that stops, fails or is killed never leaves a part of a
+        // graph on show; the next start removes one a killed server left.
         const newGraph = await this.graphRepository.create({
           name: document.metadata.graphName,
           description: document.metadata.description,
@@ -2728,25 +2868,55 @@ export class ImportService {
           // would not read back (the rules every new calendar meets) is left
           // out whole: the graph would take text it then misreads.
           calendar: readableCalendar(document.metadata.calendar),
+          status: 'copying',
         });
         targetGraphId = newGraph.id;
-        createdNewGraphId = newGraph.id;
+        createdGraph = { id: newGraph.id, name: newGraph.name };
+        const job = jobId ? await this.jobRepository.findById(jobId) : null;
+        if (job) importJobMetadata(job).newGraphId = newGraph.id;
         this.logger.info('Created new graph for import', { graphId: targetGraphId });
       }
 
-      // FIX B#6: Check cancellation before heavy operation
-      if (this.shouldCancel(jobId)) {
-        await cleanupNewGraph();
-        return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
-      }
-
-      // Apply import with conflict resolutions and rollback support (50-90% progress)
-      await this.updateJobProgress(jobId, 50, 'Applying import...');
+      this.stopIfAsked(jobId);
+      await this.updateJobProgress(jobId, 35, 'Applying import...');
+      const resultOf = (applied: AppliedImport): ImportResult => ({
+        ...emptyResult(),
+        success: true,
+        graphId: targetGraphId!,
+        graphVersion: applied.graphVersion,
+        imported: applied.imported,
+        skipped: applied.skipped,
+        deleted: applied.deleted,
+        warnings: [...resolved.warnings, ...(applied.warning ? [applied.warning] : [])],
+      });
       // The live store is saved once, when the import's writes are done, not
       // after each entity (#56): before the job is answered either way.
-      const result = await deferLiveStoreSaves(() =>
-        this.applyImportWithRollback(targetGraphId, plan, document, options, jobId)
+      const applied = await deferLiveStoreSaves(() =>
+        this.applyImportWithRollback(
+          targetGraphId!,
+          plan,
+          document,
+          options,
+          resultOf,
+          createdGraph !== undefined,
+          jobId
+        )
       );
+      const result = resultOf(applied);
+
+      if (createdGraph) {
+        await this.commitToEnd(jobId, { graphId: createdGraph.id, result });
+        if (!(await this.graphRepository.activate(createdGraph.id))) {
+          throw new Error('The new graph could not be made usable: it is gone');
+        }
+        const created = createdGraph;
+        createdGraph = undefined;
+        try {
+          this.onGraphCreated?.(created);
+        } catch (error) {
+          this.logger.warn('Could not announce an imported graph', { graphId: created.id, error });
+        }
+      }
 
       this.logger.info('Import completed successfully', {
         graphId: targetGraphId,
@@ -2754,22 +2924,13 @@ export class ImportService {
         skipped: result.skipped,
         deleted: result.deleted,
       });
-
-      await this.updateJobProgress(jobId, 95, 'Finalizing...');
-
-      return {
-        success: true,
-        graphId: targetGraphId,
-        graphVersion: result.graphVersion,
-        imported: result.imported,
-        skipped: result.skipped,
-        deleted: result.deleted,
-        errors: [],
-        warnings: validation.warnings,
-        jobId,
-      };
+      return result;
     } catch (error) {
-      await cleanupNewGraph();
+      if (createdGraph) await this.discardNewGraph(createdGraph.id);
+      if (error instanceof ImportStoppedError) {
+        this.logger.info('Import stopped; nothing of it was kept', { jobId });
+        return { ...emptyResult(), errors: [{ path: '$', message: 'Import cancelled', code: 'INVALID_FORMAT' }] };
+      }
       // A graph that refuses writes (its repair failed) answers 503, not a bad-format report.
       rethrowPassThrough(error);
       this.logger.error('Import failed', error);
@@ -2782,8 +2943,24 @@ export class ImportService {
             code: 'INVALID_FORMAT',
           },
         ],
-        warnings: validation.warnings,
       };
+    }
+  }
+
+  /**
+   * Remove a graph this import made, and its live data. What cannot be removed
+   * stays hidden, and the next start removes it.
+   */
+  private async discardNewGraph(graphId: string): Promise<void> {
+    for (const remove of [() => this.clearLiveStore?.(graphId), () => this.graphRepository.hardDelete(graphId)]) {
+      try {
+        await remove();
+      } catch (error) {
+        this.logger.warn('Could not remove all of a graph whose import did not finish; the next start removes it', {
+          graphId,
+          error,
+        });
+      }
     }
   }
 
@@ -2798,13 +2975,10 @@ export class ImportService {
     plan: ImportPlan,
     importData: AlthistoryExport,
     options: ImportOptions,
+    resultOf: (applied: AppliedImport) => ImportResult,
+    isNewGraph: boolean,
     jobId?: string
-  ): Promise<{
-    graphVersion: number;
-    imported: EntityCounts;
-    skipped: EntityCounts;
-    deleted: EntityCounts;
-  }> {
+  ): Promise<AppliedImport> {
     // What is written is the plan, and only the plan: its ids, its dates and
     // its links' ends. Nothing here decides again what an entity becomes.
     const mode = plan.mode;
@@ -2911,7 +3085,7 @@ export class ImportService {
             ...provenanceData,
             originalId: event.originalId !== newId ? event.originalId : undefined,
             // FIX B#29: Preserve original created_at if it exists
-            originalCreatedAt: originalCreatedAt || sanitizedEvent.timestamp,
+            ...(originalCreatedAt ? { originalCreatedAt } : {}),
             ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
           },
         },
@@ -3122,6 +3296,20 @@ export class ImportService {
     // Commit version with all changes - this is atomic
     // If it fails, no partial changes are applied
     let versionRef: VersionRef;
+    const writing = this.progressReporter(jobId, 35, isNewGraph ? 65 : 90, 'Applying import...');
+    const control: CommitControl = {
+      onProgress: (done, total) => {
+        this.stopIfAsked(jobId);
+        writing(done, total);
+      },
+      // A new graph is still hidden: it counts, and can no longer be
+      // cancelled, once it is made usable. An existing one is changed by the version.
+      beforeRecord: async ({ version, treeHash }) => {
+        if (isNewGraph) return this.stopIfAsked(jobId);
+        const applied = { graphVersion: version, imported, skipped, deleted };
+        await this.commitToEnd(jobId, { graphId, version, treeHash, result: resultOf(applied) });
+      },
+    };
     try {
       versionRef = await this.graphRepository.commitChanges(
         graphId,
@@ -3130,26 +3318,59 @@ export class ImportService {
         `Imported ${imported.events} events, ${imported.arcs} arcs, ${imported.relationships} relationships` +
           (deleted.events + deleted.arcs + deleted.relationships + deleted.pressures > 0
             ? ` (deleted ${deleted.events + deleted.arcs + deleted.relationships + deleted.pressures} entities)`
-            : '')
+            : ''),
+        undefined,
+        undefined,
+        undefined,
+        control
       );
     } catch (error) {
       // Rollback is automatic - commit failed so no changes were applied
-      this.logger.error('Import commit failed - changes rolled back', error);
+      if (!(error instanceof ImportStoppedError)) {
+        this.logger.error('Import commit failed - changes rolled back', error);
+      }
       throw error;
     }
+    const applied: AppliedImport = { graphVersion: versionRef.version, imported, skipped, deleted };
 
     // The import wrote the version tree only; bring the live store (what the
-    // entity routes and the UI read) up to the new head. Outside the try above:
-    // the commit has landed, so a failure here is not a rolled-back import.
-    await this.onHeadReplaced?.(graphId, 'import');
-
-    return {
-      graphVersion: versionRef.version,
-      imported,
-      skipped,
-      deleted,
-    };
+    // entity routes and the UI read) up to the new head.
+    if (isNewGraph) {
+      const building = this.progressReporter(jobId, 65, 95, 'Building the new graph...');
+      await this.onHeadReplaced?.(graphId, 'import', {
+        onProgress: (done, total) => {
+          this.stopIfAsked(jobId);
+          building(done, total);
+        },
+        yieldToOthers: true,
+      });
+      return applied;
+    }
+    // The commit has landed, so a failure here is not a rolled-back import: it
+    // is said beside the result, not instead of it.
+    try {
+      await this.onHeadReplaced?.(graphId, 'import');
+    } catch (error) {
+      this.logger.error('An import was saved, but the live store could not be rebuilt from it', { graphId, error });
+      applied.warning = {
+        path: '$',
+        code: 'LIVE_STORE_NOT_REBUILT',
+        message:
+          `The import was saved as version ${versionRef.version}, but the graph could not be rebuilt from it ` +
+          `(${error instanceof Error ? error.message : String(error)}). Restarting the server finishes it.`,
+      };
+    }
+    return applied;
   }
+}
+
+/** What an import wrote. */
+interface AppliedImport {
+  graphVersion: number;
+  imported: EntityCounts;
+  skipped: EntityCounts;
+  deleted: EntityCounts;
+  warning?: ImportWarning;
 }
 
 /**

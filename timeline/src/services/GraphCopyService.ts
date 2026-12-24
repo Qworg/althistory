@@ -1,3 +1,4 @@
+import { UNSTATED_LINK_CONFIDENCE, arcsNeededBy } from './copyHierarchy';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Session, Integer } from 'neo4j-driver';
 import { compareInstants } from '@althistory/calendar';
@@ -27,14 +28,33 @@ export interface CopyResult {
   skipped?: Array<{ type: 'event' | 'arc' | 'relationship'; id: string; reason: string }>;
 }
 
+/** The parent an arc's metadata records, as both stores keep it. */
+function recordedParent(metadata: unknown): string | null {
+  const parent = metadata && typeof metadata === 'object' ? (metadata as { parentArcId?: unknown }).parentArcId : null;
+  return typeof parent === 'string' ? parent : null;
+}
+
+/** A node's metadata, which Neo4j holds as JSON text; undefined when it is none. */
+function parsedMetadata(stored: unknown): unknown {
+  if (typeof stored !== 'string') return stored ?? undefined;
+  try {
+    return JSON.parse(stored);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Entity filter for subset copying
  */
 export interface EntityFilter {
+  /** Events by any of these actors, or on any of these targets; their arcs come with them. */
   actors?: string[];
   targets?: string[];
-  eventTypes?: string[];
+  /** Arcs of these levels. */
   arcLevels?: number[];
+  /** Links less sure than this are left out. */
+  minConfidence?: number;
 }
 
 /**
@@ -100,9 +120,15 @@ export interface CopyConfig {
  */
 export type LiveRepositories = (graphId: string) => Promise<{
   eventRepository: {
-    findAll(): Promise<ReadonlyArray<{ id: string; actor: string; target: string; timestamp: Date }>>;
+    findAll(): Promise<
+      ReadonlyArray<{ id: string; actor: string; target: string; timestamp: Date; metadata?: unknown }>
+    >;
   };
-  arcRepository: { findAll(): Promise<ReadonlyArray<{ id: string; start_time: Date; end_time: Date; level: number }>> };
+  arcRepository: {
+    findAll(): Promise<
+      ReadonlyArray<{ id: string; start_time: Date; end_time: Date; level: number; metadata?: unknown }>
+    >;
+  };
 }>;
 
 export interface GraphCopyServiceOptions {
@@ -400,11 +426,14 @@ export class GraphCopyService {
         const targets = filter.targets?.length ? new Set(filter.targets) : null;
         const levels = filter.arcLevels?.length ? new Set(filter.arcLevels) : null;
         const all = !actors && !targets && !levels;
+        const chosen = events.filter((event) => all || actors?.has(event.actor) || targets?.has(event.target));
+        const needed = arcsNeededBy(
+          chosen.map((event) => event.metadata),
+          new Map(arcs.map((arc) => [arc.id, recordedParent(arc.metadata)]))
+        );
         return [
-          ...events
-            .filter((event) => all || actors?.has(event.actor) || targets?.has(event.target))
-            .map((event) => `Event:${event.id}`),
-          ...arcs.filter((arc) => all || levels?.has(arc.level)).map((arc) => `Arc:${arc.id}`),
+          ...chosen.map((event) => `Event:${event.id}`),
+          ...arcs.filter((arc) => all || levels?.has(arc.level) || needed.has(arc.id)).map((arc) => `Arc:${arc.id}`),
         ];
       });
     }
@@ -426,7 +455,8 @@ export class GraphCopyService {
         sourceGraphId,
         targetGraphId,
         nodeIds,
-        copyConfig
+        copyConfig,
+        filter.minConfidence
       );
       result.copiedRelationships = relationshipResult.copiedCount;
       result.errors?.push(...(relationshipResult.errors || []));
@@ -1083,16 +1113,35 @@ export class GraphCopyService {
       conditions.push('true');
     }
 
+    // Every arc is read with the matches: the selected events' own arcs, and
+    // those above them, are copied too.
     const query = `
       MATCH (n)
       WHERE (n.graphId = $graphId OR $graphId = 'default')
-      AND (${conditions.join(' OR ')})
-      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey
+      AND (n:Arc OR ${conditions.join(' OR ')})
+      RETURN head([l IN labels(n) WHERE l IN ${SCOPED_LABEL_LIST}]) + ':' + n.id AS nodeKey,
+             coalesce(${conditions.join(' OR ')}, false) AS matched, n.metadata AS metadata
     `;
 
     try {
       const result = await runTemporal(this.session, query, parameters);
-      return result.records.map((record) => record.get('nodeKey'));
+      const rows = result.records.map((record) => ({
+        key: record.get('nodeKey') as string,
+        matched: record.get('matched') !== false,
+        metadata: parsedMetadata(record.get('metadata')),
+      }));
+      const isArc = (key: unknown): key is string => typeof key === 'string' && key.startsWith('Arc:');
+      const needed = arcsNeededBy(
+        rows.filter((row) => row.matched && !isArc(row.key)).map((row) => row.metadata),
+        new Map(
+          rows
+            .filter((row) => isArc(row.key))
+            .map((row) => [row.key.slice('Arc:'.length), recordedParent(row.metadata)])
+        )
+      );
+      return rows
+        .filter((row) => row.matched || (isArc(row.key) && needed.has(row.key.slice('Arc:'.length))))
+        .map((row) => row.key);
     } catch (error) {
       throw new Error(`Failed to get nodes matching filter: ${error}`);
     }
@@ -1158,14 +1207,15 @@ export class GraphCopyService {
     sourceGraphId: string,
     targetGraphId: string,
     nodeIds: string[],
-    config: CopyConfig
+    config: CopyConfig,
+    minConfidence?: number
   ): Promise<{ copiedCount: number; errors: string[]; expectedCount: number }> {
     const errors: string[] = [];
     let copiedCount = 0;
     let offset = 0;
 
     // Get relationships between the filtered nodes
-    const relationshipIds = await this.getRelationshipsBetweenNodes(sourceGraphId, nodeIds);
+    const relationshipIds = await this.getRelationshipsBetweenNodes(sourceGraphId, nodeIds, minConfidence);
     const totalBatches = Math.ceil(relationshipIds.length / config.batchSize);
 
     if (relationshipIds.length === 0 && config.progressCallback) {
@@ -1274,18 +1324,19 @@ export class GraphCopyService {
   /**
    * Get relationship IDs between the specified nodes
    */
-  private async getRelationshipsBetweenNodes(graphId: string, nodeIds: string[]): Promise<string[]> {
+  private async getRelationshipsBetweenNodes(graphId: string, nodeIds: string[], minConfidence = 0): Promise<string[]> {
     const query = `
       MATCH (source)-[r]->(target)
       WHERE (source.graphId = $graphId OR $graphId = 'default')
         AND (target.graphId = $graphId OR $graphId = 'default')
         AND any(l IN labels(source) WHERE (l + ':' + source.id) IN $nodeIds)
         AND any(l IN labels(target) WHERE (l + ':' + target.id) IN $nodeIds)
+        AND (type(r) <> 'CAUSES' OR coalesce(r.confidence, ${UNSTATED_LINK_CONFIDENCE}) >= $minConfidence)
       RETURN id(r) as relId
     `;
 
     try {
-      const result = await this.session.run(query, { graphId, nodeIds });
+      const result = await this.session.run(query, { graphId, nodeIds, minConfidence });
       return result.records.map((record) => record.get('relId').toString());
     } catch (error) {
       throw new Error(`Failed to get relationships between nodes: ${error}`);

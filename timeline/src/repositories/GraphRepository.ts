@@ -20,6 +20,7 @@ import {
   EntityType,
 } from '../models/Graph';
 import {
+  CommitControl,
   VersionRepository,
   EntityChanges,
   ResolvedGraphData,
@@ -308,6 +309,21 @@ export class GraphRepository {
   }
 
   /**
+   * Make a graph that was filled while hidden (status `copying`) usable: it is
+   * listed and opened from now on, and is the active graph when there is none,
+   * as a graph created directly is.
+   */
+  async activate(id: string): Promise<Graph | null> {
+    const activated = await this.update(id, { status: 'active' });
+    if (!activated) return null;
+    await this.mutateIndex((index) => {
+      if (index.activeGraphId) return false;
+      index.activeGraphId = id;
+    });
+    return activated;
+  }
+
+  /**
    * Get version history for a graph
    */
   async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
@@ -376,7 +392,8 @@ export class GraphRepository {
     description?: string,
     userId?: string,
     mergeParent?: MergeParent,
-    expectedParentVersion?: number | null
+    expectedParentVersion?: number | null,
+    control?: CommitControl
   ): Promise<VersionRef> {
     // A request that timed out records no version.
     checkpoint();
@@ -387,7 +404,7 @@ export class GraphRepository {
     // present so a linear commit keeps its existing five-argument call shape
     // (and a merge parent is never recorded as `undefined`).
     const versionRef =
-      mergeParent !== undefined || expectedParentVersion !== undefined
+      mergeParent !== undefined || expectedParentVersion !== undefined || control !== undefined
         ? await this.versionRepository.commit(
             graphId,
             changes,
@@ -395,7 +412,8 @@ export class GraphRepository {
             description,
             userId,
             mergeParent,
-            expectedParentVersion
+            expectedParentVersion,
+            ...(control ? ([control] as const) : [])
           )
         : await this.versionRepository.commit(graphId, changes, operation, description, userId);
 
@@ -430,6 +448,32 @@ export class GraphRepository {
       if (metadataQueues.get(key) === settled) metadataQueues.delete(key);
     });
     return run;
+  }
+
+  /**
+   * Bring the graph's metadata up to its head if it describes another: a
+   * process killed between recording a version and refreshing the metadata
+   * left the counts of the version before. True when it had to.
+   */
+  async repairMetadata(graphId: string): Promise<boolean> {
+    const graph = await this.findById(graphId);
+    const latest = graph ? await this.versionRepository.getLatestVersion(graphId) : null;
+    if (!graph || !latest || graph.metadata.headTree === latest.treeHash) return false;
+    if (graph.metadata.headTree === undefined) {
+      // Kept by an older release, which did not say of which tree: compared by its counts.
+      const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
+      const { eventCount, arcCount, relationshipCount, pressureCount } = graph.metadata;
+      if (
+        eventCount === Object.keys(tree.events).length &&
+        arcCount === Object.keys(tree.arcs).length &&
+        relationshipCount === Object.keys(tree.relationships).length &&
+        pressureCount === Object.keys(tree.pressures).length
+      ) {
+        return false;
+      }
+    }
+    await this.refreshMetadata(graphId);
+    return true;
   }
 
   /**

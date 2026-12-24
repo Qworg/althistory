@@ -341,10 +341,14 @@ export class RemoteEngine implements IEngine {
   /** Map a graph record from the daemon to the CLI's summary shape. */
   private toGraphSummary(raw: unknown): GraphSummaryDto {
     const graph = isRecord(raw) ? raw : {};
+    // Null says it has no version; a field left out, that the daemon could not read it (or is an older one).
+    const head = graph.headVersion;
     return {
       id: readString(graph.id),
       name: readString(graph.name),
       description: readOptionalString(graph.description),
+      // Not `graph.version`, which counts changes to the record: a rollback refuses that number.
+      currentVersion: typeof head === 'number' ? `v${head}` : head === null ? 'none' : 'unknown',
       parentGraphId: readOptionalString(graph.parentGraphId),
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
@@ -365,7 +369,7 @@ export class RemoteEngine implements IEngine {
   async createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto> {
     try {
       const res = await this.client.post('/api/graphs', { name, description, calendar });
-      return await this.withVersion(this.toGraphSummary(unwrap(res.data)));
+      return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, 'creating graph');
     }
@@ -420,23 +424,13 @@ export class RemoteEngine implements IEngine {
     return read.iso;
   }
 
-  async getGraph(id: string, options: { withVersion?: boolean } = {}): Promise<GraphSummaryDto> {
+  async getGraph(id: string): Promise<GraphSummaryDto> {
     try {
       const res = await this.client.get(`/api/graphs/${graphSegment(id)}`);
-      const summary = this.toGraphSummary(unwrap(res.data));
-      return options.withVersion ? await this.withVersion(summary) : summary;
+      return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, `getting graph ${id}`);
     }
-  }
-
-  /** The graph with its latest version; left out when the history cannot be read. */
-  private async withVersion(summary: GraphSummaryDto): Promise<GraphSummaryDto> {
-    const latest = await this.listVersions(summary.id, 1).then(
-      (history) => history.versions[0],
-      () => undefined
-    );
-    return latest ? { ...summary, currentVersion: latest.version } : summary;
   }
 
   async listVersions(id: string, limit = 50): Promise<{ versions: VersionDto[]; total: number }> {
@@ -463,7 +457,7 @@ export class RemoteEngine implements IEngine {
   async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
     try {
       const res = await this.client.post(`/api/graphs/${graphSegment(id)}/branch`, { name });
-      return await this.withVersion(this.toGraphSummary(unwrap(res.data)));
+      return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, `branching graph ${id}`);
     }

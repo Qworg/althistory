@@ -500,9 +500,21 @@ describe('APIClient', () => {
     it('sends a filtered copy with the default budget, as the others', async () => {
       mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: mockCopyResult } })
 
-      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], event_types: [] }, 'Test Copy')
+      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [] }, 'Test Copy')
 
       expect(mockAxiosInstance.post).toHaveBeenCalledWith('/graphs/copy', expect.objectContaining({ copyType: 'filtered' }))
+    })
+
+    // The confidence was never sent, and the copy was the whole graph (#166).
+    it('sends what a filtered copy was given, and nothing that was not chosen', async () => {
+      mockAxiosInstance.post.mockResolvedValue({ data: { success: true, data: mockCopyResult } })
+
+      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], confidence_threshold: 0.7 }, 'Test Copy')
+
+      expect(mockAxiosInstance.post).toHaveBeenCalledWith(
+        '/graphs/copy',
+        expect.objectContaining({ filter: { actors: ['A'], minConfidence: 0.7 } })
+      )
     })
 
     // The copy dialog describes the graph this tab shows; the copy is made
@@ -514,7 +526,7 @@ describe('APIClient', () => {
 
       await apiClient.graph.copyFull('A')
       await apiClient.graph.copyByTimeRange({ start: new Date('2024-01-01'), end: new Date('2024-01-02') }, 'B')
-      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [], event_types: [] }, 'C')
+      await apiClient.graph.copyByFilter({ actors: ['A'], targets: [] }, 'C')
 
       const bodies = mockAxiosInstance.post.mock.calls.map(([, body]) => body as { sourceGraphId?: string })
       expect(bodies.map((body) => body.sourceGraphId)).toEqual(['graph-shown', 'graph-shown', 'graph-shown'])

@@ -49,8 +49,8 @@ export interface GraphSummaryDto {
   id: string;
   name: string;
   description?: string;
-  /** The graph's latest version ("v3"), where it was asked for: `graph info`, `create`, `branch`. */
-  currentVersion?: string;
+  /** The newest version of its history (`v3`); `none` when it has none, `unknown` when it could not be read. */
+  currentVersion: string;
   parentGraphId?: string;
   branchPointVersion?: string;
   createdAt: string;

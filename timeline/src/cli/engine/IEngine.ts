@@ -62,7 +62,7 @@ export interface IEngine {
   createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto>;
   /** Give a graph its own calendars (a set, or the earlier form), or remove them with `null`. */
   setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto>;
-  getGraph(id: string, options?: { withVersion?: boolean }): Promise<GraphSummaryDto>;
+  getGraph(id: string): Promise<GraphSummaryDto>;
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
   branchGraph(id: string, name: string): Promise<GraphSummaryDto>;

@@ -81,7 +81,6 @@ function restoreOperation(value: unknown): CopyOperation | null {
             filter: {
               ...(texts(filter.actors) ? { actors: texts(filter.actors) } : {}),
               ...(texts(filter.targets) ? { targets: texts(filter.targets) } : {}),
-              ...(texts(filter.event_types) ? { event_types: texts(filter.event_types) } : {}),
               ...(typeof filter.confidence_threshold === 'number' ? { confidence_threshold: filter.confidence_threshold } : {}),
             },
           }

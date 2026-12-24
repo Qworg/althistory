@@ -129,12 +129,21 @@ export interface DirectEngineOptions {
   httpClient?: HttpClient;
 }
 
-/** A graph record as the CLI's summary shape. */
-function toGraphSummary(graph: IGraph): GraphSummaryDto {
+/**
+ * A graph record as the CLI's summary shape, with the newest version of its
+ * history: `none` when it has none, `unknown` when it cannot be read, so one
+ * damaged graph does not hide the others.
+ */
+async function toGraphSummary(container: Container, graph: IGraph): Promise<GraphSummaryDto> {
+  const currentVersion = await container.versionRepository.getLatestVersion(graph.id).then(
+    (head) => (head ? `v${head.version}` : 'none'),
+    () => 'unknown'
+  );
   return {
     id: graph.id,
     name: graph.name,
     description: graph.description,
+    currentVersion,
     parentGraphId: graph.parentGraphId,
     branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
     createdAt: graph.createdAt,
@@ -266,7 +275,7 @@ export class DirectEngine implements IEngine {
   async listGraphs(): Promise<GraphSummaryDto[]> {
     const container = await this.getInitializedContainer();
     const result = await container.graphService.listGraphs({ limit: 1000, offset: 0 });
-    return result.graphs.map((g) => toGraphSummary(g));
+    return Promise.all(result.graphs.map((g) => toGraphSummary(container, g)));
   }
 
   async createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto> {
@@ -276,12 +285,7 @@ export class DirectEngine implements IEngine {
       description,
       calendar,
     });
-    return this.withVersion(toGraphSummary(created));
-  }
-
-  private async withVersion(summary: GraphSummaryDto): Promise<GraphSummaryDto> {
-    const [latest] = (await this.listVersions(summary.id, 1)).versions;
-    return latest ? { ...summary, currentVersion: latest.version } : summary;
+    return toGraphSummary(container, created);
   }
 
   async listVersions(id: string, limit = 50): Promise<{ versions: VersionDto[]; total: number }> {
@@ -302,7 +306,7 @@ export class DirectEngine implements IEngine {
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const updated = await container.graphService.updateGraph(id, { calendar });
-    return toGraphSummary(updated);
+    return toGraphSummary(container, updated);
   }
 
   /** "Not found" (exit 4), naming the graph, before a run that would fail some other way. */
@@ -314,13 +318,13 @@ export class DirectEngine implements IEngine {
     });
   }
 
-  async getGraph(id: string, options: { withVersion?: boolean } = {}): Promise<GraphSummaryDto> {
+  async getGraph(id: string): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const graph = await container.graphService.getGraph(id);
     if (!graph) {
       throw new NotFoundErrorCLI(`Graph not found: ${id}`);
     }
-    return options.withVersion ? this.withVersion(toGraphSummary(graph)) : toGraphSummary(graph);
+    return toGraphSummary(container, graph);
   }
 
   async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
@@ -328,7 +332,7 @@ export class DirectEngine implements IEngine {
     const branched = await container.graphService.branchGraph(id, {
       name,
     });
-    return this.withVersion(toGraphSummary(branched));
+    return toGraphSummary(container, branched);
   }
 
   async mergeGraph(

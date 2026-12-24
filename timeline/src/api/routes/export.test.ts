@@ -908,6 +908,12 @@ describe('Export routes (request-level)', () => {
       ['non-object filters', { scope: 'filtered', filters: 'x' }, 400],
       // A non-string list entry must be rejected, not silently dropped.
       ['non-string actor', { scope: 'filtered', filters: { actors: [1] } }, 400],
+      // A filter the server does not know was dropped, and everything exported (#166).
+      ['an unknown filter', { scope: 'filtered', filters: { actor: 'Napoleon' } }, 400],
+      ['an unknown filter beside a known one', { scope: 'filtered', filters: { actors: ['Napoleon'], arc: 'x' } }, 400],
+      ['filters that name nothing', { scope: 'filtered', filters: {} }, 400],
+      ['filters that are all empty', { scope: 'filtered', filters: { actors: [], timeRange: {} } }, 400],
+      ['a range with an unknown bound', { scope: 'filtered', filters: { timeRange: { from: '1800' } } }, 400],
       // includeProvenance must be a boolean or 'true'/'false'.
       ['bad includeProvenance', { scope: 'full', includeProvenance: 'yes' }, 400],
       // version must be a non-negative integer.
@@ -1038,6 +1044,36 @@ describe('Export routes (request-level)', () => {
       expect(inverted.status).toBe(400);
       expect(inverted.body.error.message).toContain('Start date must be before end date');
       await send(earlier, later).expect(200);
+    });
+
+    it('names the filter it does not know, and those it does', async () => {
+      const response = await request(app)
+        .post('/api/export/sync')
+        .set('X-API-Key', exportKey)
+        .set('X-Graph-Id', smallGraph.id)
+        .send({ scope: 'filtered', filters: { actor: 'Napoleon' } })
+        .expect(400);
+      expect(response.body.error.message).toContain('Unknown filter: actor');
+      expect(response.body.error.message).toContain('actors');
+    });
+
+    // Setting one end of the range, or clearing both, was always a 400 (#166).
+    it('takes a range with one end open, and drops one with both', async () => {
+      const filtersOf = async (filters: object) =>
+        (
+          await request(app)
+            .post('/api/export/sync')
+            .set('X-API-Key', exportKey)
+            .set('X-Graph-Id', smallGraph.id)
+            .send({ scope: 'filtered', filters })
+            .expect(200)
+        ).body.data.metadata.filters;
+      const start = '1800-01-01T00:00:00.000Z';
+      expect(await filtersOf({ timeRange: { start, end: '' } })).toEqual({ timeRange: { start } });
+      expect(await filtersOf({ timeRange: { end: start } })).toEqual({ timeRange: { end: start } });
+      expect(await filtersOf({ timeRange: { start: '', end: '' }, actors: ['Napoleon'] })).toEqual({
+        actors: ['Napoleon'],
+      });
     });
 
     it('requires filters when scope is "filtered"', async () => {

@@ -56,6 +56,11 @@ The design emphasizes flexibility (supporting both cloud and local-only modes), 
 4. WHEN exporting a graph with cross-references THEN the system SHALL include reference metadata and optionally embed referenced entities
 5. WHEN a referenced graph is deleted THEN the system SHALL preserve the reference with a "broken link" indicator
 
+**Status: not offered, except 4.** The app, the API, the CLI and the MCP tools
+cannot make a cross-graph reference (1), and nothing notifies of a change (3)
+or marks a broken link (5). A reference enters a graph only in an imported
+document; it is then kept, drawn apart in the causal graph (2), and exported (4).
+
 ### Requirement 5: Data Export
 
 **User Story:** As a researcher, I want to export my historical data in a portable format, so that I can share it, back it up, or use it in other tools.

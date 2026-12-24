@@ -207,7 +207,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       const start = Date.now();
       try {
         const engine = await ctx.getEngine();
-        const graph = await engine.getGraph(id, { withVersion: true });
+        const graph = await engine.getGraph(id);
         const output = formatOutput(graph, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: graph.id,

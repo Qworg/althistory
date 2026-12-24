@@ -44,7 +44,7 @@ import {
 } from '@althistory/calendar';
 import { ValidationError, NotFoundError, UpstreamServiceError } from '../../utils/errors';
 import { readTimeRange } from '../../services/ingestion/timeRange';
-import { ImportService } from '../../services/ImportService';
+import { ImportService, type ImportServiceConfig } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import {
   FetchHttpClient,
@@ -78,6 +78,10 @@ export interface IngestRouterConfig {
   dataDir: string;
   /** Brings a graph's live store up to its version head after an approved import. */
   onHeadReplaced?: HeadReplacedHook;
+  /** Remove every live entity of a graph (a new graph whose import failed). */
+  clearLiveStore?: ImportServiceConfig['clearLiveStore'];
+  /** Announce a graph an import made. */
+  onGraphCreated?: ImportServiceConfig['onGraphCreated'];
   /** Injectable HTTP boundary; defaults to a `fetch`-backed client. */
   httpClient?: HttpClient;
   /**
@@ -327,7 +331,12 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     // across concurrent ingestions, not just within one crawl.
     const httpClient = config.httpClient ?? new PoliteHttpClient(new FetchHttpClient());
     const llmClient = config.llmClient !== undefined ? config.llmClient : createLLMClient(config.llm);
-    const importService = new ImportService({ dataDir: config.dataDir, onHeadReplaced: config.onHeadReplaced });
+    const importService = new ImportService({
+      dataDir: config.dataDir,
+      onHeadReplaced: config.onHeadReplaced,
+      clearLiveStore: config.clearLiveStore,
+      onGraphCreated: config.onGraphCreated,
+    });
     // The extractor registry. See the disclosure at the top of
     // `services/ingestion/index.ts` before assuming a source does more than it
     // does: `wikipedia` and the pattern half of `text` are complete; the
