@@ -164,6 +164,31 @@ describe('a request that timed out is cancelled, not left running', () => {
     warn.mockRestore();
   });
 
+  it('does nothing for a client that left before its budget began', async () => {
+    let wrote = false;
+    const reached = new Promise<void>((resolve) => {
+      const app = express();
+      // The body, read slowly: the client is gone by the time it is there.
+      app.use((req, _res, next) => {
+        req.socket.once('close', () => {
+          next();
+          setTimeout(resolve, 20);
+        });
+        req.socket.destroy();
+      });
+      app.use(requestTimeout(5000) as unknown as express.RequestHandler);
+      app.post('/api/events', (_req, res) => {
+        wrote = true;
+        res.json({ ok: true });
+      });
+      void request(app)
+        .post('/api/events')
+        .then(undefined, () => undefined);
+    });
+    await reached;
+    expect(wrote).toBe(false);
+  });
+
   it('treats the cancellation that follows a 408 as the answer, not as an error to log', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = { headersSent: true, locals: {}, status: vi.fn(), json: vi.fn() } as unknown as Response;

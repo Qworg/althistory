@@ -7,7 +7,7 @@ import { Event } from '@/models';
 import { ExitCode } from './utils/exitCodes';
 import { runCLI } from './index';
 import { noApp } from '@/test/noApp';
-import { redateInStore } from '@/test/redateInStore';
+import { placeInStore, redateInStore } from '@/test/redateInStore';
 
 describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
   let engine: DirectEngine;
@@ -364,13 +364,13 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
       });
 
       // Event at 1150 (outside arc 1000-1100) referencing arc in metadata
-      await engine.createEvent(testGraphId, {
+      const crusade = await engine.createEvent(testGraphId, {
         description: 'Late Crusades event',
         timestamp: '1150-01-01T00:00:00.000Z',
         actor: 'Crusaders',
         target: 'Levant',
-        metadata: { arcId: arc.id },
       });
+      await placeInStore(testGraphId, crusade.id, arc.id);
 
       // Without repair: containment error
       const report = await engine.validateGraph(testGraphId);
@@ -506,7 +506,7 @@ describe('CLI Phase 5: Validation, Self-Healing & Export/Import Engine', () => {
         actor: 'Paris',
         target: 'Versailles',
       });
-      await engine.assignEventToArc(testGraphId, caesar.id, arc.id).catch(() => undefined);
+      await placeInStore(testGraphId, caesar.id, arc.id);
       return { caesar: caesar.id, gaul: gaul.id, march: march.id, arc: arc.id };
     }
 

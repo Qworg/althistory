@@ -26,6 +26,7 @@ import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
 import { readUserFileSync } from './utils/userPath';
 import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from './utils/causalPaths';
 import { numberArgument } from './utils/argumentChecks';
+import { adjustmentNotice } from './export/GraphExporter';
 
 /** The flags with --calendar-file read: its text is the whole calendar set ("File not found", exit 4, for a path that names none). */
 function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T & { calendar?: string } {
@@ -1462,6 +1463,8 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const requestedFormat = cmdOpts?.format as ExportFormat;
 
         const result = await engine.exportGraph(graphId, requestedFormat, cmdOpts?.output as string | undefined);
+        // On stderr, so the export on stdout stays the document.
+        if (result.adjustments) process.stderr.write(adjustmentNotice(result.adjustments, result.format));
 
         if (cmdOpts?.output) {
           const output = formatOutput(
@@ -1470,6 +1473,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
               format: result.format,
               outputPath: result.outputPath,
               bytesWritten: result.bytesWritten,
+              ...(result.adjustments ? { adjustments: result.adjustments } : {}),
             },
             getFormat(opts),
             engine.mode,

@@ -56,6 +56,8 @@ export interface OperationSpec {
   status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
   graphScoped?: boolean;
+  /** Whether it writes a graph named in the path or the body, and so may answer `503 GRAPH_BUSY` as a scoped write does. */
+  waitsForGraph?: boolean;
   /**
    * Request headers of the operation's own, for one that reads a header in a
    * way `graphScoped` does not describe (an optional `X-Graph-Id` with no
@@ -97,9 +99,14 @@ const LIMIT_OFFSET = [
   { name: 'offset', type: 'integer', description: 'How many entries to skip.' },
 ];
 
+/** How every route that takes a time range reads a bound (`requestBound`). */
+const BOUND =
+  'ISO 8601: a day, a month or a year alone is the whole of it (its first moment as the start, its last as the end). ' +
+  "In a graph with world calendars it may be a date in the world's notation, and an ISO month or year is refused.";
+
 const TIME_RANGE = [
-  { name: 'startTime', type: 'string', required: true, description: 'The start of the range, as an ISO date.' },
-  { name: 'endTime', type: 'string', required: true, description: 'The end of the range, as an ISO date.' },
+  { name: 'startTime', type: 'string', required: true, description: `The start of the range. ${BOUND}` },
+  { name: 'endTime', type: 'string', required: true, description: `The end of the range. ${BOUND}` },
 ];
 
 /**
@@ -135,13 +142,12 @@ const EVENT_FILTERS = [
   {
     name: 'startTime',
     type: 'string',
-    description: 'Only the events at or after this instant (ISO 8601). May be given without `endTime`.',
+    description: `Only the events from this time on. May be given without \`endTime\`. ${BOUND}`,
   },
   {
     name: 'endTime',
     type: 'string',
-    description:
-      'Only the events at or before this instant (ISO 8601). May be given without `startTime`; equal to it, the events at that instant.',
+    description: `Only the events up to and including this time. May be given without \`startTime\`; the same day as both is that day. ${BOUND}`,
   },
 ];
 
@@ -265,6 +271,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       "kept arcs that lie outside their parent's span or could not write an entity (absent when the graph was whole).",
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       400: 'The version is not a non-negative integer.',
       404: 'The graph or the version does not exist.',
@@ -297,6 +304,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     // and the anomalies) beside it.
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       400: 'The request cannot be read, or a combined value is not one its field can hold (a date that is not a date, say).',
       409:
@@ -451,8 +459,16 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     query: [
       { name: 'level', type: 'integer', description: 'Only the arcs at this level.' },
-      { name: 'startTime', type: 'string', description: 'Only the arcs that start after this instant.' },
-      { name: 'endTime', type: 'string', description: 'Only the arcs that end before this instant.' },
+      {
+        name: 'startTime',
+        type: 'string',
+        description: `Only the arcs still running after this time; with \`endTime\`, those that overlap the range. ${BOUND}`,
+      },
+      {
+        name: 'endTime',
+        type: 'string',
+        description: `Only the arcs begun before this time. May be given without \`startTime\`. ${BOUND}`,
+      },
       ...LIMIT_OFFSET,
     ],
   },
@@ -560,7 +576,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'The causal cycles in the graph of at most 20 links, each once (from its smallest event id), the most ' +
       'severe first. The search is bounded (10,000 cycles, 100,000 links in all, and a step budget); ' +
       '`complete` is false when it stopped at a bound, and `pagination.total` then counts the cycles found.',
-    response: 'GenericObject',
+    response: 'CausalCycle',
+    responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [...LIMIT_OFFSET],
@@ -695,7 +712,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/causal/validate': {
     summary: 'Check one proposed causal link for a temporal paradox and for problems with its own fields.',
     request: 'CausalLinkRequest',
-    response: 'ValidationReport',
+    response: 'CausalLinkCheck',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
@@ -708,25 +725,42 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     query: [
       ...TIME_RANGE,
-      { name: 'granularity', type: 'string', description: 'The bucket the timeline is grouped by.' },
       { name: 'includeArcs', type: 'boolean', description: 'Include the arcs.' },
       { name: 'includeEvents', type: 'boolean', description: 'Include the events.' },
       ...LIMIT_OFFSET,
     ],
   },
   'GET /api/temporal/overlaps': {
-    summary: 'The arcs that overlap in time.',
-    response: 'GenericObject',
+    summary: 'The arcs that overlap a range of time, earliest first.',
+    response: 'Arc',
+    responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [...TIME_RANGE, { name: 'level', type: 'integer', description: 'Only the arcs at this level.' }],
+    query: [
+      ...TIME_RANGE,
+      { name: 'level', type: 'integer', description: 'Only the arcs at this level.' },
+      ...LIMIT_OFFSET,
+    ],
   },
   'GET /api/temporal/gaps': {
-    summary: 'The periods with no events. Not implemented yet: the route answers a note saying so.',
-    response: 'GenericObject',
+    summary:
+      'The stretches of a range in which no event happens, or no arc runs, in order. The stretch before the first ' +
+      'and the one after the last count too, up to the ends of the range. An event dated to a month or a year is ' +
+      'taken to fill it.',
+    response: 'TemporalGaps',
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: TIME_RANGE,
+    query: [
+      ...TIME_RANGE,
+      { name: 'type', type: 'string', description: 'What leaves the gaps: `events` (the default) or `arcs`.' },
+      {
+        name: 'minGapDuration',
+        type: 'integer',
+        description: 'Only the gaps at least this many milliseconds long (3600000, an hour, by default).',
+      },
+      { name: 'limit', type: 'integer', description: 'How many to return, from 1 to 100 (20 by default).' },
+      { name: 'offset', type: 'integer', description: 'How many to skip.' },
+    ],
   },
   'GET /api/temporal/density': {
     summary:
@@ -749,8 +783,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/temporal/constraints': {
     summary:
-      'Check the stored graph against the temporal rules: every arc starts before it ends, a child arc names a parent ' +
-      "that exists, sits one level below it and lies within its span, and no causal link's cause follows its effect. " +
+      'Check the stored graph by the rules an import applies: every arc starts before it ends, a child arc names a ' +
+      'parent that exists, sits one level below it, lies within its span and is not its own ancestor, an event is ' +
+      "dated within the arc it is placed in, no causal link's cause follows its effect, no links lead back to where " +
+      'they came from, every link joins two events, is of a known type and has scores from 0 to 1, and no two kinds ' +
+      'of record share an id. What it names is what an export changes or leaves out (docs/export-format.md). ' +
+      'An event in an arc that is not there is in `warnings` (rule `event_arc_missing`): an import takes it. ' +
       'Answers `valid`, `violationCount` and `violations` (each with its `rule`, `entityType`, `entityId` and `message`; ' +
       'with `details` when `includeDetails=true`). Needs `read:relationships` as well as `read:events` and `read:arcs`.',
     response: 'GenericObject',
@@ -759,16 +797,17 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [{ name: 'includeDetails', type: 'boolean', description: "Add each violation's `details`." }],
   },
   'POST /api/temporal/validate-event': {
-    summary: 'Check one event against the temporal constraints.',
+    summary:
+      'Whether one event fits the span of each arc named: `isValid` for each, with a `message` where it does not.',
     request: 'EventPlacementCheckRequest',
-    response: 'ValidationReport',
+    response: 'EventPlacementCheck',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'POST /api/temporal/validate-arc-nesting': {
-    summary: 'Check that the arcs nest correctly.',
+    summary: 'Whether one arc lies within the span of another, with a `message` when it does not.',
     request: 'ArcNestingCheckRequest',
-    response: 'ValidationReport',
+    response: 'ArcNestingCheck',
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
@@ -821,14 +860,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'startTime',
         type: 'string',
-        description:
-          'Only the events from this instant (ISO 8601), alone or with `endTime`; it must be before `endTime`.',
+        description: `Only the events from this time on, alone or with \`endTime\`; it must be before \`endTime\`. ${BOUND}`,
       },
       {
         name: 'endTime',
         type: 'string',
-        description:
-          'Only the events up to this instant (ISO 8601), alone or with `startTime`. A date alone is its first moment.',
+        description: `Only the events up to and including this time, alone or with \`startTime\`. ${BOUND}`,
       },
       {
         name: 'timeRange',
@@ -892,7 +929,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/suggest/completeness': {
     summary: 'What the graph is missing: gaps in time, actors and causes.',
-    response: 'Suggestions',
+    response: 'CompletenessReport',
     envelope: 'bare',
     auth: 'required',
     graphScoped: true,
@@ -908,9 +945,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
 
   // --- validate ------------------------------------------------------------
   'POST /api/validate/graph': {
-    summary: 'Validate a whole graph.',
+    summary:
+      'Validate a whole graph given in the body, by the rules an import applies. What an import takes and a write ' +
+      'does not (an unusable id, text over its limit, an arc that is not there) is in `warnings`.',
     request: 'GraphValidationRequest',
-    response: 'ValidationReport',
+    response: 'GraphValidationReport',
     envelope: 'bare',
     auth: 'required',
   },
@@ -919,7 +958,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'Validate only the part of a graph that changed. The graph comes from the ' +
       '`X-Graph-Id` header; a `graphId` in the body is ignored.',
     request: 'IncrementalValidationRequest',
-    response: 'ValidationReport',
+    response: 'IncrementalValidationReport',
     envelope: 'bare',
     auth: 'required',
     graphScoped: true,
@@ -967,7 +1006,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'Check that an export document is well formed.',
     request: 'ExportDocument',
     requestRequired: true,
-    response: 'ValidationReport',
+    response: 'ExportCheckReport',
     auth: 'required',
   },
   'POST /api/export/jobs': {
@@ -1021,7 +1060,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       {
         name: 'mode',
         type: 'string',
-        description: 'merge, replace or create-new (the default: the document is read with its own calendars).',
+        description:
+          'merge (the default with a targetGraphId), replace or create-new (the default without: the document is read with its own calendars).',
       },
       {
         name: 'conflictResolution',
@@ -1057,13 +1097,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/import': {
-    summary: 'Import an export document into a graph.',
+    summary:
+      'Import an export document. `mode` left out is `merge` with a `targetGraphId` and `create-new` without one.',
     request: 'ImportRequest',
     requestRequired: true,
     response: 'ImportJob',
     envelope: 'bare',
     status: 201,
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       202: 'The import is running as a job.',
       403: `The key lacks \`import\` or may not access the target; or, for \`create-new\`, ${NEW_GRAPH_REFUSAL}`,
@@ -1333,7 +1375,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     auth: 'required',
     graphScoped: true,
-    responses: { 207: 'Some of the entities were rejected; the rest were created.' },
+    responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/arcs': {
     summary:
@@ -1346,7 +1388,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     auth: 'required',
     graphScoped: true,
-    responses: { 207: 'Some of the entities were rejected; the rest were created.' },
+    responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/relationships': {
     summary: 'Create many causal relationships at once, recorded as one version of the graph.',
@@ -1356,15 +1398,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     auth: 'required',
     graphScoped: true,
-    responses: { 207: 'Some of the entities were rejected; the rest were created.' },
+    responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/transaction': {
     summary:
       'Apply many changes at once. A step that does not apply (an id that is not there) is a failed step, ' +
-      'like one that throws. With `atomic` (the default) a failed step ends the transaction with a `400`: it ' +
-      'undoes the entities the transaction created and every arc write, but not an earlier `update_event`, ' +
-      '`delete_event` or link change, which stay (an `update_event` that put an event in an arc the failure ' +
-      'undid loses that arc reference, with a `warning` on its step). Without `atomic` the other steps carry on and any failed ' +
+      'like one that throws. With `atomic` (the default) a failed step ends the transaction with a `400` and ' +
+      'puts everything back as it was, the updates and deletes too: nothing changes, and no version is ' +
+      'recorded. Without `atomic` the other steps carry on and any failed ' +
       'step makes the response a `207` with `success: false`. A create of an arc whose id exists, or that ' +
       'an earlier step uses, is a `400`. What the transaction leaves is ' +
       'recorded as one version of the graph. Its arc steps are judged once, against the state they end in: ' +

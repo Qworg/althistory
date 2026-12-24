@@ -229,14 +229,15 @@ describe('Batch writes are recorded as versions', () => {
     expect(latest.description).toBe('Edited 1 event, deleted 1 event, deleted 1 link, added 1 event in a batch');
   });
 
-  it('versions only what an atomic transaction that failed left behind', async () => {
+  it('versions nothing of an atomic transaction that failed: its updates go back too', async () => {
     const graphId = await newGraph('Failed transaction');
     const existing = await addEvent(graphId, 'Existing', '1600-01-01T00:00:00.000Z');
+    const before = (await container.graphRepository.getLatestVersion(graphId))?.version;
 
     const res = await batch(graphId, 'transaction', {
       atomic: true,
       operations: [
-        { type: 'update_event', data: { id: existing, description: 'Changed, and not undone' } },
+        { type: 'update_event', data: { id: existing, description: 'Changed' } },
         {
           type: 'create_event',
           data: { description: 'Undone', actor: 'A', target: 'B', timestamp: '1601-01-01T00:00:00.000Z' },
@@ -257,7 +258,8 @@ describe('Batch writes are recorded as versions', () => {
     expect(stores.live.events).toEqual([existing]);
     expect(stores.head).toEqual(stores.live);
     const head = await container.graphRepository.checkout(graphId);
-    expect(head.events[existing]).toMatchObject({ description: 'Changed, and not undone' });
+    expect(head.events[existing]).toMatchObject({ description: 'Existing' });
+    expect((await container.graphRepository.getLatestVersion(graphId))?.version).toBe(before);
   });
 
   it('versions every step that landed in a transaction that is not atomic', async () => {

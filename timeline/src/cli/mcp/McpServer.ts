@@ -463,6 +463,11 @@ export class McpServer {
         }
 
         case 'althistory_merge_graphs': {
+          // An empty argument is left out; one of these left out would drop the guard it was given for.
+          for (const field of ['expectedTargetVersion', 'expectedSourceVersion']) {
+            if ((params?.arguments as Record<string, unknown> | undefined)?.[field] !== '') continue;
+            throw new ValidationErrorCLI(`${field} must be a version a preview reported, such as v3 or none, not ""`);
+          }
           toolOutput = await this.engine.mergeGraph(String(args.sourceGraphId), String(args.targetGraphId), {
             strategy: optionalString(args.strategy),
             dryRun: args.apply !== true,

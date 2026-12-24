@@ -270,6 +270,10 @@ describe('API keys and webhooks, end to end (#178)', () => {
       // What stays within its graph is not refused for this (the empty document is, further on).
       const merge = await as('post', '/api/import').send({ data: {}, mode: 'merge', targetGraphId: graphId });
       expect(merge.status).not.toBe(403);
+      // With a target and no mode it is a merge too.
+      for (const url of ['/api/import', '/api/import/preview']) {
+        expect((await as('post', url).send({ data: {}, targetGraphId: graphId })).status).not.toBe(403);
+      }
     });
   });
 

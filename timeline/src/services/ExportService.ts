@@ -2,7 +2,7 @@
  * Export Service for generating Althistory export files
  */
 
-import { toAxisTime } from '@althistory/calendar';
+import { formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
 import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -11,12 +11,21 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
+import {
+  type ExportAdjustments,
+  type GraphProblem,
+  type SettledGraph,
+  type SettleOptions,
+  missingGraphs,
+  settleGraph,
+} from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
 import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { createLogger, ILogger } from '../utils/logger';
+import { rangeBound } from '../utils/rangeBound';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import { type ExportVersion, READABLE_EXPORT_VERSIONS, exportVersionOf } from '../utils/exportVersion';
 
@@ -40,6 +49,11 @@ export interface ExportMetadata {
   graphVersion: number;
   checksum: string;
   filters?: ExportFilters;
+  /**
+   * What was changed or left out so that the document can be imported, whole;
+   * absent when nothing was (see exportable.ts). Outside the checksum.
+   */
+  adjustments?: ExportAdjustments;
   /** The graph's own calendar, when it has one. Outside the checksum, like the rest of `metadata`. */
   calendar?: WorldCalendarSet;
 }
@@ -196,6 +210,8 @@ export interface ExportResult {
 export interface ExportHooks {
   onPhase?: (phase: 'hashing' | 'writing') => void;
   onProgress?: (fraction: number) => void;
+  /** Told what the document changes or leaves out so that it can be imported; not called when nothing. */
+  onAdjusted?: (counts: ExportAdjustments['counts']) => void;
 }
 
 export interface ExportServiceConfig {
@@ -257,6 +273,12 @@ const DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD = 10_000;
 /**
  * Service for exporting graph data
  */
+/** A filter's range on the axis: undefined where an end is left open, null where it names no time (which matches nothing). */
+interface FilterRange {
+  start: AxisTime | null | undefined;
+  end: AxisTime | null | undefined;
+}
+
 /** An arc's parent: its own field, or the `parentArcId` its metadata records. */
 function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   if (typeof field === 'string' && field) return field;
@@ -266,17 +288,13 @@ function parentArcIdOf(field: unknown, metadata: unknown): string | null {
 }
 
 /** Whether a range that begins at `start` (open when absent) has begun by `moment`. */
-function startsBy(start: string | undefined, moment: AxisTime): boolean {
-  if (start === undefined) return true;
-  const from = toAxisTime(start);
-  return from !== null && from <= moment;
+function startsBy(start: AxisTime | null | undefined, moment: AxisTime): boolean {
+  return start === undefined || (start !== null && start <= moment);
 }
 
 /** Whether a range that ends at `end` (open when absent) has not ended before `moment`. */
-function endsFrom(end: string | undefined, moment: AxisTime): boolean {
-  if (end === undefined) return true;
-  const until = toAxisTime(end);
-  return until !== null && until >= moment;
+function endsFrom(end: AxisTime | null | undefined, moment: AxisTime): boolean {
+  return end === undefined || (end !== null && end >= moment);
 }
 
 export class ExportService {
@@ -343,7 +361,7 @@ export class ExportService {
         await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
         options
       );
-      scoped = isFiltered ? this.applyFilters(data, options.filters!) : data;
+      scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
@@ -361,7 +379,9 @@ export class ExportService {
       );
     }
 
-    // Convert to export format
+    // Convert to export format, as an import takes it back
+    const settled = await this.settle(scoped, data, options.graphId, graph.calendar);
+    scoped = settled.data;
     const exportData = this.convertToExportFormat(scoped);
 
     // Req 4.4: embed the referenced entity when the caller asked for it and
@@ -386,6 +406,7 @@ export class ExportService {
         graphVersion: versionRef?.version ?? 0,
         checksum: '', // Will be calculated
         filters: options.scope === 'filtered' ? options.filters : undefined,
+        ...(settled.adjustments ? { adjustments: settled.adjustments } : {}),
         ...(graph.calendar ? { calendar: graph.calendar } : {}),
       },
       data: exportData,
@@ -409,6 +430,28 @@ export class ExportService {
       size,
       entityCount: this.countExportDataEntities(exportData),
     };
+  }
+
+  /** What the document holds of `scoped`, a part or all of the graph's `data`: what an import takes back. */
+  private async settle(
+    scoped: ResolvedGraphData,
+    data: ResolvedGraphData,
+    graphId: string,
+    calendar: WorldCalendarSet | undefined,
+    said: Pick<SettleOptions, 'when' | 'everyFault'> = {}
+  ): Promise<SettledGraph> {
+    return settleGraph(scoped, {
+      ...said,
+      graphId,
+      arcs: data.arcs,
+      calendar,
+      missingGraphs: await missingGraphs(scoped, graphId, (id) => this.graphIsThere(id)),
+    });
+  }
+
+  /** Whether the importer would find a graph a record names (a deleted one's record is still there). */
+  private async graphIsThere(graphId: string): Promise<boolean> {
+    return (await this.graphRepository.findById(graphId)) !== null;
   }
 
   /**
@@ -463,7 +506,10 @@ export class ExportService {
     }
 
     const data = await this.graphRepository.checkout(options.graphId, options.version);
-    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
+    const scoped =
+      options.scope === 'filtered' && options.filters
+        ? this.applyFilters(data, options.filters, (await this.graphRepository.findById(options.graphId))?.calendar)
+        : data;
 
     return (
       Object.keys(scoped.events).length +
@@ -514,7 +560,14 @@ export class ExportService {
       options
     );
 
-    const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
+    const { data: scoped, adjustments } = await this.settle(
+      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
+      data,
+      options.graphId,
+      graph.calendar
+    );
+
+    if (adjustments) hooks.onAdjusted?.(adjustments.counts);
 
     const filePath = outputPath || path.join(this.dataDir, 'exports', `export_${options.graphId}_${Date.now()}.json`);
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
@@ -541,6 +594,7 @@ export class ExportService {
       graphVersion: versionRef?.version ?? 0,
       checksum,
       filters: options.scope === 'filtered' ? options.filters : undefined,
+      ...(adjustments ? { adjustments } : {}),
       ...(graph.calendar ? { calendar: graph.calendar } : {}),
     };
 
@@ -803,7 +857,20 @@ export class ExportService {
 
   // Private helper methods
 
-  private applyFilters(data: ResolvedGraphData, filters: ExportFilters): ResolvedGraphData {
+  private applyFilters(
+    data: ResolvedGraphData,
+    filters: ExportFilters,
+    calendar: WorldCalendarSet | undefined
+  ): ResolvedGraphData {
+    // The range on the axis, exactly: a double cannot order moments a second
+    // apart past ±285,000 years. An end without a time is the whole of the
+    // day, month or year it names.
+    const bound = (value: string | undefined, edge: 'start' | 'end') =>
+      value === undefined ? undefined : toAxisTime(rangeBound(value, edge, calendar));
+    const range = filters.timeRange && {
+      start: bound(filters.timeRange.start, 'start'),
+      end: bound(filters.timeRange.end, 'end'),
+    };
     const result: ResolvedGraphData = {
       events: {},
       arcs: {},
@@ -827,7 +894,7 @@ export class ExportService {
     for (const [id, event] of Object.entries(data.events)) {
       const record = event as Record<string, unknown>;
       if (named && !arcsOfEvent(record.metadata).some((arcId) => named.has(arcId))) continue;
-      if (this.eventMatchesFilters(record, filters)) {
+      if (this.eventMatchesFilters(record, filters, range)) {
         result.events[id] = event;
       }
     }
@@ -841,7 +908,7 @@ export class ExportService {
     );
     for (const [id, arc] of Object.entries(data.arcs)) {
       if (named ? !named.has(id) : byEvent) continue;
-      if (this.arcOverlapsRange(arc as Record<string, unknown>, filters.timeRange)) {
+      if (this.arcOverlapsRange(arc as Record<string, unknown>, range)) {
         for (const needed of arcsNeededBy([{ arcId: id }], parents)) kept.add(needed);
       }
     }
@@ -882,7 +949,11 @@ export class ExportService {
     return result;
   }
 
-  private eventMatchesFilters(event: Record<string, unknown>, filters: ExportFilters): boolean {
+  private eventMatchesFilters(
+    event: Record<string, unknown>,
+    filters: ExportFilters,
+    range: FilterRange | undefined
+  ): boolean {
     // Check specific event IDs
     if (filters.eventIds && filters.eventIds.length > 0) {
       if (!filters.eventIds.includes(event.id as string)) {
@@ -891,11 +962,9 @@ export class ExportService {
     }
 
     // Check time range
-    if (filters.timeRange) {
-      // Exactly, on the axis: a double cannot order moments a second apart past ±285,000 years.
+    if (range) {
       const timestamp = toAxisTime(event.timestamp);
-      const { start, end } = filters.timeRange;
-      if (timestamp === null || !startsBy(start, timestamp) || !endsFrom(end, timestamp)) {
+      if (timestamp === null || !startsBy(range.start, timestamp) || !endsFrom(range.end, timestamp)) {
         return false;
       }
     }
@@ -918,7 +987,7 @@ export class ExportService {
   }
 
   /** Whether an arc and the range asked for have a moment in common; an end left out is open. */
-  private arcOverlapsRange(arc: Record<string, unknown>, range: ExportFilters['timeRange']): boolean {
+  private arcOverlapsRange(arc: Record<string, unknown>, range: FilterRange | undefined): boolean {
     if (!range) return true;
     const arcStart = toAxisTime(arc.start_time);
     const arcEnd = toAxisTime(arc.end_time);
@@ -940,28 +1009,18 @@ export class ExportService {
   }
 
   /**
-   * The document some contents of a graph would export as, without reading or
-   * writing the graph: a merge asks the importer about it before it commits.
-   * It carries no checksum, and embeds nothing.
+   * What an export of some contents of a graph would have to change or leave
+   * out, without reading or writing the graph: a merge asks before it commits.
+   * Said to the person merging, so its dates are as the graph shows them.
+   * `everyFault` finds what a record's first fault hides, too.
    */
-  documentOf(
-    graph: Pick<IGraph, 'id' | 'name' | 'description' | 'calendar'>,
-    data: ResolvedGraphData
-  ): AlthistoryExport {
-    return {
-      version: exportVersionOf({ events: Object.values(data.events), arcs: Object.values(data.arcs), embedded: [] }),
-      metadata: {
-        graphId: graph.id,
-        graphName: graph.name,
-        description: graph.description,
-        exportedAt: new Date().toISOString(),
-        sourceVersion: this.appVersion,
-        graphVersion: 0,
-        checksum: '',
-        ...(graph.calendar ? { calendar: graph.calendar } : {}),
-      },
-      data: this.convertToExportFormat(data),
-    };
+  async problemsOf(
+    graph: Pick<IGraph, 'id' | 'calendar'>,
+    data: ResolvedGraphData,
+    everyFault = false
+  ): Promise<GraphProblem[]> {
+    const when = (date: Date): string => formatHistoricalTimestamp(date, 'en-US', graph.calendar ?? null);
+    return (await this.settle(data, data, graph.id, graph.calendar, { when, everyFault })).problems;
   }
 
   private convertToExportFormat(data: ResolvedGraphData): ExportData {

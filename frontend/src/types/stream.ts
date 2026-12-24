@@ -19,6 +19,8 @@ export type StreamErrorCode =
   | 'WRITE_FAILED'
   | 'GRAPH_NOT_FOUND'
   | 'GRAPH_UNAVAILABLE'
+  /** Another write held the graph too long; nothing was saved, and the message can be sent again. */
+  | 'GRAPH_BUSY'
   | 'SUBSCRIPTION_LIMIT'
   | 'READ_ONLY_STREAM'
 
