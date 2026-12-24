@@ -3,6 +3,27 @@ import { useEffect, useState, type ReactNode } from 'react'
 /** How long a wait is let pass without a further word. */
 const PATIENCE_MS = 4000
 
+/** Seconds since this was mounted. */
+function useSecondsWaited(): number {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const started = Date.now()
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return seconds
+}
+
+/** Beside a form that is being sent: nothing at first, and after a few seconds that it is still going on. */
+export function StillWorking({ late }: { late?: ReactNode }) {
+  const isLate = useSecondsWaited() * 1000 >= PATIENCE_MS
+  return (
+    <p role="status" className="text-sm text-ink-secondary">
+      {isLate && <>Still working. {late}</>}
+    </p>
+  )
+}
+
 /**
  * Work on the server that is being waited for. After a few seconds it says
  * that it is still going on and for how long, so that a long wait does not
@@ -14,12 +35,7 @@ export function Waiting({ children, late }: {
   /** What to say once it takes long, after "Still working.": how long it may take, or what to do meanwhile. */
   late?: ReactNode
 }) {
-  const [seconds, setSeconds] = useState(0)
-  useEffect(() => {
-    const started = Date.now()
-    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
-    return () => clearInterval(timer)
-  }, [])
+  const seconds = useSecondsWaited()
   const isLate = seconds * 1000 >= PATIENCE_MS
 
   return (

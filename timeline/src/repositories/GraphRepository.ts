@@ -765,8 +765,17 @@ export class GraphRepository {
    * Branch a graph, from its newest version or from `version`. That version is
    * the branch's branch point, and its content the branch's first version, so
    * a later merge starts from it (`services/mergeHistory.ts`).
+   *
+   * `id` is the branch's id, for a request that can be sent again; whatever a
+   * stopped try left under it, which no list names, is removed first.
    */
-  async branch(sourceGraphId: string, name: string, description?: string, version?: number): Promise<Graph> {
+  async branch(
+    sourceGraphId: string,
+    name: string,
+    description?: string,
+    version?: number,
+    id?: string
+  ): Promise<Graph> {
     await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
@@ -789,7 +798,7 @@ export class GraphRepository {
 
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
-    const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
+    const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null, id);
 
     // Copy the state at the recorded fork point, read before anything is
     // written. A past version is read strictly: a record left out because it
@@ -799,6 +808,8 @@ export class GraphRepository {
       : await this.checkout(sourceGraphId);
 
     // Initialize version storage
+    checkpoint();
+    if (id !== undefined && !(await this.exists(id))) await this.versionRepository.clearUnlisted(id);
     await this.versionRepository.initializeGraph(branchGraph.id);
     if (forkVersion) await this.versionRepository.shareObjects(sourceGraphId, forkVersion.version, branchGraph.id);
 

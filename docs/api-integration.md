@@ -218,6 +218,13 @@ from if there is one, or the graph changed last.
 starts from the graph as it was at that version, and a merge between the two
 counts from there.
 
+A branch of thousands of events takes some seconds. If the answer gets lost on
+the way (a proxy that gave up, a dropped connection), the branch may have been
+made all the same. Send an `Idempotency-Key` header, a new UUID for each branch,
+and the request can be repeated: the same key answers with the branch it already
+made, or waits for the one still being made, and never makes a second. With
+another name or version it is a `409` `IDEMPOTENCY_KEY_REUSED`.
+
 ## Permissions
 
 | Permission | Grants |

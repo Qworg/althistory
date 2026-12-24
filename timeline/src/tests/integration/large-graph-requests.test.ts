@@ -73,6 +73,60 @@ describe('requests on a large graph (#171)', () => {
     return id;
   }
 
+  describe('a branch', () => {
+    const named = (id: string) => (graph: { parentGraphId?: string }) => graph.parentGraphId === id;
+    const branchesOf = async (id: string) =>
+      (await container.graphService.listGraphs({ limit: 1000 })).graphs.filter(named(id));
+
+    it('is one branch however often its request is sent, a retry while it is being made included', async () => {
+      const source = await worldWithEvent('Retried');
+      const send = () => post(`/graphs/${source}/branch`, { name: 'What if' }, { 'Idempotency-Key': 'key-0001' });
+
+      const answers = await Promise.all([send(), send(), send()]);
+      expect(answers.map((answer) => answer.status)).toEqual([201, 201, 201]);
+      expect(new Set(answers.map((answer) => answer.body.data.id as string)).size).toBe(1);
+      expect((await send()).body.data).toMatchObject({ id: answers[0].body.data.id, name: 'What if' });
+      expect(await branchesOf(source)).toHaveLength(1);
+
+      // Another key, or none, is another branch.
+      await post(`/graphs/${source}/branch`, { name: 'What if' }, { 'Idempotency-Key': 'key-0002' }).expect(201);
+      await post(`/graphs/${source}/branch`, { name: 'What if' }).expect(201);
+      expect(await branchesOf(source)).toHaveLength(3);
+    });
+
+    it('refuses a key that was sent with another branch, or whose branch is deleted, and one that is no key', async () => {
+      const source = await worldWithEvent('Refused');
+      const send = (name: string, key = 'key-0003') =>
+        post(`/graphs/${source}/branch`, { name }, { 'Idempotency-Key': key });
+      const made = await send('First').expect(201);
+      expect((await send('Second').expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      await container.graphService.deleteGraph(made.body.data.id);
+      expect((await send('First').expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      await send('First', 'short').expect(400);
+      expect(await branchesOf(source)).toHaveLength(0);
+    });
+
+    it('is made whole by a retry after a try that stopped half way', async () => {
+      const source = await worldWithEvent('Stopped');
+      const send = () => post(`/graphs/${source}/branch`, { name: 'What if' }, { 'Idempotency-Key': 'key-0004' });
+      // The service writes through a repository of its own, not the container's.
+      const { graphRepository: repository } = container.graphService as unknown as {
+        graphRepository: { mutateIndex: (...args: unknown[]) => Promise<void> };
+      };
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      // The version is recorded and the graph is not listed: what a stopped server leaves.
+      vi.spyOn(repository, 'mutateIndex').mockRejectedValueOnce(new Error('the disk is full'));
+      expect((await send()).status).toBe(500);
+      expect(await branchesOf(source)).toHaveLength(0);
+
+      const made = await send().expect(201);
+      expect(made.body.data.headVersion).toBe(0);
+      const listed = await request(app).get('/api/events').set({ 'X-API-Key': KEY, 'X-Graph-Id': made.body.data.id });
+      expect(listed.body.data).toHaveLength(1);
+      expect(await branchesOf(source)).toHaveLength(1);
+    });
+  });
+
   describe('a merge', () => {
     it('has its own time budget: a preview slower than any other request may be is still answered', async () => {
       const target = await worldWithEvent('Merged into');

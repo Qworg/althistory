@@ -2,6 +2,7 @@
  * Graph Service for business logic around multi-graph management
  */
 
+import { createHash } from 'crypto';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import {
   Graph,
@@ -32,6 +33,7 @@ import {
   NotFoundError,
   GraphBeingCopiedError,
   GraphNotDeletedError,
+  IdempotencyKeyReusedError,
   DataCorruptionError,
 } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
@@ -40,7 +42,7 @@ import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeW
 import type { ExportProblem } from './mergeExportCheck';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { checkpoint } from '@/utils/requestBudget';
+import { checkpoint, isCancellation } from '@/utils/requestBudget';
 import {
   type WorldCalendarSet,
   calendarSetFromInput,
@@ -690,10 +692,70 @@ export class GraphService {
     return versionRef;
   }
 
+  /** The branches being made for a request that can be sent again, by their id. */
+  private readonly branching = new Map<string, Promise<IGraph>>();
+  /** Branches that are listed, but whose live store was not built: a retry builds it. */
+  private readonly unbuiltBranches = new Set<string>();
+
   /**
-   * Branch a graph, from its newest version or from `request.version`.
+   * Branch a graph for a request that may be sent again (#171): the same
+   * `key` from the same caller makes one branch, however often it is sent. A
+   * client that got no answer can so ask again without making a second one.
+   *
+   * The branch's id is worked out from the key, so the answer survives a
+   * restart. A retry that comes while the first try is running waits for it.
    */
-  async branchGraph(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+  async branchGraphOnce(sourceGraphId: string, request: BranchGraphRequest, key: string, caller = ''): Promise<IGraph> {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([caller, sourceGraphId, key]))
+      .digest('hex');
+    const id = `graph_${digest.slice(0, 32)}`;
+    for (let running = this.branching.get(id); running; running = this.branching.get(id)) {
+      // However that try ended, what is there now says what is left to do.
+      await running.catch(() => undefined);
+      checkpoint();
+    }
+    const run = this.branchAs(id, sourceGraphId, request);
+    this.branching.set(id, run);
+    try {
+      return await run;
+    } finally {
+      if (this.branching.get(id) === run) this.branching.delete(id);
+    }
+  }
+
+  private async branchAs(id: string, sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+    const made = (await this.graphRepository.exists(id)) ? await this.graphRepository.findById(id) : null;
+    if (!made) return this.branchGraph(sourceGraphId, request, id);
+    if (made.status === 'deleted') {
+      throw new IdempotencyKeyReusedError(
+        'The branch this Idempotency-Key made has been deleted since; send a new key'
+      );
+    }
+    const name: unknown = request.name;
+    const version: unknown = request.version;
+    if (
+      (typeof name === 'string' ? name.trim() : name) !== made.name ||
+      (version !== undefined && version !== made.branchPoint)
+    ) {
+      throw new IdempotencyKeyReusedError('This Idempotency-Key was sent with another branch; send a new key');
+    }
+    if (this.unbuiltBranches.has(id)) await this.buildBranch(id);
+    return made.toJSON();
+  }
+
+  /** Build a branch's live store; one that could not be is built when its request is sent again. */
+  private async buildBranch(id: string): Promise<void> {
+    this.unbuiltBranches.add(id);
+    await this.onHeadReplaced?.(id, 'branch');
+    this.unbuiltBranches.delete(id);
+  }
+
+  /**
+   * Branch a graph, from its newest version or from `request.version`. The
+   * branch gets a new id unless one is given.
+   */
+  async branchGraph(sourceGraphId: string, request: BranchGraphRequest, id?: string): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
     const name: unknown = request.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
@@ -716,10 +778,13 @@ export class GraphService {
         sourceGraphId,
         request.name.trim(),
         request.description?.trim(),
-        ...(version === undefined ? [] : [request.version])
+        ...((id !== undefined ? [request.version, id] : version === undefined ? [] : [request.version]) as [
+          version?: number,
+          id?: string,
+        ])
       )
       .catch((error: unknown) => {
-        if (version === undefined || error instanceof AppError) throw error;
+        if (version === undefined || error instanceof AppError || isCancellation(error)) throw error;
         throw new DataCorruptionError(
           `No branch was made: a record of version ${String(version)} is missing or damaged, and leaving it out would read as a deletion in a later merge`,
           undefined,
@@ -750,7 +815,7 @@ export class GraphService {
           ? `Branched “${sourceGraph.name}” as “${branchGraph.name}”`
           : `Branched version ${String(version)} of “${sourceGraph.name}” as “${branchGraph.name}”`,
     });
-    await this.onHeadReplaced?.(branchGraph.id, 'branch');
+    await this.buildBranch(branchGraph.id);
 
     return branchGraph.toJSON();
   }

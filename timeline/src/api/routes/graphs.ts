@@ -7,7 +7,7 @@
 
 import { storedCalendarSet } from '@althistory/calendar';
 import { bodyInstant } from '../worldDates';
-import { Router, Response, NextFunction, RequestHandler } from 'express';
+import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
 import {
   RequestWithContainer,
   AuthenticatedRequest,
@@ -911,6 +911,19 @@ graphRoutes.post(
   }
 );
 
+/** The `Idempotency-Key` of a request that may be sent again, if it has one. */
+function idempotencyKeyOf(req: Request): string | undefined {
+  const key = req.get('Idempotency-Key');
+  if (key === undefined) return undefined;
+  if (!/^[\x21-\x7e]{8,200}$/.test(key)) {
+    throw new ValidationError(
+      'Idempotency-Key must be 8 to 200 visible characters: a new UUID for each branch',
+      'Idempotency-Key'
+    );
+  }
+  return key;
+}
+
 /**
  * POST /graphs/:id/branch - Create a branch from a graph, or from one of its versions
  */
@@ -923,7 +936,16 @@ graphRoutes.post(
 
       // The service checks the name and description, by type (#86).
       const request: BranchGraphRequest = req.body;
-      const branchGraph = await service.branchGraph(req.params.id, request);
+      const key = idempotencyKeyOf(req);
+      const branchGraph =
+        key === undefined
+          ? await service.branchGraph(req.params.id, request)
+          : await service.branchGraphOnce(
+              req.params.id,
+              request,
+              key,
+              (req as RequestWithContainer & AuthenticatedRequest).apiKey?.id
+            );
 
       res.status(201).json({
         success: true,

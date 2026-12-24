@@ -35,6 +35,35 @@ export function outcomeUnknown(error: unknown): boolean {
   return status === 0 || status === 502 || status === 504
 }
 
+/** Whether a request that failed may have done its work: `outcomeUnknown`, or an error of the server's own, which can come after it. */
+export function mayBeDone(error: unknown): boolean {
+  const status = statusOf(error)
+  return outcomeUnknown(error) || (status !== undefined && status >= 500)
+}
+
+/**
+ * Why a branch was not made, or that nobody knows whether it was. Its request
+ * carries an Idempotency-Key (`useBranchGraph`), so sending it again is safe.
+ */
+export function branchFailureText(error: unknown): string {
+  if (outcomeUnknown(error)) {
+    return (
+      'The server didn’t answer, so it is not known yet whether the branch was made: it may still be working on it. ' +
+      'Create it again as it is: if it was made you get that one, never a second.'
+    )
+  }
+  const message = error instanceof Error ? error.message.trim() : ''
+  const reason = !message ? 'The server did not say why.' : /[.!?]$/.test(message) ? message : `${message}.`
+  // An error of the server's own can come after the branch was made.
+  const after =
+    mayBeDone(error)
+      ? 'Try again; it never makes a second one.'
+      : reason.endsWith('Nothing was changed.')
+      ? 'Try again.'
+      : 'Nothing was changed; try again.'
+  return `Couldn't create the branch: ${reason} ${after}`
+}
+
 export type FailureKind = 'refused' | 'answered' | 'unanswered'
 
 function statusOf(error: unknown): number | undefined {

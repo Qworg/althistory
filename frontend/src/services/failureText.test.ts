@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
+import { branchFailureText, describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -28,6 +28,21 @@ describe('what a failed request is said to be', () => {
     expect(outOfTimeText(60000)).toBe(
       'The server stopped this because it took longer than its limit of 60 seconds. Nothing was changed.'
     )
+  })
+
+  it('says that a branch may have been made whenever it may have been, and that asking again is safe (#171)', () => {
+    for (const status of [0, 502, 504]) {
+      const text = branchFailureText(failed(status, 'The server did not answer in time.'))
+      expect(text).toMatch(/not known yet whether the branch was made.*never a second/)
+      expect(text).not.toMatch(/nothing was changed/i)
+    }
+    expect(branchFailureText(failed(500, 'The disk is full'))).toBe(
+      "Couldn't create the branch: The disk is full. Try again; it never makes a second one."
+    )
+    expect(branchFailureText(failed(404, 'Graph not found'))).toBe(
+      "Couldn't create the branch: Graph not found. Nothing was changed; try again."
+    )
+    expect(branchFailureText(failed(408, outOfTimeText(60000)))).toMatch(/Nothing was changed\. Try again\.$/)
   })
 
   it('gives a form whole sentences for why its write failed, and nothing for a 429 its notice tells', () => {

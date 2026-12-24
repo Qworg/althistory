@@ -16,6 +16,8 @@ import {
 } from '@/services/api'
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
+import { newId } from '@/services/clientIdentity'
+import { mayBeDone } from '@/services/failureText'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
@@ -453,13 +455,28 @@ export function useGraphContents(id: string, version: number | null) {
  * The branch records its parent and fork point, so it can be compared with and
  * merged back into the graph it came from. (A plain copy, `useGraphCopy`, does
  * not.)
+ *
+ * A branch asked for again after no answer came, unchanged, is sent with the
+ * same key: the server answers with the one it made, and makes no second.
  */
 export function useBranchGraph() {
   const queryClient = useQueryClient()
+  const unanswered = useRef<{ asked: string; key: string } | null>(null)
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: BranchGraphRequest }) => 
-      apiClient.graphs.branch(id, data),
+    mutationFn: async ({ id, data }: { id: string; data: BranchGraphRequest }) => {
+      const asked = JSON.stringify([id, data.branchName, data.description, data.version])
+      const key = unanswered.current?.asked === asked ? unanswered.current.key : newId()
+      unanswered.current = { asked, key }
+      try {
+        const branch = await apiClient.graphs.branch(id, data, key)
+        unanswered.current = null
+        return branch
+      } catch (error) {
+        if (!mayBeDone(error)) unanswered.current = null
+        throw error
+      }
+    },
     onSuccess: (newBranch, { id }) => {
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
       queryClient.invalidateQueries({ queryKey: graphKeys.branches(id) })

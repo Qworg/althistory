@@ -189,10 +189,11 @@ export class Graph implements IGraph {
   }
 
   /**
-   * Creates a branch of this graph
+   * Creates a branch of this graph, with a new id unless one is given
    */
-  branch(name: string, description?: string, branchPoint?: number | null): Graph {
+  branch(name: string, description?: string, branchPoint?: number | null, id?: string): Graph {
     return new Graph({
+      ...(id === undefined ? {} : { id }),
       name,
       description,
       parentGraphId: this.id,

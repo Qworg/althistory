@@ -3,6 +3,8 @@ import { ModalBase } from '@/components/modals/ModalBase'
 import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
+import { StillWorking } from '@/components/ui/Waiting'
+import { branchFailureText } from '@/services/failureText'
 import { formatEventDate } from '@/utils/historicalTime'
 import type { Event, Graph } from '@/types'
 
@@ -37,12 +39,6 @@ function defaultBranchDescription(event: Event): string {
     `Counterfactual branch diverging at “${event.description.trim()}” ` +
     `(${formatEventDate(event)}).`
   )
-}
-
-function errorMessage(error: unknown): string {
-  const message = error instanceof Error ? error.message.trim() : ''
-  if (!message) return 'The server did not say why.'
-  return /[.!?]$/.test(message) ? message : `${message}.`
 }
 
 export interface BranchFromEventDialogProps {
@@ -105,7 +101,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       })
       setCreated(branch)
     } catch (err) {
-      setError(errorMessage(err))
+      setError(branchFailureText(err))
     }
   }
 
@@ -245,12 +241,13 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
             />
           </div>
 
+          {isPending && <StillWorking late="A large graph can take a minute." />}
           {error && (
             <div
               role="alert"
               className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
             >
-              Couldn't create the branch: {error} Nothing was changed; try again.
+              {error}
             </div>
           )}
         </form>

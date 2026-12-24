@@ -431,11 +431,12 @@ export function storeApiKey(key: string): void {
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
 
 /**
- * How long a merge or its preview is waited for. The server's own limit
- * (`MERGE_TIMEOUT_MS`, a minute unless it is raised) is reached long before
- * this, and says that nothing was changed; giving up here could not say that.
+ * How long a merge, its preview or a branch is waited for. The server's own
+ * limit (a minute, unless `MERGE_TIMEOUT_MS` raises a merge's) is reached long
+ * before this, and says that nothing was changed; giving up here could not say
+ * that.
  */
-const MERGE_REQUEST_TIMEOUT_MS = 600_000
+const WHOLE_GRAPH_WRITE_TIMEOUT_MS = 600_000
 
 export class APIError extends Error {
   constructor(
@@ -1342,7 +1343,8 @@ class APIClient {
         },
 
         // Branching
-        branch: async (id: string, data: BranchGraphRequest): Promise<Graph> => {
+        /** `key`: the same one for the same branch, so that sending it again after no answer makes no second one. */
+        branch: async (id: string, data: BranchGraphRequest, key?: string): Promise<Graph> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = 
                     await this.client.post(`/graphs/${id}/branch`, {
@@ -1351,7 +1353,10 @@ class APIClient {
                         ...(data.version !== undefined ? { version: data.version } : {})
                         // Copying a graph of thousands of events can take longer than
                         // the default, and the branch is made whether or not we wait.
-                    }, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                    }, {
+                        timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS,
+                        ...(key ? { headers: { 'Idempotency-Key': key } } : {})
+                    })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1400,7 +1405,7 @@ class APIClient {
         ): Promise<GraphMergeResponse> => {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
-                    await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: MERGE_REQUEST_TIMEOUT_MS })
+                    await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,

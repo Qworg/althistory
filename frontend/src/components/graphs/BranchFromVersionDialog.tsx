@@ -3,6 +3,8 @@ import { ModalBase } from '@/components/modals/ModalBase'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
 import { useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
+import { StillWorking } from '@/components/ui/Waiting'
+import { branchFailureText } from '@/services/failureText'
 import type { Graph } from '@/types'
 
 /** The API's limit on a graph name. */
@@ -55,7 +57,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
         })
       )
     } catch (err) {
-      setError(`Couldn’t create the branch: ${reasonOf(err)} Nothing was changed.`)
+      setError(branchFailureText(err))
     }
   }
 
@@ -153,6 +155,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
                 className={field}
               />
             </div>
+            {branchGraph.isPending && <StillWorking late="A large graph can take a minute." />}
           </form>
         )}
         {error && (

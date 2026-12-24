@@ -151,11 +151,13 @@ describe('branching from a version (#184)', () => {
     await user.clear(name)
     await user.type(name, 'What if')
     await user.click(within(dialog).getByRole('button', { name: 'Create branch' }))
-    expect(send).toHaveBeenCalledWith('engine', {
+    const asked = {
       branchName: 'What if',
       description: 'Branched from version 3 (“Before the strike”).',
       version: 3,
-    })
+    }
+    // With the key that makes sending it again safe (#171).
+    expect(send).toHaveBeenCalledWith('engine', asked, expect.any(String))
     await user.click(await within(dialog).findByRole('button', { name: 'Switch to branch' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Couldn’t switch to “What if”: The server is busy.')
     await user.click(within(dialog).getByRole('button', { name: 'Switch to branch' }))

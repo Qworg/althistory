@@ -154,6 +154,12 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/** An `Idempotency-Key` that was sent before, with another request or for a branch that has been deleted since. */
+export class IdempotencyKeyReusedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+}
+
 /** A restore, or a permanent deletion, asked of a graph that is not deleted. */
 export class GraphNotDeletedError extends AppError {
   readonly statusCode = 409;

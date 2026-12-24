@@ -68,8 +68,8 @@ import type { SimulationResult } from '@/services/SimulationService';
 const INGEST_TIMEOUT_MS = 300_000;
 /** How long a simulation or an approval may take: the daemon writes as it goes before it answers. */
 const WRITE_TIMEOUT_MS = 120_000;
-/** How long a merge or its preview may take. The daemon has a limit of its own (`MERGE_TIMEOUT_MS`), and says when it is reached. */
-const MERGE_REQUEST_TIMEOUT_MS = 600_000;
+/** How long a merge, its preview or a branch may take. The daemon has a limit of its own for each, and says when it is reached. */
+const WHOLE_GRAPH_REQUEST_TIMEOUT_MS = 600_000;
 
 /**
  * The header the daemon reads to scope a request to one graph.
@@ -487,7 +487,11 @@ export class RemoteEngine implements IEngine {
   async branchGraph(id: string, name: string, version?: string): Promise<GraphSummaryDto> {
     const from = version === undefined ? {} : { version: parseVersionArgument(version) };
     try {
-      const res = await this.client.post(`/api/graphs/${graphSegment(id)}/branch`, { name, ...from });
+      const res = await this.client.post(
+        `/api/graphs/${graphSegment(id)}/branch`,
+        { name, ...from },
+        { timeout: WHOLE_GRAPH_REQUEST_TIMEOUT_MS }
+      );
       return this.toGraphSummary(unwrap(res.data));
     } catch (err) {
       return this.handleError(err, `branching graph ${id}`);
@@ -498,7 +502,7 @@ export class RemoteEngine implements IEngine {
     const merge = async (request: MergeGraphRequest): Promise<MergeResult> => {
       try {
         const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, request, {
-          timeout: MERGE_REQUEST_TIMEOUT_MS,
+          timeout: WHOLE_GRAPH_REQUEST_TIMEOUT_MS,
         });
         return res.data as MergeResult;
       } catch (err) {

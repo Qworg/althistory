@@ -294,14 +294,23 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/graphs/:id/branch': {
     summary: 'Branch a graph: copy it at its head, or at the `version` given, under a new name.',
+    headers: [
+      {
+        name: 'Idempotency-Key',
+        description:
+          'Optional: 8 to 200 characters, new for each branch (a UUID). Sent again with the same key, the request ' +
+          'answers with the branch it already made, or waits for the one it is making, instead of making a second.',
+      },
+    ],
     request: 'BranchGraphRequest',
     requestRequired: true,
     response: 'Graph',
     status: 201,
     auth: 'required',
     responses: {
-      400: 'The name is missing, or the version is not a non-negative integer.',
+      400: 'The name is missing, the version is not a non-negative integer, or the Idempotency-Key is not one.',
       404: 'The graph or the version does not exist.',
+      409: 'The Idempotency-Key was sent with another branch, or its branch has been deleted (code `IDEMPOTENCY_KEY_REUSED`).',
     },
   },
   'GET /api/graphs/:id/branches': {

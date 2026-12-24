@@ -1501,6 +1501,17 @@ export class VersionRepository {
   }
 
   /**
+   * Remove what a stopped attempt left of a graph that never was one: no list
+   * names it, so unlike `deleteGraph` this changes nothing anyone can see, and
+   * a request that runs out of time after it has still saved nothing.
+   */
+  async clearUnlisted(graphId: string): Promise<void> {
+    this.headTrees.delete(graphId);
+    this.packIndexes.delete(graphId);
+    await fs.promises.rm(this.getGraphDir(graphId), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+
+  /**
    * The names authors gave versions, by version number. Stored in
    * labels.json beside the version records, which are never rewritten.
    */

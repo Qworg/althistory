@@ -18,6 +18,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { reportApiError } from '@/services/rateLimitNotice'
+import { branchFailureText } from '@/services/failureText'
+import { StillWorking } from '@/components/ui/Waiting'
 import { branchLabel, deletedParentText } from './graphTree'
 import { DeleteGraphDialog } from './DeleteGraphDialog'
 import { DeletedGraphsTab } from './DeletedGraphsTab'
@@ -236,8 +238,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       setBranchDescription('')
       setShowBranchDialog(false)
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : 'The server did not say why.'
-      setBranchError(message)
+      setBranchError(branchFailureText(error))
     }
   }, [branchSource, branchName, branchDescription, branchGraph])
 
@@ -439,9 +440,10 @@ export const GraphManagerModal = memo(function GraphManagerModal({
             rows={2}
             className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-4 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
           />
+          {isBranching && <StillWorking late="A large graph can take a minute." />}
           {branchError && (
             <p role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
-              Couldn't create the branch: {branchError}
+              {branchError}
             </p>
           )}
         </form>
