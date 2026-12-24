@@ -13,7 +13,15 @@
  * the merge is a blend of two existing versions, not a chance to invent one.
  */
 
+import {
+  type WorldCalendarSet,
+  isoOfAxisTime,
+  readWorldTimestamp,
+  unreadDateReason,
+  withDatePrecision,
+} from '@althistory/calendar';
 import { EntityType } from '../models/Graph';
+import { LINK_TYPES, TEXT_LIMITS } from '../utils/inputLimits';
 
 /** Keys that would reach `Object.prototype` rather than the entity. */
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -169,4 +177,88 @@ export function describeMergedEntityProblems(
 ): string {
   const details = problems.map((problem) => `${problem.field} ${problem.message}`).join('; ');
   return `The merged ${entityType} '${entityId}' is not usable: ${details}`;
+}
+
+/** Text an entity cannot be without. */
+const REQUIRED_TEXT: Partial<Record<EntityType, readonly string[]>> = {
+  event: ['description', 'actor', 'target'],
+  arc: ['name'],
+};
+
+const DATES: Partial<Record<EntityType, ReadonlyArray<readonly [string, 'start' | 'end']>>> = {
+  event: [['timestamp', 'start']],
+  arc: [
+    ['start_time', 'start'],
+    ['end_time', 'end'],
+  ],
+};
+
+/**
+ * Read the values a person wrote into a blended payload, as the routes read
+ * them: a date by the one rule every door applies (the graph's own notation,
+ * then ISO 8601), stored as ISO with the precision it was given in; the text
+ * an entity needs, not blank and within its limit; a link's figures in range.
+ * A value taken from either side as it is stands: it is already stored.
+ */
+export function readMergedPayload(
+  entityType: EntityType,
+  targetEntity: Record<string, unknown>,
+  sourceEntity: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  calendar: WorldCalendarSet | undefined
+): { value: Record<string, unknown>; problems: MergedEntityProblem[] } {
+  const value = { ...payload };
+  const problems: MergedEntityProblem[] = [];
+  const written = (field: string): boolean =>
+    Object.prototype.hasOwnProperty.call(payload, field) &&
+    payload[field] !== targetEntity[field] &&
+    payload[field] !== sourceEntity[field];
+
+  for (const [field, edge] of DATES[entityType] ?? []) {
+    const text = payload[field];
+    if (!written(field) || typeof text !== 'string') continue;
+    const read = readWorldTimestamp(calendar, text, edge);
+    if (!read) {
+      problems.push({ field, message: `is not a date: ${unreadDateReason(calendar, text)}` });
+      continue;
+    }
+    value[field] = isoOfAxisTime(read.time);
+    if (entityType !== 'event') continue;
+    const metadata = (payload.metadata ?? targetEntity.metadata) as Record<string, unknown> | undefined;
+    // An ISO day beside a stated precision keeps it, as an edit does: the app sends the two together.
+    const stated = payload.metadata !== undefined && !!metadata && 'datePrecision' in metadata;
+    if (stated && read.precision === 'day' && !read.calendar) continue;
+    const dated = withDatePrecision(metadata, read);
+    if (metadata !== undefined || Object.keys(dated).length > 0) value.metadata = dated;
+  }
+  for (const field of REQUIRED_TEXT[entityType] ?? []) {
+    if (written(field) && typeof payload[field] === 'string' && (payload[field] as string).trim() === '') {
+      problems.push({ field, message: 'must not be blank' });
+    }
+  }
+  for (const [field, limit] of Object.entries(TEXT_LIMITS)) {
+    const text = payload[field];
+    if (written(field) && typeof text === 'string' && text.length > limit) {
+      problems.push({ field, message: `is longer than ${limit} characters` });
+    }
+  }
+  if (entityType === 'relationship') {
+    for (const field of ['weight', 'confidence']) {
+      const figure = payload[field];
+      if (written(field) && typeof figure === 'number' && (figure < 0 || figure > 1)) {
+        problems.push({ field, message: 'must be between 0 and 1' });
+      }
+    }
+    if (written('relationship_type') && !(LINK_TYPES as readonly unknown[]).includes(payload.relationship_type)) {
+      problems.push({ field: 'relationship_type', message: `must be one of ${LINK_TYPES.join(', ')}` });
+    }
+  }
+  if (
+    entityType === 'arc' &&
+    written('level') &&
+    !(Number.isInteger(payload.level) && (payload.level as number) >= 0)
+  ) {
+    problems.push({ field: 'level', message: 'must be a whole number, 0 or more' });
+  }
+  return { value, problems };
 }

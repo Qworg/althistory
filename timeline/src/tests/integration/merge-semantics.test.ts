@@ -44,10 +44,15 @@ import { ValidationError } from '@/utils/errors';
 const ENTITY_ID = 'event-conflict';
 const SECOND_ENTITY_ID = 'event-conflict-second';
 
+/** A whole event: a merge refuses to commit one the importer would refuse in its export. */
+function eventData(id: string, description: string): Record<string, unknown> {
+  return { id, description, actor: 'Actor', target: 'Target', timestamp: '1850-01-01T00:00:00.000Z' };
+}
+
 /** A commit that adds the shared entity with the given description. */
 function addEvent(description: string): EntityChanges {
   return {
-    added: [{ type: 'event', id: ENTITY_ID, data: { id: ENTITY_ID, description } }],
+    added: [{ type: 'event', id: ENTITY_ID, data: eventData(ENTITY_ID, description) }],
     modified: [],
     deleted: [],
   };
@@ -57,7 +62,7 @@ function addEvent(description: string): EntityChanges {
 function modifyEvent(description: string): EntityChanges {
   return {
     added: [],
-    modified: [{ type: 'event', id: ENTITY_ID, data: { id: ENTITY_ID, description } }],
+    modified: [{ type: 'event', id: ENTITY_ID, data: eventData(ENTITY_ID, description) }],
     deleted: [],
   };
 }
@@ -154,8 +159,8 @@ describe('Merge semantics (local execution)', () => {
 
     const add = (first: string, second: string): EntityChanges => ({
       added: [
-        { type: 'event', id: ENTITY_ID, data: { id: ENTITY_ID, description: first } },
-        { type: 'event', id: SECOND_ENTITY_ID, data: { id: SECOND_ENTITY_ID, description: second } },
+        { type: 'event', id: ENTITY_ID, data: eventData(ENTITY_ID, first) },
+        { type: 'event', id: SECOND_ENTITY_ID, data: eventData(SECOND_ENTITY_ID, second) },
       ],
       modified: [],
       deleted: [],
@@ -425,7 +430,7 @@ describe('Merge semantics (local execution)', () => {
       await container.graphRepository.commitChanges(
         target.id,
         {
-          added: [{ type: 'event', id: targetOnlyId, data: { id: targetOnlyId, description: 'target only' } }],
+          added: [{ type: 'event', id: targetOnlyId, data: eventData(targetOnlyId, 'target only') }],
           modified: [],
           deleted: [],
         },
@@ -435,7 +440,7 @@ describe('Merge semantics (local execution)', () => {
       await container.graphRepository.commitChanges(
         source.id,
         {
-          added: [{ type: 'event', id: sourceOnlyId, data: { id: sourceOnlyId, description: 'source only' } }],
+          added: [{ type: 'event', id: sourceOnlyId, data: eventData(sourceOnlyId, 'source only') }],
           modified: [],
           deleted: [],
         },

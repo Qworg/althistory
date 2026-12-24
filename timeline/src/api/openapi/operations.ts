@@ -278,7 +278,11 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/graphs/:id/merge': {
-    summary: 'Merge a source graph into this one.',
+    summary:
+      'Merge a source graph into this one: a three-way merge from the version the two last had in common. What only one ' +
+      'side changed, added or deleted applies by itself; a record both changed, or one changed and the other deleted, is ' +
+      'a conflict. `dryRun` previews it; send the versions the preview names as `expectedTargetVersion` and ' +
+      '`expectedSourceVersion` so that its choices are never applied to later edits.',
     request: 'MergeRequest',
     requestRequired: true,
     // The merged graph, with the merge result (the new version, the conflicts
@@ -286,7 +290,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'Graph',
     auth: 'required',
     responses: {
-      409: 'The merge was refused: conflicts that need a resolution, or anomalies in the result.',
+      400: 'The request cannot be read, or a combined value is not one its field can hold (a date that is not a date, say).',
+      409:
+        'Nothing was merged, and the body holds the whole report (`MergeReport`). `MERGE_CONFLICTS`: conflicts that ' +
+        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected.',
     },
   },
   'GET /api/graphs/:id/data': {
@@ -385,6 +392,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+  },
+  'POST /api/events/:id/restore': {
+    summary:
+      'Take back the deletion of an event: it returns under the same id, as the version history last held it, with the ' +
+      'links its deletion took and its place in the pressures that rest on it. What the graph no longer allows is left out and listed.',
+    response: 'RestoredEvent',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'No deletion of an event with this id is in the graph’s last 500 versions.',
+      409: 'The event is in the graph already.',
+    },
   },
   'GET /api/events/stats/count': {
     summary: 'How many events a graph has, with the filters applied.',

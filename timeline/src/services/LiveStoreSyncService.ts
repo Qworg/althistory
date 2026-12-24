@@ -120,7 +120,8 @@ function asNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
+/** An entity's metadata as an object, from the head's or from text. */
+export function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
   // The live store keeps metadata as a JSON string; a tree written from it can
   // carry the string form.
