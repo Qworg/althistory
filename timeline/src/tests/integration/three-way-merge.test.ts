@@ -533,6 +533,114 @@ describe('merging a branch', () => {
       expect(result.status, result.text).toBe(200);
       expect(result.body.warnings).toMatchObject(already);
     });
+
+    // What the graph held when it was branched, and what the branch then did.
+    type Entry = { type: 'event' | 'arc' | 'relationship' | 'pressure'; id: string; data: Body };
+    const day = (year: number): string => `${year}-01-01T00:00:00.000Z`;
+    const event = (id: string, year = 1850, extra: Body = {}): Entry => ({
+      type: 'event',
+      id,
+      data: { id, description: id, actor: 'a', target: 't', timestamp: day(year), metadata: {}, ...extra },
+    });
+    const arc = (id: string, from: number, to: number, level = 0, parent?: string): Entry => ({
+      type: 'arc',
+      id,
+      data: {
+        id,
+        name: id,
+        description: '',
+        start_time: day(from),
+        end_time: day(to),
+        level,
+        metadata: parent ? { parentArcId: parent } : {},
+      },
+    });
+    const link = (id: string, cause: string, effect: string): Entry => ({
+      type: 'relationship',
+      id,
+      data: {
+        id,
+        cause_event_id: cause,
+        effect_event_id: effect,
+        weight: 0.5,
+        confidence: 0.5,
+        evidence: 'x',
+        relationship_type: 'direct',
+      },
+    });
+    const pressure = (id: string, events: string[]): Entry => ({
+      type: 'pressure',
+      id,
+      data: { id, description: id, pressure_type: 'economic', confidence_score: 0.5, evidence_event_ids: events },
+    });
+    const inArc = { metadata: { arcId: 'a' } };
+    const inverted = [event('x', 1890), event('y', 1850), link('l', 'x', 'y')];
+    const loop = [event('x'), event('y'), link('l', 'x', 'y'), link('m', 'y', 'x')];
+
+    type Case = [name: string, held: Entry[], did: Body, refusedFor?: string];
+    it.each<Case>([
+      ['a cause that follows its effect by less', inverted, { modified: [event('x', 1870)] }],
+      ['a cause that follows its effect by more', inverted, { modified: [event('x', 1895)] }, 'temporal_inversion'],
+      [
+        'one missing event of a pressure dropped',
+        [event('x'), pressure('p', ['gone', 'lost'])],
+        { modified: [pressure('p', ['lost'])] },
+      ],
+      [
+        'another missing event of a pressure added',
+        [event('x'), pressure('p', ['gone'])],
+        { modified: [pressure('p', ['gone', 'lost'])] },
+        'orphan_reference',
+      ],
+      [
+        'the parent of an arc at a wrong level given another',
+        [arc('top', 1800, 1900), arc('p', 1800, 1900, 2, 'top'), arc('c', 1800, 1900, 5, 'p')],
+        { modified: [arc('p', 1800, 1900)] },
+      ],
+      [
+        'one of two missing fields filled',
+        [event('x', 1850, { actor: '', target: '' })],
+        { modified: [event('x', 1850, { actor: '' })] },
+      ],
+      ['an arc less reversed', [arc('a', 1900, 1800)], { modified: [arc('a', 1860, 1800)] }],
+      ['an arc more reversed', [arc('a', 1900, 1800)], { modified: [arc('a', 1950, 1800)] }, 'invalid_export'],
+      [
+        'a loop of causes that another link closes now',
+        [...loop, link('n', 'x', 'y')],
+        { deleted: [link('l', 'x', 'y')] },
+      ],
+      [
+        'a loop of causes beside the one that was there',
+        [...loop, event('w')],
+        { added: [link('n', 'x', 'w'), link('o', 'w', 'y')] },
+        'causal_cycle',
+      ],
+      ['a link beside one out of order, which closes no loop', inverted, { added: [link('m', 'y', 'x')] }],
+      [
+        'an arc put within its parent, though its level is wrong',
+        [arc('p', 1820, 1880), arc('c', 1800, 1900, 3, 'p')],
+        { modified: [arc('p', 1800, 1900)] },
+      ],
+      [
+        'an event given its actor, though it lies outside its arc',
+        [arc('a', 1800, 1850), event('x', 1870, { ...inArc, actor: '' })],
+        { modified: [event('x', 1870, inArc)] },
+      ],
+      [
+        'an arc put the right way round, though an event lies outside it',
+        [arc('a', 1900, 1800), event('x', 1950, inArc)],
+        { modified: [arc('a', 1800, 1900)] },
+      ],
+    ])('%s', async (_name, held, did, refusedFor) => {
+      const target = await newGraph();
+      await legacy(target, { added: held });
+      const branch = await branchOf(target);
+      await legacy(branch, did);
+      const result = await merge(target, branch);
+      expect(result.status, result.text).toBe(refusedFor ? 409 : 200);
+      if (refusedFor) expect(result.body.anomalies).toMatchObject([{ type: refusedFor }]);
+      else expect(result.body.warnings).toMatchObject(already);
+    });
   });
 
   it('refuses choices made on a preview of versions that have moved on', async () => {

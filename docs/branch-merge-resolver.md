@@ -171,11 +171,13 @@ numbers and dates also take a value of your own, checked as you type.
 
 The merged graph is checked in the preview and again when merging. Only what the
 merge itself would break is reported: a problem the target had already does not
-make it unmergeable.
+make it unmergeable, unless the merge makes it worse (an event further outside
+its arc, a cause later still after its effect). Putting one fault of a record
+right does not make the merge answer for another the record had.
 
 | `type` | The result would have |
 | :--- | :--- |
-| `causal_cycle` | causal links that lead back to where they start |
+| `causal_cycle` | causal links between events at one moment that lead back to where they start (a loop through a link out of order is that link's `temporal_inversion`) |
 | `temporal_inversion` | a cause after its effect (the same moment is allowed; the one rule is `utils/causalOrder.ts`) |
 | `orphan_relationship` | a link to an event that is not there |
 | `orphan_reference` | an arc in a parent, or a pressure on an event or arc, that is not there |
