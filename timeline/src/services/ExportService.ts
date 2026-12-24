@@ -24,6 +24,7 @@ import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
+import { pressureWithin } from './CopyVersioning';
 import { createLogger, ILogger } from '../utils/logger';
 import { rangeBound } from '../utils/rangeBound';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
@@ -928,22 +929,15 @@ export class ExportService {
       }
     }
 
-    // Keep pressures that reference included arcs, naming only the arcs and
-    // events the document holds: the importer refuses a pressure that names
-    // an arc or an event it does not (#81).
+    // Keep pressures on an included arc (or, on no arc, resting on an included
+    // event), naming only the arcs and events the document holds: the importer
+    // refuses a pressure that names an arc or an event it does not (#81).
     const includedArcIds = new Set(Object.keys(result.arcs));
     for (const [id, pressure] of Object.entries(data.pressures)) {
-      const p = pressure as Record<string, unknown>;
-      const affectedArcs = Array.isArray(p.affected_arc_ids) ? (p.affected_arc_ids as string[]) : [];
-
-      if (affectedArcs.some((arcId) => includedArcIds.has(arcId))) {
-        const evidence = Array.isArray(p.evidence_event_ids) ? (p.evidence_event_ids as string[]) : [];
-        result.pressures[id] = {
-          ...p,
-          affected_arc_ids: affectedArcs.filter((arcId) => includedArcIds.has(arcId)),
-          evidence_event_ids: evidence.filter((eventId) => includedEventIds.has(eventId)),
-        };
-      }
+      const within = pressureWithin(pressure as Record<string, unknown>, (label, named) =>
+        (label === 'Arc' ? includedArcIds : includedEventIds).has(named)
+      );
+      if (within) result.pressures[id] = within;
     }
 
     return result;

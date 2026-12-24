@@ -1283,14 +1283,14 @@ the key is revoked or deleted.
 
 | `kind` | When | Fields |
 | --- | --- | --- |
-| `entities` | Events, arcs or links were created, updated or deleted. | `operation`, `entities: [{type, id}]`, `summary` ("Added event “Census of 1851”"). A deleted event's links are listed with it. |
+| `entities` | Events, arcs, links or kept pressures were created, updated or deleted. | `operation`, `entities: [{type, id}]`, `summary` ("Added event “Census of 1851”"). A deleted event's links are listed with it. |
 | `replaced` | A branch, rollback, merge or import replaced the graph as a whole, once the app serves the new head. | `reason`, `counts`, `summary`. Refetch everything. |
 | `graph` | A graph was made, renamed, given or stripped of a calendar, or deleted. | `operation`, `fields`, `name`, `summary`. |
 | `generation` | A generation job moved. | `jobId`, `status`, `phase`, `progress`, `message`, `source`, `written`. |
 
-Pressures are not stored: the app infers them from the events on every read, so a
-pressure's change is the change of the events, arcs and links behind it, and a
-reader refetches the pressures when it hears one of those.
+A pressure that is kept is announced like any other record (`type` `pressure`).
+One that is only suggested is found in the events on every read, so a reader
+refetches the pressures when it hears of a change to the events or arcs too.
 
 **Who.** `actor` is `{kind, name, keyId}`: `person` (the web app), `agent` (an MCP
 server), `cli`, `api`, `generation` (a job, named after the key that started it)

@@ -582,6 +582,20 @@ export class GraphWriteVersioningService {
   }
 
   /**
+   * Store a pressure in the graph. The version store is the only one that
+   * holds pressures, so a commit that fails has changed nothing.
+   */
+  async recordPressure(graphId: string, id: string, data: Record<string, unknown>, summary?: string): Promise<void> {
+    await this.commit(
+      graphId,
+      { added: [{ type: 'pressure', id, data }], modified: [], deleted: [] },
+      'create',
+      summary ?? describeEntityWrite('create', 'pressure', { data }),
+      { undoneOnFailure: true }
+    );
+  }
+
+  /**
    * Announce a write whose version could not be made and whose undo failed:
    * it is in the live store, unversioned. ("Added event “X” (not versioned)".)
    */
@@ -632,7 +646,9 @@ export class GraphWriteVersioningService {
     // A pressure that rests on a deleted event lets go of it (#81).
     if (type === 'event' || type === 'arc') this.releasePressures(changes, await this.headPressures(graphId));
 
-    await this.commit(graphId, changes, 'delete', describeEntityWrite('delete', type, context));
+    // Nothing but the version holds a pressure: a commit that fails removed none.
+    const options = { undoneOnFailure: type === 'pressure' };
+    await this.commit(graphId, changes, 'delete', describeEntityWrite('delete', type, context), options);
   }
 
   /**

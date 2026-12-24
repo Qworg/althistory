@@ -94,7 +94,7 @@ export interface CopyProgress {
  */
 export interface CopyPlan {
   arcs?: ReadonlyMap<string, { parent: string | null; level: number }>;
-  /** How many events and arcs the copy's first version holds (pressures are not versioned). */
+  /** How many events and arcs the copy's first version holds (its pressures are not counted). */
   versionedNodes?: number;
 }
 

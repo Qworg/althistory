@@ -17,6 +17,7 @@ import {
   placedEvent,
   sameValue,
 } from '@/services/entityRules';
+import { assertIdNotAPressures, keptPressureIds } from '@/services/keptPressures';
 
 const logger = createLogger('EventRoutes');
 
@@ -181,6 +182,7 @@ eventRoutes.post(
         causalService,
       } = await req.container.graphScopedRepositories(requireGraphId(req));
       await assertIdNotALinks(eventData.id, causalService);
+      await assertIdNotAPressures(eventData.id, keptPressureIds(req.container.graphRepository, requireGraphId(req)));
       // An arc it names must be one of the graph's, and hold its date.
       await assertEventPlacement(placementReaders(req, arcRepository), placedEvent(eventData));
       const event = await repository.create(eventData);

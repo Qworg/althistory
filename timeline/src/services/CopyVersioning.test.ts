@@ -66,6 +66,7 @@ describe('versionCopyFromHead (#35)', () => {
       'event:e1',
       'event:e2',
       'event:e3',
+      'pressure:p1',
       'relationship:l1',
       'relationship:l2',
       'relationship:l3',

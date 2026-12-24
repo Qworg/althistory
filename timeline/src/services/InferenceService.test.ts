@@ -282,7 +282,19 @@ describe('InferenceService - Pattern Detection', () => {
     });
 
     it('should not detect pressures for events too spread out in time', () => {
+      // Too spread out for this history, in which something happens every day.
+      const daily = Array.from(
+        { length: 14 },
+        (_, day) =>
+          new Event({
+            description: 'A letter is sent',
+            actor: 'Clerk',
+            target: 'Office',
+            timestamp: new Date(Date.UTC(2023, 0, 2 + day)),
+          })
+      );
       const events = [
+        ...daily,
         new Event({
           description: 'Trade agreement signed',
           actor: 'Government A',

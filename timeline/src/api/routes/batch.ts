@@ -48,6 +48,7 @@ import {
   suppliedIdProblem,
   withoutArcs,
 } from '@/services/entityRules';
+import { assertIdNotAPressures, keptPressureIds } from '@/services/keptPressures';
 import type { Event } from '@/models/Event';
 import { TransactionUndo, type UndoFailure } from './batchUndo';
 import { TemporalConstraintError, errorCodeOf } from '@/utils/errors';
@@ -553,7 +554,8 @@ batchRoutes.post(
     );
 
     const calendarOf = calendarLookup(req);
-    const readers = placementLookup(arcRepository, causalService, calendarOf);
+    const keptIds = keptPressureIds(req.container.graphRepository, requireGraphId(req));
+    const readers = placementLookup(arcRepository, causalService, calendarOf, keptIds);
     for (let i = 0; i < events.length; i++) {
       let eventData = events[i];
 
@@ -691,7 +693,8 @@ batchRoutes.post(
     }
 
     const calendarOf = calendarLookup(req);
-    const readers = placementLookup(arcRepository, causalService, calendarOf);
+    const keptIds = keptPressureIds(req.container.graphRepository, requireGraphId(req));
+    const readers = placementLookup(arcRepository, causalService, calendarOf, keptIds);
     const createdAt = new Map<string, number>();
     /** The arcs that were not made and are not in `failed` yet (skipped, or left out by lenient validation), with why. */
     const notMade = new Map<number, string>();
@@ -1131,6 +1134,7 @@ batchRoutes.post(
     }
     // What every step finds, to put back if the transaction fails.
     const undo = new TransactionUndo(eventRepository, causalService, arcSession);
+    const keptIds = keptPressureIds(req.container.graphRepository, requireGraphId(req));
 
     for (let i = 0; i < operations.length; i++) {
       const op = operations[i];
@@ -1139,7 +1143,7 @@ batchRoutes.post(
       try {
         switch (op.type) {
           case 'create_event': {
-            await assertNewEntity(op.data, causalService);
+            await assertNewEntity(op.data, causalService, keptIds);
             const event = await eventRepository.create(
               (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'event')) as unknown as Parameters<
                 typeof eventRepository.create
@@ -1152,7 +1156,7 @@ batchRoutes.post(
           }
 
           case 'create_arc': {
-            await assertNewEntity(op.data, causalService);
+            await assertNewEntity(op.data, causalService, keptIds);
             const arc = await arcSession.create(
               (await readStepDates(op.data as Record<string, unknown>, calendarOf, 'arc')) as unknown as Parameters<
                 typeof arcSession.create
@@ -1422,10 +1426,12 @@ function leftSteps(steps: BatchStep[], failures: UndoFailure[]): BatchStep[] {
 /** A transaction step's new event or arc: refused for an id or metadata it cannot be stored with. */
 async function assertNewEntity(
   data: { id?: unknown; metadata?: unknown },
-  links: Pick<CausalService, 'getAllRelationships'>
+  links: Pick<CausalService, 'getAllRelationships'>,
+  keptIds: ReturnType<typeof keptPressureIds>
 ): Promise<void> {
   assertEntityFields(data, { isNew: true });
   await assertIdNotALinks(data.id, links);
+  await assertIdNotAPressures(data.id, keptIds);
 }
 
 // Validation helpers
@@ -1488,13 +1494,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
 /**
  * What a new event or arc of a batch cannot be stored with, whatever
  * `validation` says (`entityRules.ts`): an id nothing could reach it by or
- * that a link holds, metadata that is not an object, an arc the event does
+ * that a link or a kept pressure holds, metadata that is not an object, an arc the event does
  * not lie in. The arcs and the link ids are read once for the batch.
  */
 function placementLookup(
   arcRepository: Pick<ArcRepository, 'findById'>,
   causalService: Pick<CausalService, 'getAllRelationships'>,
-  calendarOf: () => Promise<WorldCalendarSet | undefined>
+  calendarOf: () => Promise<WorldCalendarSet | undefined>,
+  keptIds: ReturnType<typeof keptPressureIds>
 ) {
   const arcs = new Map<string, ReturnType<ArcRepository['findById']>>();
   const arcOnce = {
@@ -1513,6 +1520,7 @@ function placementLookup(
     if (problems.length > 0) return problems;
     try {
       await assertIdNotALinks(data.id, linksOnce);
+      await assertIdNotAPressures(data.id, keptIds);
     } catch (error) {
       if (!(error instanceof ValidationError)) throw error;
       return [error.message];

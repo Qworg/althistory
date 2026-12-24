@@ -1,0 +1,287 @@
+/**
+ * The pressures a person has kept, and the ones the graph suggests beside them.
+ *
+ * Detecting (`pressureDetection.ts`) writes nothing: a pressure it finds is a
+ * suggestion. A kept one is a record of the graph, in its version history,
+ * its exports, copies and merges, linked to the events it rests on and the
+ * arcs it acts on, until it is removed. Pressures are held in the version
+ * store alone; the live store has none.
+ *
+ * Run what writes as the only write on the graph (`withGraphWrite`): it checks
+ * what is there, then writes.
+ */
+
+import { type AxisTime, toAxisTime, type WorldCalendarSet } from '@althistory/calendar';
+import type { Container } from '../container';
+import type { Arc } from '../models/Arc';
+import type { Event } from '../models/Event';
+import { type IInferredPressure, InferredPressure, type PressureType } from '../models/InferredPressure';
+import { IntegrityError, NotFoundError, ValidationError } from '../utils/errors';
+import { checkTextLimits } from '../utils/inputLimits';
+import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
+import { arcsOf, isScore, suppliedIdProblem } from './entityRules';
+import { pressureId, restingOn, surestFirst } from './pressureDetection';
+
+export const PRESSURE_TYPES: readonly PressureType[] = ['social', 'economic', 'political', 'environmental'];
+
+export function isPressureType(value: unknown): value is PressureType {
+  return (PRESSURE_TYPES as readonly unknown[]).includes(value);
+}
+
+export interface PressureRecord extends IInferredPressure {
+  /** `kept`: a record of the graph. `suggested`: found by rule just now, and stored nowhere. */
+  status: 'kept' | 'suggested';
+  /** Not to be relied on: only suggested, or kept with a confidence below one half. */
+  tentative: boolean;
+  /** The arcs it acts on. */
+  affected_arc_ids: string[];
+}
+
+type PressureContainer = Pick<
+  Container,
+  'graphRepository' | 'graphScopedRepositories' | 'graphWriteVersioningService' | 'inferenceService'
+>;
+
+const texts = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+
+function recordOf(pressure: InferredPressure, status: PressureRecord['status'], arcIds: string[]): PressureRecord {
+  return {
+    ...pressure.toJSON(),
+    affected_arc_ids: arcIds,
+    status,
+    tentative: status === 'suggested' || pressure.isTentative(),
+  };
+}
+
+/** A stored pressure as it is read: what its events say of it is read from them, so an edited event shows. */
+function keptRecord(id: string, data: Record<string, unknown>, events: ReadonlyMap<string, Event>): PressureRecord {
+  const ids = texts(data.evidence_event_ids);
+  const pressure = new InferredPressure({
+    id,
+    description: String(data.description ?? '').trim() || 'A pressure without a description',
+    confidence_score: isScore(data.confidence_score) ? data.confidence_score : 0,
+    pressure_type: isPressureType(data.pressure_type) ? data.pressure_type : 'social',
+    evidence_event_ids: ids,
+    ...restingOn(ids.flatMap((eventId) => events.get(eventId) ?? [])),
+  });
+  return recordOf(pressure, 'kept', texts(data.affected_arc_ids));
+}
+
+/**
+ * The arcs a pressure acts on: those its events are placed in, or where none
+ * is placed in any, those whose span holds the whole of its time.
+ */
+function arcsActedOn(events: readonly Event[], arcs: readonly Arc[]): string[] {
+  const named = new Set(events.flatMap((event) => arcsOf(event.metadata)));
+  const placed = arcs.filter((arc) => named.has(arc.id));
+  if (placed.length > 0) return placed.map((arc) => arc.id);
+  const times = events.map((event) => toAxisTime(event.timestamp)).filter((time): time is AxisTime => time !== null);
+  if (times.length === 0) return [];
+  const [start, end] = [times.reduce((a, b) => (b < a ? b : a)), times.reduce((a, b) => (b > a ? b : a))];
+  return arcs
+    .filter((arc) => {
+      const [from, to] = [toAxisTime(arc.start_time), toAxisTime(arc.end_time)];
+      return from !== null && to !== null && from <= start && to >= end;
+    })
+    .map((arc) => arc.id);
+}
+
+/** Whether a suggestion says what a kept pressure says: the same kind, on at least half of the same events. */
+function saysTheSame(suggested: InferredPressure, kept: PressureRecord): boolean {
+  if (suggested.pressure_type !== kept.pressure_type) return false;
+  const held = new Set(kept.evidence_event_ids);
+  const shared = suggested.evidence_event_ids.filter((id) => held.has(id)).length;
+  return shared * 2 >= suggested.evidence_event_ids.length;
+}
+
+/**
+ * Every pressure of a graph, the surest first: the kept ones, and unless only
+ * those are asked for, what its events suggest that is not kept already.
+ */
+export async function readPressures(
+  container: PressureContainer,
+  graphId: string,
+  calendar: WorldCalendarSet | undefined,
+  status?: PressureRecord['status']
+): Promise<PressureRecord[]> {
+  const { eventRepository, arcRepository } = await container.graphScopedRepositories(graphId);
+  const { pressures: stored } = await container.graphRepository.checkoutSelected(graphId, { pressures: 'all' });
+  const events = await eventRepository.findAll();
+  const byId = new Map(events.map((event) => [event.id, event]));
+  const kept = Object.entries(stored).map(([id, data]) => keptRecord(id, data, byId));
+  if (status === 'kept') return kept.sort(byConfidence);
+
+  const arcs = await arcRepository.findAll();
+  const found = await container.inferenceService.detectPressures(events, calendar);
+  const suggested = found
+    .filter((pressure) => !kept.some((record) => saysTheSame(pressure, record)))
+    .map((pressure) => {
+      const evidence = pressure.evidence_event_ids.flatMap((id) => byId.get(id) ?? []);
+      return recordOf(pressure, 'suggested', arcsActedOn(evidence, arcs));
+    });
+  return (status === 'suggested' ? suggested : [...kept, ...suggested]).sort(byConfidence);
+}
+
+const byConfidence = (a: PressureRecord, b: PressureRecord): number =>
+  surestFirst(a, b) || (a.status === b.status ? 0 : a.status === 'kept' ? -1 : 1);
+
+/** A list of ids a body gives, each once; refused when it is not one. */
+function idList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || !value.every((id) => typeof id === 'string' && id !== '')) {
+    throw new ValidationError(`${field} must be a list of ids`, field, value);
+  }
+  return [...new Set(value as string[])];
+}
+
+/** Store a pressure in the graph: one it suggested, or one a person or a program puts into words itself. */
+export async function keepPressure(
+  container: PressureContainer,
+  graphId: string,
+  body: unknown
+): Promise<PressureRecord> {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    throw new ValidationError('The body must be a pressure', undefined, body);
+  }
+  const given = body as Record<string, unknown>;
+  const { pressure_type: type, description, confidence_score: confidence } = given;
+  if (!isPressureType(type)) {
+    throw new ValidationError(`pressure_type must be one of: ${PRESSURE_TYPES.join(', ')}`, 'pressure_type', type);
+  }
+  if (typeof description !== 'string' || description.trim() === '') {
+    throw new ValidationError('description is required', 'description', description);
+  }
+  checkTextLimits(given, ['description']);
+  if (!isScore(confidence)) {
+    throw new ValidationError('confidence_score must be a number from 0 to 1', 'confidence_score', confidence);
+  }
+  const eventIds = idList(given.evidence_event_ids, 'evidence_event_ids');
+  if (eventIds.length === 0) {
+    throw new ValidationError('evidence_event_ids must name at least one event', 'evidence_event_ids', eventIds);
+  }
+  const idProblem = suppliedIdProblem(given.id);
+  if (idProblem) throw new ValidationError(idProblem, 'id', given.id);
+
+  const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(graphId);
+  const events: Event[] = [];
+  for (const id of eventIds) {
+    const event = await eventRepository.findById(id);
+    if (!event) throw new NotFoundError(`Event with ID ${id} is not in this graph`, 'Event', id);
+    events.push(event);
+  }
+  const arcs = await arcRepository.findAll();
+  let arcIds: string[];
+  if (given.affected_arc_ids === undefined || given.affected_arc_ids === null) {
+    arcIds = arcsActedOn(events, arcs);
+  } else {
+    arcIds = idList(given.affected_arc_ids, 'affected_arc_ids');
+    const gone = arcIds.find((id) => !arcs.some((arc) => arc.id === id));
+    if (gone !== undefined) throw new NotFoundError(`Arc with ID ${gone} is not in this graph`, 'Arc', gone);
+  }
+
+  const id = (given.id as string | null | undefined) ?? pressureId(type, eventIds);
+  const { pressures } = await container.graphRepository.checkoutSelected(graphId, { pressures: [id] });
+  if (entry(pressures, id)) throw new IntegrityError(`Pressure ${id} is kept already`, 'pressure_exists');
+  await assertIdIsFree(id, { eventRepository, arcs, causalService });
+
+  const data = {
+    id,
+    description: description.trim(),
+    confidence_score: confidence,
+    pressure_type: type,
+    evidence_event_ids: eventIds,
+    affected_arc_ids: arcIds,
+  };
+  await container.graphWriteVersioningService.recordPressure(graphId, id, data);
+  return keptRecord(id, data, new Map(events.map((event) => [event.id, event])));
+}
+
+/** Ids are one set across a graph's document, which the importer refuses a repeat in. */
+async function assertIdIsFree(
+  id: string,
+  among: {
+    eventRepository: { findById(id: string): Promise<unknown> };
+    arcs: readonly Arc[];
+    causalService: { getAllRelationships(): Promise<ReadonlyArray<{ id?: string }>> };
+  }
+): Promise<void> {
+  const taken = (await among.eventRepository.findById(id))
+    ? 'an event'
+    : among.arcs.some((arc) => arc.id === id)
+      ? 'an arc'
+      : (await among.causalService.getAllRelationships()).some((link) => link.id === id)
+        ? 'a link'
+        : null;
+  if (taken) throw new ValidationError(`The id "${id}" is already used by ${taken} in this graph`, 'id', id);
+}
+
+/** The ids of the pressures a graph keeps, read at most once, and only when asked for. */
+export function keptPressureIds(
+  graphRepository: Pick<Container['graphRepository'], 'getHeadIds'>,
+  graphId: string
+): () => Promise<ReadonlySet<string>> {
+  let ids: Promise<ReadonlySet<string>> | undefined;
+  return () => (ids ??= graphRepository.getHeadIds(graphId, 'pressure').then((found) => new Set(found)));
+}
+
+/** Refuse a new event's or arc's given id that a kept pressure holds. */
+export async function assertIdNotAPressures(id: unknown, kept: () => Promise<ReadonlySet<string>>): Promise<void> {
+  if (typeof id !== 'string' || id === '') return;
+  if ((await kept()).has(id)) {
+    throw new ValidationError(`The id "${id}" is already used by a pressure in this graph`, 'id', id);
+  }
+}
+
+/** Take a kept pressure out of the graph. Its events and arcs stay as they are. */
+export async function removePressure(container: PressureContainer, graphId: string, id: string): Promise<void> {
+  const { pressures } = await container.graphRepository.checkoutSelected(graphId, { pressures: [id] });
+  if (!entry(pressures, id)) throw new NotFoundError(`No pressure with ID ${id} is kept in this graph`, 'Pressure', id);
+  await container.graphWriteVersioningService.recordDeletion(graphId, 'pressure', id);
+}
+
+export interface RestoredPressure {
+  pressure: PressureRecord;
+  /** The version whose deletion this takes back. */
+  deletedInVersion: number;
+}
+
+/** Put a removed pressure back under the same id, without the events and arcs that have gone since. */
+export async function restoreRemovedPressure(
+  container: PressureContainer,
+  graphId: string,
+  id: string
+): Promise<RestoredPressure> {
+  const { graphRepository } = container;
+  const inHead = await graphRepository.checkoutSelected(graphId, { pressures: [id] });
+  if (entry(inHead.pressures, id)) {
+    throw new IntegrityError(`Pressure ${id} is in the graph: there is nothing to restore`, 'pressure_exists');
+  }
+  const deletion = await findDeletion(graphRepository, graphId, 'pressure', id, {
+    a: 'a pressure',
+    resource: 'Pressure',
+  });
+  const what = `Pressure ${id}`;
+  const before = await graphRepository
+    .checkoutSelected(graphId, { pressures: [id] }, { strict: true }, deletion.from)
+    .catch((error: unknown) => {
+      throw unreadableDeletion(graphId, what, deletion.from, error);
+    });
+  const stored = entry(before.pressures, id);
+  if (!stored) throw unreadableDeletion(graphId, what, deletion.from);
+
+  const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(graphId);
+  const arcs = await arcRepository.findAll();
+  await assertIdIsFree(id, { eventRepository, arcs, causalService });
+  const events = new Map<string, Event>();
+  for (const eventId of texts(stored.evidence_event_ids)) {
+    const event = await eventRepository.findById(eventId);
+    if (event) events.set(eventId, event);
+  }
+  const data = {
+    ...stored,
+    evidence_event_ids: [...events.keys()],
+    affected_arc_ids: texts(stored.affected_arc_ids).filter((arcId) => arcs.some((arc) => arc.id === arcId)),
+  };
+  await container.graphWriteVersioningService.recordPressure(graphId, id, data, 'Restored a pressure');
+  return { pressure: keptRecord(id, data, events), deletedInVersion: deletion.version };
+}
