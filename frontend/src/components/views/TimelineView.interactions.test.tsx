@@ -8,6 +8,7 @@ import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { NotificationCenter } from '@/components/notifications/NotificationCenter'
+import { setTabGraphId } from '@/services/activeGraph'
 import type { Event, Arc, FilterState } from '@/types'
 import type { TimelineProps } from '@/components/timeline/Timeline'
 import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary'
@@ -164,6 +165,8 @@ beforeEach(() => {
 })
 
 describe('TimelineView direct-manipulation handlers', () => {
+  afterEach(() => setTabGraphId(null))
+
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.timelineProps.current = null
@@ -198,6 +201,22 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(useGlobalStore.getState().errors).toHaveLength(0)
   })
 
+  it('sends a drag, a resize and an undo to the graph they were made in (#156)', async () => {
+    setTabGraphId('g1')
+    renderView()
+    await act(async () => {
+      await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+    })
+    expect(mocks.updateEvent).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'e1', graphId: 'g1' }))
+    await act(async () => {
+      await currentTimelineProps().onArcResize?.(normanArc, { start: new Date(normanArc.start_time), end: new Date('1067-02-01T00:00:00.000Z') })
+    })
+    expect(mocks.updateArc).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a1', graphId: 'g1' }))
+    await userEvent.setup().keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(2))
+    expect(mocks.updateArc).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a1', graphId: 'g1' }))
+  })
+
   it('drops a month or year precision when an event is dragged to an exact instant, keeping its other metadata', async () => {
     renderView()
     const monthEvent = { ...events[0]!, metadata: { datePrecision: 'month', arcId: 'a1', evidence: 'chronicle' } }
@@ -207,6 +226,7 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(mocks.updateEvent).toHaveBeenCalledWith({
       id: 'e1',
       data: { timestamp: '1066-11-01T06:12:00.000Z', metadata: { arcId: 'a1', evidence: 'chronicle' } },
+      metadataPatch: { datePrecision: undefined, dateCalendar: undefined },
     })
   })
 
@@ -318,7 +338,7 @@ describe('TimelineView direct-manipulation handlers', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'Arc Details' })).getByRole('button', { name: 'Delete Arc' }))
     await user.click(within(screen.getByRole('dialog', { name: 'Delete arc' })).getByRole('button', { name: 'Delete arc' }))
 
-    await waitFor(() => expect(mocks.deleteArc).toHaveBeenCalledWith('a1'))
+    await waitFor(() => expect(mocks.deleteArc).toHaveBeenCalledWith({ id: 'a1' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Arc Details' })).not.toBeInTheDocument())
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId('timeline')))
   })
@@ -497,7 +517,7 @@ describe('TimelineView direct-manipulation handlers', () => {
     await user.type(screen.getByLabelText(/description/i), 'A new battle')
     await user.type(screen.getByLabelText(/^actor/i), 'Someone')
     await user.type(screen.getByLabelText(/^target/i), 'Somewhere')
-    await user.click(screen.getByRole('button', { name: /^save$/i }))
+    await user.click(screen.getByRole('button', { name: 'Create Event' }))
 
     await waitFor(() => {
       expect(mocks.createEvent).toHaveBeenCalledWith(
@@ -565,9 +585,9 @@ describe('TimelineView direct-manipulation handlers', () => {
     await user.type(screen.getByLabelText(/description/i), 'A new battle')
     await user.type(screen.getByLabelText(/^actor/i), 'Someone')
     await user.type(screen.getByLabelText(/^target/i), 'Somewhere')
-    await user.click(screen.getByRole('button', { name: /^save$/i }))
+    await user.click(screen.getByRole('button', { name: 'Create Event' }))
 
-    expect(await screen.findByText(/Failed to create event: create failed/)).toBeInTheDocument()
+    expect(within(await screen.findByTestId('dialog-notices')).getByText(/Failed to create event: create failed/)).toBeInTheDocument()
   })
 
   describe('undo and redo', () => {
@@ -598,6 +618,7 @@ describe('TimelineView direct-manipulation handlers', () => {
         expect(mocks.updateEvent).toHaveBeenCalledWith({
           id: 'e1',
           data: { timestamp: '1066-10-01T00:00:00.000Z', metadata: { arcId: 'a1', datePrecision: 'month' } },
+          metadataPatch: { datePrecision: 'month', dateCalendar: undefined },
         })
       )
     })

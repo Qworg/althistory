@@ -1,10 +1,13 @@
 import React, { useState, useCallback, useId } from 'react'
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useEvents, useArcs, useEventSpan } from '@/hooks/useAPI'
 import { TimeRangeSelector } from '@/components/filters/TimeRangeSelector'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
+import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { EntityFilter, Graph } from '@/types'
 
 interface GraphCopyModalProps {
@@ -41,12 +44,19 @@ export const GraphCopyModal: React.FC<GraphCopyModalProps> = ({ isOpen, onClose 
 const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   // The graph's entities, through React Query (the global store keeps none,
   // #95). Same query and key as the Timeline view, so it is usually cached.
+  // The graph the dialog was opened on: what is branched or copied, whatever
+  // the tab opens meanwhile.
+  const boundGraphId = useBoundGraphId(true)
   const activeFilters = useGlobalStore((state) => state.activeFilters)
-  const { data: events = [] } = useEvents({ limit: 1000 })
+  const eventsQuery = useEvents({ limit: 1000 })
+  const { data: events = [] } = eventsQuery
   // The time range's presets need the whole graph's span, which the list
   // (a thousand events at most) does not reach in a larger graph.
   const { data: eventSpan = null, error: eventSpanError } = useEventSpan()
-  const { data: arcs = [] } = useArcs()
+  const arcsQuery = useArcs()
+  const { data: arcs = [] } = arcsQuery
+  // Without them the filter lists below are empty: said, not left to read as "none".
+  const listFailure = [eventsQuery, arcsQuery].find((query) => query.error && !query.data)
   const {
     copyState,
     setCopyName,
@@ -56,7 +66,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     createTimeRangeCopy,
     createFilteredCopy,
     isCreatingCopy
-  } = useGraphCopy()
+  } = useGraphCopy(boundGraphId)
   const { data: activeGraph } = useActiveGraph()
   const branchGraph = useBranchGraph()
   const switchGraph = useSwitchGraph()
@@ -84,14 +94,23 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const isBranch = selectedCopyType === 'branch'
   const isBusy = isCreatingCopy || branchGraph.isPending
   const trimmedName = copyState.copyName.trim()
-  const canSubmit = trimmedName.length > 0 && !isBusy && (!isBranch || !!activeGraph)
+  // A time-range copy needs a range that reads and runs forwards.
+  const needsRange = selectedCopyType === 'time_range' && !copyState.selectedTimeRange
+  const canSubmit = trimmedName.length > 0 && !isBusy && (!isBranch || !!activeGraph) && !needsRange
+  const dirty =
+    !createdBranch &&
+    (trimmedName !== '' ||
+      branchDescription.trim() !== '' ||
+      copyState.selectedTimeRange !== null ||
+      filterConfig !== EMPTY_FILTER)
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(dirty, onClose)
 
   const handleCreateBranch = useCallback(async () => {
     if (!activeGraph) return
     setBranchError(null)
     try {
       const branch = await branchGraph.mutateAsync({
-        id: activeGraph.id,
+        id: boundGraphId ?? activeGraph.id,
         data: {
           branchName: copyState.copyName.trim(),
           description: branchDescription.trim() || undefined
@@ -103,7 +122,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       const message = error instanceof Error ? error.message.trim() : ''
       setBranchError(message ? (/[.!?]$/.test(message) ? message : `${message}.`) : 'The server did not say why.')
     }
-  }, [activeGraph, branchGraph, copyState.copyName, branchDescription, setCopyName])
+  }, [activeGraph, boundGraphId, branchGraph, copyState.copyName, branchDescription, setCopyName])
 
   const handleCreateCopy = useCallback(async () => {
     try {
@@ -201,7 +220,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     </div>
   ) : (
     <div className="flex flex-wrap justify-end gap-3">
-      <button type="button" onClick={onClose} className={secondaryButton} disabled={isBusy}>
+      <button type="button" onClick={requestClose} className={secondaryButton} disabled={isBusy}>
         Cancel
       </button>
       <button
@@ -224,12 +243,14 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   return (
     <ModalBase
       isOpen
-      onClose={onClose}
+      graphId={boundGraphId}
+      onClose={requestClose}
       title="Branch or copy this graph"
       size="2xl"
       footer={footer}
       busy={isBusy}
     >
+      {discardDialog}
       {createdBranch ? (
         <div role="status" className="space-y-2 text-sm text-ink-secondary">
           <p className="text-ink">
@@ -322,6 +343,9 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 disabled={isBusy}
                 showPresets={true}
               />
+              {needsRange && (
+                <p className="mt-3 text-xs text-ink-secondary">Choose a start and an end to make the copy.</p>
+              )}
             </fieldset>
           )}
 
@@ -339,6 +363,19 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   Use current filters
                 </button>
               </div>
+
+              {listFailure && (
+                <LoadFailed
+                  what="this graph’s actors, targets and arcs"
+                  error={listFailure.error}
+                  isRetrying={eventsQuery.isFetching || arcsQuery.isFetching}
+                  onRetry={() => {
+                    if (eventsQuery.error) void eventsQuery.refetch()
+                    if (arcsQuery.error) void arcsQuery.refetch()
+                  }}
+                  className="mb-4"
+                />
+              )}
 
               <div className="space-y-4">
                 {/* Actors Filter */}

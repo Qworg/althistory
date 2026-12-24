@@ -1,6 +1,8 @@
 import { Portal } from './Portal'
 import { useId } from 'react'
 import { useDialog } from '@/components/modals/useDialog'
+import { DialogNotices } from '@/components/modals/DialogNotices'
+import { GraphChangedNotice } from '@/components/modals/GraphChangedNotice'
 
 export interface ConfirmDialogProps {
   isOpen: boolean
@@ -14,6 +16,8 @@ export interface ConfirmDialogProps {
   isLoading?: boolean
   /** The confirm button's text while the action runs. */
   loadingLabel?: string
+  /** The graph the action applies to, when the tab may have opened another. */
+  graphId?: string | null
 }
 
 export function ConfirmDialog({
@@ -27,6 +31,7 @@ export function ConfirmDialog({
   onCancel,
   isLoading = false,
   loadingLabel = 'Processing...',
+  graphId,
 }: ConfirmDialogProps) {
   const titleId = useId()
   const messageId = useId()
@@ -105,6 +110,8 @@ export function ConfirmDialog({
                 </h2>
                 <div className="mt-2">
                   <p id={messageId} className="text-sm text-ink-secondary">{message}</p>
+                  <GraphChangedNotice graphId={graphId} className="mt-3" />
+                  <DialogNotices className="mt-3 text-left" />
                 </div>
               </div>
             </div>

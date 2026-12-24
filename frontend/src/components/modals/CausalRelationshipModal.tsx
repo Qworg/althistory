@@ -5,8 +5,10 @@ import { apiClient } from '@/services/api'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { formatEventDate } from '@/utils/historicalTime'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
-import { Portal } from '@/components/ui/Portal'
-import { useDialog } from './useDialog'
+import { ModalBase } from './ModalBase'
+import { useBoundGraphId } from './useBoundGraphId'
+import { useDiscardGuard } from './useDiscardGuard'
+import { changedFields } from './changedElsewhere'
 
 export interface CausalRelationshipModalProps {
   relationship: CausalRelationship | null
@@ -36,6 +38,18 @@ export interface CausalRelationshipModalProps {
    * while the form was open), shown in the form with its button disabled.
    */
   cannotCreateReason?: string | null
+  /** The graph the link is in; left out, the one the tab had open as the form opened. */
+  graphId?: string | null
+}
+
+const NEW_LINK: CausalRelationshipData = {
+  weight: 0.5,
+  evidence: '',
+  confidence: 0.7,
+  relationship_type: 'direct',
+  isCrossGraph: false,
+  effectGraphId: undefined,
+  causeGraphId: undefined
 }
 
 export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = ({
@@ -49,17 +63,17 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   effectEventId,
   eventPool,
   availableGraphs,
-  cannotCreateReason = null
+  cannotCreateReason = null,
+  graphId
 }) => {
+  const openedOn = useBoundGraphId(isOpen)
+  const boundGraphId = graphId ?? openedOn
   const isCreateMode = !relationship && !!causeEventId && !!effectEventId
-  const [formData, setFormData] = useState<CausalRelationshipData>({
-    weight: 0.5,
-    evidence: '',
-    confidence: 0.7,
-    relationship_type: 'direct',
-    isCrossGraph: false,
-    effectGraphId: undefined
-  })
+  const [formData, setFormData] = useState<CausalRelationshipData>(NEW_LINK)
+  // What the form was filled with: what differs from it was edited, and an
+  // edit sends only that.
+  const filledWith = useRef<CausalRelationshipData>(NEW_LINK)
+  // Why the last save or removal failed, said in the form.
   const [graphsList, setGraphsList] = useState<Array<{ id: string; name: string }>>(availableGraphs || [])
   const [isLoading, setIsLoading] = useState(false)
   // Evidence is required: shown inline, under the field, once a save was tried
@@ -105,7 +119,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     if (isOpen) {
       if (relationship) {
         // Edit mode
-        setFormData({
+        filledWith.current = {
           weight: relationship.weight,
           evidence: relationship.evidence,
           confidence: relationship.confidence,
@@ -113,18 +127,12 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           isCrossGraph: Boolean(relationship.isCrossGraph || relationship.effectGraphId || relationship.causeGraphId),
           effectGraphId: relationship.effectGraphId,
           causeGraphId: relationship.causeGraphId
-        })
+        }
+        setFormData(filledWith.current)
       } else if (causeEventId && effectEventId) {
         // Reset form data for new relationship
-        setFormData({
-          weight: 0.5,
-          evidence: '',
-          confidence: 0.7,
-          relationship_type: 'direct',
-          isCrossGraph: false,
-          effectGraphId: undefined,
-          causeGraphId: undefined
-        })
+        filledWith.current = NEW_LINK
+        setFormData(NEW_LINK)
       }
     }
   }, [relationship, isOpen, causeEventId, effectEventId])
@@ -143,15 +151,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   useEffect(() => {
     if (!isOpen) {
       setEvidenceError(null)
-      setFormData({
-        weight: 0.5,
-        evidence: '',
-        confidence: 0.7,
-        relationship_type: 'direct',
-        isCrossGraph: false,
-        effectGraphId: undefined,
-        causeGraphId: undefined
-      })
+      filledWith.current = NEW_LINK
+      setFormData(NEW_LINK)
       setCauseEvent(null)
       setEffectEvent(null)
     }
@@ -203,12 +204,21 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         await onCreate(causeEventId, effectEventId, payload)
         onClose()
       } else if (relationship) {
-        // Update via API
+        // Only what was edited: the rest may have changed elsewhere since.
+        const edited = new Set(changedFields(formData, filledWith.current))
+        const updates = Object.fromEntries(
+          Object.entries(payload).filter(([field]) => edited.has(field as keyof CausalRelationshipData))
+        ) as Partial<CausalRelationshipData>
+        if (Object.keys(updates).length === 0) {
+          onClose()
+          return
+        }
         const updatedRelationship = await apiClient.causal.updateLink(
           relationship.cause_event_id,
           relationship.effect_event_id,
-          payload,
-          relationship.id
+          updates,
+          relationship.id,
+          ...(boundGraphId ? [{ graphId: boundGraphId }] : [])
         )
 
         // The caller reads its links again
@@ -242,8 +252,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       setIsLoading(true)
 
       // Delete via API
-      await apiClient.causal.deleteLink(relationship.cause_event_id, relationship.effect_event_id, relationship.id)
-      
+      await apiClient.causal.deleteLink(relationship.cause_event_id, relationship.effect_event_id, relationship.id, ...(boundGraphId ? [{ graphId: boundGraphId }] : []))
+
       // The caller reads its links again
       setConfirmingDelete(false)
       onDelete?.(relationship.id)
@@ -271,36 +281,63 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
 
   // Show modal if open and either in edit mode (has relationship) or create mode (has both event IDs)
   const shown = isOpen && (Boolean(relationship) || isCreateMode)
-  // Focus in and back to the opener, Tab kept inside, Escape closing only
-  // the topmost dialog (held while a save or delete is in flight).
-  const dialogRef = useDialog(shown, onClose, { closeOnEscape: !isLoading })
+  // Escape, ×, the backdrop and Cancel ask before dropping what was entered.
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(
+    shown && changedFields(formData, filledWith.current).length > 0,
+    onClose
+  )
   if (!shown) return null
 
   return (
-    <Portal>
-      <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-        <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'} className="bg-card rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
-          {/* Header */}
-          <div className="flex items-center justify-between p-6 border-b border-line">
-            <h2 className="text-xl font-semibold text-ink">
-              {isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'}
-            </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-ink-muted hover:text-ink-secondary transition-colors"
-              disabled={isLoading}
-              aria-label="Close modal"
-              data-modal-close
-            >
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+    <>
+      <ModalBase
+        isOpen
+        onClose={requestClose}
+        title={isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'}
+        size="2xl"
+        busy={isLoading}
+        graphId={boundGraphId}
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {!isCreateMode ? (
+              <button
+                onClick={handleDelete}
+                className="px-4 py-2 text-sm font-medium text-danger bg-card border border-danger/40 rounded-md hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 transition-colors"
+                disabled={isLoading}
+              >
+                Delete Relationship
+              </button>
+            ) : (
+              <div />
+            )}
 
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              {isCreateMode && cannotCreateReason && (
+                <p id="relationship-cannot-create" role="alert" className="text-sm text-danger">
+                  {cannotCreateReason}
+                </p>
+              )}
+              <button
+                onClick={requestClose}
+                className="px-4 py-2 text-sm font-medium text-ink-secondary bg-card border border-line rounded-md hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors"
+                disabled={isLoading}
+              >
+                Cancel
+              </button>
+              <button
+                onClick={handleSave}
+                className="px-4 py-2 text-sm font-medium text-on-accent bg-baseline border border-transparent rounded-md hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled={isLoading || (isCreateMode && Boolean(cannotCreateReason))}
+                aria-describedby={isCreateMode && cannotCreateReason ? 'relationship-cannot-create' : undefined}
+              >
+                {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Relationship' : 'Save Changes')}
+              </button>
+            </div>
+          </div>
+        }
+      >
           {/* Content */}
-          <div className="p-6 space-y-6">
+          <div className="space-y-6">
             {/* Event Information */}
             <div className="bg-subtle rounded-lg p-4">
               <h3 className="text-sm font-medium text-ink mb-3">Relationship</h3>
@@ -308,10 +345,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                 <div className="flex items-center space-x-2">
                   <div className="flex-1 bg-card rounded px-3 py-2 border">
                     <div className="text-sm font-medium text-ink">
-                      {causeEvent ? `${causeEvent.actor} → ${causeEvent.target}` : 'Unknown Event'}
+                      {causeEvent ? causeEvent.description : 'Unknown Event'}
                     </div>
                     <div className="text-xs text-ink-muted">
-                      {causeEvent ? formatEventDate(causeEvent) : 'N/A'}
+                      {causeEvent ? `${formatEventDate(causeEvent)} · ${causeEvent.actor} → ${causeEvent.target}` : 'N/A'}
                     </div>
                   </div>
                   <div className="text-ink-muted">
@@ -321,10 +358,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   </div>
                   <div className="flex-1 bg-card rounded px-3 py-2 border">
                     <div className="text-sm font-medium text-ink">
-                      {effectEvent ? `${effectEvent.actor} → ${effectEvent.target}` : 'Unknown Event'}
+                      {effectEvent ? effectEvent.description : 'Unknown Event'}
                     </div>
                     <div className="text-xs text-ink-muted">
-                      {effectEvent ? formatEventDate(effectEvent) : 'N/A'}
+                      {effectEvent ? `${formatEventDate(effectEvent)} · ${effectEvent.actor} → ${effectEvent.target}` : 'N/A'}
                     </div>
                   </div>
                 </div>
@@ -472,46 +509,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
               </div>
             </div>
           </div>
-
-          {/* Footer */}
-          <div className="flex items-center justify-between p-6 border-t border-line">
-            {!isCreateMode ? (
-              <button
-                onClick={handleDelete}
-                className="px-4 py-2 text-sm font-medium text-red-600 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 transition-colors"
-                disabled={isLoading}
-              >
-                Delete Relationship
-              </button>
-            ) : (
-              <div />
-            )}
-
-            <div className="flex items-center space-x-3">
-              {isCreateMode && cannotCreateReason && (
-                <p id="relationship-cannot-create" role="alert" className="text-sm text-danger">
-                  {cannotCreateReason}
-                </p>
-              )}
-              <button
-                onClick={onClose}
-                className="px-4 py-2 text-sm font-medium text-ink-secondary bg-card border border-line rounded-md hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors"
-                disabled={isLoading}
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleSave}
-                className="px-4 py-2 text-sm font-medium text-on-accent bg-baseline border border-transparent rounded-md hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={isLoading || (isCreateMode && Boolean(cannotCreateReason))}
-                aria-describedby={isCreateMode && cannotCreateReason ? 'relationship-cannot-create' : undefined}
-              >
-                {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Relationship' : 'Save Changes')}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      </ModalBase>
       <ConfirmDialog
         isOpen={confirmingDelete}
         title="Delete link"
@@ -521,8 +519,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         onCancel={() => setConfirmingDelete(false)}
         isLoading={isLoading}
         loadingLabel="Deleting…"
+        graphId={boundGraphId}
       />
-    </Portal>
+      {discardDialog}
+    </>
   )
 }
 

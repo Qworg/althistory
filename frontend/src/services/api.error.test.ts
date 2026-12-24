@@ -105,7 +105,7 @@ describe('API error reporting', () => {
     ).rejects.toThrow(/flat message/);
   });
 
-  it('falls back to the transport message when the body carries no reason', async () => {
+  it('says what a server error with no reason is, and what to do', async () => {
     mockTransport(vi.fn().mockRejectedValue(serverError(500, {})));
 
     const { apiClient } = await import('./api');
@@ -115,6 +115,6 @@ describe('API error reporting', () => {
         sourceGraphId: 'graph-2',
         conflictResolution: 'manual',
       })
-    ).rejects.toThrow(/Request failed with status code 500/);
+    ).rejects.toThrow(/The server reported an error \(500\)\. Try again/);
   });
 });

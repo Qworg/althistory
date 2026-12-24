@@ -67,9 +67,10 @@ describe('Causal graph view acts on the link the user picked', () => {
     renderView()
     fireEvent.click(screen.getByTestId('ctx-link_new'))
     fireEvent.click(screen.getByText('Edit'))
-    fireEvent.click(await screen.findByText('Save Changes'))
+    fireEvent.change(await screen.findByLabelText(/^Evidence/), { target: { value: 'NEW, revised' } })
+    fireEvent.click(screen.getByText('Save Changes'))
     await waitFor(() => expect(apiClient.causal.updateLink).toHaveBeenCalledTimes(1))
-    expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', expect.objectContaining({ evidence: 'NEW' }), 'link_new')
+    expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', { evidence: 'NEW, revised' }, 'link_new')
     // The view only refreshes: its own mutation would PUT by the pair and hit the oldest link.
     await waitFor(() => expect(screen.queryByText('Save Changes')).not.toBeInTheDocument())
     expect(updateMutate).not.toHaveBeenCalled()
@@ -108,8 +109,8 @@ describe('Causal graph view acts on the link the user picked', () => {
       fireEvent.click(screen.getByText('Edit'))
       await screen.findByText('Save Changes')
       expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
-      expect(screen.getByText('A → B')).toBeInTheDocument()
-      expect(screen.getByText('C → D')).toBeInTheDocument()
+      expect(screen.getByText(/A → B/)).toBeInTheDocument()
+      expect(screen.getByText(/C → D/)).toBeInTheDocument()
     } finally {
       events[1] = { ...events[1]!, actor: 'A', target: 'B' }
     }
@@ -124,7 +125,8 @@ describe('Causal graph view acts on the link the user picked', () => {
     const edits = within(inspector).getAllByRole('button', { name: /^Edit the link from “One”/ })
     expect(edits).toHaveLength(2)
     fireEvent.click(edits[1]!)
-    fireEvent.click(await screen.findByText('Save Changes'))
+    fireEvent.change(await screen.findByLabelText(/^Evidence/), { target: { value: 'NEW, revised' } })
+    fireEvent.click(screen.getByText('Save Changes'))
     await waitFor(() => expect(apiClient.causal.updateLink).toHaveBeenCalledWith('e1', 'e2', expect.anything(), 'link_new'))
 
     fireEvent.click(within(screen.getByTestId('causal-inspector')).getAllByRole('button', { name: /^Delete the link from “One”/ })[1]!)

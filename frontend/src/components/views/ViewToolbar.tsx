@@ -1,3 +1,4 @@
+import { reportApiError } from '@/services/rateLimitNotice'
 import React, { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -12,11 +13,12 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
+import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
 import { useCreateArc } from '@/hooks/useAPI'
 import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
-import { useActiveGraphId, useActiveGraph, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
+import { useActiveGraphId, useActiveGraph, useGraphHeadVersion, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
 import { StreamingStatusBadge, type LiveSyncBadgeStatus } from '@/components/streaming/StreamingStatusBadge'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import { DEMO_MODE } from '@/demo/flag'
@@ -183,6 +185,14 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   // all act on the active graph, so they share the same hooks as GraphSelector.
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useActiveGraph()
+  const headVersion = useGraphHeadVersion(showImportWizard ? activeGraphId : null, activeGraph?.version)
+  // The graph each writing dialog was opened on: its writes name it, whatever
+  // the tab has open by the time they are sent (#156).
+  const createEventGraphId = useBoundGraphId(showCreateEventModal)
+  const createArcGraphId = useBoundGraphId(showCreateArcPanel)
+  const importGraphId = useBoundGraphId(showImportWizard) ?? activeGraphId
+  const ingestGraphId = useBoundGraphId(showIngestionWizard) ?? activeGraphId
+  const simulationGraphId = useBoundGraphId(showSimulation) ?? activeGraphId
   const switchGraphMutation = useSwitchGraph()
   const deleteGraphMutation = useDeleteGraph()
 
@@ -828,8 +838,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             <ImportWizard
               isOpen
               onClose={() => setShowImportWizard(false)}
-              targetGraphId={activeGraphId ?? undefined}
+              targetGraphId={importGraphId ?? undefined}
               targetGraphName={activeGraph?.name}
+              targetGraphVersion={headVersion}
             />
           </Suspense>
         </ChunkLoadBoundary>
@@ -842,7 +853,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             <IngestionWizard
               isOpen
               onClose={() => setShowIngestionWizard(false)}
-              targetGraphId={activeGraphId ?? undefined}
+              targetGraphId={ingestGraphId ?? undefined}
             />
           </Suspense>
         </ChunkLoadBoundary>
@@ -872,7 +883,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         <ChunkLoadBoundary what="the simulation panel">
           <Suspense fallback={<PanelChunkLoading />}>
             <SimulationLauncherPanel
-              graphId={activeGraphId ?? ''}
+              graphId={simulationGraphId ?? ''}
               graphName={activeGraph?.name ?? 'this graph'}
             />
           </Suspense>
@@ -898,6 +909,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       <EventDetailModal
         event={null}
         isOpen={showCreateEventModal}
+        graphId={createEventGraphId}
         onClose={() => setShowCreateEventModal(false)}
         onSave={async (eventData, extras) => {
           const createData: CreateEventRequest = {
@@ -908,16 +920,28 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
           }
           // An offline create that had to drop its cause link says so itself.
-          await createEventWithCause(createData, extras)
+          try {
+            await createEventWithCause(createData, extras, createEventGraphId)
+          } catch (error) {
+            // Why, in a notice (the open form shows it); the form stays open.
+            reportApiError('Failed to create event', error)
+            throw error
+          }
         }}
       />
 
       {/* Create Arc Panel */}
       {showCreateArcPanel && (
         <CreateArcPanel
+          graphId={createArcGraphId}
           onClose={() => setShowCreateArcPanel(false)}
           onCreate={async (arcData: CreateArcRequest) => {
-            const outcome = await createArcMutation.mutateAsync(arcData)
+            const outcome = await createArcMutation
+              .mutateAsync(createArcGraphId ? { ...arcData, graphId: createArcGraphId } : arcData)
+              .catch((error: unknown) => {
+                reportApiError('Failed to create arc', error)
+                throw error
+              })
             // Select the new arc (the timeline then opens the arcs above a
             // sub-arc, rather than leave it folded under its parent).
             if (outcome.delivery === 'sent') {
@@ -936,9 +960,17 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
  * The toolbar's Create Arc panel, with the graph's arcs as the parents it can
  * be put under. Mounted only while open, so the arcs are read only then.
  */
-function CreateArcPanel({ onClose, onCreate }: { onClose: () => void; onCreate: (data: CreateArcRequest) => Promise<void> }) {
+function CreateArcPanel({
+  graphId,
+  onClose,
+  onCreate,
+}: {
+  graphId: string | null
+  onClose: () => void
+  onCreate: (data: CreateArcRequest) => Promise<void>
+}) {
   const { data: arcs = [] } = useArcs()
-  return <ArcDetailPanel arc={null} isOpen={true} onClose={onClose} onSave={async () => {}} onCreate={onCreate} arcs={arcs} />
+  return <ArcDetailPanel arc={null} isOpen={true} graphId={graphId} onClose={onClose} onSave={async () => {}} onCreate={onCreate} arcs={arcs} />
 }
 
 interface GraphMenuProps {

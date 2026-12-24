@@ -384,26 +384,41 @@ async function rereadWith(
  * that graph's, even if another was opened while the write was on its way.
  */
 const graphOfWrite = new WeakMap<object, string | null>()
-async function sentTo<T extends object>(write: () => Promise<T>): Promise<T> {
-  const graphId = getTabGraphId()
+async function sentTo<T extends object>(graph: GraphKey, write: () => Promise<T>): Promise<T> {
+  const graphId = graph ?? getTabGraphId()
   const outcome = await write()
   graphOfWrite.set(outcome, graphId)
   return outcome
 }
 const writtenGraph = (outcome: object) => (graphOfWrite.has(outcome) ? graphOfWrite.get(outcome) ?? null : getTabGraphId())
 
-export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest>) {
+/**
+ * The graph a write is for: the one its form, drag or undo entry was made on
+ * (#156). Left out, the one the tab has open when it is sent, which may have
+ * become another since.
+ */
+export interface WriteScope {
+  graphId?: string | null
+}
+/** What names the graph in the API call: nothing when the write names none. */
+const scopeOf = (graphId: GraphKey): [] | [{ graphId: string }] => (graphId ? [{ graphId }] : [])
+const queuedFor = (graphId: GraphKey) => (graphId ? { graphId } : {})
+/** What a delete takes: an id, or the id and its graph. */
+export type DeleteTarget = string | ({ id: string } & WriteScope)
+const targetOf = (target: DeleteTarget) => (typeof target === 'string' ? { id: target, graphId: undefined } : target)
+
+export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
     // Offline-aware: an event create made while offline is persisted in the
     // durable queue and replayed on reconnect, instead of being lost. See
     // src/offline/README.md.
-    mutationFn: (data: CreateEventRequest) =>
-      sentTo(() =>
+    mutationFn: ({ graphId, ...data }: CreateEventRequest & WriteScope) =>
+      sentTo(graphId, () =>
         submitMutation<Event>(
-          { method: 'POST', url: '/events', body: data },
-          { send: () => apiClient.events.create(data) },
+          { method: 'POST', url: '/events', body: data, ...queuedFor(graphId) },
+          { send: () => apiClient.events.create(data, ...scopeOf(graphId)) },
         ),
       ),
     onSuccess: (outcome) => {
@@ -423,17 +438,46 @@ export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
   })
 }
 
-export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, { id: string; data: UpdateEventRequest }>) {
+/**
+ * An event update. The server replaces `metadata` whole, so a change to some
+ * of its keys says which in `metadataPatch` (`undefined` removes one): they
+ * are put onto the metadata the event has as the write is sent. `data.metadata`
+ * is then what is sent if it cannot be read (offline), made from the copy held.
+ */
+export interface EventUpdate extends WriteScope {
+  id: string
+  data: UpdateEventRequest
+  metadataPatch?: Record<string, unknown>
+}
+
+async function withFreshMetadata({ id, data, graphId, metadataPatch }: EventUpdate): Promise<UpdateEventRequest> {
+  if (!metadataPatch || (typeof navigator !== 'undefined' && navigator.onLine === false)) return data
+  let stored: Event | undefined
+  try {
+    stored = await apiClient.events.getById(id, ...scopeOf(graphId))
+  } catch {
+    // Not readable now: the write itself says why, or is queued.
+  }
+  if (!stored) return data
+  const metadata: Record<string, unknown> = { ...(stored.metadata ?? {}), ...metadataPatch }
+  for (const key of Object.keys(metadataPatch)) if (metadataPatch[key] === undefined) delete metadata[key]
+  return { ...data, metadata }
+}
+
+export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, EventUpdate>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateEventRequest }) =>
-      sentTo(() =>
+    mutationFn: async (update: EventUpdate) => {
+      const { id, graphId } = update
+      const data = await withFreshMetadata(update)
+      return sentTo(graphId, () =>
         submitMutation<Event>(
-          { method: 'PUT', url: `/events/${id}`, body: data, entityKey: `event:${id}` },
-          { send: () => apiClient.events.update(id, data) },
+          { method: 'PUT', url: `/events/${id}`, body: data, entityKey: `event:${id}`, ...queuedFor(graphId) },
+          { send: () => apiClient.events.update(id, data, ...scopeOf(graphId)) },
         ),
-      ),
+      )
+    },
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
 
@@ -450,20 +494,23 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
   })
 }
 
-export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, string>) {
+export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, DeleteTarget>) {
   const queryClient = useQueryClient()
   const deselectEvent = useGlobalStore(state => state.deselectEvent)
 
   return useMutation({
-    mutationFn: (id: string) =>
-      sentTo(() =>
+    mutationFn: (target: DeleteTarget) => {
+      const { id, graphId } = targetOf(target)
+      return sentTo(graphId, () =>
         submitMutation<void>(
-          { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}` },
-          { send: () => apiClient.events.delete(id) },
+          { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}`, ...queuedFor(graphId) },
+          { send: () => apiClient.events.delete(id, ...scopeOf(graphId)) },
         ),
-      ),
-    onSuccess: (outcome, id) => {
+      )
+    },
+    onSuccess: (outcome, target) => {
       if (outcome.delivery === 'queued') return
+      const { id } = targetOf(target)
 
       // A deleted event is selected nowhere
       deselectEvent(id)
@@ -502,15 +549,15 @@ export function useArc(id: string, options?: Omit<UseQueryOptions<Arc, APIError>
   })
 }
 
-export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, CreateArcRequest>) {
+export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, CreateArcRequest & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
     // Offline-aware, like the event hooks above.
-    mutationFn: (data: CreateArcRequest) =>
+    mutationFn: ({ graphId, ...data }: CreateArcRequest & WriteScope) =>
       submitMutation<Arc>(
-        { method: 'POST', url: '/arcs', body: data },
-        { send: () => apiClient.arcs.create(data) },
+        { method: 'POST', url: '/arcs', body: data, ...queuedFor(graphId) },
+        { send: () => apiClient.arcs.create(data, ...scopeOf(graphId)) },
       ),
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
@@ -525,14 +572,14 @@ export function useCreateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
   })
 }
 
-export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, { id: string; data: UpdateArcRequest }>) {
+export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Arc>, Error, { id: string; data: UpdateArcRequest } & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateArcRequest }) =>
+    mutationFn: ({ id, data, graphId }: { id: string; data: UpdateArcRequest } & WriteScope) =>
       submitMutation<Arc>(
-        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}` },
-        { send: () => apiClient.arcs.update(id, data) },
+        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...queuedFor(graphId) },
+        { send: () => apiClient.arcs.update(id, data, ...scopeOf(graphId)) },
       ),
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
@@ -547,18 +594,21 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
   })
 }
 
-export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, string>) {
+export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, DeleteTarget>) {
   const queryClient = useQueryClient()
   const deselectArc = useGlobalStore(state => state.deselectArc)
 
   return useMutation({
-    mutationFn: (id: string) =>
-      submitMutation<void>(
-        { method: 'DELETE', url: `/arcs/${id}`, entityKey: `arc:${id}` },
-        { send: () => apiClient.arcs.delete(id) },
-      ),
-    onSuccess: (outcome, id) => {
+    mutationFn: (target: DeleteTarget) => {
+      const { id, graphId } = targetOf(target)
+      return submitMutation<void>(
+        { method: 'DELETE', url: `/arcs/${id}`, entityKey: `arc:${id}`, ...queuedFor(graphId) },
+        { send: () => apiClient.arcs.delete(id, ...scopeOf(graphId)) },
+      )
+    },
+    onSuccess: (outcome, target) => {
       if (outcome.delivery === 'queued') return
+      const { id } = targetOf(target)
 
       // A deleted arc is selected nowhere
       deselectArc(id)
@@ -613,12 +663,12 @@ export function useCausalSuggestions(eventId: string, options?: Omit<UseQueryOpt
   })
 }
 
-export function useCreateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeId: string; effectId: string; relationship: CausalRelationshipData }>) {
+export function useCreateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeId: string; effectId: string; relationship: CausalRelationshipData } & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ causeId, effectId, relationship }: { causeId: string; effectId: string; relationship: CausalRelationshipData }) =>
-      apiClient.causal.createLink(causeId, effectId, relationship),
+    mutationFn: ({ causeId, effectId, relationship, graphId }: { causeId: string; effectId: string; relationship: CausalRelationshipData } & WriteScope) =>
+      apiClient.causal.createLink(causeId, effectId, relationship, ...scopeOf(graphId)),
     onSuccess: () => {
       // The views read the graph's links from these queries alone (#95)
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
@@ -630,12 +680,12 @@ export function useCreateCausalLink(options?: UseMutationOptions<CausalRelations
   })
 }
 
-export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string }>) {
+export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelationship, APIError, { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string } & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ causeEventId, effectEventId, data, linkId }: { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string }) =>
-      apiClient.causal.updateLink(causeEventId, effectEventId, data, linkId),
+    mutationFn: ({ causeEventId, effectEventId, data, linkId, graphId }: { causeEventId: string; effectEventId: string; data: Partial<CausalRelationshipData>; linkId?: string } & WriteScope) =>
+      apiClient.causal.updateLink(causeEventId, effectEventId, data, linkId, ...scopeOf(graphId)),
     onSuccess: () => {
       // The links are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
@@ -647,12 +697,12 @@ export function useUpdateCausalLink(options?: UseMutationOptions<CausalRelations
   })
 }
 
-export function useDeleteCausalLink(options?: UseMutationOptions<void, APIError, { causeEventId: string; effectEventId: string; linkId?: string }>) {
+export function useDeleteCausalLink(options?: UseMutationOptions<void, APIError, { causeEventId: string; effectEventId: string; linkId?: string } & WriteScope>) {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ causeEventId, effectEventId, linkId }: { causeEventId: string; effectEventId: string; linkId?: string }) =>
-      apiClient.causal.deleteLink(causeEventId, effectEventId, linkId),
+    mutationFn: ({ causeEventId, effectEventId, linkId, graphId }: { causeEventId: string; effectEventId: string; linkId?: string } & WriteScope) =>
+      apiClient.causal.deleteLink(causeEventId, effectEventId, linkId, ...scopeOf(graphId)),
     onSuccess: () => {
       // The links are read again
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })

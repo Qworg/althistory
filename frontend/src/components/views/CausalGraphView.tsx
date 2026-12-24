@@ -1,3 +1,4 @@
+import { reportApiError } from '@/services/rateLimitNotice'
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -19,6 +20,7 @@ import { EmptyGraphState } from './EmptyGraphState'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useDeleteEvent, useUpdateEvent } from '@/hooks/useAPI'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, CausalRelationshipModal } from '@/components/modals'
+import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { CausalEventInspector } from '@/components/causal-graph/CausalEventInspector'
 import { truncateLabel, formatActorTarget } from '@/components/causal-graph/causalGraphPresentation'
 
@@ -276,6 +278,11 @@ export function CausalGraphView() {
     [selectedRelationship, drawnRelationships]
   )
 
+  // The graph this view shows, which every write made in it names, whatever
+  // the tab opens meanwhile (the view is mounted anew per graph).
+  const activeGraphId = useActiveGraphId()
+  const inGraph = useMemo(() => (activeGraphId ? { graphId: activeGraphId } : {}), [activeGraphId])
+
   // Mutation hooks
   const queryClient = useQueryClient()
   const deleteCausalLinkMutation = useDeleteCausalLink()
@@ -376,7 +383,7 @@ export function CausalGraphView() {
 
     try {
       if (deleteConfirm.type === 'event') {
-        await deleteEventMutation.mutateAsync(deleteConfirm.item.id)
+        await deleteEventMutation.mutateAsync({ id: deleteConfirm.item.id, ...inGraph })
         if (selectedEvent?.id === deleteConfirm.item.id) {
           setSelectedEvent(null)
         }
@@ -386,7 +393,8 @@ export function CausalGraphView() {
         await deleteCausalLinkMutation.mutateAsync({
           causeEventId: rel.cause_event_id,
           effectEventId: rel.effect_event_id,
-          linkId: rel.id
+          linkId: rel.id,
+          ...inGraph
         })
         if (selectedRelationship?.id === rel.id) {
           setSelectedRelationship(null)
@@ -402,7 +410,7 @@ export function CausalGraphView() {
         message: `Failed to delete ${deleteConfirm.type}: ${error instanceof Error ? error.message : 'Unknown error'}`,
       })
     }
-  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith])
+  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith, inGraph])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
@@ -411,26 +419,38 @@ export function CausalGraphView() {
   }, [settleLinkDeleteWith])
 
   // Save event changes
-  const handleEventSave = useCallback(async (updates: Partial<Event>) => {
+  const handleEventSave = useCallback(async (updates: Partial<Event>, extras?: EventSaveExtras) => {
     if (editModal?.type === 'event') {
-      await updateEventMutation.mutateAsync({
-        id: editModal.item.id,
-        data: updates
-      })
+      try {
+        await updateEventMutation.mutateAsync({
+          id: editModal.item.id,
+          ...inGraph,
+          data: updates,
+          ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
+        })
+      } catch (error) {
+        reportApiError('Failed to save event', error)
+        throw error
+      }
       setEditModal(null)
     }
-  }, [editModal, updateEventMutation])
+  }, [editModal, updateEventMutation, inGraph])
 
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
-      await deleteEventMutation.mutateAsync(editModal.item.id)
+      try {
+        await deleteEventMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
+      } catch (error) {
+        reportApiError('Failed to delete event', error)
+        throw error
+      }
       setEditModal(null)
       if (selectedEvent?.id === editModal.item.id) {
         setSelectedEvent(null)
       }
     }
-  }, [editModal, deleteEventMutation, selectedEvent, setSelectedEvent])
+  }, [editModal, deleteEventMutation, selectedEvent, setSelectedEvent, inGraph])
 
   // The relationship modal has already sent its own request, by the link's
   // id. These only tell the view to read the links again (it holds no copy of
@@ -626,6 +646,9 @@ export function CausalGraphView() {
               onDeleteLink={deleteLink}
               onClose={clearSelection}
               isLoading={relationshipsLoading}
+              // At the edge of the part drawn, its chain goes on: say so.
+              linksBeyond={part ? part.linksOut[selectedEventNow.id] ?? 0 : 0}
+              onShowBeyond={selectedReachesFurther ? () => showNeighbourhood(selectedEventNow.id) : undefined}
             />
           </div>
         )}
@@ -654,6 +677,7 @@ export function CausalGraphView() {
         <ConfirmDialog
           isOpen={true}
           {...describeDeletion(deleteConfirm, fetchedEvents, fetchedRelationships)}
+          graphId={activeGraphId}
           confirmLabel="Delete"
           onConfirm={handleDeleteConfirm}
           onCancel={handleDeleteCancel}
@@ -667,6 +691,7 @@ export function CausalGraphView() {
         <EventDetailModal
           event={editModal.item as Event}
           isOpen={true}
+          graphId={activeGraphId}
           onClose={handleEditModalClose}
           onSave={handleEventSave}
           onDelete={handleEventDelete}
@@ -677,6 +702,7 @@ export function CausalGraphView() {
       {editModal?.type === 'relationship' && (
         <CausalRelationshipModal
           relationship={editModal.item as CausalRelationship}
+          graphId={activeGraphId}
           eventPool={fetchedEvents}
           isOpen={true}
           onClose={handleEditModalClose}

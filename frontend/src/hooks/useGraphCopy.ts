@@ -144,7 +144,14 @@ interface UseGraphCopyReturn {
   isRefreshingStatus: boolean
 }
 
-export const useGraphCopy = (): UseGraphCopyReturn => {
+/** A copy that was not asked for, because the form was not complete. The person has been told why. */
+class CopyNotReady extends Error {}
+
+/**
+ * @param sourceGraphId The graph the copy form was opened on; without it a
+ *   copy is of the tab's graph.
+ */
+export const useGraphCopy = (sourceGraphId?: string | null): UseGraphCopyReturn => {
   const { addError, addLoadingOperation, removeLoadingOperation } = useGlobalStore(useShallow((state) => ({ addError: state.addError, addLoadingOperation: state.addLoadingOperation, removeLoadingOperation: state.removeLoadingOperation })))
 
   // The operations are shared state, so every component that asks for them
@@ -201,21 +208,23 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
       filter?: EntityFilter
     }) => {
       addLoadingOperation('create-copy')
+      // Named on the request only when the form was opened on a graph.
+      const scope = sourceGraphId ? [{ graphId: sourceGraphId }] as const : [] as const
       
       try {
         let result: CopyResult
         
         switch (type) {
           case 'full':
-            result = await apiClient.graph.copyFull(name)
+            result = await apiClient.graph.copyFull(name, ...scope)
             break
           case 'time_range':
             if (!timeRange) throw new Error('Time range is required for time range copy')
-            result = await apiClient.graph.copyByTimeRange(timeRange, name)
+            result = await apiClient.graph.copyByTimeRange(timeRange, name, ...scope)
             break
           case 'filtered':
             if (!filter) throw new Error('Filter is required for filtered copy')
-            result = await apiClient.graph.copyByFilter(filter, name)
+            result = await apiClient.graph.copyByFilter(filter, name, ...scope)
             break
           default:
             throw new Error(`Unknown copy type: ${type}`)
@@ -226,8 +235,8 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
         removeLoadingOperation('create-copy')
       }
     },
-    // The graph the request copies: the tab's, named on the request.
-    onMutate: () => ({ sourceGraphId: getTabGraphId() }),
+    // The graph the request copies, named on the request.
+    onMutate: () => ({ sourceGraphId: sourceGraphId ?? getTabGraphId() }),
     onSuccess: (result, variables, context) => {
       const operation: CopyOperation = {
         id: result.id,
@@ -277,6 +286,12 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
   // Status polling for active operations: one watcher per copy, shared by every caller.
   const startStatusPolling = useCallback((copyId: string) => watchCopy(copyId), [])
 
+  /** Say why a copy was not started, and throw: the form stays open with what was entered. */
+  const refuse = useCallback((message: string): never => {
+    addError({ message, type: 'validation' })
+    throw new CopyNotReady(message)
+  }, [addError])
+
   // Actions
   const setCopyName = useCallback((name: string) => {
     setFormState(prev => ({ ...prev, copyName: name }))
@@ -300,11 +315,7 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
 
   const createFullCopy = useCallback(async () => {
     if (!copyState.copyName.trim()) {
-      addError({
-        message: 'Please provide a name for the copy',
-        type: 'validation'
-      })
-      return
+      refuse('Please provide a name for the copy')
     }
 
     setFormState(prev => ({ ...prev, isCreatingCopy: true }))
@@ -313,54 +324,32 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
       type: 'full',
       name: copyState.copyName.trim()
     })
-  }, [copyState.copyName, createCopyMutation, addError])
+  }, [copyState.copyName, createCopyMutation, refuse])
 
   const createTimeRangeCopy = useCallback(async () => {
     if (!copyState.copyName.trim()) {
-      addError({
-        message: 'Please provide a name for the copy',
-        type: 'validation'
-      })
-      return
+      refuse('Please provide a name for the copy')
     }
 
-    if (!copyState.selectedTimeRange) {
-      addError({
-        message: 'Please select a time range for the copy',
-        type: 'validation'
-      })
-      return
-    }
+    const timeRange = copyState.selectedTimeRange ?? refuse('Please select a time range for the copy')
 
     setFormState(prev => ({ ...prev, isCreatingCopy: true }))
     
     await createCopyMutation.mutateAsync({
       type: 'time_range',
       name: copyState.copyName.trim(),
-      timeRange: copyState.selectedTimeRange
+      timeRange
     })
-  }, [copyState.copyName, copyState.selectedTimeRange, createCopyMutation, addError])
+  }, [copyState.copyName, copyState.selectedTimeRange, createCopyMutation, refuse])
 
   const createFilteredCopy = useCallback(async (filter?: EntityFilter) => {
     if (!copyState.copyName.trim()) {
-      addError({
-        message: 'Please provide a name for the copy',
-        type: 'validation'
-      })
-      return
+      refuse('Please provide a name for the copy')
     }
 
     // Prefer an explicitly supplied filter so a copy created in the same tick as
     // the filter selection does not read a not-yet-committed state value.
-    const effectiveFilter = filter ?? copyState.selectedFilter
-
-    if (!effectiveFilter) {
-      addError({
-        message: 'Please configure filters for the copy',
-        type: 'validation'
-      })
-      return
-    }
+    const effectiveFilter = filter ?? copyState.selectedFilter ?? refuse('Please configure filters for the copy')
 
     setFormState(prev => ({ ...prev, selectedFilter: effectiveFilter, isCreatingCopy: true }))
     
@@ -369,7 +358,7 @@ export const useGraphCopy = (): UseGraphCopyReturn => {
       name: copyState.copyName.trim(),
       filter: effectiveFilter
     })
-  }, [copyState.copyName, copyState.selectedFilter, createCopyMutation, addError])
+  }, [copyState.copyName, copyState.selectedFilter, createCopyMutation, refuse])
 
   const refreshCopyStatus = useCallback((copyId: string) => {
     startStatusPolling(copyId)

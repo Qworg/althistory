@@ -291,6 +291,8 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
     if (pending.has(suggestion.id) || accepted.has(suggestion.id)) return undefined
     pending.add(suggestion.id)
     const generation = generationRef.current
+    // The graph the suggestion was made in: the link goes there.
+    const madeIn = graphIdRef.current
     const stillShown = () => generation === generationRef.current
     setSuggestions(prev => prev.map(s =>
       s.id === suggestion.id ? { ...s, isProcessing: true } : s
@@ -331,7 +333,8 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
       const newRelationship = await createLink({
         causeId: suggestion.cause_event_id,
         effectId: suggestion.effect_event_id,
-        relationship: relationshipData
+        relationship: relationshipData,
+        ...(madeIn ? { graphId: madeIn } : {})
       })
 
       pending.delete(suggestion.id)
