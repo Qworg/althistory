@@ -1279,6 +1279,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   useEffect(() => {
     if (!activeTool) return
     if (!toolTargetEventId) {
+      // Its path goes with it, and the view goes back
+      if (activeTool === 'paths') stopExploration()
       setActiveTool(null)
       return
     }
@@ -1289,7 +1291,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
     // The chain depth is read by startExploration: a new depth explores again.
     // Another graph (a branch has the same event ids) runs it again for that graph.
-  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId])
+  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId, stopExploration])
 
   // Handle keyboard shortcuts
   const handleKeyDown = useCallback((event: KeyboardEvent) => {

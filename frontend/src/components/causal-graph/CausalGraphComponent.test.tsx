@@ -1411,6 +1411,17 @@ describe('CausalGraphComponent', () => {
       expect(suggest).toHaveAttribute('aria-pressed', 'false')
     })
 
+    it('ends the exploration when its event is no longer selected', async () => {
+      const { rerender } = render(<Graph focusEventId="1" />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Explore Paths' }))
+      await waitFor(() => expect(hookSpies.startExploration).toHaveBeenCalledWith('1'))
+      hookSpies.stopExploration.mockClear()
+
+      rerender(<Graph />)
+      await waitFor(() => expect(hookSpies.stopExploration).toHaveBeenCalled())
+      expect(screen.getByRole('button', { name: 'Explore Paths' })).toHaveAttribute('aria-pressed', 'false')
+    })
+
     it('lets the reader choose how far Explore Paths follows a chain, and explores again (Req 10.2)', async () => {
       render(<Graph />)
       await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
