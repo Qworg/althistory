@@ -436,8 +436,9 @@ arcRoutes.delete(
         req.container.graphWriteVersioningService
       ).deleteArc(requireGraphId(req), { arcRepository: repository, eventRepository }, id);
 
+      // Another request deleted it since it was read above.
       if (!deleted) {
-        throw new DatabaseError('Failed to delete arc', 'delete');
+        throw new NotFoundError(`Arc with ID ${id} not found`, 'Arc', id);
       }
 
       res.json({
