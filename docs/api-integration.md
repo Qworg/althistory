@@ -142,7 +142,10 @@ an hour later) and may open every graph (one limited to certain graphs does not
 count: it cannot manage the others) is refused with `409` and
 `{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
 and nothing is changed: no key could manage every key any more, and only a restart
-(which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.
+would recover. A start that finds no such key (the last one expired, say)
+gives `ADMIN_API_KEY` its access to all graphs back, whether it was revoked, had expired
+or was limited to certain graphs, and says so in the log; if that is not set, or
+had its `admin` taken away, it generates an admin key.
 Give another key `admin` first.
 
 **An admin key limited to certain graphs** (`allowedGraphs` a list) manages only
@@ -177,7 +180,7 @@ expired key that is given a later expiry works again.
 stays in the list with its usage history and cannot be made active again:
 `"isActive": true` answers `409` with code `KEY_REVOKED`. Create a new key
 instead. (The one exception is the server's own `ADMIN_API_KEY` at a start where
-no other admin key works.) `DELETE` removes the key and its history.
+no admin key for all graphs works.) `DELETE` removes the key and its history.
 
 `GET /api/keys` shows each key's permissions, `allowedGraphs`, `rateLimit`,
 `expiresAt`, `lastUsedAt`, the id of the key that made it (`createdBy`, absent
@@ -242,6 +245,13 @@ app says that it was refused, and keeps what is on screen, a half-filled form
 included; the key built into the bundle is used only if the person chooses it.
 Until then the app does not go on sending the refused key, so it does not use
 up the attempts the server allows an address, and edits saved offline wait.
+
+**Edits saved offline that the key may not send wait too.** When the server
+answers one with `403` (the key lacks the permission, or may not open the graph
+it was made in), it stays on the device, in order, until the browser uses
+another key or the person discards it; edits to other graphs go on being sent.
+The app says so, and says before another key is taken when it could not send
+what waits.
 
 **What a key may not do is not offered.** The app disables what the key lacks a
 permission for (a key with only `read:*` gets a "Read-only key" mark beside the

@@ -70,6 +70,8 @@ export interface MutationRequest {
    * never sent (see `createHttpMutationSender`).
    */
   graphId?: string | null
+  /** The name of the event or arc the write is about, to tell a person which it is. Never sent. */
+  label?: string
 }
 
 export interface QueuedMutation extends MutationRequest {
@@ -345,6 +347,7 @@ export function enqueueMutation(input: EnqueueMutationInput): QueuedMutation {
   if (input.metadataPatch !== undefined) mutation.metadataPatch = input.metadataPatch
   if (input.entityKey !== undefined) mutation.entityKey = input.entityKey
   if (input.graphId !== undefined) mutation.graphId = input.graphId
+  if (input.label !== undefined) mutation.label = input.label
 
   setEntry(storage, mutation)
   notify(readMutationQueue())

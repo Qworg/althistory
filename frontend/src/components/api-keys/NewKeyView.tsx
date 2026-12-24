@@ -9,6 +9,8 @@ import { ModalBase } from '@/components/modals/ModalBase'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { storeApiKey } from '@/services/api'
 import { currentKeySource } from '@/services/currentApiKey'
+import { getQueuedMutations } from '@/offline/mutationQueue'
+import { cannotSend } from '@/offline/queuedChange'
 import type { CreateApiKeyResponse } from '@/types'
 
 interface NewKeyViewProps {
@@ -47,6 +49,8 @@ export function NewKeyView({ isOpen, created, onDone, onUsed }: NewKeyViewProps)
       field.current?.select()
     }
   }
+
+  const waiting = asking === 'use' ? cannotSend(created, getQueuedMutations()) : null
 
   const useHere = () => {
     storeApiKey(created.key)
@@ -140,7 +144,7 @@ export function NewKeyView({ isOpen, created, onDone, onUsed }: NewKeyViewProps)
           (currentKeySource() === 'stored'
             ? 'It takes the place of the key this browser uses now, which is then not kept here: have that one saved if you may want it again. '
             : '') +
-          `The app can then do only what “${created.name}” may do, and the new key is not shown again${copied ? '' : '; it has not been copied yet'}.`
+          `The app can then do only what “${created.name}” may do, and the new key is not shown again${copied ? '' : '; it has not been copied yet'}.${waiting ? ` ${waiting}` : ''}`
         }
         confirmLabel="Use this key"
         onConfirm={useHere}

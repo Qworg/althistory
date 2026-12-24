@@ -35,9 +35,9 @@ export function keyHolds(key: Pick<ApiKey, 'permissions'>, permission: Permissio
   return key.permissions.includes(permission) || key.permissions.includes('admin')
 }
 
-/** "This browser's key can't change events (it needs write:events)." */
-export function lacksText(missing: readonly Permission[]): string {
-  return `This browser’s key can’t ${listed(missing.map((name) => CAN[name]), 'or')} (it needs ${listed([...missing], 'and')}).`
+/** "This browser's key can't change events (it needs write:events)." `who` names another key. */
+export function lacksText(missing: readonly Permission[], who = 'This browser’s key'): string {
+  return `${who} can’t ${listed(missing.map((name) => CAN[name]), 'or')} (it needs ${listed([...missing], 'and')}).`
 }
 
 /** Why a key limited to certain graphs is not offered making another. */

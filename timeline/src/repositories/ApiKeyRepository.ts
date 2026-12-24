@@ -22,7 +22,7 @@ import {
 /**
  * A change that would leave no working admin key: none active, unexpired and
  * holding `admin`. Keys can then no longer be managed, and the server would
- * stay so until a restart regenerates or re-enables one. Refused instead
+ * stay so until a restart generates or restores one. Refused instead
  * (409 `LAST_ADMIN_KEY`).
  */
 /**
@@ -618,11 +618,17 @@ export class ApiKeyRepository {
   }
 
   /**
-   * Check if any admin key exists
+   * Whether an admin key works that may open every graph. One limited to
+   * certain graphs does not count: it cannot manage the keys that reach further,
+   * so a server left with only such keys has nobody who can.
    */
   async hasAdminKey(): Promise<boolean> {
-    const keys = await this.findAll({ hasPermission: 'admin' });
-    return keys.some((k) => k.isValid());
+    return [...this.keys.values()].some((key) => this.isFullAdmin(key));
+  }
+
+  /** Whether `key` works now, holds `admin` and may open every graph. */
+  private isFullAdmin(key: ApiKey): boolean {
+    return key.isValid() && key.hasPermission('admin') && key.allowedGraphs === '*';
   }
 
   /**
@@ -662,8 +668,9 @@ export class ApiKeyRepository {
     if (envAdminKey) await this.registerEnvAdminKey(envAdminKey);
 
     // Whatever happened to the env key, the server is not left without an
-    // admin key: one is generated, as when none is configured. (So too when
-    // the env key's own record was narrowed below admin: the narrowing stands.)
+    // admin key for every graph: one is generated, as when none is configured.
+    // (So too when the env key's own record was narrowed below admin: the
+    // narrowing stands.)
     const hasAdmin = await this.hasAdminKey();
     if (hasAdmin) return;
 
@@ -700,7 +707,7 @@ export class ApiKeyRepository {
   /**
    * Register `ADMIN_API_KEY` unless the store holds it already (and then
    * {@link restoreEnvAdminKey}). A different stored key with the same prefix
-   * is never clobbered while it works, or while another admin key does; but a
+   * is never clobbered while it works, or while an admin key for every graph does; but a
    * revoked, expired one -- an earlier env key with the same first characters,
    * say, after a rotation -- does not keep the configured key out when no admin
    * key works: the env key takes the prefix, and the old record stays in the
@@ -730,20 +737,28 @@ export class ApiKeyRepository {
   }
 
   /**
-   * `ADMIN_API_KEY` is stored already. If it is revoked or expired while no
-   * other admin key works, make it usable again, as registering it afresh used
-   * to. While another admin key works, a revoked one stays revoked. (A record
-   * of it that could not load is not a key here: the env key is registered
-   * beside it, as it used to be.)
+   * `ADMIN_API_KEY` is stored already. If no admin key for every graph works,
+   * make it one again: whether it was revoked, has expired or was limited to
+   * certain graphs. While another such key works, whatever was done to this one
+   * stands. A key whose `admin` was taken away is not given it back: an admin
+   * key is generated beside it. (A record of it that could not load is not a
+   * key here: the env key is registered beside it, as it used to be.)
    */
   private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
-    if (apiKey.isValid() || (await this.hasAdminKey())) return;
+    if (!apiKey.hasPermission('admin') || (await this.hasAdminKey())) return;
+    const was = [
+      ...(!apiKey.isActive ? ['revoked'] : apiKey.isExpired() ? ['expired'] : []),
+      ...(apiKey.allowedGraphs !== '*' ? ['limited to certain graphs'] : []),
+    ];
     apiKey.isActive = true;
     apiKey.revokedAt = undefined;
     apiKey.expiresAt = undefined;
+    apiKey.allowedGraphs = '*';
     this.indexPrefix(apiKey);
     await this.persistKeys();
-    console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
+    console.log(
+      `🔑 Restored ${this.adminKeyEnvVar} as an admin key for all graphs: it was ${was.join(' and ')}, and no other such key works`
+    );
   }
 
   /**

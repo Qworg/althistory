@@ -867,6 +867,7 @@ export interface CreateApiKeyResponse {
   name: string
   permissions: Permission[]
   rateLimit: RateLimitConfig
+  allowedGraphs?: string[] | '*'
   createdAt: string
 }
 

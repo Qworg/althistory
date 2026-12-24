@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { forgetStoredApiKey, type ApiAccessProblem } from '@/services/api'
 import { currentApiKeyPrefix, currentKeySource, hasBuiltInKey } from '@/services/currentApiKey'
+import { waitingForAKey } from '@/offline/queuedChange'
 import { KeyEntryForm } from '@/components/api-keys/KeyEntryForm'
 
 /**
@@ -66,7 +67,7 @@ export function BuiltInKeyOffer({ onUsed }: { onUsed?: () => void }) {
   if (currentKeySource() !== 'stored' || !hasBuiltInKey()) return null
   return (
     <div className="mt-5 border-t border-line pt-4 text-sm text-ink-secondary">
-      <p>This app also has a key built in, which may be allowed more or less than yours.</p>
+      <p>This app also has a key built in, which may be allowed more or less than yours.{waitingForAKey()}</p>
       <button
         type="button"
         onClick={() => {

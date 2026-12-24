@@ -12,6 +12,7 @@ import { BuiltInKeyOffer } from '@/components/graphs/ApiKeyRequired'
 import { useGraphs } from '@/hooks/useGraphs'
 import { forgetStoredApiKey } from '@/services/api'
 import { currentApiKeyPrefix, currentKeySource, hasBuiltInKey } from '@/services/currentApiKey'
+import { waitingForAKey } from '@/offline/queuedChange'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { KeyEntryForm } from './KeyEntryForm'
 import { PERMISSION_LABELS } from './permissions'
@@ -102,7 +103,8 @@ function OpenDialog() {
           (hasBuiltInKey()
             ? 'The app then uses the key built into it, which may be allowed more or less.'
             : 'The app then can’t open your graphs until you enter a key.') +
-          ' The key itself goes on working: have it with you if you want to enter it again.'
+          ' The key itself goes on working: have it with you if you want to enter it again.' +
+          waitingForAKey()
         }
         confirmLabel="Forget key"
         onConfirm={forget}

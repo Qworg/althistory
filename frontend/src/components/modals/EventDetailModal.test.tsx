@@ -13,6 +13,7 @@ import {
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 import { formatEventDate } from '@/utils/historicalTime'
+import { setBrowserKey } from '@/test/browserKey'
 
 vi.mock('@/hooks/useAPI', () => ({
   useEvents: vi.fn(() => ({
@@ -741,6 +742,21 @@ describe('EventDetailModal: what the form records', () => {
     await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]![1]).toEqual({ cause: { eventId: 'e1', type: 'contributory', evidence: 'The treaty cut its supply' } })
+  })
+
+  it('says a picked cause will not be linked once the key may not link, and saves without it (#178)', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    withClient(<EventDetailModal event={null} isOpen onClose={vi.fn()} onSave={onSave} />)
+    const user = await fillRequired('1866-06-01')
+    await user.selectOptions(screen.getByLabelText(/caused by/i), 'e1')
+    // The key is narrowed while the form is open.
+    act(() => setBrowserKey(['write:events']))
+    expect(screen.queryByLabelText(/caused by/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/saved without the cause you chose\..*write:relationships/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0]).toHaveLength(1)
+    act(() => setBrowserKey(null))
   })
 
   it('asks for no evidence until a cause is picked, then requires it', async () => {

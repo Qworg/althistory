@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { KeyListItem } from './KeyListItem'
 import { apiClient } from '@/services/api'
+import { setBrowserKey } from '@/test/browserKey'
 import type { ApiKey } from '@/types'
 
 vi.mock('@/services/api', () => ({
@@ -184,6 +185,17 @@ describe('KeyListItem', () => {
     expect(screen.getByText('60 a minute · 1,000 an hour · 10,000 a day')).toBeInTheDocument()
     expect(screen.getByText('Head archivist')).toBeInTheDocument()
     expect(screen.getByText(/Expires: .*2031/)).toBeInTheDocument()
+  })
+
+  it('says that the maker of a key may be one this key can’t see, or is gone (#178)', () => {
+    setBrowserKey(['admin'], { allowedGraphs: ['g1'] })
+    const { unmount } = renderItem({ apiKey: makeKey({ allowedGraphs: ['g1'], createdBy: 'boss' }) })
+    expect(screen.getByText('A key this one can’t see')).toBeInTheDocument()
+    unmount()
+    setBrowserKey(['admin'])
+    renderItem({ apiKey: makeKey({ createdBy: 'boss' }) })
+    expect(screen.getByText('A key that is no longer in the list')).toBeInTheDocument()
+    setBrowserKey(null)
   })
 
   it('marks this browser’s key and the server’s own, which no limit applies to (#178)', () => {

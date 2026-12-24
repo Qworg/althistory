@@ -283,6 +283,90 @@ describe('ApiKeyRepository', () => {
       consoleSpy.mockRestore();
     });
 
+    describe('a start with no working admin key for all graphs (#178)', () => {
+      const envKey = 'ak_startrule_admin_key_abcdef';
+      const keysFile = () => path.join(testDir, 'keys', 'keys.json');
+      const past = '2020-01-01T00:00:00.000Z';
+      let log: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      });
+      afterEach(() => log.mockRestore());
+
+      /** Change stored records by name, as time or an earlier version did, and start again. */
+      const restart = async (changes: Record<string, Record<string, unknown>> = {}) => {
+        const stored = JSON.parse(await fs.promises.readFile(keysFile(), 'utf8')) as Array<Record<string, unknown>>;
+        await fs.promises.writeFile(
+          keysFile(),
+          JSON.stringify(stored.map((key) => ({ ...key, ...changes[key.name as string] })))
+        );
+        const next = new ApiKeyRepository(config);
+        await next.initialize();
+        return next;
+      };
+      const fullAdmins = async (from: ApiKeyRepository) =>
+        (await from.findAll({ usable: true, hasPermission: 'admin' }))
+          .filter((key) => key.allowedGraphs === '*')
+          .map((key) => key.name);
+      const said = () => log.mock.calls.map(([line]) => String(line)).join('\n');
+
+      it('generates one, as a first start does, when the only one was limited and none is configured', async () => {
+        await repository.initialize();
+        const next = await restart({ 'Auto-generated Admin Key': { name: 'Old', allowedGraphs: ['g1'] } });
+        expect(await fullAdmins(next)).toEqual(['Auto-generated Admin Key']);
+        expect((await next.findAll()).find((key) => key.name === 'Old')!.allowedGraphs).toEqual(['g1']);
+        expect(said()).toContain('AUTO-GENERATED ADMIN API KEY');
+      });
+
+      it('gives ADMIN_API_KEY all graphs again when it was limited and the other one expired', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        await repository.create({ name: 'Other', permissions: ['admin'] });
+        const env = (await repository.validateKey(envKey))!;
+        await repository.updateById(env.id, { allowedGraphs: ['g1'] });
+
+        // A normal restart, while the other works: the limit stands.
+        let next = await restart();
+        expect((await next.validateKey(envKey))!.allowedGraphs).toEqual(['g1']);
+        expect(await fullAdmins(next)).toEqual(['Other']);
+
+        next = await restart({ Other: { expiresAt: past } });
+        expect(await next.validateKey(envKey)).toMatchObject({ id: env.id, allowedGraphs: '*' });
+        expect(await fullAdmins(next)).toEqual(['Admin Key (from env)']);
+        expect(said()).toMatch(/Restored TEST_ADMIN_API_KEY .*limited to certain graphs/);
+        expect(said()).not.toContain(envKey);
+      });
+
+      it('restores a revoked ADMIN_API_KEY when only a limited admin key works, and only then', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        await repository.create({ name: 'Other', permissions: ['admin'] });
+        await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+        const env = (await repository.validateKey(envKey))!;
+        await repository.revoke(env.id);
+
+        let next = await restart();
+        expect(await next.validateKey(envKey)).toBeNull();
+
+        next = await restart({ Other: { expiresAt: past } });
+        expect((await next.validateKey(envKey))?.id).toBe(env.id);
+        expect(await fullAdmins(next)).toEqual(['Admin Key (from env)']);
+        expect(said()).toMatch(/Restored TEST_ADMIN_API_KEY .*revoked/);
+        // Kept: the next start finds it as it is.
+        expect(await fullAdmins(await restart())).toEqual(['Admin Key (from env)']);
+      });
+
+      it('changes and says nothing at a normal restart', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        const before = await fs.promises.readFile(keysFile(), 'utf8');
+        log.mockClear();
+        await restart();
+        expect(JSON.parse(await fs.promises.readFile(keysFile(), 'utf8'))).toEqual(JSON.parse(before));
+        expect(said()).not.toContain('🔑');
+      });
+    });
+
     it('should not re-initialize if already initialized', async () => {
       await repository.initialize();
       const keys1 = await repository.findAll();
@@ -1416,6 +1500,19 @@ describe('ApiKeyRepository', () => {
       await repository.initialize();
       const hasAdmin = await repository.hasAdminKey();
       expect(hasAdmin).toBe(true);
+    });
+
+    it('counts only working admin keys for all graphs (#178)', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await repository.initialize();
+      await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+      const auto = (await repository.findAll()).find((key) => key.allowedGraphs === '*')!;
+      // Straight in the store: the API refuses to give up the last one.
+      auto.expiresAt = '2020-01-01T00:00:00.000Z';
+      expect(await repository.hasAdminKey()).toBe(false);
+      auto.expiresAt = undefined;
+      expect(await repository.hasAdminKey()).toBe(true);
+      consoleSpy.mockRestore();
     });
   });
 });

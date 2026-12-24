@@ -7,6 +7,7 @@ import { keyInfo, READS, setBrowserKey } from '@/test/browserKey'
 import { APIError, apiClient } from '@/services/api'
 import { ApiKeyRequired } from '@/components/graphs/ApiKeyRequired'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { enqueueMutation, readMutationQueue } from '@/offline/mutationQueue'
 import { BrowserKeyDialog } from './BrowserKeyDialog'
 import { UserProfileMenu } from '@/components/layout/UserProfileMenu'
 import { KeyStatusBadge } from './KeyStatusBadge'
@@ -90,6 +91,28 @@ describe('This browser’s key', () => {
     await answer()
     expect(localStorage.getItem('api_key')).toBe('ak_newer000_x')
     expect(screen.getByRole('alert')).toHaveTextContent('was changed while this one was checked, so this one was not saved')
+  })
+
+  it('warns when saved changes wait that the new key can’t send, before it is taken (#178)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'g2' })
+    vi.spyOn(apiClient.keys, 'check').mockResolvedValue(keyInfo([...READS, 'write:events'], { allowedGraphs: ['g1'] }))
+    open()
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('API key'), 'ak_engine00_x')
+    await user.click(screen.getByRole('button', { name: 'Use this key' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(/1 change saved on this device waits to be sent, and this key can’t send it\. It is limited to other graphs/)
+    expect(localStorage.getItem('api_key')).toBe(SECRET)
+
+    await user.click(screen.getByRole('button', { name: 'Use it anyway' }))
+    await waitFor(() => expect(localStorage.getItem('api_key')).toBe('ak_engine00_x'))
+    expect(readMutationQueue()).toHaveLength(1)
+  })
+
+  it('says, before a key is forgotten, that saved changes wait (#178)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'g2' })
+    open()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Forget this key' }))
+    expect(screen.getByRole('dialog', { name: 'Forget this browser’s key?' })).toHaveTextContent('1 change saved on this device has not been sent; it stays here')
   })
 
   it('gives focus back to the button that opened it', async () => {

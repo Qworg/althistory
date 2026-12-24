@@ -287,7 +287,7 @@ describe('offline sync', () => {
   })
 
   it('surfaces a rejected replay instead of dropping it silently', async () => {
-    enqueueMutation({ graphId: null, method: 'POST', url: '/events', body: { id: 'e1' } })
+    enqueueMutation({ graphId: null, method: 'POST', url: '/events', body: { description: 'The treaty' } })
     const send = vi
       .fn<MutationSender>()
       .mockRejectedValue(new HttpMutationError(422, 'invalid payload'))
@@ -300,7 +300,7 @@ describe('offline sync', () => {
     const errors = useGlobalStore.getState().errors
     expect(errors).toHaveLength(1)
     expect(errors[0]?.message).toContain('rejected')
-    expect(errors[0]?.message).toContain('/events')
+    expect(errors[0]?.message).toContain('the new event “The treaty”')
 
     // A permanently rejected write is not retained for an endless retry loop.
     expect(readMutationQueue()).toHaveLength(0)
@@ -577,13 +577,13 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     localStorage.removeItem('api_key_refused')
   })
 
-  it('tells the person about a 403 instead of dropping the write silently', async () => {
+  it('keeps a write the server refuses to the key (403), and tells the person (#178)', async () => {
     useGlobalStore.setState({ errors: [] })
     enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 403 })))
     const result = await replayQueuedMutations()
-    expect(result.rejected).toHaveLength(1)
-    expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('lacks permission')
-    expect(useGlobalStore.getState().errors.map((e) => e.type)).toEqual(['request'])
+    expect(result).toMatchObject({ rejected: [], remaining: 1, held: true })
+    expect(useGlobalStore.getState().errors).toEqual([])
+    expect(useGlobalStore.getState().heldMutations).toEqual({ count: 1, reason: expect.stringMatching(/did not allow this browser’s key/) })
   })
 })

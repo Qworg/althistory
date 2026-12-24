@@ -10,6 +10,8 @@ import type { ApiKey } from '@/types'
 import { PERMISSION_LABELS } from './permissions'
 import { KeyUsagePanel } from './KeyUsagePanel'
 import { keyMoment } from './expiry'
+import { opensEveryGraph } from '@/hooks/useKeyAccess'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 
 export interface KeyListItemProps {
   /** The key to render. */
@@ -59,6 +61,8 @@ export const KeyListItem = memo(function KeyListItem({
   isDeleting,
 }: KeyListItemProps) {
   const [showUsage, setShowUsage] = useState(false)
+  // A key limited to certain graphs is not shown the keys that reach further.
+  const seesEveryKey = useBrowserKeyStore((state) => opensEveryGraph(state.info))
   const isExpired = apiKey.expiresAt && new Date(apiKey.expiresAt) < new Date()
   const statusColor = !apiKey.isActive
     ? 'bg-subtle text-ink-secondary'
@@ -144,7 +148,7 @@ export const KeyListItem = memo(function KeyListItem({
         {apiKey.createdBy && (
           <>
             <dt className="text-ink-muted">Made with</dt>
-            <dd className="break-words text-ink-secondary">{madeWith ?? 'A key that is no longer in the list'}</dd>
+            <dd className="break-words text-ink-secondary">{madeWith ?? (seesEveryKey ? 'A key that is no longer in the list' : 'A key this one can’t see')}</dd>
           </>
         )}
       </dl>
