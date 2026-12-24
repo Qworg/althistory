@@ -804,7 +804,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         </h3>
         {body}
         {/* The step's action row stays in reach while its body scrolls. */}
-        <div className="sticky bottom-0 -mx-1 mt-6 border-t border-line bg-card px-1 pt-3 pb-1">{footer}</div>
+        <div className="sticky -bottom-4 -mx-1 mt-6 border-t border-line bg-card px-1 pt-3 pb-1">{footer}</div>
       </section>
     )
   }
