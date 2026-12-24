@@ -55,6 +55,7 @@ Instead it drops any queue an earlier version of the demo left
 | `offlineSync.ts` | Wires connectivity + queue + store; `submitMutation` is the offline-aware write path; owns the retry schedule and the notifications. |
 | `queuedChange.ts` | A queued write in words, and whether a key may send it. |
 | `waiting.ts` | Whether a write to a graph, or to one event or arc, still waits here. Undo asks it, online too: a move whose earlier writes wait is undone behind them, and anything that cannot be queued waits until they are sent. |
+| `queuedEdits.ts` | The unsent edits of one event or arc, laid over the server's copy, so its form opened again shows them. One that is refused or discarded meanwhile, in any tab, becomes an unsaved change of that form (`wasSent` in `mutationQueue.ts` tells the two apart). |
 | `HeldPrompt.tsx` | Asks what to do with writes the key may not send (403). |
 | `OfflineIndicator.tsx` | Renders connectivity and queue depth. Mounted from `main.tsx`. |
 | `registerServiceWorker.ts` + `public/sw.js` | App-shell caching (the shell document and the build assets it references). |

@@ -353,6 +353,17 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a1', data: { description: 'William takes the crown' } })
   })
 
+  it('says in the open panel that the only arc was deleted elsewhere', async () => {
+    const read = (data: Arc[]) => ({ ...arcsResult({ data, isLoading: false, error: null }), isSuccess: true }) as ArcsQuery
+    vi.mocked(useArcs).mockReturnValue(read([normanArc]))
+    const view = renderView()
+    act(() => currentTimelineProps().onArcSelect?.(normanArc))
+    await userEvent.setup().click(within(screen.getByRole('region', { name: 'Selection inspector' })).getByRole('button', { name: 'Edit' }))
+    vi.mocked(useArcs).mockReturnValue(read([]))
+    view.rerenderView()
+    expect(within(screen.getByRole('dialog', { name: 'Arc Details' })).getByTestId('changed-elsewhere-notice')).toHaveTextContent(/deleted/)
+  })
+
   it('puts focus on the timeline after an arc is deleted, not on the page body (review)', async () => {
     const user = userEvent.setup()
     mocks.deleteArc.mockResolvedValue(undefined)
@@ -413,6 +424,26 @@ describe('TimelineView direct-manipulation handlers', () => {
         await within(panel).findByText(/it would no longer contain child arc "Contained Child"/)
       ).toBeInTheDocument()
       expect(mocks.updateArc).not.toHaveBeenCalled()
+    })
+
+    it('judges a new end against the start edited offline, which the panel shows', async () => {
+      const lone: Arc = { ...normanArc, id: 'a9', start_time: '1200-01-01T00:00:00.000Z', end_time: '1201-01-01T00:00:00.000Z' }
+      vi.mocked(useArcs).mockReturnValue(arcsResult({ data: [lone], isLoading: false, error: null }))
+      setTabGraphId('g1')
+      enqueueMutation({
+        method: 'PUT', url: '/arcs/a9', entityKey: 'arc:a9', graphId: 'g1',
+        body: { start_time: '1180-01-01T00:00:00.000Z', end_time: '1190-01-01T00:00:00.000Z' },
+      })
+      try {
+        renderView()
+        // Before the start the server still has, 1200.
+        await editEnd(lone, '1185-01-01T00:00')
+        await waitFor(() =>
+          expect(mocks.updateArc).toHaveBeenCalledWith({ id: 'a9', graphId: 'g1', data: { end_time: '1185-01-01T00:00:00.000Z' } })
+        )
+      } finally {
+        clearMutationQueue()
+      }
     })
 
     // Review of #67: the panel judged against the arc as it was when opened.

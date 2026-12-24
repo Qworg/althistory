@@ -292,7 +292,7 @@ async function executeReplayPass(
       break
     }
 
-    if (!dropFromQueue(mutation, options)) {
+    if (!dropFromQueue(mutation, options, true)) {
       // The write was delivered but the queue entry could not be removed, so it
       // is still queued and may be sent again. It is NOT reported as replayed
       // and the rest of the pass stops to preserve order.
@@ -310,9 +310,9 @@ async function executeReplayPass(
  * the queue. Returns false when the removal could not be persisted, after
  * reporting it through `onStorageError`.
  */
-function dropFromQueue(mutation: QueuedMutation, options: ReplayOptions): boolean {
+function dropFromQueue(mutation: QueuedMutation, options: ReplayOptions, sent = false): boolean {
   try {
-    removeMutation(mutation.id)
+    removeMutation(mutation.id, { sent })
     return true
   } catch (error) {
     console.error('Failed to remove a replayed mutation from the offline queue:', error)

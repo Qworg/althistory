@@ -463,12 +463,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   ) => {
     // Checked again on submit: the pair may have been linked meanwhile. The
     // form already says why and disables its button (cannotCreateReason);
-    // this is the race past that, and the reason is the one message shown.
+    // this is the race past that, and the form says it.
     const problem = linkProblem(causeEvent, effectEvent)
-    if (problem) {
-      addError({ message: problem, type: 'validation' })
-      throw Object.assign(new Error(problem), { reported: true })
-    }
+    if (problem) throw new Error(problem)
 
     // Saved through the app's mutation, which has the graph's links read
     // again: the new one is drawn without the caller doing anything.
@@ -480,7 +477,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     setPendingLink(null)
 
     onCausalLinkCreate?.(causeEvent, effectEvent)
-  }, [linkProblem, addError, createLink, recorded, onCausalLinkCreate, activeGraphId])
+  }, [linkProblem, createLink, recorded, onCausalLinkCreate, activeGraphId])
 
   const initializeCytoscape = useCallback(() => {
     if (!containerRef.current || cyRef.current) return

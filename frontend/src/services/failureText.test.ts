@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { describeLoadFailure, describeWriteFailure, failureKind, serverErrorText } from './failureText'
+import { refusalStem } from './rateLimitNotice'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -28,5 +29,12 @@ describe('what a failed request is said to be', () => {
     expect(describeWriteFailure(failed(409, 'Request failed with status code 409'))).toBe('The server refused it (409).')
     expect(describeWriteFailure(failed(0, 'Network error'))).toBe('The server didn’t answer.')
     expect(describeWriteFailure(failed(429, 'Too many requests'))).toBe('')
+  })
+
+  it('says why a write failed when the reading before it was refused: its notice speaks only of loading', () => {
+    const refused = (method: string) =>
+      Object.assign(failed(429, 'Too many requests'), { refusal: refusalStem({ method, url: '/events/e1' }) })
+    expect(describeWriteFailure(refused('get'))).toBe('Too many requests were sent in a short time.')
+    expect(describeWriteFailure(refused('put'))).toBe('')
   })
 })
