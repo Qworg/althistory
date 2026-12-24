@@ -27,6 +27,8 @@ import {
   unreadDateReason,
 } from '@althistory/calendar';
 import { importedMetadata, readImportedTime } from '@/utils/importedTime';
+import { IMPORT_STAMPS, withoutImportStamps } from '@/utils/importStamps';
+import { NotFoundError } from '@/utils/errors';
 import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { JobRepository } from '../repositories/JobRepository';
 import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
@@ -76,6 +78,15 @@ export const DEFAULT_ASYNC_IMPORT_THRESHOLD = 100;
 
 /** FIX B#4: Default stale job threshold (30 minutes) */
 export const DEFAULT_STALE_JOB_THRESHOLD_MS = 30 * 60 * 1000;
+
+/** The lists of a document's `data`, and what an entry of each is called. */
+const SECTION_ENTRIES = [
+  ['events', 'Event'],
+  ['arcs', 'Arc'],
+  ['causalRelationships', 'Relationship'],
+  ['inferredPressures', 'Pressure'],
+  ['crossGraphRefs', 'Cross-graph reference'],
+] as const;
 
 /** Maximum string length for sanitization */
 const MAX_STRING_LENGTH = 10000;
@@ -163,6 +174,8 @@ export interface ImportConflict {
   incomingEntity: Record<string, unknown>;
   suggestedResolution: ConflictResolution;
   message: string;
+  /** The graph holds the same record: a `warning`, which needs no choice (it is kept unless one is made). */
+  identical?: true;
 }
 
 export type ImportConflictType = 'duplicate-id' | 'temporal-violation' | 'orphan-reference' | 'arc-boundary-violation';
@@ -179,8 +192,12 @@ export interface EntityCounts {
 export interface ImportPreview {
   toCreate: EntityCounts;
   toUpdate: EntityCounts;
+  /** What the graph already holds and keeps as it is. */
+  toSkip: EntityCounts;
   toDelete: EntityCounts;
   conflicts: ImportConflict[];
+  /** Why the import would be refused; empty when it would go in. */
+  errors: ImportError[];
   warnings: ImportWarning[];
 }
 
@@ -336,7 +353,15 @@ type ExistingGraphData = {
 
 /** An import worked out before anything is written: refused, or the plan to write (see `resolveImport`). */
 type ResolvedImport =
-  | { ok: false; errors: ImportError[]; warnings: ImportWarning[]; summary: ImportSummary; conflicts: ImportConflict[] }
+  | {
+      ok: false;
+      errors: ImportError[];
+      warnings: ImportWarning[];
+      summary: ImportSummary;
+      conflicts: ImportConflict[];
+      /** The plan that was refused, when the document could be planned. */
+      plan?: ImportPlan;
+    }
   | {
       ok: true;
       plan: ImportPlan;
@@ -345,6 +370,73 @@ type ResolvedImport =
       summary: ImportSummary;
       conflicts: ImportConflict[];
     };
+
+/** The fields of each kind of record that a document carries. */
+const RECORD_FIELDS: Record<ImportConflict['entityType'], readonly string[]> = {
+  event: ['description', 'actor', 'target', 'timestamp', 'sourceRef', 'metadata'],
+  arc: ['name', 'description', 'start_time', 'end_time', 'level', 'parent_arc_id', 'sourceRef', 'metadata'],
+  relationship: [
+    'cause_event_id',
+    'effect_event_id',
+    'weight',
+    'evidence',
+    'confidence',
+    'relationship_type',
+    'sourceRef',
+    'causeGraphId',
+    'effectGraphId',
+  ],
+  pressure: ['description', 'confidence_score', 'pressure_type', 'evidence_event_ids', 'affected_arc_ids'],
+};
+const TIME_FIELDS: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'end_time']);
+
+/**
+ * Whether the graph's record says what the document's does. What only the
+ * storing of it added is left aside: an import's stamps, the parent an arc
+ * records in its metadata beside its field, and the references the document
+ * lists apart.
+ */
+function sameRecord(kind: ImportConflict['entityType'], held: object, given: object): boolean {
+  const comparable = (record: object): string =>
+    JSON.stringify(
+      RECORD_FIELDS[kind].map((field) => {
+        const value = (record as Record<string, unknown>)[field];
+        if (value === undefined || value === null || value === '') return null;
+        if (TIME_FIELDS.has(field)) {
+          const time = toInstant(value);
+          return isNaN(time.getTime()) ? value : time.toISOString();
+        }
+        if (field !== 'metadata') return value;
+        const {
+          crossGraphRefs: _refs,
+          parentArcId: _parent,
+          ...own
+        } = (withoutImportStamps(value) ?? {}) as Record<string, unknown>;
+        // None at all and an empty one say the same.
+        return Object.keys(own).length > 0 ? sorted(own) : null;
+      })
+    );
+  return comparable(held) === comparable(given);
+}
+
+/** A value with the keys of its objects in order, and those with no value left out. */
+function sorted(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== undefined && entry !== null)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, entry]) => [key, sorted(entry)])
+  );
+}
+
+/** How a repeated id is reported: something to settle, or the same record again. */
+function sameOrNot(message: string, identical: boolean): Pick<ImportConflict, 'severity' | 'message' | 'identical'> {
+  return identical
+    ? { severity: 'warning', message: `${message}, unchanged`, identical: true }
+    : { severity: 'error', message };
+}
 
 /** One line for a refused import: its first reason, and how many more there are. */
 function refusalSummary(errors: readonly ImportError[]): string {
@@ -359,7 +451,7 @@ function refusalSummary(errors: readonly ImportError[]): string {
  * `planDocument`): refused, or the plan both importers write.
  */
 export type PlannedDocument =
-  | { ok: false; errors: ImportError[]; conflicts: ImportConflict[] }
+  | { ok: false; errors: ImportError[]; conflicts: ImportConflict[]; plan?: ImportPlan }
   | { ok: true; plan: ImportPlan; graph: ImportGraphState; conflicts: ImportConflict[] };
 
 // ============================================================================
@@ -698,7 +790,23 @@ export class ImportService {
         errors.push({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
       }
     }
-    if (errors.some((error) => error.code === 'INVALID_TYPE' && error.path.startsWith('$.data.'))) {
+    // So is an entry that is no record, or whose id no store can hold.
+    for (const [section, what] of SECTION_ENTRIES) {
+      const list = sections[section];
+      if (section === 'crossGraphRefs' && list !== undefined && list !== null && !Array.isArray(list)) {
+        errors.push({ path: `$.data.${section}`, message: `${section} must be an array`, code: 'INVALID_TYPE' });
+      }
+      if (!Array.isArray(list)) continue;
+      list.forEach((entry: unknown, index) => {
+        const path = `$.data.${section}[${index}]`;
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+          errors.push({ path, message: `${what} must be an object`, code: 'INVALID_TYPE' });
+        } else if ((entry as { id?: unknown }).id === '__proto__') {
+          errors.push({ path: `${path}.id`, message: `${what} id cannot be '__proto__'`, code: 'INVALID_VALUE' });
+        }
+      });
+    }
+    if (errors.some((error) => error.path.startsWith('$.data.'))) {
       return this.createValidationResult(false, errors, warnings);
     }
 
@@ -919,23 +1027,10 @@ export class ImportService {
    * This warns users that their metadata might be overwritten during import
    */
   private validateMetadataProvenanceConflicts(exportData: ExportData, warnings: ImportWarning[]): void {
-    // Provenance fields that are auto-added during import
-    const provenanceFields = [
-      'imported',
-      'importedAt',
-      'sourceGraphId',
-      'sourceGraphVersion',
-      'importMode',
-      'importJobId',
-      'importedBy',
-      'originalId',
-      'originalCreatedAt',
-    ];
-
     const checkMetadata = (metadata: Record<string, unknown> | undefined, path: string): void => {
       if (!metadata || typeof metadata !== 'object') return;
 
-      for (const field of provenanceFields) {
+      for (const field of IMPORT_STAMPS) {
         if (field in metadata) {
           warnings.push({
             path: `${path}.metadata.${field}`,
@@ -1857,7 +1952,13 @@ export class ImportService {
     }
     const validation = await this.validateFormat(local, calendar ?? null);
     const { warnings, summary } = validation;
-    const refused = (errors: ImportError[]): ResolvedImport => ({ ok: false, errors, warnings, summary, conflicts });
+    const refused = (errors: ImportError[]): Extract<ResolvedImport, { ok: false }> => ({
+      ok: false,
+      errors,
+      warnings,
+      summary,
+      conflicts,
+    });
     const held = new Set(graph.events.map((event) => event.id));
     const heldArcs = new Set(graph.arcs.map((arc) => arc.id));
     const sections = (
@@ -1919,7 +2020,7 @@ export class ImportService {
     await this.updateJobProgress(jobId, 25, 'Detecting conflicts...');
     const planned = await this.planDocument(document, options, graph);
     conflicts = planned.conflicts;
-    if (!planned.ok) return refused(planned.errors);
+    if (!planned.ok) return { ...refused(planned.errors), plan: planned.plan };
     // A link or a pressure left out with an event the import skips (or a
     // pressure's event or arc taken out of it) is said, not dropped silently.
     const leftOut = planWarnings(planned.plan).map((warning): ImportWarning => ({ ...warning }));
@@ -1992,7 +2093,7 @@ export class ImportService {
     // A cause after its effect, or a cycle, in the graph the import ends with
     // is refused, whatever settled the conflicts: no choice makes either valid.
     const paradoxes = judgeImportPlan(plan, state);
-    if (paradoxes.length > 0) return { ok: false, errors: paradoxes, conflicts };
+    if (paradoxes.length > 0) return { ok: false, errors: paradoxes, conflicts, plan };
     return { ok: true, plan, graph: state, conflicts };
   }
 
@@ -2006,6 +2107,7 @@ export class ImportService {
     importData: unknown,
     options: ImportOptions
   ): Promise<ImportValidationResult & { conflicts: ImportConflict[] }> {
+    await this.requireTarget(options);
     const resolved = await this.resolveImport(importData as AlthistoryExport, options);
     return {
       valid: resolved.ok,
@@ -2143,7 +2245,6 @@ export class ImportService {
           addConflict({
             id: `conflict-event-${event.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'event',
             entityId: event.id,
             existingEntity: existing,
@@ -2151,7 +2252,7 @@ export class ImportService {
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: event as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Event with ID "${event.id}" already exists`,
+            ...sameOrNot(`Event with ID "${event.id}" already exists`, sameRecord('event', existing, event)),
           });
         }
       });
@@ -2163,7 +2264,6 @@ export class ImportService {
           addConflict({
             id: `conflict-arc-${arc.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'arc',
             entityId: arc.id,
             existingEntity: existing,
@@ -2171,7 +2271,7 @@ export class ImportService {
             // JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: arc as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Arc with ID "${arc.id}" already exists`,
+            ...sameOrNot(`Arc with ID "${arc.id}" already exists`, sameRecord('arc', existing, arc)),
           });
         }
       });
@@ -2202,7 +2302,6 @@ export class ImportService {
           addConflict({
             id: `conflict-rel-${rel.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'relationship',
             entityId: rel.id,
             existingEntity: existing,
@@ -2210,7 +2309,7 @@ export class ImportService {
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: rel as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Relationship with ID "${rel.id}" already exists`,
+            ...sameOrNot(`Relationship with ID "${rel.id}" already exists`, sameRecord('relationship', existing, rel)),
           });
         }
       });
@@ -2223,7 +2322,6 @@ export class ImportService {
           addConflict({
             id: `conflict-pressure-${pressure.id}`,
             type: 'duplicate-id',
-            severity: 'error',
             entityType: 'pressure',
             entityId: pressure.id,
             existingEntity: existing,
@@ -2231,7 +2329,10 @@ export class ImportService {
             // is JSON-serialisable and this payload is only serialised for the client.
             incomingEntity: pressure as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Pressure with ID "${pressure.id}" already exists`,
+            ...sameOrNot(
+              `Pressure with ID "${pressure.id}" already exists`,
+              sameRecord('pressure', existing, pressure)
+            ),
           });
         }
       });
@@ -2390,110 +2491,40 @@ export class ImportService {
   // ==========================================================================
 
   /**
-   * Generate a preview of what the import will do
+   * What the import would do with `options`, without doing it: the import's
+   * own checks and plan, so its counts are the ones the import ends with. A
+   * document or a plan the import would refuse says why in `errors`; one that
+   * cannot be planned at all counts nothing.
    */
   async preview(importData: AlthistoryExport, options: ImportOptions): Promise<ImportPreview> {
-    // As the import will read them: with the calendars of the graph it goes into.
-    const read = await this.readDates(importData, options);
-    const targetCalendar = options.mode === 'create-new' || !options.graphId ? undefined : (read.calendar ?? null);
-    importData = read.data;
-    const conflicts = options.graphId ? await this.detectConflicts(importData, options.graphId, options.mode) : [];
-
-    const exportData = importData.data;
-    const existingIds = {
-      events: new Set<string>(),
-      arcs: new Set<string>(),
-      relationships: new Set<string>(),
-      pressures: new Set<string>(),
+    await this.requireTarget(options);
+    const resolved = await this.resolveImport(importData, options);
+    const preview: ImportPreview = {
+      toCreate: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toUpdate: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toSkip: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      toDelete: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      conflicts: resolved.conflicts,
+      errors: resolved.ok ? [] : resolved.errors,
+      warnings: resolved.warnings,
     };
-
-    // Load existing data if merging/replacing
-    if (options.graphId && options.mode !== 'create-new') {
-      try {
-        const graphData = await this.loadExistingGraph(options.graphId);
-        graphData.events.forEach((e) => existingIds.events.add(e.id));
-        graphData.arcs.forEach((a) => existingIds.arcs.add(a.id));
-        graphData.relationships.forEach((r) => existingIds.relationships.add(r.id));
-        graphData.pressures.forEach((p) => existingIds.pressures.add(p.id));
-      } catch {
-        // Graph doesn't exist
+    const { plan } = resolved;
+    if (!plan) return preview;
+    const planned = {
+      events: plan.events,
+      arcs: plan.arcs,
+      relationships: plan.links,
+      pressures: plan.pressures,
+    } as const;
+    for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
+      for (const { action } of planned[kind]) {
+        if (action === 'skip') preview.toSkip[kind]++;
+        else if (action === 'overwrite') preview.toUpdate[kind]++;
+        else preview.toCreate[kind]++;
       }
+      preview.toDelete[kind] = plan.deletes[kind].length;
     }
-
-    const toCreate: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-    const toUpdate: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-    const toDelete: EntityCounts = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-
-    // Calculate creates vs updates for events
-    (exportData.events || []).forEach((e) => {
-      if (existingIds.events.has(e.id)) {
-        toUpdate.events++;
-      } else {
-        toCreate.events++;
-      }
-    });
-
-    // Calculate for arcs
-    (exportData.arcs || []).forEach((a) => {
-      if (existingIds.arcs.has(a.id)) {
-        toUpdate.arcs++;
-      } else {
-        toCreate.arcs++;
-      }
-    });
-
-    // Calculate for relationships
-    (exportData.causalRelationships || []).forEach((r) => {
-      if (existingIds.relationships.has(r.id)) {
-        toUpdate.relationships++;
-      } else {
-        toCreate.relationships++;
-      }
-    });
-
-    // Calculate for pressures
-    (exportData.inferredPressures || []).forEach((p) => {
-      if (existingIds.pressures.has(p.id)) {
-        toUpdate.pressures++;
-      } else {
-        toCreate.pressures++;
-      }
-    });
-
-    // For replace mode, calculate deletes
-    if (options.mode === 'replace') {
-      const incomingEventIds = new Set((exportData.events || []).map((e) => e.id));
-      const incomingArcIds = new Set((exportData.arcs || []).map((a) => a.id));
-      const incomingRelIds = new Set((exportData.causalRelationships || []).map((r) => r.id));
-      const incomingPressureIds = new Set((exportData.inferredPressures || []).map((p) => p.id));
-
-      existingIds.events.forEach((id) => {
-        if (!incomingEventIds.has(id)) toDelete.events++;
-      });
-      existingIds.arcs.forEach((id) => {
-        if (!incomingArcIds.has(id)) toDelete.arcs++;
-      });
-      existingIds.relationships.forEach((id) => {
-        if (!incomingRelIds.has(id)) toDelete.relationships++;
-      });
-      existingIds.pressures.forEach((id) => {
-        if (!incomingPressureIds.has(id)) toDelete.pressures++;
-      });
-    }
-
-    // Gather warnings (a document's calendars the target does not keep among them)
-    const validation = await this.validateFormat(
-      withoutOwnGraphIds(importData, options.mode === 'create-new' ? undefined : options.graphId),
-      targetCalendar
-    );
-
-    return {
-      toCreate,
-      toUpdate,
-      toDelete,
-      conflicts,
-      warnings: validation.warnings,
-    };
+    return preview;
   }
 
   // ==========================================================================
@@ -2504,13 +2535,28 @@ export class ImportService {
    * Check if import should be async based on entity count
    * FIX A#9: Uses configurable async import threshold
    */
-  shouldUseAsyncImport(data: AlthistoryExport): boolean {
+  shouldUseAsyncImport(document: AlthistoryExport): boolean {
+    // Asked before the document is checked: a section may be anything.
+    const data = (document as { data?: Partial<ExportData> } | null)?.data;
+    const lengthOf = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
     const totalEntities =
-      (data.data.events?.length || 0) +
-      (data.data.arcs?.length || 0) +
-      (data.data.causalRelationships?.length || 0) +
-      (data.data.inferredPressures?.length || 0);
+      lengthOf(data?.events) +
+      lengthOf(data?.arcs) +
+      lengthOf(data?.causalRelationships) +
+      lengthOf(data?.inferredPressures);
     return totalEntities > this.asyncImportThreshold;
+  }
+
+  /**
+   * The graph an import goes into exists. Checked before anything reads it as
+   * an empty one, or tries to write to it. 404 otherwise.
+   */
+  async requireTarget(options: Pick<ImportOptions, 'graphId' | 'mode'>): Promise<void> {
+    if (options.mode === 'create-new' || !options.graphId) return;
+    const graph = await this.graphRepository.findById(options.graphId);
+    if (!graph || graph.status === 'deleted') {
+      throw new NotFoundError(`Graph not found: ${options.graphId}`, 'Graph', options.graphId);
+    }
   }
 
   /**
@@ -2523,6 +2569,7 @@ export class ImportService {
     importData: AlthistoryExport,
     options: ImportOptions
   ): Promise<{ jobId: string; done: Promise<void> }> {
+    await this.requireTarget(options);
     const metadata: ImportJobMetadata = {
       mode: options.mode,
       graphId: options.graphId,
@@ -2790,6 +2837,7 @@ export class ImportService {
       jobId,
     });
 
+    await this.requireTarget(options);
     let createdGraph: { id: string; name: string } | undefined;
     try {
       this.stopIfAsked(jobId);
@@ -3035,7 +3083,7 @@ export class ImportService {
             ...provenanceData,
             originalId: event.originalId !== newId ? event.originalId : undefined,
             // FIX B#29: Preserve original created_at if it exists
-            originalCreatedAt: originalCreatedAt || sanitizedEvent.timestamp,
+            ...(originalCreatedAt ? { originalCreatedAt } : {}),
             ...(storedCrossRefs ? { crossGraphRefs: storedCrossRefs } : {}),
           },
         },

@@ -544,12 +544,147 @@ describe('Import API Routes', () => {
     });
   });
 
+  describe('what the importer cannot read, and a graph that is not there (#173)', () => {
+    const importBody = (data: unknown, more: Record<string, unknown> = {}) => ({ data, mode: 'create-new', ...more });
+    const withData = (data: unknown): unknown => ({ ...createValidExport(), data });
+
+    it.each([
+      ['no data section', { version: '1.0' }, '$.data'],
+      ['an empty document', {}, '$.data'],
+      ['a null event', withData({ events: [null], arcs: [] }), '$.data.events[0]'],
+      ['a null arc', withData({ events: [], arcs: [null] }), '$.data.arcs[0]'],
+      ['a null link', withData({ events: [], arcs: [], causalRelationships: [null] }), '$.data.causalRelationships[0]'],
+      ['a reference that is no object', withData({ events: [], crossGraphRefs: ['x'] }), '$.data.crossGraphRefs[0]'],
+      ['references that are no list', withData({ events: [], crossGraphRefs: 7 }), '$.data.crossGraphRefs'],
+      ['a data section that is no object', withData(7), '$.data'],
+    ])('refuses %s, saying where, from the import, the check and the preview', async (_what, document, where) => {
+      const at = expect.objectContaining({ path: where });
+      const imported = await request(app).post('/api/import').send(importBody(document)).expect(400);
+      expect(imported.body.error.code).toBe('IMPORT_REFUSED');
+      expect(imported.body.error.details.errors).toContainEqual(at);
+      const checked = await request(app)
+        .post('/api/import/validate')
+        .send(document as object)
+        .expect(200);
+      expect(checked.body).toMatchObject({ valid: false });
+      expect(checked.body.errors).toContainEqual(at);
+      const previewed = await request(app).post('/api/import/preview').send(importBody(document)).expect(200);
+      expect(previewed.body.errors).toContainEqual(at);
+      expect(previewed.body.toCreate).toEqual({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+    });
+
+    it('says how to send a document that was sent as the body itself', async () => {
+      for (const route of ['/api/import', '/api/import/preview']) {
+        const response = await request(app)
+          .post(route)
+          .send(createValidExport() as object)
+          .expect(400);
+        expect(JSON.stringify(response.body)).toContain('inside a \\"data\\" field');
+      }
+    });
+
+    it('refuses an id no store can hold, rather than lose the event', async () => {
+      const document = JSON.parse(JSON.stringify(createValidExport()).replace(/event-1/g, '__proto__'));
+      delete document.metadata.checksum;
+      const response = await request(app).post('/api/import').send(importBody(document)).expect(400);
+      expect(response.body.error.details.errors).toContainEqual(
+        expect.objectContaining({ path: '$.data.events[0].id', code: 'INVALID_VALUE' })
+      );
+    });
+
+    it.each(['merge', 'replace'])('answers 404 for a %s into a graph that does not exist', async (mode) => {
+      const into = importBody(createValidExport(), { mode, targetGraphId: 'graph_nope' });
+      const answers = [
+        await request(app).post('/api/import').send(into),
+        await request(app)
+          .post('/api/import')
+          .send({ ...into, async: true }),
+        await request(app).post('/api/import/preview').send(into),
+        await request(app)
+          .post(`/api/import/validate?targetGraphId=graph_nope&mode=${mode}`)
+          .send(createValidExport() as object),
+        await request(app)
+          .post('/api/import/validate-incremental')
+          .send({ graphId: 'graph_nope', additions: { events: [] } }),
+      ];
+      for (const answer of answers) {
+        expect(answer.status).toBe(404);
+        expect(JSON.stringify(answer.body)).toContain('Graph not found: graph_nope');
+        expect(JSON.stringify(answer.body)).not.toContain(testDataDir);
+      }
+    });
+  });
+
+  describe('a preview counts what the import does (#173)', () => {
+    const none = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
+
+    it.each(['skip', 'overwrite', 'rename'] as const)('under %s', async (conflictResolution) => {
+      const document = createValidExport();
+      const graphId = (await request(app).post('/api/import').send({ data: document, mode: 'create-new' }).expect(201))
+        .body.graphId;
+      const edited = JSON.parse(JSON.stringify(document));
+      delete edited.metadata.checksum;
+      edited.data.events[0].description = 'Edited since';
+      edited.data.events.push({ ...edited.data.events[0], id: 'event-added' });
+      const body = { data: edited, mode: 'merge', targetGraphId: graphId, conflictResolution };
+
+      const preview = (await request(app).post('/api/import/preview').send(body).expect(200)).body;
+      const result = (await request(app).post('/api/import').send(body).expect(201)).body;
+      expect(preview.errors).toEqual([]);
+      expect(preview.toSkip).toEqual(result.skipped);
+      for (const kind of ['events', 'arcs', 'relationships', 'pressures']) {
+        expect(preview.toCreate[kind] + preview.toUpdate[kind]).toBe(result.imported[kind]);
+      }
+      if (conflictResolution !== 'overwrite') expect(preview.toUpdate).toEqual(none);
+    });
+
+    it('marks a record the graph already holds unchanged, which needs no choice', async () => {
+      const document = createValidExport();
+      const graphId = (await request(app).post('/api/import').send({ data: document, mode: 'create-new' }).expect(201))
+        .body.graphId;
+      const edited = JSON.parse(JSON.stringify(document));
+      delete edited.metadata.checksum;
+      edited.data.events[0].description = 'Edited since';
+      const body = { data: edited, mode: 'merge', targetGraphId: graphId };
+      const { conflicts } = (await request(app).post('/api/import/preview').send(body).expect(200)).body;
+      const changed = conflicts.filter((conflict: { identical?: boolean }) => !conflict.identical);
+      expect(changed).toEqual([
+        expect.objectContaining({ entityId: edited.data.events[0].id, severity: 'error', type: 'duplicate-id' }),
+      ]);
+      expect(conflicts.length).toBeGreaterThan(1);
+      for (const conflict of conflicts) if (conflict.identical) expect(conflict.severity).toBe('warning');
+
+      // Only the changed one is to be settled.
+      await request(app)
+        .post('/api/import')
+        .send({ ...body, conflictResolution: 'manual', manualResolutions: { [changed[0].id]: 'overwrite' } })
+        .expect(201);
+    });
+
+    it('says a document was changed since it was exported', async () => {
+      const document = createValidExport();
+      document.metadata.checksum = 'f'.repeat(64);
+      const { body } = await request(app)
+        .post('/api/import/preview')
+        .send({ data: document, mode: 'create-new' })
+        .expect(200);
+      expect(body.errors).toContainEqual(expect.objectContaining({ code: 'CHECKSUM_MISMATCH' }));
+    });
+  });
+
   describe('POST /api/import/validate-incremental', () => {
+    /** A graph with nothing in it. */
+    const emptyGraph = async (): Promise<string> => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      return (await repository.create({ name: 'Empty' })).id;
+    };
+
     it('should validate additions against empty graph', async () => {
       const response = await request(app)
         .post('/api/import/validate-incremental')
         .send({
-          graphId: 'non-existent-graph',
+          graphId: await emptyGraph(),
           additions: {
             events: [
               {
@@ -596,7 +731,7 @@ describe('Import API Routes', () => {
       const response = await request(app)
         .post('/api/import/validate-incremental')
         .send({
-          graphId: 'test-graph',
+          graphId: await emptyGraph(),
           additions: {
             events: [
               {

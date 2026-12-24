@@ -287,6 +287,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     responses: {
       409: 'The merge was refused: conflicts that need a resolution, or anomalies in the result.',
+      429: 'The key asked for more than 10 merges in a minute. A preview (dryRun) is not counted.',
     },
   },
   'GET /api/graphs/:id/data': {
@@ -1017,10 +1018,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/preview': {
-    summary: 'What an import would change, without changing it.',
+    summary: 'What the import with the same body would change, without changing it.',
     request: 'ImportPreviewRequest',
     requestRequired: true,
-    response: 'GenericObject',
+    response: 'ImportPreview',
     envelope: 'bare',
     auth: 'required',
   },

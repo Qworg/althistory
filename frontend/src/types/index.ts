@@ -712,6 +712,8 @@ export interface ImportConflict {
   incomingEntity: Record<string, unknown>
   suggestedResolution: ConflictResolution
   message: string
+  /** The graph already holds the same record, so there is nothing to choose. */
+  identical?: true
 }
 
 export interface EntityCounts {
@@ -724,8 +726,12 @@ export interface EntityCounts {
 export interface ImportPreview {
   toCreate: EntityCounts
   toUpdate: EntityCounts
+  /** What the graph already holds and keeps as it is. */
+  toSkip?: EntityCounts
   toDelete: EntityCounts
   conflicts: ImportConflict[]
+  /** Why the import would be refused as it stands. */
+  errors?: ImportError[]
   warnings: ImportWarning[]
 }
 

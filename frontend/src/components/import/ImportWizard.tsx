@@ -7,7 +7,7 @@
  * focus handling, Escape behaviour, phone sheet and theme tokens.
  */
 
-import { useReducer, useCallback, useState, useEffect, useRef } from 'react'
+import { useReducer, useCallback, useMemo, useState, useEffect, useRef } from 'react'
 import {
   useValidateImport,
   usePreviewImport,
@@ -268,14 +268,22 @@ export function ImportWizard({
   )
   const handleValidationModeChange = useCallback((mode: ImportMode) => handleModeChange(mode, 'validate'), [handleModeChange])
 
+  // The conflicts there is something to choose about: a record the graph
+  // already holds unchanged is kept, whatever the choice.
+  const openConflicts = useMemo(
+    () => (state.preview?.conflicts ?? []).filter((conflict) => !conflict.identical),
+    [state.preview]
+  )
+  const hasConflicts = openConflicts.length > 0
+
   // Handle preview continue
   const handlePreviewContinue = useCallback(() => {
-    if (state.preview?.conflicts && state.preview.conflicts.length > 0) {
+    if (hasConflicts) {
       dispatch({ type: 'SET_STEP', payload: 'conflicts' })
     } else {
       dispatch({ type: 'SET_STEP', payload: 'execute' })
     }
-  }, [state.preview])
+  }, [hasConflicts])
 
   // Handle conflict resolution
   // One entity can raise two conflicts (an id the graph holds, and a date
@@ -303,13 +311,15 @@ export function ImportWizard({
   const handleResolveAll = useCallback(
     (resolution: ConflictResolution) => {
       if (!state.preview?.conflicts) return
+      const entityOf = (conflict: { entityType: string; entityId: string }) => `${conflict.entityType}:${conflict.entityId}`
+      const open = new Set(openConflicts.map(entityOf))
       const resolutions: Record<string, ConflictResolution> = {}
       state.preview.conflicts.forEach((conflict) => {
-        resolutions[conflict.id] = resolution
+        if (open.has(entityOf(conflict))) resolutions[conflict.id] = resolution
       })
       dispatch({ type: 'SET_ALL_RESOLUTIONS', payload: resolutions })
     },
-    [state.preview]
+    [state.preview, openConflicts]
   )
 
   // Handle conflicts continue
@@ -492,8 +502,7 @@ export function ImportWizard({
     setWasCancelled(false)
     // Back through the steps the user passes: Conflicts only when the preview
     // found some (Back from Import used to land on an empty Conflicts step).
-    const hasConflictStep = (state.preview?.conflicts?.length ?? 0) > 0
-    const steps = STEP_ORDER.filter((step) => step !== 'conflicts' || hasConflictStep)
+    const steps = STEP_ORDER.filter((step) => step !== 'conflicts' || hasConflicts)
     const currentIndex = steps.indexOf(state.step as WizardStep)
     if (currentIndex > 0) {
       // If going back from execute after completion, reset
@@ -509,7 +518,7 @@ export function ImportWizard({
         dispatch({ type: 'SET_STEP', payload: prevStep })
       }
     }
-  }, [state.step, state.result, state.preview])
+  }, [state.step, state.result, hasConflicts])
 
   // Handle error
   const handleError = useCallback((message: string) => {
@@ -537,7 +546,6 @@ export function ImportWizard({
     }
   }, [currentJobId])
 
-  const hasConflicts = (state.preview?.conflicts?.length ?? 0) > 0
   // The steps the user will actually pass through: Conflicts only when the
   // preview found some. Numbering runs over these, so it never skips a number.
   const visibleSteps = STEP_ORDER.filter(
@@ -704,7 +712,7 @@ export function ImportWizard({
 
           {state.step === 'conflicts' && state.preview && (
             <ImportConflictStep
-              conflicts={state.preview.conflicts}
+              conflicts={openConflicts}
               resolutions={state.resolutions}
               onResolve={handleResolve}
               onResolveAll={handleResolveAll}

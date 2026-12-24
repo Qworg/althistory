@@ -1771,6 +1771,73 @@ describe('Graph routes (request-level)', () => {
     });
   });
 
+  describe('the limit on merges (#173)', () => {
+    const merge = (key: string, body: object) =>
+      request(app)
+        .post(`/api/graphs/${sourceGraph.id}/merge`)
+        .set('Authorization', `Bearer ${key}`)
+        .send({ sourceGraphId: sourceGraph.id, conflictResolution: 'keep-target', ...body });
+    const newKey = async (name: string) =>
+      (await container.authService.createApiKey({ name, permissions: ['read:graphs', 'write:graphs'] })).key;
+
+    it('holds each key to ten a minute with a 429, and counts no preview', async () => {
+      vi.spyOn(container.graphService, 'mergeGraph').mockResolvedValue({
+        success: true,
+        conflicts: [],
+        anomalies: [],
+      } as unknown as Awaited<ReturnType<typeof container.graphService.mergeGraph>>);
+      const key = await newKey('Merger');
+      for (let i = 0; i < 12; i++) expect((await merge(key, { dryRun: true })).status).toBe(200);
+      for (let i = 0; i < 10; i++) expect((await merge(key, {})).status).toBe(200);
+
+      const refused = await merge(key, {});
+      expect(refused.status).toBe(429);
+      expect(refused.body.error.code).toBe('RATE_LIMITED');
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0);
+      expect(refused.body.error.retryAfter).toBe(Number(refused.headers['retry-after']));
+
+      // A preview still works, and another key has its own ten.
+      expect((await merge(key, { dryRun: true })).status).toBe(200);
+      expect((await merge(await newKey('Another merger'), {})).status).toBe(200);
+    });
+  });
+
+  describe("the number of a graph's newest version (#173)", () => {
+    it('is in every answer that gives a graph, and is one a rollback takes', async () => {
+      const graph = await container.graphService.createGraph({ name: 'Numbered' });
+      await container.graphRepository.commitChanges(
+        graph.id,
+        { added: [{ type: 'event', id: 'e1', data: { id: 'e1', description: 'One' } }], modified: [], deleted: [] },
+        'create'
+      );
+      // Changes to the record move its own counter past the versions.
+      await container.graphService.updateGraph(graph.id, { name: 'Numbered again' });
+      await container.graphService.updateGraph(graph.id, { name: 'And again' });
+      const auth = (req: request.Test) => req.set('Authorization', `Bearer ${writeKey}`);
+
+      const versions = (await auth(request(app).get(`/api/graphs/${graph.id}/versions`)).expect(200)).body.data;
+      const newest = Math.max(...versions.map((version: { version: number }) => version.version));
+      const read = (await auth(request(app).get(`/api/graphs/${graph.id}`)).expect(200)).body.data;
+      expect(read.headVersion).toBe(newest);
+      expect(read.version).not.toBe(newest);
+      const list = (await auth(request(app).get('/api/graphs?limit=1000')).expect(200)).body.data;
+      expect(list.find((entry: IGraph) => entry.id === graph.id).headVersion).toBe(newest);
+
+      const server = app.listen(0);
+      try {
+        const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, writeKey);
+        const info = await engine.getGraph(graph.id);
+        expect(info.currentVersion).toBe(String(newest));
+        expect(await engine.rollbackGraph(graph.id, info.currentVersion)).toEqual({
+          success: true,
+          currentVersion: String(newest + 1),
+        });
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+  });
+
   describe('merge validation (frontend apiClient.graphs.merge)', () => {
     it.each([null, '', 'garbage'])(
       'POST /api/graphs/:id/merge rejects %j as a manual resolution value',

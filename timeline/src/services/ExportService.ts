@@ -13,6 +13,7 @@ import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
 import { ExportFilters } from '../models/AsyncJob';
 import { NotFoundError } from '../utils/errors';
+import { withoutImportStamps } from '../utils/importStamps';
 import { createLogger, ILogger } from '../utils/logger';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import { type ExportVersion, READABLE_EXPORT_VERSIONS, exportVersionOf } from '../utils/exportVersion';
@@ -322,14 +323,17 @@ export class ExportService {
       // which entities survive. Reading is unavoidable -- `checkout` loads the
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
-      data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
+      data = this.withoutStamps(
+        await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+        options
+      );
       scoped = isFiltered ? this.applyFilters(data, options.filters!) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
       // the guard runs before the tree is loaded.
       estimatedSize = await this.estimateExportSize(options);
-      data = await this.graphRepository.checkout(options.graphId, versionRef?.version);
+      data = this.withoutStamps(await this.graphRepository.checkout(options.graphId, versionRef?.version), options);
       scoped = data;
     }
 
@@ -489,7 +493,10 @@ export class ExportService {
     }
 
     const versionRef = await this.resolveVersionRef(options);
-    const data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
+    const data = this.withoutStamps(
+      await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+      options
+    );
 
     const scoped = options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters) : data;
 
@@ -912,6 +919,19 @@ export class ExportService {
     return true;
   }
 
+  /** The graph's data without what an import wrote about itself in it (see `importStamps.ts`). */
+  private withoutStamps(data: ResolvedGraphData, options: Pick<ExportOptions, 'includeProvenance'>): ResolvedGraphData {
+    const strip = (entities: ResolvedGraphData['events']): ResolvedGraphData['events'] => {
+      const stripped: ResolvedGraphData['events'] = { ...entities };
+      for (const [id, entity] of Object.entries(entities)) {
+        const metadata = withoutImportStamps(entity.metadata, options.includeProvenance);
+        if (metadata !== entity.metadata) stripped[id] = { ...entity, metadata };
+      }
+      return stripped;
+    };
+    return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
+  }
+
   private convertToExportFormat(data: ResolvedGraphData): ExportData {
     const events: ExportedEvent[] = [];
     const arcs: ExportedArc[] = [];
@@ -1159,10 +1179,11 @@ export class ExportService {
           // recursive, and the reference metadata of the embedded copy is not
           // part of the format for it.
           const ignoredRefs: CrossGraphRef[] = [];
+          const own = { ...raw, metadata: withoutImportStamps(raw.metadata) };
           embedded =
             ref.referencedEntityType === 'event'
-              ? this.convertEvent(ref.referencedEntityId, raw, ignoredRefs)
-              : this.convertArc(ref.referencedEntityId, raw, ignoredRefs);
+              ? this.convertEvent(ref.referencedEntityId, own, ignoredRefs)
+              : this.convertArc(ref.referencedEntityId, own, ignoredRefs);
           converted.set(entityKey, embedded);
         }
 

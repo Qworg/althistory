@@ -696,6 +696,21 @@ function manualResolutionsOf(value: unknown): ImportOptions['manualResolutions']
   return value as ImportOptions['manualResolutions'];
 }
 
+/**
+ * The body of an import or its preview, whose `data` is the document. The
+ * document sent as the body itself has a `data` of its own, which read as a
+ * document without a version: said plainly instead.
+ */
+function documentBody(body: Record<string, unknown> | undefined) {
+  if (body && typeof body.version === 'string' && body.metadata !== undefined) {
+    throw new ValidationError(
+      'Send the export document inside a "data" field: { "data": <the document>, "mode": ... }'
+    );
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each field is checked by the route
+  return (body ?? {}) as Record<string, any>;
+}
+
 export function createImportRouter(config: ImportRouterConfig): Router {
   const router = Router();
   const importService = new ImportService({
@@ -820,10 +835,13 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode: 'merge' | 'replace' | 'create-new'
+   *   mode: 'merge' | 'replace' | 'create-new',
+   *   conflictResolution?: 'skip' | 'overwrite' | 'rename' | 'manual',  // default skip, as the import's
+   *   manualResolutions?: Record<string, 'skip' | 'overwrite' | 'rename'>
    * }
    *
-   * Response: ImportPreview
+   * Response: ImportPreview, whose counts are what the import with the same
+   * body would do, and whose `errors` say why it would be refused
    */
   router.post(
     '/preview',
@@ -831,7 +849,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
     notBeingCopied('targetGraphId'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const { data, targetGraphId, mode = 'create-new' } = req.body;
+        const { data, targetGraphId, mode = 'create-new' } = documentBody(req.body);
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');
@@ -853,7 +871,8 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         const preview = await importService.preview(data as AlthistoryExport, {
           graphId: targetGraphId,
           mode,
-          conflictResolution: 'skip', // Default for preview
+          conflictResolution: resolutionOf(req.body.conflictResolution),
+          manualResolutions: manualResolutionsOf(req.body.manualResolutions),
         });
 
         res.json(preview);
@@ -900,7 +919,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
           conflictResolution = 'skip',
           manualResolutions,
           async: forceAsync = false,
-        } = req.body;
+        } = documentBody(req.body);
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');

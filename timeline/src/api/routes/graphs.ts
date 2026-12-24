@@ -28,6 +28,8 @@ import type { EntityFilter } from '../../services/GraphCopyService';
 import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
 import { findCopyJob, isCancelling, requestCopyCancel, startCopyJob } from '../../services/graphCopyJobs';
 import { NotFoundError, ValidationError } from '../../utils/errors';
+import type { RequestContainer } from '../../container';
+import type { IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
 
 export const graphRoutes = Router();
@@ -76,6 +78,67 @@ function parseVersion(value: unknown): number {
 }
 
 const writeGraphAuth = [...writeGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
+
+/**
+ * A graph as the API answers it, with the number of its newest version: the
+ * one Version history, a merge and a rollback speak in. The record's own
+ * `version` counts changes to the record, and runs ahead of it. Null for a
+ * graph with no version yet; left out when it cannot be read.
+ */
+async function withHeadVersion(container: RequestContainer, graph: IGraph): Promise<object> {
+  const { toJSON } = graph as { toJSON?: () => object };
+  const record = toJSON ? toJSON.call(graph) : graph;
+  try {
+    const head = await container.versionRepository.getLatestVersion(graph.id);
+    return { ...record, headVersion: head?.version ?? null };
+  } catch {
+    return record;
+  }
+}
+
+/** Merges one key may ask for in a minute; each reads and writes two whole graphs. */
+const MERGES_PER_MINUTE = 10;
+const MERGE_WINDOW_MS = 60_000;
+
+/** When each key's merges of the last minute were asked for, per server. */
+const mergesAsked = new WeakMap<RequestContainer, Map<string, number[]>>();
+
+/**
+ * Hold a key to its merges per minute, answering 429 as every limit does. A
+ * preview (`dryRun`) changes nothing and is not counted; nor is the app's own
+ * key, which no limit holds.
+ */
+const limitMerges: RequestHandler = (req, res, next) => {
+  const { apiKey, container, body } = req as AuthenticatedRequest & RequestWithContainer;
+  if (!apiKey || apiKey.rateLimitExempt || body?.dryRun === true) {
+    next();
+    return;
+  }
+  const byKey = mergesAsked.get(container) ?? new Map<string, number[]>();
+  mergesAsked.set(container, byKey);
+  const now = Date.now();
+  for (const [id, times] of byKey) {
+    const recent = times.filter((time) => now - time < MERGE_WINDOW_MS);
+    if (recent.length > 0) byKey.set(id, recent);
+    else byKey.delete(id);
+  }
+  const asked = byKey.get(apiKey.id) ?? [];
+  if (asked.length >= MERGES_PER_MINUTE) {
+    const retryAfter = Math.max(1, Math.ceil((asked[0] + MERGE_WINDOW_MS - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    sendError(
+      req as RequestWithContainer,
+      res,
+      429,
+      'RATE_LIMITED',
+      `Rate limit exceeded: ${MERGES_PER_MINUTE} merges per minute`,
+      { retryAfter }
+    );
+    return;
+  }
+  byKey.set(apiKey.id, [...asked, now]);
+  next();
+};
 
 /**
  * Answer 403 for a request that resolved to the active graph when the key may
@@ -189,7 +252,7 @@ graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: R
 
     res.json({
       success: true,
-      data: result.graphs,
+      data: await Promise.all(result.graphs.map((graph) => withHeadVersion(req.container, graph))),
       pagination: {
         total: result.total,
         limit: parsedLimit,
@@ -502,7 +565,7 @@ graphRoutes.get('/active', ...readGraphsAuth, async (req: RequestWithContainer, 
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -521,7 +584,7 @@ graphRoutes.get('/:id', ...readGraphAuth, async (req: RequestWithContainer, res:
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -709,7 +772,7 @@ graphRoutes.post(
 
       res.json({
         success: true,
-        data: graph,
+        data: await withHeadVersion(req.container, graph),
         version: versionRef,
         ...(rebuild ? { rebuild } : {}),
         message: `Rolled back to version ${version}`,
@@ -792,6 +855,7 @@ graphRoutes.post(
   '/:id/merge',
   ...writeGraphAuth,
   authorizeGraphAccess((req) => (req as AuthenticatedRequest).body?.sourceGraphId) as RequestHandler,
+  limitMerges,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const service = req.container.graphService;

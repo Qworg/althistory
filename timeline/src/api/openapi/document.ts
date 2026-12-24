@@ -266,7 +266,16 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         description:
           '`copying`: a copy is still filling the graph. It is not listed unless asked for by this status, and is a 409 everywhere else until the copy completes.',
       },
-      version: { type: 'integer' },
+      version: {
+        type: 'integer',
+        description: 'A count of changes to the graph record. Not a version of its history: see headVersion.',
+      },
+      headVersion: {
+        type: 'integer',
+        nullable: true,
+        description:
+          'The newest version of its history, as GET /api/graphs/:id/versions numbers them and a rollback takes them; null when it has none. In the answers of the list, a read and a rollback.',
+      },
       parentGraphId: { type: 'string' },
       createdAt: { type: 'string', format: 'date-time' },
       updatedAt: { type: 'string', format: 'date-time' },
@@ -1345,8 +1354,51 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         description:
           'replace: the graph becomes the document (no conflicts; what the document does not name is deleted)',
       },
+      conflictResolution: {
+        type: 'string',
+        enum: ['skip', 'overwrite', 'rename', 'manual'],
+        description: 'How a merge settles an id the graph already holds; replace has no conflicts to settle',
+      },
+      manualResolutions: {
+        type: 'object',
+        additionalProperties: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+        description:
+          'Under manual: the choice for each conflict the preview lists, by its id. A cause after its effect is not such a conflict: no choice makes it valid, and the import is refused (CAUSAL_PARADOX).',
+      },
     },
-    required: ['targetGraphId', 'data'],
+    required: ['data'],
+  },
+  ImportPreview: {
+    type: 'object',
+    description:
+      'What the import with the same body would do. Its counts are the ones the import ends with; a document that could not be planned counts nothing and says why in errors.',
+    properties: {
+      toCreate: { $ref: '#/components/schemas/ImportCounts' },
+      toUpdate: { $ref: '#/components/schemas/ImportCounts' },
+      toSkip: { $ref: '#/components/schemas/ImportCounts' },
+      toDelete: { $ref: '#/components/schemas/ImportCounts' },
+      conflicts: {
+        type: 'array',
+        description:
+          'Each record the graph and the document both hold, or that does not fit the graph. One with identical: true is a warning and needs no choice.',
+        items: { type: 'object' },
+      },
+      errors: {
+        type: 'array',
+        description: 'Why the import would be refused; empty when it would go in.',
+        items: { type: 'object' },
+      },
+      warnings: { type: 'array', items: { type: 'object' } },
+    },
+  },
+  ImportCounts: {
+    type: 'object',
+    properties: {
+      events: { type: 'integer' },
+      arcs: { type: 'integer' },
+      relationships: { type: 'integer' },
+      pressures: { type: 'integer' },
+    },
   },
   ImportRequest: {
     type: 'object',

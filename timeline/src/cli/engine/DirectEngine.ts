@@ -101,13 +101,14 @@ export interface DirectEngineOptions {
   httpClient?: HttpClient;
 }
 
-/** A graph record as the CLI's summary shape. */
-function toGraphSummary(graph: IGraph): GraphSummaryDto {
+/** A graph record as the CLI's summary shape, with the newest version of its history. */
+async function toGraphSummary(container: Container, graph: IGraph): Promise<GraphSummaryDto> {
+  const head = await container.versionRepository.getLatestVersion(graph.id);
   return {
     id: graph.id,
     name: graph.name,
     description: graph.description,
-    currentVersion: 'v1',
+    currentVersion: head ? String(head.version) : 'none',
     parentGraphId: graph.parentGraphId,
     branchPointVersion: undefined,
     createdAt: graph.createdAt,
@@ -237,7 +238,7 @@ export class DirectEngine implements IEngine {
   async listGraphs(): Promise<GraphSummaryDto[]> {
     const container = await this.getInitializedContainer();
     const result = await container.graphService.listGraphs({ limit: 1000, offset: 0 });
-    return result.graphs.map((g) => toGraphSummary(g));
+    return Promise.all(result.graphs.map((g) => toGraphSummary(container, g)));
   }
 
   async createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto> {
@@ -247,13 +248,13 @@ export class DirectEngine implements IEngine {
       description,
       calendar,
     });
-    return toGraphSummary(created);
+    return toGraphSummary(container, created);
   }
 
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const updated = await container.graphService.updateGraph(id, { calendar });
-    return toGraphSummary(updated);
+    return toGraphSummary(container, updated);
   }
 
   async getGraph(id: string): Promise<GraphSummaryDto> {
@@ -262,7 +263,7 @@ export class DirectEngine implements IEngine {
     if (!graph) {
       throw new NotFoundErrorCLI(`Graph not found: ${id}`);
     }
-    return toGraphSummary(graph);
+    return toGraphSummary(container, graph);
   }
 
   async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
@@ -270,7 +271,7 @@ export class DirectEngine implements IEngine {
     const branched = await container.graphService.branchGraph(id, {
       name,
     });
-    return toGraphSummary(branched);
+    return toGraphSummary(container, branched);
   }
 
   async mergeGraph(

@@ -78,41 +78,6 @@ function checkedCalendar(value: unknown): WorldCalendarSet {
   }
 }
 
-class OperationRateLimiter {
-  private operations: Map<string, number[]> = new Map();
-  private readonly maxOperations: number;
-  private readonly windowMs: number;
-
-  constructor(maxOperations: number = 10, windowMs: number = 60000) {
-    this.maxOperations = maxOperations;
-    this.windowMs = windowMs;
-  }
-
-  canProceed(operationType: string): boolean {
-    const now = Date.now();
-    const timestamps = this.operations.get(operationType) || [];
-
-    // Remove old timestamps outside the window
-    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
-    this.operations.set(operationType, validTimestamps);
-
-    return validTimestamps.length < this.maxOperations;
-  }
-
-  recordOperation(operationType: string): void {
-    const timestamps = this.operations.get(operationType) || [];
-    timestamps.push(Date.now());
-    this.operations.set(operationType, timestamps);
-  }
-
-  getRemainingQuota(operationType: string): number {
-    const now = Date.now();
-    const timestamps = this.operations.get(operationType) || [];
-    const validTimestamps = timestamps.filter((t) => now - t < this.windowMs);
-    return Math.max(0, this.maxOperations - validTimestamps.length);
-  }
-}
-
 /**
  * Run a graph write, answering the model's own validation failure ("Graph
  * validation failed: ...", a plain Error) as the 400 it is rather than a 500
@@ -161,7 +126,6 @@ export class GraphService {
   private readonly dataDir: string;
   private readonly onHeadReplaced?: HeadReplacedHook;
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
-  private readonly rateLimiter: OperationRateLimiter;
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -170,7 +134,6 @@ export class GraphService {
     this.onHeadReplaced = config.onHeadReplaced;
     this.onGraphChanged = config.onGraphChanged;
     // Allow 10 expensive operations per minute
-    this.rateLimiter = new OperationRateLimiter(10, 60000);
     this.logger = createLogger('GraphService');
   }
 
@@ -528,16 +491,6 @@ export class GraphService {
    * actually merged.
    */
   async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
-    // Rate limit merge operations (expensive)
-    if (!this.rateLimiter.canProceed('merge')) {
-      throw new ValidationError(
-        'Too many merge operations. Please wait before trying again.',
-        'rateLimit',
-        `Remaining quota: ${this.rateLimiter.getRemainingQuota('merge')}`
-      );
-    }
-    this.rateLimiter.recordOperation('merge');
-
     const targetGraph = await this.usableGraph(targetGraphId, 'Target graph not found');
     const sourceGraph = await this.usableGraph(request.sourceGraphId, 'Source graph not found');
 

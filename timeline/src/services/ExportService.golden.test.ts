@@ -29,18 +29,15 @@ import type { EntityType } from '@/models/Graph';
 
 /** `metadata.checksum` of the fixture's export at cbe43bc (in memory and streamed alike). */
 const GOLDEN_CHECKSUM = '945f165110c7b02a36e97043e0530b161a71098eb3539bbc1b9550b5efb2ff62';
-/** The same without the cross-graph reference, which the importer refuses for a graph that does not exist. */
-const GOLDEN_PLAIN_CHECKSUM = '9c671b40462271772e77288fbe863512d38ab78249653d3ebd6074af47f94a0a';
 /**
- * That export imported into a new graph and exported again, with the two
- * fields the importer stamps that change on every run (`importedAt`,
- * `sourceGraphId`) taken out before hashing -- and the parent the importer
- * now records in an arc's `metadata.parentArcId` (ninth review: the live
- * store reads the parent from there, so it must agree with the head's
- * `parent_arc_id`), which the test checks separately.
+ * The same without the cross-graph reference, which the importer refuses for a
+ * graph that does not exist. That export imported into a new graph and
+ * exported again has it too, but for the parent the importer records in an
+ * arc's `metadata.parentArcId` (ninth review: the live store reads the parent
+ * from there, so it must agree with the head's `parent_arc_id`), which the
+ * test checks separately.
  */
-const GOLDEN_ROUNDTRIP_DIGEST = '3619cf09c18ea63c9962de5970fcb7997278c0c0e53af87dd76b3a01c96591ab';
-
+const GOLDEN_PLAIN_CHECKSUM = '9c671b40462271772e77288fbe863512d38ab78249653d3ebd6074af47f94a0a';
 const events: Array<Record<string, unknown>> = [
   {
     id: 'evt-austerlitz',
@@ -226,11 +223,42 @@ describe('the export format, frozen from before deep time', () => {
       again.export.data.arcs.map((arc) => [arc.id, arc.parent_arc_id, arc.parent_arc_id ?? undefined])
     );
     expect(recorded.filter(([, parent]) => parent)).toHaveLength(1);
-    const settled = JSON.parse(JSON.stringify(again.export.data), (key, value: unknown) =>
-      key === 'importedAt' || key === 'sourceGraphId' ? undefined : value
-    );
-    // Apart from that recorded parent, the bytes are the pre-deep-time ones.
-    for (const arc of settled.arcs as Array<{ metadata?: Record<string, unknown> }>) delete arc.metadata?.parentArcId;
-    expect(sha256(JSON.stringify(settled))).toBe(GOLDEN_ROUNDTRIP_DIGEST);
+    // Apart from that recorded parent, the bytes are the ones that went in:
+    // what the import stamped on each entity stays in the graph (#173).
+    const settled = JSON.parse(JSON.stringify(again.export.data)) as {
+      arcs: Array<{ metadata?: Record<string, unknown> }>;
+    };
+    for (const arc of settled.arcs) {
+      delete arc.metadata?.parentArcId;
+      if (arc.metadata && Object.keys(arc.metadata).length === 0) delete arc.metadata;
+    }
+    expect(sha256(JSON.stringify(settled))).toBe(GOLDEN_PLAIN_CHECKSUM);
+  });
+
+  it('says where imported entities came from only with the provenance, and never by whose key', async () => {
+    const plain = await exporter.exportGraph({
+      graphId: await graphOf(false),
+      scope: 'full',
+      includeProvenance: false,
+    });
+    const importer = new ImportService({ dataDir: dir });
+    await importer.initialize();
+    const { graphId } = await importer.executeImport(plain.export, {
+      mode: 'create-new',
+      conflictResolution: 'skip',
+      userId: 'key-of-the-importer',
+    });
+
+    for (const includeProvenance of [false, true]) {
+      const memory = await exporter.exportGraph({ graphId, scope: 'full', includeProvenance });
+      const file = await exporter.exportToFile({ graphId, scope: 'full', includeProvenance });
+      const streamed = JSON.parse(await fs.readFile(file, 'utf8')) as typeof memory.export;
+      expect(streamed.metadata.checksum).toBe(memory.export.metadata.checksum);
+      for (const { data } of [memory.export, streamed]) {
+        expect(JSON.stringify(data)).not.toContain('key-of-the-importer');
+        const stamped = data.events.filter((event) => (event.metadata as { imported?: boolean } | undefined)?.imported);
+        expect(stamped).toHaveLength(includeProvenance ? data.events.length : 0);
+      }
+    }
   });
 });

@@ -585,6 +585,33 @@ describe('ImportWizard', () => {
       )
     })
 
+    // A record the graph holds unchanged is no conflict to settle (#173).
+    it('asks nothing about records the graph already holds unchanged', async () => {
+      const same = { ...conflictOnE.conflicts[0]!, id: 'conflict-event-S', entityId: 'S', severity: 'warning' as const, identical: true as const }
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue({ ...conflictOnE, conflicts: [conflictOnE.conflicts[0]!, same] })
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      expect(await screen.findByText('0 / 1 resolved')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Overwrite All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(await screen.findByRole('button', { name: 'Start Import' }))
+      await waitFor(() =>
+        expect(mockExecuteMutation.mutateAsync).toHaveBeenCalledWith(
+          expect.objectContaining({ manualResolutions: { 'conflict-event-E': 'overwrite' } })
+        )
+      )
+    })
+
+    it('goes straight to the import when every record is the same', async () => {
+      const same = { ...conflictOnE.conflicts[0]!, severity: 'warning' as const, identical: true as const }
+      vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue({ ...conflictOnE, conflicts: [same] })
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
+      expect(await screen.findByRole('button', { name: 'Start Import' })).toBeInTheDocument()
+    })
+
     it('still blocks on every other problem', async () => {
       const orphan = { path: '$.data.causalRelationships[0].cause_event_id', message: 'Relationship references non-existent cause event: Q', code: 'ORPHAN_REFERENCE' as const }
       vi.mocked(mockValidateMutation.mutateAsync).mockImplementation(async ({ mode }) =>

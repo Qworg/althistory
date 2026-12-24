@@ -120,6 +120,28 @@ describe('JobRepository Unit Tests', () => {
       expect(job).not.toBeNull();
     });
 
+    // It was set to the time of the restart, after the job's own end (#173).
+    it('keeps when a job was made', async () => {
+      const createdAt = new Date(Date.now() - 3_600_000).toISOString();
+      vi.mocked(fs.promises.readdir).mockResolvedValue(['job-1.json'] as any);
+      vi.mocked(fs.promises.readFile).mockResolvedValue(
+        JSON.stringify({
+          id: 'job-1',
+          type: 'export',
+          status: 'completed',
+          progress: 100,
+          createdAt,
+          completedAt: new Date(Date.now() - 3_500_000).toISOString(),
+          expiresAt: new Date(Date.now() + 86400000).toISOString(),
+          parameters: { type: 'export', graphId: 'g1', scope: 'full', includeProvenance: false },
+        })
+      );
+
+      await repository.initialize();
+
+      expect((await repository.findById('job-1'))?.toJSON()).toMatchObject({ createdAt });
+    });
+
     it('should handle corrupted job files gracefully', async () => {
       vi.mocked(fs.promises.readdir).mockResolvedValue(['job-1.json', 'job-2.json'] as any);
       vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {

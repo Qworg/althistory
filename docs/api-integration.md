@@ -294,6 +294,13 @@ graph holds that the document does not name is deleted. The preview's
 `toUpdate` counts the shared ids, `toCreate` the new ones and `toDelete` the
 graph's others, exactly as the import does them.
 
+A preview takes the import's own body, `conflictResolution` and
+`manualResolutions` included, and its counts are what that import would do:
+`toSkip` counts what the graph keeps. Its `errors` say why the import would be
+refused (a wrong checksum, say). A record the graph already holds unchanged is
+listed with `identical: true` and severity `warning`, and needs no choice.
+A `targetGraphId` that does not exist is a `404`, from every import route.
+
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
 reads `X-Graph-Id` to find the graph the text is for (its world calendars tell
 the model how the world writes a date), but has no active-graph fallback:
@@ -782,6 +789,10 @@ A window that has already reset reads as unused; the reset timestamps are
 per-window, so the minute and the hour can be in different states.
 
 Limits are per key, not per endpoint, and reads and writes count the same.
+
+A key may also ask for 10 merges a minute (`POST /api/graphs/:id/merge`);
+the next is a `429` with `Retry-After`. A preview (`dryRun: true`) is not
+counted.
 
 **Failed key attempts are limited per address.** A client address that sends
 20 keys the server rejects within a minute gets `429` with `Retry-After` for

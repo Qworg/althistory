@@ -211,6 +211,18 @@ A cross-graph reference is stored on the entity it describes (in
 `metadata.crossGraphRefs`) and hoisted here on export. There is no separate
 registry.
 
+### What an import records, and an export leaves out
+
+An import stamps the `metadata` of each event and arc it stores: `imported`,
+`importedAt`, `sourceGraphId`, `sourceGraphVersion`, `importMode`,
+`importJobId`, `importedBy`, and, when they apply, `originalId` and
+`originalCreatedAt`. The stamps say how the entity came into that graph, so
+they stay there: an export leaves them out, and a graph exported, imported
+into a new graph and exported again gives the same entities. With
+`includeProvenance` the stamps that say where an entity came from are kept;
+`importJobId` and `importedBy` (the id of the API key that ran the import)
+are in no export.
+
 ### `provenance`
 
 Present when `includeProvenance=true`. Mirrors the graph's own provenance:

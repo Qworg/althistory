@@ -329,7 +329,8 @@ export class RemoteEngine implements IEngine {
       id: readString(graph.id),
       name: readString(graph.name),
       description: readOptionalString(graph.description),
-      currentVersion: readString(graph.currentVersion || graph.version, 'v1'),
+      // Not `graph.version`, which counts changes to the record: a rollback refuses that number.
+      currentVersion: typeof graph.headVersion === 'number' ? String(graph.headVersion) : 'none',
       parentGraphId: readOptionalString(graph.parentGraphId),
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
@@ -527,10 +528,11 @@ export class RemoteEngine implements IEngine {
   async rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }> {
     try {
       const res = await this.client.post(`/api/graphs/${id}/rollback/${version}`);
-      const graph = isRecord(unwrap(res.data)) ? (unwrap(res.data) as Record<string, unknown>) : {};
+      // The version the rollback made, beside the graph in the answer.
+      const made = isRecord(res.data) && isRecord(res.data.version) ? res.data.version.version : undefined;
       return {
         success: true,
-        currentVersion: readString(graph.version, version),
+        currentVersion: typeof made === 'number' ? String(made) : version,
       };
     } catch (err) {
       return this.handleError(err, `rolling back graph ${id}`);
