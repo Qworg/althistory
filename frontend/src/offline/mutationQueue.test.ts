@@ -9,7 +9,9 @@ import {
   readMutationQueue,
   removeMutation,
   subscribeMutationQueue,
+  wasSent,
 } from './mutationQueue'
+import { HttpMutationError, replayMutationQueue } from './mutationReplay'
 
 describe('offline mutation queue', () => {
   beforeEach(() => {
@@ -80,6 +82,25 @@ describe('offline mutation queue', () => {
     removeMutation(first.id)
 
     expect(readMutationQueue().map((mutation) => mutation.url)).toEqual(['/arcs'])
+  })
+
+  it('tells a write that was sent from one that was refused, in other tabs too', async () => {
+    const [sent, refused] = ['e1', 'e2'].map((id) => enqueueMutation({ method: 'PUT', url: `/events/${id}`, entityKey: `event:${id}`, graphId: 'g1' }))
+    // What other tabs are told of: the storage writes, in order.
+    const told: string[] = []
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) { told.push(`${key}=${value}`) })
+    const remove = vi.spyOn(Storage.prototype, 'removeItem')
+    await replayMutationQueue(async ({ url }) => {
+      if (url === '/events/e2') throw new HttpMutationError(400, 'no')
+    })
+    expect(getQueueSize()).toBe(0)
+    expect([wasSent(sent!.id), wasSent(refused!.id)]).toEqual([true, false])
+    expect(told).toEqual([`althistory.offline-mutation-sent.v1=${sent!.id}`])
+    const entryGone = remove.mock.calls.findIndex(([key]) => key === `${MUTATION_QUEUE_ENTRY_PREFIX}${sent!.id}`)
+    expect(set.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[entryGone]!)
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'althistory.offline-mutation-sent.v1', newValue: 'from-another-tab' }))
+    expect(wasSent('from-another-tab')).toBe(true)
   })
 
   it('clears the queue', () => {

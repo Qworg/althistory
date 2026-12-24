@@ -175,7 +175,9 @@ The merged graph is checked in the preview and again when merging. Only what the
 merge itself would break is reported: a problem the target had already does not
 make it unmergeable, unless the merge makes it worse (an event further outside
 its arc, a cause later still after its effect). Putting one fault of a record
-right does not make the merge answer for another the record had.
+right does not make the merge answer for another the record had. A new fault is
+found even when an older one of the same record, or of an arc above it, hides it
+from an export.
 
 | `type` | The result would have |
 | :--- | :--- |
