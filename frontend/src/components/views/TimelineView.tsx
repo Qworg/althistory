@@ -106,8 +106,8 @@ function movesWhole(arc: Arc, bounds: { start: Date; end: Date }): boolean {
 }
 
 /** A change made while offline is only queued: the status line says so until it can be sent. */
-function whileOffline(description: string): string {
-  return typeof navigator !== 'undefined' && navigator.onLine === false
+function whileOffline(description: string, takenBack: boolean): string {
+  return !takenBack && typeof navigator !== 'undefined' && navigator.onLine === false
     ? `Queued: ${description}. It is sent when you are back online`
     : description
 }
@@ -848,7 +848,7 @@ export function TimelineView() {
     if (!(await moveEvent(event, newTimestamp, toPeriod))) return
     recordEdit({
       // Written when shown, in the calendar shown then (a world's viewer may switch).
-      description: () => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`),
+      description: (takenBack) => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`, takenBack),
       undo: () => reapply.current.eventTime('undo', event.id, event.description, from, fromPeriod, { iso: to, period: toPeriod }),
       redo: () => reapply.current.eventTime('redo', event.id, event.description, to, toPeriod, { iso: from, period: fromPeriod }),
     })
@@ -859,7 +859,7 @@ export function TimelineView() {
     const to = { start: newBounds.start.toISOString(), end: newBounds.end.toISOString() }
     if (!(await resizeArc(arc, newBounds))) return
     recordEdit({
-      description: () => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start)} – ${formatHistoricalEnd(to.end)}`),
+      description: (takenBack) => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start)} – ${formatHistoricalEnd(to.end)}`, takenBack),
       undo: () => reapply.current.arcBounds('undo', arc.id, arc.name, from, to),
       redo: () => reapply.current.arcBounds('redo', arc.id, arc.name, to, from),
     })

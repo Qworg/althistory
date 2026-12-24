@@ -1527,12 +1527,12 @@ export class CausalService {
    * every other path uses too.
    */
   private preventTemporalParadox(
-    cause: Pick<Event, 'id' | 'timestamp'>,
-    effect: Pick<Event, 'id' | 'timestamp'>
+    cause: Pick<Event, 'id' | 'timestamp'> & { description?: string },
+    effect: Pick<Event, 'id' | 'timestamp'> & { description?: string }
   ): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
-        `Causal paradox detected: cause event "${cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.id}" at ${effect.timestamp.toISOString()}`,
+        `Causal paradox detected: cause event "${cause.description ?? cause.id}" at ${cause.timestamp.toISOString()} cannot occur after effect event "${effect.description ?? effect.id}" at ${effect.timestamp.toISOString()}`,
         cause.id,
         effect.id,
         cause.timestamp,

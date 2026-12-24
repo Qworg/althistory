@@ -18,9 +18,10 @@ export interface EditHistoryEntry {
    * What the edit did, in the past tense: `Moved "Hastings" to 14 Oct 1066`.
    * A function is called each time the line is shown, so a date in it is
    * written in the calendar shown then: a world's viewer may pick another of
-   * its calendars after the edit.
+   * its calendars after the edit. It is told when it follows "Undone" or
+   * "Redone", where how the edit itself was sent is no longer the news.
    */
-  description: string | (() => string)
+  description: string | ((takenBack: boolean) => string)
   undo: () => Promise<EditStepResult>
   redo: () => Promise<EditStepResult>
 }
@@ -65,14 +66,14 @@ const taken = new WeakSet<KeyboardEvent>()
 /** How many mounted components hold each name. */
 const holders = new Map<string, number>()
 
-function describe(entry: EditHistoryEntry): string {
-  return typeof entry.description === 'function' ? entry.description() : entry.description
+function describe(entry: EditHistoryEntry, takenBack: boolean): string {
+  return typeof entry.description === 'function' ? entry.description(takenBack) : entry.description
 }
 
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
   if ('text' in message) return typeof message.text === 'function' ? message.text() : message.text
-  const text = describe(message.entry)
+  const text = describe(message.entry, message.step !== null)
   return message.step ? `${message.step}: ${text}` : text
 }
 

@@ -633,6 +633,8 @@ describe('TimelineView direct-manipulation handlers', () => {
         await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
       })
       expect(screen.getByText(/^Queued: moved "Battle of Hastings" to .* It is sent when you are back online$/)).toBeInTheDocument()
+      await ctrlZ()
+      expect(await screen.findByText(/^Undone: moved "Battle of Hastings"/)).toBeInTheDocument()
       online.mockRestore()
     })
 
