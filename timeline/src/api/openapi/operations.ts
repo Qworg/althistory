@@ -402,7 +402,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     status: 201,
     responses: {
-      404: 'No deletion of an event with this id is in the graph’s last 500 versions.',
+      404: 'The graph’s history has no deletion of an event with this id.',
       409: 'The event is in the graph already.',
     },
   },
