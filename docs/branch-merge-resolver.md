@@ -22,7 +22,14 @@ had in common, the *base*, record by record:
 What a deletion takes with it is not an edit of its own. Deleting an event
 deletes its links; deleting an arc lets go of its events and lifts its child
 arcs; both release the pressures that name them. Each follows the deletion: if
-the merge keeps the event, it keeps its links too.
+the merge keeps the event, it keeps its links too. A link deleted by itself,
+before its event, is a deletion of its own: it stays deleted when the merge keeps
+the event, unless the other side changed the link.
+
+An arc's level follows from its parent, so moving an arc is no change to the arcs
+below it: the other side's edits to them, and the arcs it added there, are taken
+as they are, and the merge sets every level from the top down. A level that was
+already wrong in the target is left alone.
 
 ### The base
 
@@ -37,8 +44,21 @@ version it merged. The base is the newest version both graphs follow, so:
 - a branch of a branch, and two branches of one graph, merge from where their
   lines meet.
 
-A merge that was undone, by restoring the version from before it, does not
-count: merging the branch again brings its changes again.
+A **restore** of an older version records a new version. What it means for the
+next merge depends on what it undid:
+
+- *A merge.* The versions from that merge on are no longer common history, for
+  either graph, even where the branch has since merged them back in. Merging the
+  branch again brings its changes again, and merging the restored graph into the
+  branch takes none of the branch's own work away. Restoring the merged version
+  puts the merge back, and it counts again.
+- *Only edits.* The restore is an edit like any other: what it took away is
+  deleted in the next merge, and listed in the preview, as if each record had been
+  deleted by hand.
+
+A version of a graph that is lost or cannot be read may have been a merge or a
+restore, which the merge then does not know of. It says so (`HISTORY_INCOMPLETE`)
+and goes on; look over what it is about to change.
 
 ### Two-way merges
 
@@ -66,7 +86,7 @@ answer of the route, preview or not, carries the same report:
 | `changes` | Each record the merge changes in the target: `{ entityType, entityId, change, label }` |
 | `conflicts` | See below |
 | `anomalies` | What would not hold together in the result; any of them blocks the merge |
-| `warnings` | What to know before going ahead: `UNRELATED_HISTORIES`, `CALENDAR_MISMATCH` (a merge never changes the target's world calendars), `TARGET_ALREADY_INVALID` |
+| `warnings` | What to know before going ahead: `UNRELATED_HISTORIES`, `CALENDAR_MISMATCH` (a merge never changes the target's world calendars), `TARGET_ALREADY_INVALID`, `HISTORY_INCOMPLETE` |
 | `upToDate` | The target already has everything in the source |
 
 ```jsonc
@@ -111,7 +131,10 @@ never overrides what one side alone changed.
 answer is `409` `MERGE_STALE` with `stale: true` and the report as it is now.
 Without them the choices are applied to whatever the graphs hold when the
 request arrives. The app and the CLI always send them. After a stale answer the
-app keeps the choices whose conflict is unchanged and asks for the others again.
+app previews the merge afresh, keeps the choices whose conflict is unchanged and
+asks for the others again. The report in the stale answer itself is worked out
+with the choices that were sent. A deleted graph is not merged, either way round:
+`404`.
 
 For a conflict with a deletion, the side that deleted the record is the choice
 to delete it.
@@ -165,16 +188,29 @@ loading, or when one could not be read, the dialog shows no figures and offers
 no merge. It says when the two sides are the wrong way round (and swaps them),
 and when they are unrelated.
 
+The *point of divergence* is the earliest event that only one graph has, or whose
+text, actor, target or date is not the same in both. An event that differs in
+other ways (its arc, its confidence, a note), an arc or a causal link does not
+split the histories, but it is a difference: it is counted, and listed under
+*Differences* and *Summary*. The two graphs are called the same only when their
+events, arcs and causal links all are.
+
+Once every conflict has an answer, the merge step previews the merge again with
+those answers, so the summary and the list of changes are those of the merge
+*Merge branch* makes.
+
 ## 5. Taking back a deletion
 
 A record's id is what ties it to the same record in a branch, so undoing the
 deletion of an event brings back the same id:
-`POST /api/events/:id/restore` (with `X-Graph-Id`) restores the event from the
-newest version that held it, with its links, its arc and its place in the
+`POST /api/events/:id/restore` (with `X-Graph-Id`) finds the version that last
+deleted the event and restores it from the one before, with its links, its arc and its place in the
 pressures that rest on it. A link whose other event is gone, or an arc that no
 longer covers the event, is left out and named in the answer (`lostLinks`,
 `releasedFromArc`). It is `409` when the event is in the graph, and `404` when
-the last 500 versions hold no such deletion.
+the graph's history has no deletion of it. When the version it would come from
+cannot be read the restore is refused (`500`), rather than bringing back an older
+state of the event. The app takes the `409` as an undo that is already done.
 
 ## 6. Where it lives
 

@@ -344,4 +344,37 @@ describe('useUndoableEventDelete', () => {
       expect(messages()).toHaveLength(0)
     })
   })
+
+  it('takes an event that is already back as undone, and says so plainly', async () => {
+    restoreEvent.mockRejectedValue(
+      Object.assign(new Error('Event e1 is in the graph: there is nothing to restore'), { status: 409 })
+    )
+    const record = vi.fn<(entry: EditHistoryEntry) => void>()
+    const { result } = renderHook(() => useUndoableEventDelete(record))
+    await act(() => result.current(event, [], []))
+    const entry = record.mock.calls[0]![0]
+    await expect(entry.undo()).resolves.toBe(true)
+    expect(useGlobalStore.getState().errors).toMatchObject([
+      { type: 'info', message: '"Babbage completes the Engine" is already back in the graph.' },
+    ])
+    // Deleted again, it is not.
+    await expect(entry.redo()).resolves.toBe(true)
+    expect(messages()).toEqual([])
+  })
+
+  it('does not call a refusal a network error, nor name the event by its id', async () => {
+    restoreEvent.mockRejectedValue(
+      Object.assign(new Error("No deletion of an event with ID e1 was found in the graph's history"), { status: 404 })
+    )
+    const record = vi.fn<(entry: EditHistoryEntry) => void>()
+    const { result } = renderHook(() => useUndoableEventDelete(record))
+    await act(() => result.current(event, [], []))
+    await expect(record.mock.calls[0]![0].undo()).resolves.toBe(false)
+    expect(useGlobalStore.getState().errors).toMatchObject([
+      {
+        type: 'request',
+        message: '"Babbage completes the Engine" could not be restored: the graph has no record of its deletion.',
+      },
+    ])
+  })
 })

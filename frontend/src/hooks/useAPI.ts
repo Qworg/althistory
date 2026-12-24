@@ -497,6 +497,12 @@ export function useRestoreEvent(options?: UseMutationOptions<RestoredEvent, Erro
       queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
     },
+    onError: (error) => {
+      // It is in the graph already, so what this page shows is older than that.
+      if (!(error instanceof APIError) || error.status !== 409) return
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
+    },
     networkMode: WRITE_NETWORK_MODE,
     ...options
   })

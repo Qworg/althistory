@@ -14,6 +14,8 @@ interface DateFieldProps extends NativeProps {
   kind: DateFieldKind
   /** The calendar it is read in; the open graph's when left out. */
   calendar?: GraphCalendar | null
+  /** Left out when the form says itself what is wrong with the date. */
+  showError?: boolean
   /** Which end of a month or a year an untimed world date stands for. */
   edge?: DateBoundEdge
 }
@@ -24,7 +26,7 @@ interface DateFieldProps extends NativeProps {
  * 312 AR", "Thaw 312 AR, 06:30"), with what it cannot read said once the
  * field is left.
  */
-export function DateField({ value, onChange, kind, calendar: given, edge = 'start', className, onBlur, ...rest }: DateFieldProps) {
+export function DateField({ value, onChange, kind, calendar: given, edge = 'start', showError = true, className, onBlur, ...rest }: DateFieldProps) {
   const open = useWorldCalendar()
   const calendar = given === undefined ? open : given
   const errorId = useId()
@@ -61,7 +63,7 @@ export function DateField({ value, onChange, kind, calendar: given, edge = 'star
   }
 
   const read = value.trim() === '' ? null : readDateFieldValue(value, { calendar, edge })
-  const error = touched && read && !read.ok ? read.error : null
+  const error = showError && touched && read && !read.ok ? read.error : null
   const described = [rest['aria-describedby'], error ? errorId : null].filter(Boolean).join(' ') || undefined
   return (
     <>

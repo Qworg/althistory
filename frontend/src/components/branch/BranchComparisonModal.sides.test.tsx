@@ -93,7 +93,7 @@ describe('BranchComparisonModal: sides and failures', () => {
     })
     open()
     expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t load “What If”, so there is nothing to compare yet.')
-    expect(screen.queryByText(/same events/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/the same/)).not.toBeInTheDocument()
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Merge/ })).not.toBeInTheDocument()
 
@@ -107,7 +107,7 @@ describe('BranchComparisonModal: sides and failures', () => {
     getEvery.mockReturnValue(new Promise(() => {}))
     open()
     expect(await screen.findByText('Loading both histories…')).toBeInTheDocument()
-    expect(screen.queryByText(/same events/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/the same/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Merge/ })).not.toBeInTheDocument()
   })
 
@@ -126,5 +126,37 @@ describe('BranchComparisonModal: sides and failures', () => {
     await waitFor(() => expect(picked('Baseline')).toBe('main'))
     expect(picked('Branch')).toBe('branch')
     expect(screen.queryByRole('button', { name: 'Swap sides' })).not.toBeInTheDocument()
+  })
+
+  it('does not call two graphs the same when details, arcs or links differ', async () => {
+    const arc = { id: 'arc', name: 'The long peace', description: '', start_time: '1900-01-01', end_time: '1950-01-01', level: 0, parent_arc_id: null, created_at: '', updated_at: '' }
+    const link = { id: 'l', cause_event_id: 'e0', effect_event_id: 'e1', weight: 0.5, confidence: 0.5, evidence: 'x', relationship_type: 'direct' as const, created_at: '', updated_at: '' }
+    getEvery.mockImplementation(async (scope) =>
+      scope?.graphId === 'branch' ? shared.map((each, i) => (i === 3 ? { ...each, metadata: { arcId: 'arc' } } : each)) : shared
+    )
+    vi.mocked(apiClient.arcs.getAll).mockImplementation(async (_filters, scope) =>
+      scope?.graphId === 'branch' ? [{ ...arc, name: 'The short peace' }] : [arc]
+    )
+    vi.mocked(apiClient.causal.getRelationships).mockImplementation(async (scope) => (scope?.graphId === 'branch' ? [] : [link]))
+    try {
+      open()
+      expect(await screen.findByText('The same things happen, but 1 event, 1 arc and 1 causal link differ')).toBeInTheDocument()
+      expect(screen.queryByText(/are the same/)).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Differences' }))
+      expect(screen.getByText('Arc: none → The short peace')).toBeInTheDocument()
+      expect(screen.getByText('Name: The long peace → The short peace')).toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Arcs and causal links (2)' })).toBeInTheDocument()
+      expect(screen.getByText('Event 0 → Event 1')).toBeInTheDocument()
+    } finally {
+      vi.mocked(apiClient.arcs.getAll).mockResolvedValue([])
+      vi.mocked(apiClient.causal.getRelationships).mockResolvedValue([])
+    }
+  })
+
+  it('calls them the same when nothing at all differs', async () => {
+    getEvery.mockResolvedValue(shared)
+    open()
+    expect(await screen.findByText('The two graphs are the same')).toBeInTheDocument()
   })
 })

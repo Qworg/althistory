@@ -4,6 +4,7 @@ import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
 import { apiClient } from '@/services/api'
 import type { Graph, MergeConflict } from '@/types'
+import { storedCalendarSet } from '@althistory/calendar'
 
 vi.mock('@/services/api', () => ({
   apiClient: {
@@ -224,7 +225,16 @@ describe('BranchMergeModal', () => {
     const onStale = vi.fn()
     mergeDetailedMock
       .mockResolvedValueOnce({ success: false, dryRun: true, conflicts: [conflict, secondConflict], changes: [], targetVersion: 5, sourceVersion: 2 })
-      .mockResolvedValueOnce({ success: false, stale: true, conflicts: [conflict, changed], changes: [], targetVersion: 5, sourceVersion: 3 })
+      // Worked out with the answers sent, one of which no longer holds.
+      .mockResolvedValueOnce({
+        success: false,
+        stale: true,
+        conflicts: [conflict, changed],
+        changes: [{ entityType: 'arc', entityId: 'a1', change: 'modified', label: 'Branch arc, renamed' }],
+        targetVersion: 5,
+        sourceVersion: 3,
+      })
+      .mockResolvedValueOnce({ success: false, dryRun: true, conflicts: [conflict, changed], changes: [], targetVersion: 5, sourceVersion: 3 })
       .mockResolvedValueOnce({ success: true, graph: makeGraph(), newVersion: 6 })
     renderWithProviders(<BranchMergeModal {...defaultProps} onStale={onStale} />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
@@ -235,6 +245,9 @@ describe('BranchMergeModal', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was merged')
     expect(onStale).toHaveBeenCalledTimes(1)
     expect(mergeDetailedMock.mock.calls[1]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 2 })
+    expect(mergeDetailedMock.mock.calls[2]![1]).toEqual({ sourceGraphId: 'graph-2', conflictResolution: 'manual', dryRun: true })
+    expect(screen.queryByTestId('merge-changes')).not.toBeInTheDocument()
+    expect(screen.getByTestId('merge-summary')).toHaveTextContent('Nothing changes in “Prime Timeline” but what you choose below.')
     expect(screen.getByText('1 of 2 resolved')).toBeInTheDocument()
     expect(within(screen.getByTestId('merge-conflict-event:e1')).getByLabelText('Use branch')).toBeChecked()
     const arc = within(screen.getByTestId('merge-conflict-arc:a1'))
@@ -243,7 +256,60 @@ describe('BranchMergeModal', () => {
     fireEvent.click(arc.getByLabelText('Keep baseline'))
     fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
     await screen.findByRole('heading', { name: 'Merged' })
-    expect(mergeDetailedMock.mock.calls[2]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 3 })
+    expect(mergeDetailedMock.mock.calls[3]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 3 })
+  })
+
+  it('says what the merge does with the answers once each has one, and drops that when one changes', async () => {
+    const deletes = { entityType: 'event' as const, entityId: 'e1', change: 'modified' as const, label: 'The landing' }
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: false, dryRun: true, conflicts: [conflict, secondConflict], changes: [], targetVersion: 5, sourceVersion: 2 })
+      .mockResolvedValueOnce({ success: true, dryRun: true, conflicts: [conflict, secondConflict], changes: [deletes], targetVersion: 5, sourceVersion: 2 })
+      .mockReturnValue(new Promise(() => {}))
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    const event = within(await screen.findByTestId('merge-conflict-event:e1'))
+    fireEvent.click(event.getByLabelText('Use branch'))
+    fireEvent.click(within(screen.getByTestId('merge-conflict-arc:a1')).getByLabelText('Keep baseline'))
+    await waitFor(() =>
+      expect(screen.getByTestId('merge-summary')).toHaveTextContent('With your choices, merging changes 1 event in “Prime Timeline”.')
+    )
+    expect(mergeDetailedMock.mock.calls[1]![1]).toMatchObject({
+      dryRun: true,
+      manualResolutions: { 'event:e1': 'keep-source', 'arc:a1': 'keep-target' },
+    })
+    fireEvent.click(event.getByLabelText('Keep baseline'))
+    expect(screen.getByTestId('merge-summary')).not.toHaveTextContent('With your choices')
+  })
+
+  it('moves the focus to the preview, then to the outcome', async () => {
+    mergeDetailedMock
+      .mockResolvedValueOnce({ success: true, dryRun: true, conflicts: [], changes: [], targetVersion: 5, sourceVersion: 2 })
+      .mockResolvedValueOnce({ success: true, graph: makeGraph(), newVersion: 6 })
+    renderWithProviders(<BranchMergeModal {...defaultProps} presentation="inline" />)
+    expect(screen.getByRole('heading', { name: 'Merge branch' })).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    expect(await screen.findByRole('heading', { name: 'What the merge does' })).toHaveFocus()
+    expect(screen.getByTestId('merge-summary')).toHaveAttribute('role', 'status')
+    fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
+    expect(await screen.findByRole('heading', { name: 'Merged' })).toHaveFocus()
+  })
+
+  it('says once what is wrong with a date it cannot read', async () => {
+    const at = (year: number) => ({ id: 'e1', description: 'Landing', timestamp: `${year}-01-01T00:00:00.000Z` })
+    const calendar = storedCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
+    mergeDetailedMock.mockResolvedValueOnce({
+      success: false,
+      dryRun: true,
+      conflicts: [{ ...conflict, targetVersion: at(1850), sourceVersion: at(1860) }],
+    })
+    renderWithProviders(<BranchMergeModal {...defaultProps} calendars={{ baseline: calendar, counterfactual: calendar }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    fireEvent.click(await screen.findByLabelText('Combine fields'))
+    const date = screen.getByLabelText('Custom value for date')
+    fireEvent.change(date, { target: { value: 'whenever' } })
+    fireEvent.blur(date)
+    expect(date).toHaveAccessibleDescription()
+    expect(date.parentElement!.parentElement!.querySelectorAll('p')).toHaveLength(1)
   })
 
   it('answers for all clear what was found wrong with the answers before', async () => {

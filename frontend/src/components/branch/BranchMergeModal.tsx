@@ -70,6 +70,9 @@ type RestoreState = 'idle' | 'confirming' | 'restoring' | 'restored'
 
 const NO_CALENDARS = {}
 
+/** How long the answers stand still before the summary is read again with them. */
+const SETTLE_MS = 400
+
 /** At most this many changes are listed. */
 const MAX_LISTED = 200
 
@@ -220,6 +223,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     if (value) setResolution(key, { strategy: 'merged', value })
     else setUnfinished(prev => new Set(prev).add(key))
   }, [setResolution])
+  /** What the merge would do with the answers as they are now: the preview of a full set of them. */
+  const [settled, setSettled] = useState<{ answers: string; changes: MergeChange[] } | null>(null)
   const [result, setResult] = useState<GraphMergeResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [restoreState, setRestoreState] = useState<RestoreState>('idle')
@@ -244,6 +249,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setResolutions({})
       setPreview(null)
       setUnfinished(new Set())
+      setSettled(null)
       setResult(null)
       setError(null)
       setRestoreState('idle')
@@ -285,6 +291,17 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     setPhase('review')
   }, [])
 
+  /** What the merge would do now, with no answers: those already given say nothing about the graphs. */
+  const readPreview = useCallback(
+    () =>
+      apiClient.graphs.mergeDetailed(targetGraphId, {
+        sourceGraphId,
+        conflictResolution: 'manual',
+        dryRun: true,
+      }),
+    [targetGraphId, sourceGraphId]
+  )
+
   const analyze = useCallback(async () => {
     if (!targetGraphId || !sourceGraphId) return
     const run = ++previewRunRef.current
@@ -292,11 +309,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     setError(null)
 
     try {
-      const next = await apiClient.graphs.mergeDetailed(targetGraphId, {
-        sourceGraphId,
-        conflictResolution: 'manual',
-        dryRun: true,
-      })
+      const next = await readPreview()
       if (run !== previewRunRef.current) return
       showPreview(next)
     } catch (err) {
@@ -304,7 +317,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setError(err instanceof Error ? err.message : 'Could not preview the merge')
       setPhase('idle')
     }
-  }, [targetGraphId, sourceGraphId, showPreview])
+  }, [targetGraphId, sourceGraphId, readPreview, showPreview])
 
   const resolveAll = useCallback(
     (resolution: ManualResolution) => {
@@ -327,6 +340,37 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     [conflicts, resolutions, unfinished]
   )
 
+  // Once every difference has an answer, what the merge does follows from them
+  // too: the summary is read again with them. Not for each on the way there.
+  const answers = conflicts.length > 0 && unresolvedCount === 0 ? JSON.stringify(resolutions) : null
+  useEffect(() => {
+    if (phase !== 'review' || answers === null || !preview) return
+    const run = previewRunRef.current
+    let current = true
+    const timer = setTimeout(async () => {
+      try {
+        const next = await apiClient.graphs.mergeDetailed(targetGraphId, {
+          sourceGraphId,
+          conflictResolution: 'manual',
+          manualResolutions: JSON.parse(answers) as Record<string, ManualResolution>,
+          dryRun: true,
+          ...(preview.targetVersion !== undefined ? { expectedTargetVersion: preview.targetVersion } : {}),
+          ...(preview.sourceVersion !== undefined ? { expectedSourceVersion: preview.sourceVersion } : {}),
+        })
+        // A graph that has changed since is found out, and said, when merging.
+        if (!current || run !== previewRunRef.current || next.stale) return
+        if (next.changes) setSettled({ answers, changes: next.changes })
+        setAnomalies(next.anomalies ?? [])
+      } catch {
+        // The merge itself is checked again and says what is wrong.
+      }
+    }, SETTLE_MS)
+    return () => {
+      current = false
+      clearTimeout(timer)
+    }
+  }, [phase, answers, preview, targetGraphId, sourceGraphId])
+
   const commit = useCallback(async () => {
     if (!targetGraphId || !sourceGraphId) return
     if (unresolvedCount > 0 || anomalies.length > 0) return
@@ -345,7 +389,12 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
       if (!merged.success) {
         if (merged.stale) {
-          showPreview(merged, resolutions, conflicts)
+          // The refusal is worked out with the answers sent, which may not
+          // hold any more: what is shown is a preview without them.
+          const run = ++previewRunRef.current
+          const next = await readPreview()
+          if (run !== previewRunRef.current) return
+          showPreview(next, resolutions, conflicts)
           onStale?.()
           setError(
             `Nothing was merged: ${quoted(targetGraphName)} or ${quoted(sourceGraphName)} changed since the preview. This is the merge as it would be now; check it and merge again.`
@@ -372,7 +421,22 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setError(err instanceof Error ? namedIn(err.message, names) : 'The merge failed')
       setPhase('review')
     }
-  }, [targetGraphId, sourceGraphId, targetGraphName, sourceGraphName, resolutions, conflicts, unresolvedCount, anomalies, preview, names, showPreview, onMerged, onStale, invalidateGraphData])
+  }, [targetGraphId, sourceGraphId, targetGraphName, sourceGraphName, resolutions, conflicts, unresolvedCount, anomalies, preview, names, readPreview, showPreview, onMerged, onStale, invalidateGraphData])
+
+  // The button that asked is gone once its answer is there: the answer takes
+  // the focus, so a keyboard or a screen reader goes on from it.
+  const answerRef = useRef<HTMLElement | null>(null)
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null)
+  // As a step of another dialog it replaces what held the focus.
+  useEffect(() => {
+    if (isOpen && presentation === 'inline') stepHeadingRef.current?.focus()
+  }, [isOpen, presentation])
+  const answerShown = phase === 'review' || phase === 'done' ? phase : null
+  const shownPreview = answerShown === 'review' ? preview : null
+  const undone = restoreState === 'restored'
+  useEffect(() => {
+    if (answerShown) answerRef.current?.focus()
+  }, [answerShown, shownPreview, undone])
 
   const newVersion = result?.newVersion ?? null
   // Versions are numbered per graph, one after another, and the merge's first
@@ -409,13 +473,14 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   const target = quoted(targetGraphName)
   const source = quoted(sourceGraphName)
-  const changes = preview?.changes
+  const withAnswers = settled !== null && settled.answers === answers ? settled.changes : null
+  const changes = withAnswers ?? preview?.changes
   const headVersion = preview?.targetVersion ?? null
   const willDo = changes ? describeChanges(changes, ['adds', 'changes', 'deletes']) : null
   // As the merge itself reports it: with every conflict settled, that is all of it.
   const done = result?.changes ? describeChanges(result.changes, ['added', 'changed', 'deleted']) : ''
   const notShown = result?.rebuild?.skipped ?? []
-  const nothingToMerge = preview?.upToDate === true && changes?.length === 0 && conflicts.length === 0
+  const nothingToMerge = preview?.upToDate === true && preview.changes?.length === 0 && conflicts.length === 0
   const eachInBoth = conflicts.every(conflict => conflict.targetVersion && conflict.sourceVersion)
   const blockedWithoutConflicts = anomalies.length > 0 && conflicts.length === 0
 
@@ -505,7 +570,16 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         {(phase === 'review' || phase === 'committing') && (
           // Kept while the merge runs: refused, its answers are still there.
           <div hidden={phase === 'committing'} className={phase === 'committing' ? undefined : 'space-y-4'}>
-            <div data-testid="merge-summary" className="space-y-1.5">
+            <h3
+              ref={(element) => {
+                if (element) answerRef.current = element
+              }}
+              tabIndex={-1}
+              className="font-display text-xl font-semibold focus:outline-none"
+            >
+              What the merge does
+            </h3>
+            <div data-testid="merge-summary" role="status" className="space-y-1.5">
               {nothingToMerge ? (
                 <p>
                   Everything in {source} is already in {target}, so there is nothing to merge.
@@ -513,7 +587,11 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
               ) : (
                 <>
                   <p>
-                    {willDo === null
+                    {withAnswers !== null
+                      ? willDo
+                        ? `With your choices, merging ${willDo} in ${target}.`
+                        : `With your choices, merging changes nothing in ${target}, and records the two as merged.`
+                      : willDo === null
                       ? `Merging brings what changed in ${source} into ${target}.`
                       : willDo.length > 0
                         ? `Merging ${willDo} in ${target}.`
@@ -521,6 +599,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                           ? `${source} has no change that ${target} lacks, so merging changes nothing.`
                           : `Nothing changes in ${target} but what you choose below.`}{' '}
                     {conflicts.length > 0 &&
+                      withAnswers === null &&
                       (eachInBoth
                         ? `${conflicts.length === 1 ? '1 record exists in both and differs' : `${conflicts.length} records exist in both and differ`}; choose below which version to keep.`
                         : `${conflicts.length === 1 ? '1 record needs' : `${conflicts.length} records need`} a choice; choose below what happens to ${conflicts.length === 1 ? 'it' : 'each'}.`)}
@@ -696,7 +775,14 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
         {phase === 'done' && result && (
           <section aria-labelledby="merge-outcome-heading" className="space-y-3">
-            <h3 id="merge-outcome-heading" className="font-display text-xl font-semibold">
+            <h3
+              id="merge-outcome-heading"
+              ref={(element) => {
+                if (element) answerRef.current = element
+              }}
+              tabIndex={-1}
+              className="font-display text-xl font-semibold focus:outline-none"
+            >
               {restoreState === 'restored' ? 'Merge undone' : 'Merged'}
             </h3>
 
@@ -799,7 +885,12 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   if (presentation === 'inline') {
     return (
       <section aria-labelledby="merge-step-heading" data-testid="merge-step">
-        <h3 id="merge-step-heading" className="mb-3 text-base font-semibold text-ink">
+        <h3
+          id="merge-step-heading"
+          ref={stepHeadingRef}
+          tabIndex={-1}
+          className="mb-3 text-base font-semibold text-ink focus:outline-none"
+        >
           Merge branch
         </h3>
         {body}

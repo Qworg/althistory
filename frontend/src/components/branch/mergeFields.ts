@@ -41,9 +41,16 @@ const KNOWN: ReadonlyArray<readonly [id: string, label: string, kind: FieldKind]
   ['sourceRef', 'source', 'other'],
 ]
 
+const FIELDS: ReadonlyMap<string, MergeField> = new Map(KNOWN.map(([id, label, kind]) => [id, { id, label, kind }]))
+
 const METADATA = 'metadata.'
 /** Recorded with the field they belong to, not on their own. */
 const PART_OF_ANOTHER = new Set(['datePrecision', 'dateCalendar', 'parentArcId', 'arc_id'])
+
+/** The field of an id: a known one, or one named by its key. */
+export function fieldOf(id: string): MergeField {
+  return FIELDS.get(id) ?? { id, label: id.replace(METADATA, '').replace(/_/g, ' '), kind: 'other' }
+}
 
 const objectOf = (value: unknown): MergeRecord =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as MergeRecord) : {}
@@ -68,17 +75,27 @@ export function sameField(a: MergeRecord, b: MergeRecord, field: Pick<MergeField
 }
 
 /** The fields on which the two sides differ; none when one of them deleted the record. */
-export function differingFields({ targetVersion, sourceVersion }: MergeConflict): MergeField[] {
+export function differingFields({ targetVersion, sourceVersion }: Pick<MergeConflict, 'targetVersion' | 'sourceVersion'>): MergeField[] {
   if (!targetVersion || !sourceVersion) return []
-  const known = new Map(KNOWN.map(([id, label, kind]) => [id, { id, label, kind }]))
-  const ids = new Set(known.keys())
+  const ids = new Set(FIELDS.keys())
   for (const record of [targetVersion, sourceVersion]) {
     for (const key of Object.keys(record)) if (key !== 'id' && key !== 'metadata') ids.add(key)
     for (const key of Object.keys(objectOf(record.metadata))) if (!PART_OF_ANOTHER.has(key)) ids.add(METADATA + key)
   }
-  return [...ids]
-    .map((id): MergeField => known.get(id) ?? { id, label: id.replace(METADATA, '').replace(/_/g, ' '), kind: 'other' })
-    .filter((field) => !sameField(targetVersion, sourceVersion, field))
+  const differing = [...ids].map(fieldOf).filter((field) => !sameField(targetVersion, sourceVersion, field))
+  // An arc's level follows from its parent, and the merge sets it: not a choice beside another.
+  return differing.length > 1 ? differing.filter((field) => field.id !== 'level') : differing
+}
+
+/**
+ * The fields on which two graphs' copies of a record differ, as the API lists
+ * them: not when each was written, nor an arc's level, which follows from
+ * where it is.
+ */
+export function differencesOf(a: MergeRecord, b: MergeRecord): MergeField[] {
+  return differingFields({ targetVersion: a, sourceVersion: b }).filter(
+    ({ id }) => id !== 'level' && (FIELDS.has(id) || id.startsWith(METADATA))
+  )
 }
 
 /** The side to start a field on: the one that changed it, or the branch's when both did. */

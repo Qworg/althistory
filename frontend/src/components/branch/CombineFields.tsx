@@ -144,6 +144,7 @@ export function CombineFields({ conflict, names, calendars, onChange }: CombineF
                   <DateField
                     {...input}
                     kind="datetime"
+                    showError={false}
                     calendar={calendars.baseline}
                     edge={field.kind === 'end-date' ? 'end' : 'start'}
                     value={

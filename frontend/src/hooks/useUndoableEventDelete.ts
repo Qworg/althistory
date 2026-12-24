@@ -2,8 +2,8 @@ import { useCallback } from 'react'
 import { useDeleteEvent, useRestoreEvent } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { EditHistoryEntry } from '@/hooks/useEditHistory'
-import type { CausalRelationship, Event } from '@/types'
-import { isRefusal } from '@/services/rateLimitNotice'
+import type { CausalRelationship, ErrorState, Event } from '@/types'
+import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline } from '@/offline/connectivity'
 
@@ -12,6 +12,9 @@ function sentence(error: unknown): string {
   const text = error instanceof Error && error.message ? error.message : 'unknown error'
   return text.replace(/[.\s]+$/, '')
 }
+
+/** The status the server answered a failed request with, if it answered. */
+const statusOf = (error: unknown): unknown => (error as { status?: unknown } | null)?.status
 
 /** The graph this tab has open now, as the rest of the app reads it. */
 function openGraphId(): string | null {
@@ -130,7 +133,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         graphAtStart: string | null,
         message: string,
         kind: 'state' | 'failure',
-        type: 'general' | 'network' = 'general'
+        type: ErrorState['type'] = 'general'
       ) => {
         if (openGraphId() !== graphAtStart) return
         const id = addError({ type, message })
@@ -177,13 +180,24 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             }
             return true
           } catch (error) {
+            if (statusOf(error) === 409) {
+              // Someone else put it back, or an older version was restored:
+              // what the undo is for is done.
+              restoredEvents.set(event.id, clearState)
+              tell(graph, `"${event.description}" is already back in the graph.`, 'state', 'info')
+              return true
+            }
+            const gone = statusOf(error) === 404
+            const why = gone
+              ? 'the graph has no record of its deletion'
+              : isRefusal(error)
+                ? 'the server is busy, try again shortly'
+                : sentence(error).split(event.id).join('it')
             tell(
               graph,
-              `"${event.description}" could not be restored: ${
-                isRefusal(error) ? 'the server is busy, try again shortly' : sentence(error)
-              }. It is still in Version history.`,
+              `"${event.description}" could not be restored: ${why}.${gone ? '' : ' It is still in Version history.'}`,
               'failure',
-              'network'
+              apiErrorType(error, 'network')
             )
             return false
           }
