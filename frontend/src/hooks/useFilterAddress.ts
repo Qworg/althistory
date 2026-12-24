@@ -2,8 +2,11 @@ import { useEffect, useRef } from 'react'
 import { useLocation, useNavigationType, useSearchParams } from 'react-router'
 import { FILTER_URL_KEYS, filtersEqual, filtersFromUrl, filtersToUrl } from '@/components/filters/filterUtils'
 import { useGlobalStore } from '@/stores/globalStore'
-import { useWorldCalendar } from '@/stores/worldCalendarStore'
+import { useWorldCalendar, useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { FilterState } from '@/types'
+
+/** The keys that hold dates, which a world's calendar reads. */
+const DATE_KEYS: ReadonlySet<string> = new Set(['startDate', 'endDate'])
 
 /** What an address says of the filters, as one text to compare. */
 const filterPart = (params: URLSearchParams) =>
@@ -29,9 +32,11 @@ export function useFilterAddress(): void {
   const navigation = useNavigationType()
   const filters = useGlobalStore((state) => state.activeFilters)
   const calendar = useWorldCalendar()
+  // Whether the open graph's calendar is known: until then a world's dates cannot be read.
+  const calendarKnown = useWorldCalendarStore((state) => state.owner !== null)
 
-  /** The address last read, and the filters it gave. */
-  const read = useRef<{ part: string; filters: FilterState } | null>(null)
+  /** The address last read, the filters it gave, and the address without what could not be read. */
+  const read = useRef<{ part: string; filters: FilterState; cleaned: string } | null>(null)
   /** The filter part this hook wrote last. */
   const written = useRef<string | null>(null)
   const opened = useRef(false)
@@ -42,16 +47,23 @@ export function useFilterAddress(): void {
     const first = !opened.current
     opened.current = true
 
-    const known = part === written.current || part === read.current?.part
+    const wasRead = read.current !== null && (read.current.part === part || read.current.cleaned === part)
+    const known = part === written.current || wasRead
     const fromLink = part !== '' && !known && (first || navigation !== 'POP')
     // A link's dates are read again when the graph's calendar arrives ("400 AR"
     // means nothing before it), while the filters are still the link's.
-    const again = read.current !== null && read.current.part === part && read.current.filters === now
+    const again = wasRead && read.current!.filters === now
     if (fromLink || again) {
       const next = filtersFromUrl(searchParams, now, calendar)
       const same = filtersEqual(next, now)
       if (!same) setFilters(next)
-      read.current = { part, filters: same ? now : next }
+      // What names no filter ("confidence=abc") does not stay in the address as if it did.
+      const says = filtersToUrl(next, calendar)
+      const unreadable = FILTER_URL_KEYS.filter((key) => searchParams.get(key) && !says.has(key) && (calendarKnown || !DATE_KEYS.has(key)))
+      const kept = new URLSearchParams(searchParams)
+      for (const key of unreadable) kept.delete(key)
+      read.current = { part, filters: same ? now : next, cleaned: filterPart(kept) }
+      if (unreadable.length > 0) setSearchParams(kept, { replace: true })
       return
     }
 
@@ -63,5 +75,5 @@ export function useFilterAddress(): void {
     for (const key of FILTER_URL_KEYS) next.delete(key)
     wanted.forEach((value, key) => next.set(key, value))
     setSearchParams(next, { replace: true })
-  }, [filters, calendar, searchParams, pathname, navigation, setSearchParams])
+  }, [filters, calendar, calendarKnown, searchParams, pathname, navigation, setSearchParams])
 }

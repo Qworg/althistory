@@ -306,7 +306,8 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   // A set before 1 CE writes long labels ("9000-03-01 BCE"): they are fitted
   // to the room rather than turned (an end label anchored inside the SVG, ticks
   // that would overprint dropped, times of day given a caption naming their
-  // day). Any other set is drawn as it always was.
+  // day). Any other set is drawn whole, with a caption for what its labels leave
+  // unsaid of the date.
   const { ticks: xTicks, caption: axisCaption, captionFull: axisCaptionFull, captionX: axisCaptionX, fitted: fittedAxis } = useMemo(
     () =>
       fitAxis(
@@ -690,7 +691,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
                     {axisCaption && (
                       <text
                         x={axisCaptionX ?? 0}
-                        y={36}
+                        y={rotateTickLabels ? 56 : 36}
                         aria-label={axisCaptionFull}
                         textAnchor="start"
                         fontSize={11}

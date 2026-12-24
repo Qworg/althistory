@@ -423,3 +423,15 @@ export function worldBoundExamples(set: WorldCalendarSet): { year: string; month
     day: formatWorldFields(calendar, first, 'day'),
   }
 }
+
+/**
+ * The day (or the first and last days) an axis shows, in the calendar's
+ * notation, for a caption under it when its tick labels alone do not say:
+ * null when every tick is a day's first moment, whose label is its date.
+ * Ticks at times of day name no day ("20:17:30"), and an axis can have none.
+ */
+export function worldAxisDays(calendar: CompiledCalendar, domain: readonly [AxisTime, AxisTime], ticks: readonly AxisTime[]): string | null {
+  if (ticks.length > 0 && ticks.every((tick) => splitPosition(calendar, tick).msInDay === 0)) return null
+  const [first, last] = domain.map((end) => formatWorldFields(calendar, dateAt(calendar, end), 'day'))
+  return first === last ? first! : `${first} – ${last}`
+}

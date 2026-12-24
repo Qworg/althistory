@@ -108,6 +108,26 @@ describe('the filters in the address, with the panel shut', () => {
     expect(new URLSearchParams(address.split('?')[1]).get('startDate')).toBe(vael(312, 2, 1).toISOString())
   })
 
+  it('drop a value nothing can be read from, and keep the rest as it was written', () => {
+    open('/timeline?confidence=abc&startDate=1843-11&event=e1')
+    expect(address).toBe('/timeline?startDate=1843-11&event=e1')
+    expect(filters().confidenceThreshold).toBe(0)
+    act(() => void go('/timeline?confidence=7'))
+    expect(address).toBe('/timeline')
+  })
+
+  it("drop an unreadable date only once the graph's calendar is known", () => {
+    act(() => useWorldCalendarStore.getState().setCalendar(null, null))
+    open('/timeline?startDate=400%20AR&endDate=soon')
+    expect(new URLSearchParams(address.split('?')[1]).get('startDate')).toBe('400 AR')
+    act(() => useWorldCalendarStore.getState().setCalendar(VAEL, 'g1'))
+    expect(filters().dateRange!.start).toEqual(vael(400, 0, 1))
+    const params = new URLSearchParams(address.split('?')[1])
+    expect(params.get('startDate')).toBe('400 AR')
+    expect(params.has('endDate')).toBe(false)
+    act(() => useWorldCalendarStore.getState().setCalendar(null, null))
+  })
+
   it('writes nothing when there is nothing to say', () => {
     open('/actor-perspective?actor=Ada')
     expect(address).toBe('/actor-perspective?actor=Ada')

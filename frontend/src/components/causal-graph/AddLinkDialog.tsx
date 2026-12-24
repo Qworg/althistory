@@ -29,11 +29,35 @@ export interface AddLinkDialogProps {
   onClose: () => void
 }
 
-/** Whether `other` may be the event's cause (or effect): it is another event, in the order a cause takes, and not linked so yet. */
-function linkable(event: Event, other: Event, direction: LinkDirection, linked: ReadonlySet<string>): boolean {
-  if (other.id === event.id || linked.has(other.id)) return false
+/** Why `other` may not be the event's cause (or effect), after its name: "is later than this event…"; null when it may. */
+function notLinkable(event: Event, other: Event, direction: LinkDirection, linked: ReadonlySet<string>, reached: ReadonlySet<string>): string | null {
+  const noun = direction === 'cause' ? 'cause' : 'effect'
+  if (other.id === event.id) return 'is this event itself'
+  if (linked.has(other.id)) return `is already its ${noun}`
   const order = compareInstants(toInstant(other.timestamp), toInstant(event.timestamp))
-  return direction === 'cause' ? order <= 0 : order >= 0
+  if (direction === 'cause' ? order > 0 : order < 0) return `is ${order > 0 ? 'later' : 'earlier'} than this event, so it cannot be its ${noun}`
+  // Two events of one moment: the only pair whose links can run in a loop.
+  if (order === 0 && reached.has(other.id)) return direction === 'cause' ? 'already comes of this event, so it cannot also be its cause' : 'already leads to this event, so it cannot also be its effect'
+  return null
+}
+
+/** Every event the links lead to from `id`: its effects and theirs, or with `back` its causes and theirs. */
+function reachedFrom(id: string, relationships: readonly CausalRelationship[], back: boolean): Set<string> {
+  const next = new Map<string, string[]>()
+  for (const link of relationships) {
+    const [from, to] = back ? [link.effect_event_id, link.cause_event_id] : [link.cause_event_id, link.effect_event_id]
+    next.set(from, [...(next.get(from) ?? []), to])
+  }
+  const reached = new Set<string>()
+  const queue = [id]
+  for (let at = queue.pop(); at !== undefined; at = queue.pop()) {
+    for (const to of next.get(at) ?? []) {
+      if (reached.has(to)) continue
+      reached.add(to)
+      queue.push(to)
+    }
+  }
+  return reached
 }
 
 /**
@@ -70,22 +94,25 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
     return ids
   }, [relationships, direction, event.id])
 
-  // Nearest in time first: a cause is most often what came just before.
-  const candidates = useMemo(() => {
+  // What it already leads to cannot be its cause, nor what leads to it its effect.
+  const reached = useMemo(() => reachedFrom(event.id, relationships, direction === 'effect'), [event.id, relationships, direction])
+
+  // Nearest in time first: a cause is most often what came just before. What
+  // matches and cannot be linked is kept apart, to say why it is not listed.
+  const { candidates, ruledOut } = useMemo(() => {
     const words = wanted.toLowerCase().split(/\s+/).filter(Boolean)
     const pool = new Map(events.map((other) => [other.id, other]))
     if (searchServer && wanted) for (const other of found.data?.events ?? []) pool.set(other.id, other)
     const at = toInstant(event.timestamp)
-    return [...pool.values()]
+    const matches = [...pool.values()]
       .filter((other) => {
-        if (!linkable(event, other, direction, linked)) return false
         const says = `${formatEventDate(other)} ${other.description} ${other.actor} ${other.target}`.toLowerCase()
         return words.every((word) => says.includes(word))
       })
-      .map((other) => ({ other, away: Math.abs(msApart(at, toInstant(other.timestamp))) }))
+      .map((other) => ({ other, away: Math.abs(msApart(at, toInstant(other.timestamp))), why: notLinkable(event, other, direction, linked, reached) }))
       .sort((a, b) => a.away - b.away)
-      .map(({ other }) => other)
-  }, [events, found.data, searchServer, wanted, event, direction, linked])
+    return { candidates: matches.filter(({ why }) => why === null).map(({ other }) => other), ruledOut: matches.filter(({ why }) => why !== null) }
+  }, [events, found.data, searchServer, wanted, event, direction, linked, reached])
   const listed = candidates.slice(0, MAX_LISTED)
   const activeIndex = Math.min(active, listed.length - 1)
 
@@ -147,8 +174,8 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
         id={inputId}
         type="text"
         role="combobox"
-        aria-expanded="true"
-        aria-controls={listId}
+        aria-expanded={listed.length > 0}
+        aria-controls={listed.length > 0 ? listId : undefined}
         aria-autocomplete="list"
         aria-activedescendant={listed[activeIndex] ? `${listId}-${activeIndex}` : undefined}
         autoComplete="off"
@@ -176,12 +203,14 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
           ))}
         </ul>
       )}
-      <p role="status" className="mt-2 text-xs text-ink-muted">
+      <p role="status" className="mt-2 text-xs text-ink-muted [overflow-wrap:anywhere]">
         {found.isFetching
           ? 'Searching the whole graph…'
           : listed.length === 0
             ? wanted
-              ? `No event that can be its ${noun} matches “${wanted}”.`
+              ? ruledOut[0]
+                ? `“${ruledOut[0].other.description}” (${formatEventDate(ruledOut[0].other)}) ${ruledOut[0].why}.${ruledOut.length > 1 ? ` Nor can the other ${ruledOut.length - 1} that match “${wanted}”.` : ''}`
+                : `No event matches “${wanted}”.`
               : direction === 'cause'
                 ? 'No event at or before its date is left to link.'
                 : 'No event at or after its date is left to link.'

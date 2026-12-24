@@ -62,8 +62,9 @@ beforeEach(() => {
     const next = { ...held(events, id), ...data }
     // As the server does: a date sent without metadata is taken for a day.
     if (data.timestamp !== undefined && data.metadata === undefined) {
-      const { datePrecision: _precision, dateCalendar: _calendar, ...rest } = next.metadata ?? {}
-      next.metadata = rest
+      next.metadata = { ...next.metadata }
+      delete next.metadata.datePrecision
+      delete next.metadata.dateCalendar
     }
     events.set(id, next)
     return next

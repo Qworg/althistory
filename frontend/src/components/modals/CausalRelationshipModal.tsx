@@ -269,10 +269,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                 <div className="flex items-center space-x-2">
                   <div className="flex-1 bg-card rounded px-3 py-2 border">
                     <div className="text-sm font-medium text-ink">
-                      {causeEvent ? `${causeEvent.actor} → ${causeEvent.target}` : 'Unknown Event'}
+                      {causeEvent ? causeEvent.description : 'Unknown Event'}
                     </div>
                     <div className="text-xs text-ink-muted">
-                      {causeEvent ? formatEventDate(causeEvent) : 'N/A'}
+                      {causeEvent ? `${formatEventDate(causeEvent)} · ${causeEvent.actor} → ${causeEvent.target}` : 'N/A'}
                     </div>
                   </div>
                   <div className="text-ink-muted">
@@ -282,10 +282,10 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   </div>
                   <div className="flex-1 bg-card rounded px-3 py-2 border">
                     <div className="text-sm font-medium text-ink">
-                      {effectEvent ? `${effectEvent.actor} → ${effectEvent.target}` : 'Unknown Event'}
+                      {effectEvent ? effectEvent.description : 'Unknown Event'}
                     </div>
                     <div className="text-xs text-ink-muted">
-                      {effectEvent ? formatEventDate(effectEvent) : 'N/A'}
+                      {effectEvent ? `${formatEventDate(effectEvent)} · ${effectEvent.actor} → ${effectEvent.target}` : 'N/A'}
                     </div>
                   </div>
                 </div>

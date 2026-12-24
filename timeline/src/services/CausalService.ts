@@ -412,7 +412,7 @@ export class CausalService {
       const cycle = await this.findPathBetween(effect.id, cause.id);
       if (cycle) {
         throw new CausalParadoxError(
-          `Causal cycle detected: the link "${cause.id}" -> "${effect.id}" would close the cycle ${cycle.join(' -> ')}`,
+          `Causal cycle detected: "${effect.description}" already leads to "${cause.description}", so "${cause.description}" cannot also be its cause`,
           cause.id,
           effect.id,
           cause.timestamp,

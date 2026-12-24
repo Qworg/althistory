@@ -186,6 +186,9 @@ export function getPressureTypeIconPath(pressureType: string): string {
     : UNKNOWN_PRESSURE_ICON_PATH
 }
 
+/** The least a pressure's bar is drawn, however short its arc. */
+const MIN_BAR_WIDTH = 3
+
 /**
  * Lays the pressures of each arc out inside the arc's bar, so that all of them
  * can be seen and clicked: one under another from the bar's lower edge up, the
@@ -203,9 +206,10 @@ export function calculatePressurePositions(
     stack.map((indicator, index) => {
       const height = Math.min(indicator.height, laneHeight / stack.length)
       const pitch = stack.length > 1 ? Math.min(height + 1, (laneHeight - height) / (stack.length - 1)) : 0
-      const free = inset(indicator.width)
-      const x = indicator.x + free
-      const width = Math.max(0, indicator.width - 2 * free)
+      // Where the handles would leave it nothing, a pressure still shows: a sliver between them.
+      const free = Math.max(0, Math.min(inset(indicator.width), (indicator.width - MIN_BAR_WIDTH) / 2))
+      const width = Math.max(MIN_BAR_WIDTH, indicator.width - 2 * free)
+      const x = indicator.x + (indicator.width - width) / 2
       return { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch, markX: x + width - 5 - index * 10 }
     })
   )

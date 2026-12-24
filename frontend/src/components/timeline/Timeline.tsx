@@ -688,7 +688,7 @@ const Timeline = memo(function Timeline({
   // never share a label. A set before 1 CE writes long labels ("9000-03-01
   // BCE"): an end label is anchored inside the SVG, ticks that would overprint
   // are dropped, and times of day get a caption naming their day. Any other
-  // set is drawn whole, as it always was. Memoised on the scale, so it is
+  // set is drawn whole, with a caption for what its labels leave unsaid. Memoised on the scale, so it is
   // fitted again when the view zooms or pans, not on every render.
   const marginRight = margin.right
   const { ticks: axisTickMarks, caption: axisCaption, captionFull: axisCaptionFull, captionX: axisCaptionX } = useMemo(() => {

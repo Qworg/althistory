@@ -225,6 +225,15 @@ describe('PressureIndicators', () => {
     expect(container.querySelector('.pressure-type-indicator')).toBeNull()
   })
 
+  it('still shows a pressure on an arc shorter than its handles, over the middle of it', () => {
+    const tiny = (date: Date) => 100 + (date.getTime() - Date.parse(arc.start_time)) / 2.6e9 // 1 px
+    const { container } = render(<Harness timeScale={tiny} />)
+    const bar = container.querySelector('.pressure-bar')!
+    const [x, width] = [Number(bar.getAttribute('x')), Number(bar.getAttribute('width'))]
+    expect(width).toBe(3)
+    expect(x + width / 2).toBeCloseTo((tiny(new Date(arc.start_time)) + tiny(new Date(arc.end_time))) / 2, 1)
+  })
+
   it('keeps a deeper arc\'s indicator out of the lane above it', () => {
     const timelineYScale = (level: number) => 10 + level * 28
     const { container } = render(<Harness yScale={timelineYScale} arcLevelMap={new Map([['arc-1', 1]])} />)

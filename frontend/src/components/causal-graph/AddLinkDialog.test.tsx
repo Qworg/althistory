@@ -66,7 +66,31 @@ describe('AddLinkDialog', () => {
     expect(offered()).toEqual(['The dam is built'])
     await user.type(screen.getByRole('combobox'), 'x')
     expect(offered()).toEqual([])
-    expect(screen.getByRole('status')).toHaveTextContent('No event that can be its cause matches “1900 damx”.')
+    expect(screen.getByRole('status')).toHaveTextContent('No event matches “1900 damx”.')
+    // No list, so nothing for the field to say it controls.
+    expect(screen.getByRole('combobox')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByRole('combobox')).not.toHaveAttribute('aria-controls')
+  })
+
+  it.each([
+    ['cause', 'law', [], '“A law on dams” (Jan 1, 1912) is later than this event, so it cannot be its cause.'],
+    ['effect', 'rain', [], '“Rain for a month” (Apr 1, 1910) is earlier than this event, so it cannot be its effect.'],
+    ['cause', 'dam is', [made], '“The dam is built” (Jan 1, 1900) is already its cause.'],
+  ] as const)('says why an event that matches cannot be its %s: %s', async (direction, text, relationships, reason) => {
+    const user = userEvent.setup()
+    dialog({ direction, relationships: [...relationships] })
+    await user.type(screen.getByRole('combobox'), text)
+    expect(offered()).toEqual([])
+    expect(screen.getByRole('status')).toHaveTextContent(reason)
+  })
+
+  it('does not offer an event of the same moment that this one already leads to', async () => {
+    const user = userEvent.setup()
+    const twin = event('twin', 'The bridge falls', flood.timestamp)
+    dialog({ events: [...events, twin], relationships: [{ ...made, cause_event_id: 'flood', effect_event_id: 'twin' }] })
+    expect(offered()).not.toContain('The bridge falls')
+    await user.type(screen.getByRole('combobox'), 'bridge')
+    expect(screen.getByRole('status')).toHaveTextContent('“The bridge falls” (May 1, 1910) already comes of this event, so it cannot also be its cause.')
   })
 
   it('looks through the whole of a graph too large to hold', async () => {
