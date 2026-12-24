@@ -10,6 +10,7 @@ import * as bcrypt from 'bcrypt';
 import {
   ApiKeyRepository,
   ApiKeyRepositoryConfig,
+  KeyRevokedError,
   LastAdminKeyError,
   LAST_USED_WRITE_INTERVAL_MS,
   VERIFIED_KEY_TTL_MS,
@@ -280,6 +281,90 @@ describe('ApiKeyRepository', () => {
       ]);
 
       consoleSpy.mockRestore();
+    });
+
+    describe('a start with no working admin key for all graphs (#178)', () => {
+      const envKey = 'ak_startrule_admin_key_abcdef';
+      const keysFile = () => path.join(testDir, 'keys', 'keys.json');
+      const past = '2020-01-01T00:00:00.000Z';
+      let log: ReturnType<typeof vi.spyOn>;
+      beforeEach(() => {
+        log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      });
+      afterEach(() => log.mockRestore());
+
+      /** Change stored records by name, as time or an earlier version did, and start again. */
+      const restart = async (changes: Record<string, Record<string, unknown>> = {}) => {
+        const stored = JSON.parse(await fs.promises.readFile(keysFile(), 'utf8')) as Array<Record<string, unknown>>;
+        await fs.promises.writeFile(
+          keysFile(),
+          JSON.stringify(stored.map((key) => ({ ...key, ...changes[key.name as string] })))
+        );
+        const next = new ApiKeyRepository(config);
+        await next.initialize();
+        return next;
+      };
+      const fullAdmins = async (from: ApiKeyRepository) =>
+        (await from.findAll({ usable: true, hasPermission: 'admin' }))
+          .filter((key) => key.allowedGraphs === '*')
+          .map((key) => key.name);
+      const said = () => log.mock.calls.map(([line]) => String(line)).join('\n');
+
+      it('generates one, as a first start does, when the only one was limited and none is configured', async () => {
+        await repository.initialize();
+        const next = await restart({ 'Auto-generated Admin Key': { name: 'Old', allowedGraphs: ['g1'] } });
+        expect(await fullAdmins(next)).toEqual(['Auto-generated Admin Key']);
+        expect((await next.findAll()).find((key) => key.name === 'Old')!.allowedGraphs).toEqual(['g1']);
+        expect(said()).toContain('AUTO-GENERATED ADMIN API KEY');
+      });
+
+      it('gives ADMIN_API_KEY all graphs again when it was limited and the other one expired', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        await repository.create({ name: 'Other', permissions: ['admin'] });
+        const env = (await repository.validateKey(envKey))!;
+        await repository.updateById(env.id, { allowedGraphs: ['g1'] });
+
+        // A normal restart, while the other works: the limit stands.
+        let next = await restart();
+        expect((await next.validateKey(envKey))!.allowedGraphs).toEqual(['g1']);
+        expect(await fullAdmins(next)).toEqual(['Other']);
+
+        next = await restart({ Other: { expiresAt: past } });
+        expect(await next.validateKey(envKey)).toMatchObject({ id: env.id, allowedGraphs: '*' });
+        expect(await fullAdmins(next)).toEqual(['Admin Key (from env)']);
+        expect(said()).toMatch(/Restored TEST_ADMIN_API_KEY .*limited to certain graphs/);
+        expect(said()).not.toContain(envKey);
+      });
+
+      it('restores a revoked ADMIN_API_KEY when only a limited admin key works, and only then', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        await repository.create({ name: 'Other', permissions: ['admin'] });
+        await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+        const env = (await repository.validateKey(envKey))!;
+        await repository.revoke(env.id);
+
+        let next = await restart();
+        expect(await next.validateKey(envKey)).toBeNull();
+
+        next = await restart({ Other: { expiresAt: past } });
+        expect((await next.validateKey(envKey))?.id).toBe(env.id);
+        expect(await fullAdmins(next)).toEqual(['Admin Key (from env)']);
+        expect(said()).toMatch(/Restored TEST_ADMIN_API_KEY .*revoked/);
+        // Kept: the next start finds it as it is.
+        expect(await fullAdmins(await restart())).toEqual(['Admin Key (from env)']);
+      });
+
+      it('changes and says nothing at a normal restart', async () => {
+        process.env.TEST_ADMIN_API_KEY = envKey;
+        await repository.initialize();
+        const before = await fs.promises.readFile(keysFile(), 'utf8');
+        log.mockClear();
+        await restart();
+        expect(JSON.parse(await fs.promises.readFile(keysFile(), 'utf8'))).toEqual(JSON.parse(before));
+        expect(said()).not.toContain('🔑');
+      });
     });
 
     it('should not re-initialize if already initialized', async () => {
@@ -1125,6 +1210,19 @@ describe('ApiKeyRepository', () => {
       expect(activeKeys.every((k) => k.isActive)).toBe(true);
     });
 
+    it('leaves an expired key out of the usable ones, and a revoked one (#178)', async () => {
+      const past = await repository.create({ name: 'Past', permissions: ['read:events'] });
+      (await repository.findById(past.id))!.expiresAt = '2020-01-01T00:00:00.000Z';
+      const gone = await repository.create({ name: 'Gone', permissions: ['read:events'] });
+      await repository.revoke(gone.id);
+      const live = await repository.create({ name: 'Live', permissions: ['read:events'] });
+
+      const ids = (await repository.findAll({ usable: true })).map((key) => key.id);
+      expect(ids).toContain(live.id);
+      expect(ids).not.toContain(past.id);
+      expect(ids).not.toContain(gone.id);
+    });
+
     it('should filter by permission', async () => {
       await repository.create({ name: 'Reader', permissions: ['read:events'] });
       await repository.create({ name: 'Writer', permissions: ['write:events'] });
@@ -1222,6 +1320,69 @@ describe('ApiKeyRepository', () => {
 
   // Editing your own admin key down to "Full Access" (no admin) used to be
   // stored, and then no key could manage keys until a restart.
+  describe('revoking, expiry and ownership (#178)', () => {
+    beforeEach(async () => {
+      await repository.initialize();
+    });
+    const later = () => new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+
+    it('keeps a revoked key revoked, across a restart too', async () => {
+      const made = await repository.create({ name: 'Leaked', permissions: ['read:events'] });
+      await repository.revoke(made.id);
+      await expect(repository.updateById(made.id, { isActive: true })).rejects.toBeInstanceOf(KeyRevokedError);
+      expect(await repository.validateKey(made.key)).toBeNull();
+
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect((await next.findById(made.id))?.revokedAt).toEqual(expect.any(String));
+      await expect(next.updateById(made.id, { isActive: true })).rejects.toMatchObject({ code: 'KEY_REVOKED' });
+      // It can still be renamed.
+      expect((await next.updateById(made.id, { name: 'Leaked, do not use' }))?.isActive).toBe(false);
+    });
+
+    it('reads a stored key with a revokedAt as revoked whatever its isActive says', async () => {
+      const made = await repository.create({ name: 'Edited', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      stored.find((key) => key.id === made.id)!.revokedAt = '2026-01-01T00:00:00.000Z';
+      await fs.promises.writeFile(keysFile, JSON.stringify(stored));
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect(await next.validateKey(made.key)).toBeNull();
+    });
+
+    it('records a deactivating update as a revocation', async () => {
+      const made = await repository.create({ name: 'Off', permissions: ['read:events'] });
+      const updated = await repository.updateById(made.id, { isActive: false });
+      expect(updated?.revokedAt).toEqual(expect.any(String));
+    });
+
+    it('changes, extends and clears an expiry', async () => {
+      const made = await repository.create({ name: 'Expiring', permissions: ['read:events'], expiresAt: later() });
+      (await repository.findById(made.id))!.expiresAt = '2020-01-01T00:00:00.000Z';
+      expect(await repository.validateKey(made.key)).toBeNull();
+      const extended = later();
+      await repository.updateById(made.id, { expiresAt: extended });
+      expect((await repository.validateKey(made.key))?.expiresAt).toBe(extended);
+      await repository.updateById(made.id, { expiresAt: null });
+      expect((await repository.validateKey(made.key))?.expiresAt).toBeUndefined();
+    });
+
+    it('does not let the last admin key be given an expiry within the hour', async () => {
+      const [admin] = await repository.findAll({ hasPermission: 'admin' });
+      const soon = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      await expect(repository.updateById(admin!.id, { expiresAt: soon })).rejects.toBeInstanceOf(LastAdminKeyError);
+      expect((await repository.updateById(admin!.id, { expiresAt: later() }))?.expiresAt).toBeDefined();
+    });
+
+    it('stores which key made a key', async () => {
+      const made = await repository.create({ name: 'Child', permissions: ['read:events'] }, 'key_parent');
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect((await next.findById(made.id))?.createdBy).toBe('key_parent');
+    });
+  });
+
   describe('the last working admin key', () => {
     beforeEach(async () => {
       await repository.initialize();
@@ -1250,14 +1411,25 @@ describe('ApiKeyRepository', () => {
       expect(after?.isActive).toBe(true);
     });
 
-    it('can still be renamed, rescoped or rate-limited', async () => {
+    it('can still be renamed or rate-limited', async () => {
       const admin = await onlyAdmin();
       const updated = await repository.updateById(admin.id, {
         name: 'Ops',
-        allowedGraphs: ['g1'],
         rateLimit: { requestsPerMinute: 5 },
       });
       expect(updated?.name).toBe('Ops');
+    });
+
+    it('cannot be limited to certain graphs, nor left to one that is', async () => {
+      const admin = await onlyAdmin();
+      await expect(repository.updateById(admin.id, { allowedGraphs: ['g1'] })).rejects.toBeInstanceOf(
+        LastAdminKeyError
+      );
+      const limited = await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
+      expect((await repository.findById(admin.id))?.allowedGraphs).toBe('*');
+      // The limited one is not the last of anything.
+      await expect(repository.revoke(limited.id)).resolves.toBe(true);
     });
 
     it('cannot be revoked or deleted', async () => {
@@ -1328,6 +1500,19 @@ describe('ApiKeyRepository', () => {
       await repository.initialize();
       const hasAdmin = await repository.hasAdminKey();
       expect(hasAdmin).toBe(true);
+    });
+
+    it('counts only working admin keys for all graphs (#178)', async () => {
+      const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await repository.initialize();
+      await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+      const auto = (await repository.findAll()).find((key) => key.allowedGraphs === '*')!;
+      // Straight in the store: the API refuses to give up the last one.
+      auto.expiresAt = '2020-01-01T00:00:00.000Z';
+      expect(await repository.hasAdminKey()).toBe(false);
+      auto.expiresAt = undefined;
+      expect(await repository.hasAdminKey()).toBe(true);
+      consoleSpy.mockRestore();
     });
   });
 });

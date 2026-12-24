@@ -287,7 +287,7 @@ describe('offline sync', () => {
   })
 
   it('surfaces a rejected replay instead of dropping it silently', async () => {
-    enqueueMutation({ graphId: null, method: 'POST', url: '/events', body: { id: 'e1' } })
+    enqueueMutation({ graphId: null, method: 'POST', url: '/events', body: { description: 'The treaty' } })
     const send = vi
       .fn<MutationSender>()
       .mockRejectedValue(new HttpMutationError(422, 'invalid payload'))
@@ -300,7 +300,7 @@ describe('offline sync', () => {
     const errors = useGlobalStore.getState().errors
     expect(errors).toHaveLength(1)
     expect(errors[0]?.message).toContain('rejected')
-    expect(errors[0]?.message).toContain('/events')
+    expect(errors[0]?.message).toContain('the new event “The treaty”')
 
     // A permanently rejected write is not retained for an endless retry loop.
     expect(readMutationQueue()).toHaveLength(0)
@@ -550,14 +550,45 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     const result = await replayQueuedMutations()
     expect(result.remaining).toBe(1)
     expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('HTTP 401')
+    expect(useGlobalStore.getState().errors.map((e) => e.type)).toEqual(['request'])
   })
 
-  it('tells the person about a 403 instead of dropping the write silently', async () => {
+  it('records that the server refused the key, and does not send it that key again (#178)', async () => {
+    localStorage.setItem('api_key', 'ak_revoked0_x')
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    const fetchMock = vi.fn(async () => new Response('{"error":{"code":"KEY_INVALID"}}', { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(localStorage.getItem('api_key_refused')).toBe('ak_revoked0')
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    localStorage.removeItem('api_key')
+    localStorage.removeItem('api_key_refused')
+  })
+
+  it('holds the queue while the key is known to be refused, and sends it with the next key (#178)', async () => {
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    localStorage.setItem('api_key', 'ak_refused0_x')
+    localStorage.setItem('api_key_refused', 'ak_refused0')
+    const fetchMock = okFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    localStorage.setItem('api_key', 'ak_another0_x')
+    expect((await replayQueuedMutations()).replayed).toHaveLength(1)
+    const headers = (fetchMock.mock.calls[0]![1] as RequestInit).headers as Record<string, string>
+    expect(headers['X-API-Key']).toBe('ak_another0_x')
+    localStorage.removeItem('api_key_refused')
+  })
+
+  it('keeps a write the server refuses to the key (403), and tells the person (#178)', async () => {
     useGlobalStore.setState({ errors: [] })
     enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('{}', { status: 403 })))
     const result = await replayQueuedMutations()
-    expect(result.rejected).toHaveLength(1)
-    expect(useGlobalStore.getState().errors.map((e) => e.message).join('\n')).toContain('lacks permission')
+    expect(result).toMatchObject({ rejected: [], remaining: 1, held: true })
+    expect(useGlobalStore.getState().errors).toEqual([])
+    expect(useGlobalStore.getState().heldMutations).toEqual({ count: 1, reason: expect.stringMatching(/did not allow this browser’s key/) })
   })
 })

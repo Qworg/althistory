@@ -1,3 +1,4 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { EmptyGraphState } from './EmptyGraphState'
@@ -38,5 +39,22 @@ describe('EmptyGraphState', () => {
     expect(screen.queryByText('This graph has no history yet')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(onClearFilters).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('EmptyGraphState with a key that may only read (#178)', () => {
+  it('opens nothing, and gives the reason on each way in', () => {
+    setBrowserKey(READS)
+    const opened = vi.fn()
+    window.addEventListener(OPEN_TOOLBAR_TOOL_EVENT, opened)
+    render(<EmptyGraphState kind="empty" />)
+    const needs = screen.getAllByRole('button').map((button) => {
+      fireEvent.click(button)
+      return /needs (.*)\)/.exec(button.title)?.[1]
+    })
+    expect(needs).toEqual(['ingest', 'write:events', 'import'])
+    expect(opened).not.toHaveBeenCalled()
+    window.removeEventListener(OPEN_TOOLBAR_TOOL_EVENT, opened)
+    setBrowserKey(null)
   })
 })

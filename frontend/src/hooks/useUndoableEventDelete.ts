@@ -84,6 +84,7 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
 
       record({
         description,
+        needs: 'write:events',
         // One request, which the server does whole or not at all.
         undo: async () => {
           clearFailure()

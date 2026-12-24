@@ -325,6 +325,7 @@ export function eventEdited(ctx: GraphEditContext, before: Event, after: Event, 
 
   const at = (side: Side) => (side === 'before' ? 'from' : 'to')
   return {
+    needs: 'write:events',
     description: description ?? `edited "${after.description}"`,
     ...fieldSteps<Event>(ctx, after.description, {
       read: () => readEvent(before.id, ctx),
@@ -364,6 +365,7 @@ export function eventMoved(
 ): EditHistoryEntry {
   const moments = { before, after }
   return {
+    needs: 'write:events',
     description,
     ...fieldSteps<Event>(ctx, event.description, {
       read: () => readEvent(event.id, ctx),
@@ -389,6 +391,7 @@ export function arcMoved(
 ): EditHistoryEntry {
   const bounds = { before, after }
   return {
+    needs: 'write:arcs',
     description,
     ...fieldSteps<Arc>(ctx, arc.name, {
       read: () => readArc(arc.id, ctx),
@@ -411,6 +414,7 @@ export function eventCreated(ctx: GraphEditContext, event: Event, link?: CausalR
   let own = link
   let links = new Set(link ? [link.id] : [])
   return {
+    needs: 'write:events',
     description: `created "${name}"`,
     undo: () =>
       attempt(state, 'undo', name, async () => {
@@ -455,6 +459,7 @@ export function arcEdited(ctx: GraphEditContext, before: Arc, after: Arc, descri
   if (Object.keys(fields.to).length === 0) return null
   const at = (side: Side) => (side === 'before' ? 'from' : 'to')
   return {
+    needs: 'write:arcs',
     description: description ?? `edited the arc "${after.name}"`,
     ...fieldSteps<Arc>(ctx, after.name, {
       read: () => readArc(before.id, ctx),
@@ -473,13 +478,13 @@ interface HeldArc {
 
 export function arcCreated(ctx: GraphEditContext, arc: Arc): EditHistoryEntry {
   const steps = arcSteps(ctx, arc.name, { arc, childArcs: [], events: [] })
-  return { description: `created the arc "${arc.name}"`, undo: () => steps.remove('undo'), redo: () => steps.restore('redo') }
+  return { needs: 'write:arcs', description: `created the arc "${arc.name}"`, undo: () => steps.remove('undo'), redo: () => steps.restore('redo') }
 }
 
 /** An arc was deleted: undoing brings it back with what the server let go of. */
 export function arcDeleted(ctx: GraphEditContext, arc: Arc): EditHistoryEntry {
   const steps = arcSteps(ctx, arc.name, { arc, childArcs: [], events: [] })
-  return { description: `deleted the arc "${arc.name}"`, undo: () => steps.restore('undo'), redo: () => steps.remove('redo') }
+  return { needs: 'write:arcs', description: `deleted the arc "${arc.name}"`, undo: () => steps.restore('undo'), redo: () => steps.remove('redo') }
 }
 
 /** Deletes an arc that is still as `held` says, and brings it back. */
@@ -589,12 +594,12 @@ function linkSteps(ctx: GraphEditContext, link: CausalRelationship, name: string
 /** `name` names the link's two ends: `The tide rises → The city floods`. */
 export function linkCreated(ctx: GraphEditContext, link: CausalRelationship, name: string): EditHistoryEntry {
   const steps = linkSteps(ctx, link, name)
-  return { description: `linked "${name}"`, undo: () => steps.remove('undo'), redo: () => steps.restore('redo') }
+  return { needs: 'write:relationships', description: `linked "${name}"`, undo: () => steps.remove('undo'), redo: () => steps.restore('redo') }
 }
 
 export function linkDeleted(ctx: GraphEditContext, link: CausalRelationship, name: string): EditHistoryEntry {
   const steps = linkSteps(ctx, link, name)
-  return { description: `deleted the link "${name}"`, undo: () => steps.restore('undo'), redo: () => steps.remove('redo') }
+  return { needs: 'write:relationships', description: `deleted the link "${name}"`, undo: () => steps.restore('undo'), redo: () => steps.remove('redo') }
 }
 
 export function linkEdited(ctx: GraphEditContext, before: CausalRelationship, after: CausalRelationship, name: string): EditHistoryEntry | null {
@@ -602,6 +607,7 @@ export function linkEdited(ctx: GraphEditContext, before: CausalRelationship, af
   if (Object.keys(fields.to).length === 0) return null
   const at = (side: Side) => (side === 'before' ? 'from' : 'to')
   return {
+    needs: 'write:relationships',
     description: `edited the link "${name}"`,
     ...fieldSteps<CausalRelationship>(ctx, name, {
       read: () => readLink(ctx, before),

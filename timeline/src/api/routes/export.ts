@@ -19,7 +19,7 @@ import {
   resolveGraphContext,
   asRequestHandler,
 } from '../middleware';
-import { CreateExportJobRequest, JobStatusResponse, publicJobResult, ExportFilters } from '../../models/AsyncJob';
+import { CreateExportJobRequest, JobStatusResponse, jobStatusResponse, ExportFilters } from '../../models/AsyncJob';
 import { AlthistoryExport, ExportOptions } from '../../services/ExportService';
 import type { AsyncJob, ExportJobParams } from '../../models/AsyncJob';
 import { ValidationError, NotFoundError } from '../../utils/errors';
@@ -168,17 +168,7 @@ exportRoutes.get('/jobs', ...exportAuth, async (req: RequestWithContainer, res: 
 
     // Apply pagination
     const paginatedJobs = accessibleJobs.slice(parsedOffset, parsedOffset + parsedLimit);
-    const responseJobs: JobStatusResponse[] = paginatedJobs.map((job) => ({
-      id: job.id,
-      type: job.type,
-      status: job.status,
-      progress: job.progress,
-      createdAt: job.createdAt,
-      startedAt: job.startedAt,
-      completedAt: job.completedAt,
-      result: publicJobResult(job),
-      error: job.error,
-    }));
+    const responseJobs: JobStatusResponse[] = paginatedJobs.map(jobStatusResponse);
 
     res.json({
       success: true,
@@ -215,21 +205,9 @@ exportRoutes.get(
 
       assertJobGraphAccess(req, job);
 
-      const response: JobStatusResponse = {
-        id: job.id,
-        type: job.type,
-        status: job.status,
-        progress: job.progress,
-        createdAt: job.createdAt,
-        startedAt: job.startedAt,
-        completedAt: job.completedAt,
-        result: publicJobResult(job),
-        error: job.error,
-      };
-
       res.json({
         success: true,
-        data: response,
+        data: jobStatusResponse(job),
         requestId: req.requestId,
       });
     } catch (error) {

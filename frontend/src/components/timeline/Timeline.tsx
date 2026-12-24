@@ -1326,6 +1326,8 @@ const Timeline = memo(function Timeline({
     }
 
     const track = (clientX: number) => {
+      // Not to be moved here (the browser's key may only read, say).
+      if (!(drag.type === 'event' ? onEventDragRef : onArcResizeRef).current) return
       if (!moved && Math.abs(clientX - startClientX) < DRAG_THRESHOLD_PX) return
       moved = true
       lastClientX = clientX

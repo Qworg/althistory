@@ -8,6 +8,7 @@
  * "Cancelled": the panel never reports a cancel the server has not made.
  */
 
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React from 'react'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { ModalBase } from '@/components/modals/ModalBase'
@@ -61,6 +62,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
     clearCompletedOperations
   } = useGraphCopy()
 
+  const changing = useKeyAccess('write:graphs')
   const iconButton =
     'p-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected'
 
@@ -95,6 +97,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
                   if (!operation.cancelling) void cancelCopy(operation.id)
                 }}
                 aria-disabled={operation.cancelling ? true : undefined}
+                {...gated(changing)}
                 className="px-2 py-1 rounded-md text-sm text-ink-secondary hover:text-ink hover:bg-subtle transition-colors aria-disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                 aria-label={`Cancel the copy ${operation.name}`}
               >

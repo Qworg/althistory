@@ -7,6 +7,7 @@ import { TimelineView } from './TimelineView'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { NotificationCenter } from '@/components/notifications/NotificationCenter'
 import { setTabGraphId } from '@/services/activeGraph'
 import type { Event, Arc, FilterState } from '@/types'
@@ -634,6 +635,37 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(await screen.findByText('The event could not be saved: create failed. Your changes are still here.')).toBeInTheDocument()
     expect(screen.queryByTestId('dialog-notices')).not.toBeInTheDocument()
     expect(useGlobalStore.getState().errors).toEqual([])
+  })
+
+  it('holds back linking and undoing from a key that may only read, with the reason', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await act(async () => {
+      await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+    })
+    mocks.updateEvent.mockClear()
+    act(() => setBrowserKey(READS))
+    try {
+      act(() => currentTimelineProps().onEventSelect?.(events[0]!))
+      for (const name of ['Add cause', 'Add effect']) {
+        const button = screen.getByRole('button', { name })
+        expect(button).toHaveAttribute('aria-disabled', 'true')
+        await user.click(button)
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      }
+      expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual([expect.stringContaining('write:relationships')])
+      const undo = screen.getByRole('button', { name: /^Undo/ })
+      expect(undo).toHaveAttribute('aria-disabled', 'true')
+      await user.click(undo)
+      await user.keyboard('{Control>}z{/Control}')
+      expect(mocks.updateEvent).not.toHaveBeenCalled()
+      act(() => currentTimelineProps().onEventContextMenu?.(events[0]!, { x: 1, y: 1 }))
+      for (const name of [/^Add cause/, /^Add effect/]) expect(screen.getByRole('menuitem', { name })).toBeDisabled()
+    } finally {
+      act(() => setBrowserKey(null))
+    }
+    await user.keyboard('{Escape}{Control>}z{/Control}')
+    await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalledTimes(1))
   })
 
   // On a phone the inspector is a sheet over the page, which covered the line and its Undo.

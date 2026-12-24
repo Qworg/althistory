@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { gated } from '@/hooks/useKeyAccess'
 import type { EditHistory } from '@/hooks/useEditHistory'
 import { editShortcutLabels } from '@/utils/platform'
 
@@ -24,7 +25,7 @@ export function EditStatusBar({ history, className = '' }: { history: EditHistor
         {message.charAt(0).toUpperCase() + message.slice(1)}
       </span>
       <div className="flex items-center gap-1.5">
-        <button type="button" onClick={() => void history.undo()} disabled={!history.canUndo} aria-keyshortcuts="Control+Z Meta+Z" className={BUTTON}>
+        <button type="button" onClick={() => void history.undo()} disabled={!history.canUndo} aria-keyshortcuts="Control+Z Meta+Z" {...gated(history.undoAccess)} className={BUTTON}>
           Undo
           <kbd className={KEY}>{keys.undo}</kbd>
         </button>
@@ -33,6 +34,7 @@ export function EditStatusBar({ history, className = '' }: { history: EditHistor
           onClick={() => void history.redo()}
           disabled={!history.canRedo}
           aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y"
+          {...gated(history.redoAccess)}
           className={BUTTON}
         >
           Redo

@@ -31,6 +31,7 @@ import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { ArcEditRefused } from '@/components/modals/arcEditRefused'
+import { gated, useKeyAccess, useNewGraphAccess, withheld } from '@/hooks/useKeyAccess'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { EventArcAssignmentDialog } from '@/components/timeline/EventArcAssignmentDialog'
 import {
@@ -257,6 +258,11 @@ export function TimelineView() {
 
   // Context menu and modal state
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null)
+  // What this browser's key may change here.
+  const editEvents = useKeyAccess('write:events')
+  const editArcs = useKeyAccess('write:arcs')
+  const editLinks = useKeyAccess('write:relationships')
+  const makeGraphs = useNewGraphAccess()
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState>(null)
   const [editModal, setEditModal] = useState<EditModalState>(null)
   /**
@@ -1257,11 +1263,11 @@ export function TimelineView() {
             zoomTo={zoomTo}
             onEventSelect={handleEventSelect}
             onArcSelect={handleArcSelect}
-            onEventCreate={handleEventCreate}
-            onArcCreate={handleArcCreateFromRange}
+            onEventCreate={editEvents.allowed ? handleEventCreate : undefined}
+            onArcCreate={editArcs.allowed ? handleArcCreateFromRange : undefined}
             onTimeRangeChange={handleVisibleRangeChange}
-            onEventDrag={handleEventDrag}
-            onArcResize={handleArcResize}
+            onEventDrag={editEvents.allowed ? handleEventDrag : undefined}
+            onArcResize={editArcs.allowed ? handleArcResize : undefined}
             getEventDragViolation={previewEventDragViolation}
             getArcResizeViolation={previewArcResizeViolation}
             onEventContextMenu={handleEventContextMenu}
@@ -1362,6 +1368,7 @@ export function TimelineView() {
                 <button
                   type="button"
                   onClick={() => setEditModal({ type: 'event', item: inspectedEvent })}
+                  {...gated(editEvents)}
                   className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
                 >
                   Edit
@@ -1369,6 +1376,7 @@ export function TimelineView() {
                 <button
                   type="button"
                   onClick={() => setAssignmentTarget(inspectedEvent)}
+                  {...gated(editEvents)}
                   className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
                 >
                   Assign to arc
@@ -1385,6 +1393,7 @@ export function TimelineView() {
                 <button
                   type="button"
                   onClick={() => setBranchFromEvent(inspectedEvent)}
+                  {...gated(makeGraphs)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md border border-divergence/60 bg-card text-ink hover:bg-divergence/10"
                 >
                   <svg className="h-3.5 w-3.5 text-divergence" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
@@ -1513,6 +1522,7 @@ export function TimelineView() {
               <button
                 type="button"
                 onClick={() => setEditModal({ type: 'arc', item: inspectedArc })}
+                {...gated(editArcs)}
                 className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
               >
                 Edit
@@ -1574,22 +1584,23 @@ export function TimelineView() {
           title={contextMenu.type === 'event' ? contextMenu.item.description : contextMenu.item.name}
           position={contextMenu.position}
           items={[
-            { id: 'edit', label: 'Edit', onClick: handleEdit },
+            { id: 'edit', label: 'Edit', onClick: handleEdit, ...withheld(contextMenu.type === 'event' ? editEvents : editArcs) },
             // Only an event belongs to an arc; an arc has no such action.
             ...(contextMenu.type === 'event'
               ? [
-                  { id: 'add-cause', label: 'Add cause', onClick: () => handleLinkRequest('cause') },
-                  { id: 'add-effect', label: 'Add effect', onClick: () => handleLinkRequest('effect') },
-                  { id: 'assign', label: 'Assign to arc', onClick: handleAssignRequest },
+                  { id: 'add-cause', label: 'Add cause', onClick: () => handleLinkRequest('cause'), ...withheld(editLinks) },
+                  { id: 'add-effect', label: 'Add effect', onClick: () => handleLinkRequest('effect'), ...withheld(editLinks) },
+                  { id: 'assign', label: 'Assign to arc', onClick: handleAssignRequest, ...withheld(editEvents) },
                   { id: 'zoom', label: 'Zoom to this event', onClick: handleZoomRequest },
                   {
                     id: 'branch',
                     label: 'Branch from this event',
                     onClick: handleBranchRequest,
+                    ...withheld(makeGraphs),
                   },
                 ]
               : []),
-            { id: 'delete', label: 'Delete', onClick: handleDeleteRequest, danger: true }
+            { id: 'delete', label: 'Delete', onClick: handleDeleteRequest, danger: true, ...withheld(contextMenu.type === 'event' ? editEvents : editArcs) }
           ]}
           onClose={handleContextMenuClose}
         />
