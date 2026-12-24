@@ -30,7 +30,7 @@ import {
   ImportResultDto,
 } from '../types';
 import { GraphValidator, CrossGraphLookup } from '../validation/GraphValidator';
-import { exportResult, renderExport } from '../export/GraphExporter';
+import { exportResult } from '../export/GraphExporter';
 import type { ExportOptions } from '@/services/ExportService';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -381,6 +381,7 @@ export class DirectEngine implements IEngine {
 
   async rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(id);
     const versionNum = parseInt(version, 10) || 0;
     const versionRef = await container.graphService.rollbackGraph(id, versionNum);
     return {
@@ -1533,7 +1534,7 @@ export class DirectEngine implements IEngine {
     } else {
       document = JSON.stringify((await service.exportGraph(options)).export);
     }
-    return exportResult(graphId, format, renderExport(document, format), outputPath);
+    return exportResult(graphId, format, document, outputPath);
   }
 
   async importGraph(

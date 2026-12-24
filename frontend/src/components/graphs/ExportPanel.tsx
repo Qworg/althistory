@@ -6,9 +6,10 @@
 
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { ExportHistoryList } from './ExportHistoryList'
+import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
 import { useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
-import { ExportFilters } from '@/types'
+import { ExportAdjustments, ExportFilters } from '@/types'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
@@ -74,7 +75,11 @@ export const ExportPanel = memo(function ExportPanel({
     }
   }, [createExport, scope, filters, includeProvenance])
 
+  // What the file last downloaded here changed, by the graph it is of.
+  const [adjusted, setAdjusted] = useState<{ graphId: string; adjustments: ExportAdjustments } | null>(null)
+
   const handleQuickExport = useCallback(async () => {
+    setAdjusted(null)
     try {
       const result = await syncExport({
         scope: 'full',
@@ -91,6 +96,8 @@ export const ExportPanel = memo(function ExportPanel({
       link.click()
       document.body.removeChild(link)
       window.URL.revokeObjectURL(url)
+      const { adjustments, graphId } = result.export.metadata
+      if (adjustments) setAdjusted({ graphId, adjustments })
     } catch (error) {
       reportApiError('Export failed', error)
     }
@@ -184,6 +191,7 @@ export const ExportPanel = memo(function ExportPanel({
       {isExpanded && (
         <div className={collapsible ? 'p-4 space-y-4' : 'space-y-4'}>
           {/* Quick Export */}
+          <div>
           <div className="flex gap-2">
             <button
               onClick={handleQuickExport}
@@ -207,6 +215,15 @@ export const ExportPanel = memo(function ExportPanel({
                 </>
               )}
             </button>
+          </div>
+          {/* There before it has anything to say, so that a screen reader reads it out. */}
+          <div role="status">
+            {adjusted && adjusted.graphId === activeGraphId && (
+              <div className="pt-3">
+                <ExportAdjustmentsNotice counts={adjusted.adjustments.counts} records={adjusted.adjustments} />
+              </div>
+            )}
+          </div>
           </div>
 
           {/* Export Options */}

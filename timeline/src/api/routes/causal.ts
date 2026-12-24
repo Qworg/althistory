@@ -7,7 +7,7 @@ import { EventRepository } from '@/repositories/EventRepository';
 import { CausalService } from '@/services/CausalService';
 import { createLogger } from '@/utils/logger';
 import { graphWrite } from '@/api/entityWrites';
-import { isScore } from '@/services/entityRules';
+import { isScore, sameValue } from '@/services/entityRules';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { LINK_TYPE_MESSAGE, checkTextLimits, overTextLimits, readLinkType } from '@/utils/inputLimits';
 import { requestCalendar } from '@/api/worldDates';
@@ -858,6 +858,35 @@ causalRoutes.get(
 );
 
 /**
+ * The link an edit names, when it already holds every value the edit gives,
+ * in the live graph and in its version alike (a score an older version stored
+ * as text reads as its default, and is still to be written). Undefined when
+ * there is something to write, or the pair has several links and none is named.
+ */
+async function linkHolding(
+  req: Request,
+  causalService: Pick<CausalService, 'getAllRelationships'>,
+  { causeEventId, effectEventId, linkId }: { causeEventId: string; effectEventId: string; linkId?: string },
+  updates: Record<string, unknown>
+): Promise<Record<string, unknown> | undefined> {
+  const links = (await causalService.getAllRelationships()).filter(
+    (link) =>
+      link.cause_event_id === causeEventId &&
+      link.effect_event_id === effectEventId &&
+      (linkId === undefined || link.id === linkId)
+  );
+  if (links.length !== 1) return undefined;
+  const live = links[0]!;
+  const versioned = (
+    await req.container.graphRepository.getHeadEntities(requireGraphId(req), 'relationship', [live.id])
+  )[live.id];
+  const holds = (link: Record<string, unknown> | undefined): boolean =>
+    link !== undefined &&
+    Object.entries(updates).every(([field, value]) => value === undefined || sameValue(link[field], value));
+  return holds(live) && holds(versioned) ? live : undefined;
+}
+
+/**
  * PUT /causal/link - Update a causal link between two events
  */
 causalRoutes.put(
@@ -927,17 +956,24 @@ causalRoutes.put(
 
       // Update causal link in the request's graph.
       const causalService = await graphScopedCausalService(req);
-      const updatedRelationship = await causalService.updateCausalLink(
-        causeEventId,
-        effectEventId,
-        {
-          weight: strength,
-          confidence,
-          evidence: readLinkEvidence(relationship.evidence),
-          relationship_type: relationship.type || relationship.relationship_type,
-        },
-        linkId
-      );
+      const updates = {
+        weight: strength,
+        confidence,
+        evidence: readLinkEvidence(relationship.evidence),
+        relationship_type: relationship.type || relationship.relationship_type,
+      };
+      const held = await linkHolding(req, causalService, { causeEventId, effectEventId, linkId }, updates);
+      if (held) {
+        // No write, and no version that says one was made.
+        res.json({
+          success: true,
+          data: { cause: causeEvent.toJSON(), effect: effectEvent.toJSON(), relationship: held },
+          message: 'Nothing to change: the link already holds these values',
+          requestId: req.requestId,
+        });
+        return;
+      }
+      const updatedRelationship = await causalService.updateCausalLink(causeEventId, effectEventId, updates, linkId);
 
       await req.container.graphWriteVersioningService.recordRelationship(
         requireGraphId(req),

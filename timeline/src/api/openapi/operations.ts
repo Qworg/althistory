@@ -750,10 +750,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/temporal/constraints': {
     summary:
-      'Check the stored graph against the temporal rules: every arc starts before it ends, a child arc names a parent ' +
-      'that exists, sits one level below it and lies within its span, an event placed in an arc names one that exists ' +
-      "and is dated within it, no causal link's cause follows its effect, no links lead back to where they came from, " +
-      'and every link has its two events and scores from 0 to 1. ' +
+      'Check the stored graph by the rules an import applies: every arc starts before it ends, a child arc names a ' +
+      'parent that exists, sits one level below it, lies within its span and is not its own ancestor, an event is ' +
+      "dated within the arc it is placed in, no causal link's cause follows its effect, no links lead back to where " +
+      'they came from, every link joins two events, is of a known type and has scores from 0 to 1, and no two kinds ' +
+      'of record share an id. What it names is what an export changes or leaves out (docs/export-format.md). ' +
+      'An event in an arc that is not there is in `warnings` (rule `event_arc_missing`): an import takes it. ' +
       'Answers `valid`, `violationCount` and `violations` (each with its `rule`, `entityType`, `entityId` and `message`; ' +
       'with `details` when `includeDetails=true`). Needs `read:relationships` as well as `read:events` and `read:arcs`.',
     response: 'GenericObject',
@@ -910,7 +912,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
 
   // --- validate ------------------------------------------------------------
   'POST /api/validate/graph': {
-    summary: 'Validate a whole graph given in the body, by the rules a write and an import apply.',
+    summary:
+      'Validate a whole graph given in the body, by the rules an import applies. What an import takes and a write ' +
+      'does not (an unusable id, text over its limit, an arc that is not there) is in `warnings`.',
     request: 'GraphValidationRequest',
     response: 'GraphValidationReport',
     envelope: 'bare',
@@ -1057,7 +1061,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import': {
-    summary: 'Import an export document into a graph.',
+    summary:
+      'Import an export document. `mode` left out is `merge` with a `targetGraphId` and `create-new` without one.',
     request: 'ImportRequest',
     requestRequired: true,
     response: 'ImportJob',

@@ -8,7 +8,7 @@ import { createLogger } from '@/utils/logger';
 import { ArcHierarchyService, describeMoves, namedParent } from '@/services/ArcHierarchyService';
 import { checkTextLimits } from '@/utils/inputLimits';
 import { assertUpdateBody, graphWrite } from '../entityWrites';
-import { assertEntityFields, assertIdNotALinks } from '@/services/entityRules';
+import { assertEntityFields, assertIdNotALinks, sameValue } from '@/services/entityRules';
 
 const logger = createLogger('ArcRoutes');
 
@@ -415,7 +415,9 @@ arcRoutes.put(
       res.json({
         success: true,
         data: updatedArc.toJSON(),
-        message: 'Arc updated successfully',
+        message: sameValue(existingArc.toJSON(), updatedArc.toJSON())
+          ? 'Nothing to change: the arc already holds these values'
+          : 'Arc updated successfully',
         requestId: req.requestId,
       });
     } catch (error) {

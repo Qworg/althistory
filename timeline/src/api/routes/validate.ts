@@ -41,6 +41,8 @@ import {
   placementProblems,
   suppliedIdProblem,
 } from '@/services/entityRules';
+import { isArcLevel } from '@/models/Arc';
+import { stronglyConnected, successors } from '@/services/importPlan';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 
 export const validateRoutes = Router();
@@ -57,9 +59,11 @@ interface ValidationRequest {
     id?: string;
     cause_event_id: string;
     effect_event_id: string;
+    causeGraphId?: string;
+    effectGraphId?: string;
     weight?: number;
     confidence?: number;
-    relationship_type?: 'direct' | 'indirect' | 'contributory';
+    relationship_type?: unknown;
   }>;
   checks?: Array<'temporal' | 'causal' | 'referential' | 'data' | 'all'>;
 }
@@ -69,6 +73,7 @@ interface IncrementalValidationRequest {
     events?: IEvent[];
     arcs?: ValidationArc[];
     relationships?: Array<{
+      id?: string;
       cause_event_id: string;
       effect_event_id: string;
       weight?: number;
@@ -103,19 +108,51 @@ function parentOf(arc: ValidationArc): string | undefined {
   return typeof parent === 'string' && parent !== '' ? parent : undefined;
 }
 
-/** What no write or import takes of an entity's own fields, whatever it is placed in. */
+/**
+ * What is wrong with an entity's own fields, whatever it is placed in:
+ * `refused` by a write and an import alike, or by a write alone (`writeOnly`).
+ */
 function fieldProblems(
   entity: IEvent | ValidationArc,
   required: readonly string[],
   limited: Parameters<typeof overTextLimits>[1]
-): string[] {
+): { refused: string[]; writeOnly: string[] } {
   const fields = entity as unknown as Record<string, unknown>;
   const missing = required.filter((field) => !fields[field]);
-  return [
-    ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
-    ...overTextLimits(fields, limited),
-    ...[suppliedIdProblem(entity.id), metadataProblem(entity.metadata)].filter((text) => text !== undefined),
-  ];
+  const idProblem = suppliedIdProblem(entity.id);
+  const idIsText = typeof entity.id === 'string' && entity.id !== '';
+  const texts = (...problems: Array<string | undefined>) => problems.filter((text) => text !== undefined);
+  return {
+    refused: [
+      ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
+      ...texts(metadataProblem(entity.metadata), idIsText ? undefined : idProblem),
+    ],
+    writeOnly: [...overTextLimits(fields, limited), ...texts(idIsText ? idProblem : undefined)],
+  };
+}
+
+/** Why an arc's level, when it gives one, does not fit where it is: the importer's rule. */
+function levelProblem(arc: ValidationArc, parent: { name?: unknown; level?: unknown } | undefined): string | undefined {
+  const level: unknown = arc.level;
+  if (level === undefined || level === null) return undefined;
+  if (!isArcLevel(level)) return 'level must be a whole number, 0 or more';
+  if (parentOf(arc) === undefined) return level === 0 ? undefined : `An arc with no parent is at level 0, not ${level}`;
+  if (!parent || !isArcLevel(parent.level) || level === parent.level + 1) return undefined;
+  return `Level ${level} is not one below its parent "${String(parent.name)}" (level ${parent.level})`;
+}
+
+/** The arcs that are their own ancestors. */
+function arcsInLoops(arcs: readonly ValidationArc[]): Set<string> {
+  const edges = arcs.flatMap((arc) => {
+    const parent = parentOf(arc);
+    return parent === undefined ? [] : [{ from: arc.id, to: parent }];
+  });
+  const component = stronglyConnected(successors(edges));
+  const size = new Map<number, number>();
+  for (const number of component.values()) size.set(number, (size.get(number) ?? 0) + 1);
+  return new Set(
+    edges.filter(({ from, to }) => from === to || (size.get(component.get(from)!) ?? 0) > 1).map(({ from }) => from)
+  );
 }
 
 /** What is wrong with a link's scores, when it gives them. */
@@ -125,10 +162,18 @@ function scoreProblems(link: { weight?: unknown; confidence?: unknown }): string
     .map((field) => `${field} must be a number between 0 and 1`);
 }
 
+const KIND_NAMES = { event: 'an event', arc: 'an arc', relationship: 'a link', pressure: 'a pressure' } as const;
+
+/** What is wrong with a link's type, when it gives one. */
+function typeProblems(link: { relationship_type?: unknown }): string[] {
+  const type = link.relationship_type;
+  return type === undefined || type === null || readLinkType(type) !== undefined ? [] : [LINK_TYPE_MESSAGE];
+}
+
 /** An event or an arc whose own fields no write or import takes. */
 interface DataError {
   type: 'data';
-  entityType: 'event' | 'arc';
+  entityType: 'event' | 'arc' | 'relationship';
   entityId: string;
   message: string;
 }
@@ -190,7 +235,7 @@ interface ValidationResponse {
     temporal: TemporalError[];
     causal: CausalError[];
     referential: ReferentialError[];
-    /** Fields no write takes: missing text, an unusable id or metadata, an id given twice. */
+    /** Fields no import takes: missing text, metadata that is no object, an id given twice. */
     data: DataError[];
   };
   warnings: ValidationWarning[];
@@ -275,13 +320,25 @@ validateRoutes.post(
           for (const entity of entities) {
             const repeated = entity.id !== undefined && entity.id !== null && seen.has(entity.id);
             seen.add(entity.id);
-            for (const message of [
-              ...fieldProblems(entity, required, limited),
-              ...(repeated ? [`The id "${entity.id}" is used more than once`] : []),
-            ]) {
+            const { refused, writeOnly } = fieldProblems(entity, required, limited);
+            for (const message of [...refused, ...(repeated ? [`The id "${entity.id}" is used more than once`] : [])]) {
               response.errors.data.push({ type: 'data', entityType, entityId: entity.id, message });
             }
+            // An import takes these, as an older version stored them.
+            for (const message of writeOnly) {
+              response.warnings.push({ type: 'data', entityType, entityId: entity.id, message });
+            }
           }
+        }
+        // An import renames a link whose id another link has, but not one an event or an arc has.
+        for (const link of relationships) {
+          if (link.id === undefined || !seen.has(link.id)) continue;
+          response.errors.data.push({
+            type: 'data',
+            entityType: 'relationship',
+            entityId: link.id,
+            message: `The id "${link.id}" is used by an event or an arc`,
+          });
         }
       }
 
@@ -332,6 +389,7 @@ validateRoutes.post(
         }
 
         // Validate arc time ranges
+        const looped = arcsInLoops(arcs);
         for (const arc of arcs) {
           const startTime = bodyInstant(arc.start_time, calendar);
           const endTime = bodyInstant(arc.end_time, calendar, 'end');
@@ -365,8 +423,16 @@ validateRoutes.post(
             });
           }
 
-          // Check parent arc containment
+          // Check the parents and the levels, by the importer's rules
           const parentId = parentOf(arc);
+          for (const message of [
+            ...(looped.has(arc.id) ? ['Arc is its own ancestor'] : []),
+            ...[levelProblem(arc, parentId === undefined ? undefined : arcMap.get(parentId))].filter(
+              (text) => text !== undefined
+            ),
+          ]) {
+            response.errors.temporal.push({ type: 'temporal', entityType: 'arc', entityId: arc.id, message });
+          }
           if (parentId !== undefined) {
             const parentArc = arcMap.get(parentId);
             if (parentArc) {
@@ -408,7 +474,7 @@ validateRoutes.post(
             continue;
           }
 
-          for (const message of scoreProblems(rel)) {
+          for (const message of [...scoreProblems(rel), ...typeProblems(rel)]) {
             response.errors.causal.push({
               type: 'causal',
               relationshipId: rel.id,
@@ -456,7 +522,8 @@ validateRoutes.post(
       if (runAllChecks || checks.includes('referential')) {
         // Check relationship references
         for (const rel of relationships) {
-          if (!eventMap.has(rel.cause_event_id)) {
+          // An end in another graph is that graph's to answer for
+          if (!rel.causeGraphId && !eventMap.has(rel.cause_event_id)) {
             response.errors.referential.push({
               type: 'referential',
               entityType: 'relationship',
@@ -467,7 +534,7 @@ validateRoutes.post(
             });
           }
 
-          if (!eventMap.has(rel.effect_event_id)) {
+          if (!rel.effectGraphId && !eventMap.has(rel.effect_event_id)) {
             response.errors.referential.push({
               type: 'referential',
               entityType: 'relationship',
@@ -479,15 +546,14 @@ validateRoutes.post(
           }
         }
 
-        // Check the arcs events are placed in
+        // Check the arcs events are placed in: an import takes an event
+        // without an arc that is not there, so it is worth saying, no more
         for (const problem of misplaced) {
           if (problem.kind !== 'missing') continue;
-          response.errors.referential.push({
+          response.warnings.push({
             type: 'referential',
             entityType: 'event',
             entityId: problem.event.id,
-            referencedId: problem.arcId,
-            referencedType: 'arc',
             message: placementMessage(problem, when),
           });
         }
@@ -615,10 +681,12 @@ validateRoutes.post(
 
       // The arcs additions name: an added one, else the graph's.
       const spans = new Map<string, ArcSpan | null>();
+      const named = new Map<string, { name?: unknown; level?: unknown } | null>();
       const readSpan = async (id: string): Promise<void> => {
         if (spans.has(id)) return;
         const arc = additions.arcs?.find((a) => a.id === id) ?? (await arcRepository.findById(id));
         spans.set(id, arc ? arcSpan(arc) : null);
+        named.set(id, arc);
       };
       const givenIds = new Set<string>();
       const repeatedId = (id: unknown): string[] => {
@@ -627,6 +695,21 @@ validateRoutes.post(
         givenIds.add(id);
         return repeated ? [`The id "${id}" is used more than once`] : [];
       };
+      // The ids the graph has for its other kinds: an id is one record's, whatever its kind.
+      const { graphRepository } = req.container;
+      const kinds = ['event', 'arc', 'relationship', 'pressure'] as const;
+      const taken = await Promise.all(
+        kinds.map(async (kind) => ({
+          kind,
+          ids: new Set(await graphRepository.getHeadIds(requireGraphId(req), kind)),
+        }))
+      );
+      const usedByAnother = (id: unknown, own: (typeof kinds)[number]): string[] =>
+        typeof id === 'string'
+          ? taken
+              .filter(({ kind, ids }) => kind !== own && ids.has(id))
+              .map(({ kind }) => `The id "${id}" is already used by ${KIND_NAMES[kind]} of the graph`)
+          : [];
 
       // Check for event conflicts
       if (additions.events) {
@@ -634,14 +717,12 @@ validateRoutes.post(
 
         for (const event of additions.events) {
           // What POST /api/events would refuse: a missing field, or text over its limit.
-          const problems = [
-            ...fieldProblems(
-              event,
-              ['description', 'actor', 'target', 'timestamp'],
-              ['description', 'actor', 'target']
-            ),
-            ...repeatedId(event.id),
-          ];
+          const { refused, writeOnly } = fieldProblems(
+            event,
+            ['description', 'actor', 'target', 'timestamp'],
+            ['description', 'actor', 'target']
+          );
+          const problems = [...refused, ...writeOnly, ...repeatedId(event.id), ...usedByAnother(event.id, 'event')];
           for (const message of problems) {
             response.conflicts.push({
               type: 'invalid_data',
@@ -699,9 +780,21 @@ validateRoutes.post(
       // Check for arc conflicts
       if (additions.arcs) {
         response.wouldCreate.arcs = additions.arcs.length;
+        const looped = arcsInLoops(additions.arcs);
 
         for (const arc of additions.arcs) {
-          for (const message of [...fieldProblems(arc, ['name'], ['name', 'description']), ...repeatedId(arc.id)]) {
+          const { refused, writeOnly } = fieldProblems(arc, ['name'], ['name', 'description']);
+          const parent = parentOf(arc);
+          if (parent !== undefined) await readSpan(parent);
+          const level = levelProblem(arc, parent === undefined ? undefined : (named.get(parent) ?? undefined));
+          for (const message of [
+            ...refused,
+            ...writeOnly,
+            ...repeatedId(arc.id),
+            ...usedByAnother(arc.id, 'arc'),
+            ...(looped.has(arc.id) ? ['Arc is its own ancestor'] : []),
+            ...(level === undefined ? [] : [level]),
+          ]) {
             response.conflicts.push({ type: 'invalid_data', entityType: 'arc', entityId: arc.id || 'new', message });
             response.valid = false;
           }
@@ -793,6 +886,8 @@ validateRoutes.post(
             ...scoreProblems(rel),
             ...(rel.cause_event_id === rel.effect_event_id ? ['An event cannot be causally related to itself'] : []),
             ...overTextLimits(rel as unknown as Record<string, unknown>, ['evidence']),
+            ...repeatedId(rel.id),
+            ...usedByAnother(rel.id, 'relationship'),
           ];
           for (const message of linkProblems) {
             response.conflicts.push({ type: 'invalid_data', entityType: 'relationship', entityId: 'new', message });

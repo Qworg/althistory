@@ -5,7 +5,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AsyncResource } from 'node:async_hooks';
+import { DirectEngine } from '@/cli/engine/DirectEngine';
+import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
 import { type Body, type LocalApi, localApi } from '@/test/localApi';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 
 let api: LocalApi;
 beforeAll(async () => {
@@ -145,5 +149,130 @@ describe('a batch of creates', () => {
       .expect(207);
     expect(links.body.success).toBe(false);
     expect(links.body.failed.map((item: { index: number }) => item.index)).toEqual([1, 2]);
+  });
+});
+
+describe('an edit that changes nothing', () => {
+  it('of an arc or a link says so and makes no version, even one that sends the whole record back', async () => {
+    const g = await api.newGraph();
+    await api.send('post', '/api/arcs', g, arc('p', '1800', '1900', { level: 0 })).expect(201);
+    await api.send('post', '/api/arcs', g, arc('k', '1810', '1820', { parent_arc_id: 'p' })).expect(201);
+    await api.send('post', '/api/events', g, event('a', '1800')).expect(201);
+    await api.send('post', '/api/events', g, event('b', '1801')).expect(201);
+    await api.send('post', '/api/causal/link', g, link('a', 'b')).expect(201);
+    const before = await versionOf(g);
+
+    const whole = (await api.send('get', '/api/arcs/k', g)).body.data;
+    for (const body of [{ name: 'Arc k' }, { parent_arc_id: 'p' }, whole]) {
+      const same = await api.send('put', '/api/arcs/k', g, body).expect(200);
+      expect(same.body.message, JSON.stringify(body)).toMatch(/^Nothing to change/);
+    }
+    const same = await api.send('put', '/api/causal/link', g, link('a', 'b')).expect(200);
+    expect(same.body.message).toMatch(/^Nothing to change/);
+    expect(same.body.data.relationship).toMatchObject({ weight: 0.5, evidence: 'because' });
+    expect(await versionOf(g)).toBe(before);
+
+    const changed = await api.send('put', '/api/causal/link', g, link('a', 'b', 'A letter')).expect(200);
+    expect(changed.body.message).toBe('Causal link updated successfully');
+    expect((await api.send('put', '/api/arcs/k', g, { name: 'New' })).body.message).toBe('Arc updated successfully');
+    expect(await versionOf(g)).toBe(before + 2);
+  });
+});
+
+describe('a graph that is not there, in direct mode', () => {
+  const engine = new DirectEngine({} as ConstructorParameters<typeof DirectEngine>[0]);
+  it('is not found by validate, rollback or export (exit 4)', async () => {
+    const g = await api.newGraph();
+    await api.send('post', '/api/events', g, event('a', '1800')).expect(201);
+    const before = await versionOf(g);
+    await api.send('delete', `/api/graphs/${g}`, null).expect(200);
+    for (const id of [g, 'no-such-graph']) {
+      for (const refused of [engine.validateGraph(id), engine.rollbackGraph(id, '0'), engine.exportGraph(id)])
+        await expect(refused).rejects.toMatchObject({ exitCode: 4 });
+    }
+    await api.send('post', `/api/graphs/${g}/rollback`, null, { version: 0 }).expect(404);
+    expect(await versionOf(g)).toBe(before);
+  });
+});
+
+describe('a write that waited its turn', () => {
+  /** Hold the graph, start `write`, let it read what it reads before it waits, change the graph, let go. */
+  async function meanwhile<T>(graphId: string, write: () => Promise<T>, change: () => Promise<void>): Promise<T> {
+    let pending: Promise<T> | undefined;
+    await withGraphWrite(graphId, async () => {
+      pending = detached.run(write);
+      pending.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await change();
+    });
+    return pending!;
+  }
+  // A write of its own, not a part of the one that holds the graph.
+  const outside = new AsyncResource('TestWrite');
+  const detached = { run: <T>(write: () => Promise<T>): Promise<T> => outside.runInAsyncScope(write) };
+
+  it('does not link a simulated event to one that was deleted, nor before its new date', async () => {
+    for (const edit of ['delete', 'move'] as const) {
+      const g = await api.newGraph();
+      await api.send('post', '/api/events', g, event('a', '1800')).expect(201);
+      const { eventRepository } = await api.container.graphScopedRepositories(g);
+      const run = meanwhile(
+        g,
+        () => api.container.simulationService.simulate({ graphId: g, anchorEventId: 'a', steps: 1 }),
+        async () => {
+          if (edit === 'delete') await eventRepository.delete('a');
+          else await eventRepository.update('a', { timestamp: new Date('1950-01-01') });
+        }
+      );
+      await expect(run).rejects.toThrow(edit === 'delete' ? /has been deleted/ : undefined);
+      expect((await live(g)) as { links: unknown[] }).toMatchObject({ links: [] });
+      expect(await eventRepository.findAll()).toHaveLength(edit === 'delete' ? 0 : 1);
+    }
+  });
+
+  it('does not expand an arc that was deleted, and keeps to one that was moved', async () => {
+    for (const edit of ['delete', 'move'] as const) {
+      const g = await api.newGraph();
+      await api.send('post', '/api/arcs', g, arc('p', '1800', '1900', { level: 0 })).expect(201);
+      const { arcRepository, eventRepository } = await api.container.graphScopedRepositories(g);
+      const run = meanwhile(
+        g,
+        () => new TimelineGenerator().generateExpand({ graphId: g, arcId: 'p' }, api.container),
+        async () => {
+          if (edit === 'delete') await arcRepository.delete('p');
+          else await arcRepository.update('p', { end_time: new Date('1850-01-01') });
+        }
+      );
+      if (edit === 'delete') {
+        await expect(run).rejects.toThrow(/was deleted while it was being expanded/);
+        expect(await eventRepository.findAll()).toEqual([]);
+        continue;
+      }
+      await run;
+      const made = (await arcRepository.findAll()).find(({ id }) => id !== 'p')!;
+      expect(made).toMatchObject({ level: 1, metadata: { parentArcId: 'p' } });
+      expect(made.end_time.toISOString()).toBe('1850-01-01T00:00:00.000Z');
+      const { violations } = (await api.send('get', '/api/temporal/constraints', g)).body.data;
+      expect(violations.filter(({ rule }: { rule: string }) => rule !== 'arc_level')).toEqual([]);
+    }
+  });
+
+  it('is a direct import too: it does not run while another write holds its graph', async () => {
+    const source = await api.newGraph();
+    await api.send('post', '/api/events', source, event('n', '1800')).expect(201);
+    const document = JSON.stringify(await api.exportOf(source));
+    const g = await api.newGraph();
+    const { eventRepository } = await api.container.graphScopedRepositories(g);
+    const engine = new DirectEngine({} as ConstructorParameters<typeof DirectEngine>[0]);
+    let during = -1;
+    await meanwhile(
+      g,
+      () => engine.importGraph(document, { graphId: g }),
+      async () => {
+        during = (await eventRepository.findAll()).length;
+      }
+    );
+    expect(during).toBe(0);
+    expect(await eventRepository.findAll()).toHaveLength(1);
   });
 });

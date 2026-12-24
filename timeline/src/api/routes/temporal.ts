@@ -1,9 +1,8 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { calendarIn, compareInstants, meanUnitMs, msApart } from '@althistory/calendar';
+import { calendarIn, meanUnitMs, msApart, toAxisTime } from '@althistory/calendar';
 import { ValidationError, NotFoundError } from '@/utils/errors';
-import { TimeRange, IEvent, Event } from '@/models/Event';
+import { TimeRange, IEvent } from '@/models/Event';
 import { IArc, Arc } from '@/models/Arc';
-import { isTemporalInversion } from '@/utils/causalOrder';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { queryText, readTimeBounds, requestCalendar } from '../worldDates';
@@ -11,9 +10,13 @@ import { afterBound } from '@/utils/rangeBound';
 import { momentText } from '@/services/ArcHierarchyService';
 import { arcSpan, distanceOutside, placedEvent, placementMessage, placementProblems } from '@/services/entityRules';
 import { arcGaps, eventGaps } from '@/services/temporalGaps';
-import type { DanglingLink } from '@/services/GraphWriteVersioningService';
+import { type GraphProblem, missingGraphs, settleGraph } from '@/services/exportable';
+import type { ResolvedGraphData } from '@/repositories/VersionRepository';
+import type { GraphScopedRepositories } from '@/container';
 
 export const temporalRoutes = Router();
+
+const EMPTY_GRAPH: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
 
 // Authentication first (it mounts nothing in local execution; see
 // `api/entityAuth.ts`), then the graph scope. Keeping the guard ahead of the
@@ -51,163 +54,71 @@ interface DensityView {
   arcCount?: number;
 }
 
-/** One way the stored graph breaks a temporal rule (GET /temporal/constraints). */
-interface TemporalViolation {
-  rule:
-    | 'arc_order'
-    | 'arc_parent_missing'
-    | 'arc_within_parent'
-    | 'arc_level'
-    | 'event_arc_missing'
-    | 'event_within_arc'
-    | 'causal_order'
-    | 'causal_cycle'
-    | 'link_event_missing'
-    | 'link_score';
-  entityType: 'event' | 'arc' | 'relationship';
-  entityId: string;
-  message: string;
-  details?: Record<string, unknown>;
+/** What the live store holds, in the form a version holds it. */
+async function liveGraph({
+  eventRepository,
+  arcRepository,
+  causalService,
+}: Pick<GraphScopedRepositories, 'eventRepository' | 'arcRepository' | 'causalService'>): Promise<ResolvedGraphData> {
+  const [events, arcs, links] = await Promise.all([
+    eventRepository.findAll(),
+    arcRepository.findAll(),
+    causalService.getAllRelationships(),
+  ]);
+  const iso = (moment: Date): string | null => (toAxisTime(moment) === null ? null : moment.toISOString());
+  const byId = <T extends { id: string }>(list: T[], record: (item: T) => Record<string, unknown>) =>
+    Object.fromEntries(list.map((item) => [item.id, record(item)]));
+  return {
+    events: byId(events, ({ id, description, actor, target, timestamp, metadata }) => ({
+      id,
+      description,
+      actor,
+      target,
+      timestamp: iso(timestamp),
+      metadata,
+    })),
+    arcs: byId(arcs, ({ id, name, start_time, end_time, level, metadata }) => ({
+      id,
+      name,
+      start_time: iso(start_time),
+      end_time: iso(end_time),
+      level,
+      metadata,
+    })),
+    relationships: byId(links, (link) => ({ ...link })),
+    pressures: {},
+  };
 }
 
-/** The parent an arc names (`metadata.parentArcId`), if any. */
-function parentArcIdOf(arc: Arc): string | undefined {
-  const parent = arc.metadata?.parentArcId;
-  return typeof parent === 'string' && parent.length > 0 ? parent : undefined;
+/** Findings of two readings of one graph, each finding once. */
+function eachOnce<T extends { rule: string; entityId: string; details?: Record<string, unknown> }>(
+  first: T[],
+  second: T[]
+): T[] {
+  const keyOf = ({ rule, entityId, details }: T): string =>
+    JSON.stringify([rule, entityId, details?.arcId ?? details?.field ?? details?.eventId]);
+  const known = new Set(first.map(keyOf));
+  return [...first, ...second.filter((finding) => !known.has(keyOf(finding)))];
 }
 
 /**
- * The temporal rules the write routes enforce, checked over a graph as stored:
- * an arc starts before it ends; a child arc names a parent that exists, sits
- * one level below it and lies within its span; an event placed in an arc
- * names one that exists and is dated within it; and a causal link's cause does
- * not follow its effect. A graph rebuilt from its history may hold data
- * written before a rule, which is what this reports. What only the recorded
- * history shows (`unsound`: a link to an event that is gone, a score that is
- * no number from 0 to 1) is reported with it, as are loops of links.
+ * The events placed in an arc the graph does not hold. An import takes such an
+ * event without the arc, so it is a warning and not a violation.
  */
-function temporalViolations(
-  arcs: Arc[],
-  events: Event[],
-  links: Array<{ id: string; cause_event_id: string; effect_event_id: string }>,
-  unsound: {
-    dangling: DanglingLink[];
-    scores: Array<{ id: string; field: 'weight' | 'confidence'; value: unknown }>;
-  },
-  cycles: string[][],
-  when: (date: Date | undefined) => string
-): TemporalViolation[] {
-  const violations: TemporalViolation[] = [];
-  const arcById = new Map(arcs.map((arc) => [arc.id, arc]));
-  for (const arc of arcs) {
-    if (compareInstants(arc.start_time, arc.end_time) >= 0) {
-      violations.push({
-        rule: 'arc_order',
-        entityType: 'arc',
-        entityId: arc.id,
-        message: `Arc "${arc.name}" does not start before it ends`,
-        details: { start_time: arc.start_time.toISOString(), end_time: arc.end_time.toISOString() },
-      });
-    }
-    const parentId = parentArcIdOf(arc);
-    if (parentId === undefined) continue;
-    const parent = arcById.get(parentId);
-    if (!parent) {
-      violations.push({
-        rule: 'arc_parent_missing',
-        entityType: 'arc',
-        entityId: arc.id,
-        message: `Arc "${arc.name}" names a parent that is not an arc of the graph`,
-        details: { parentArcId: parentId },
-      });
-      continue;
-    }
-    if (arc.level !== parent.level + 1) {
-      violations.push({
-        rule: 'arc_level',
-        entityType: 'arc',
-        entityId: arc.id,
-        message: `Arc "${arc.name}" is at level ${arc.level}, not one below its parent "${parent.name}" (level ${parent.level})`,
-        details: { level: arc.level, parentArcId: parent.id, parentLevel: parent.level },
-      });
-    }
-    if (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0) {
-      violations.push({
-        rule: 'arc_within_parent',
-        entityType: 'arc',
-        entityId: arc.id,
-        message: `Arc "${arc.name}" does not lie within its parent "${parent.name}"`,
-        details: {
-          span: { start_time: arc.start_time.toISOString(), end_time: arc.end_time.toISOString() },
-          parentSpan: { start_time: parent.start_time.toISOString(), end_time: parent.end_time.toISOString() },
-          parentArcId: parent.id,
-        },
-      });
-    }
-  }
-  for (const event of events) {
-    const problems = placementProblems(placedEvent(event), (id) => {
-      const arc = arcById.get(id);
-      return arc && arcSpan(arc);
-    });
-    for (const problem of problems) {
-      violations.push({
-        rule: problem.kind === 'missing' ? 'event_arc_missing' : 'event_within_arc',
-        entityType: 'event',
-        entityId: event.id,
-        message: placementMessage(problem, when),
-        details: {
-          arcId: problem.arcId,
-          timestamp: event.timestamp.toISOString(),
-          ...(problem.arc
-            ? { span: { start_time: problem.arc.start?.toISOString(), end_time: problem.arc.end?.toISOString() } }
-            : {}),
-        },
-      });
-    }
-  }
-  const eventById = new Map(events.map((event) => [event.id, event]));
-  for (const link of links) {
-    const cause = eventById.get(link.cause_event_id);
-    const effect = eventById.get(link.effect_event_id);
-    if (cause && effect && isTemporalInversion(cause.timestamp, effect.timestamp)) {
-      violations.push({
-        rule: 'causal_order',
-        entityType: 'relationship',
-        entityId: link.id,
-        message: `The cause (${cause.id}) of link ${link.id} follows its effect (${effect.id})`,
-        details: { causeTimestamp: cause.timestamp.toISOString(), effectTimestamp: effect.timestamp.toISOString() },
-      });
-    }
-  }
-  for (const cycle of cycles) {
-    violations.push({
-      rule: 'causal_cycle',
-      entityType: 'event',
-      entityId: cycle[0]!,
-      message: `Causal links lead from event ${cycle[0]} back to itself`,
-      details: { eventIds: cycle },
-    });
-  }
-  for (const { id, missing } of unsound.dangling) {
-    violations.push({
-      rule: 'link_event_missing',
-      entityType: 'relationship',
+function missingArcWarnings(
+  data: ResolvedGraphData
+): Array<Omit<GraphProblem, 'rule'> & { rule: 'event_arc_missing' }> {
+  return Object.entries(data.events).flatMap(([id, event]) =>
+    placementProblems(placedEvent({ ...event, id }), (arcId) =>
+      Object.prototype.hasOwnProperty.call(data.arcs, arcId) ? { id: arcId, name: arcId } : undefined
+    ).map((problem) => ({
+      rule: 'event_arc_missing' as const,
+      entityType: 'event' as const,
       entityId: id,
-      message: `Link ${id} names the event ${missing}, which is not in the graph`,
-      details: { eventId: missing },
-    });
-  }
-  for (const { id, field, value } of unsound.scores) {
-    violations.push({
-      rule: 'link_score',
-      entityType: 'relationship',
-      entityId: id,
-      message: `The ${field} of link ${id} is not a number between 0 and 1`,
-      details: { field, value },
-    });
-  }
-  return violations;
+      message: placementMessage(problem, String),
+      details: { arcId: problem.arcId },
+    }))
+  );
 }
 
 /**
@@ -665,34 +576,41 @@ temporalRoutes.get(
         throw new ValidationError('includeDetails must be "true" or "false"', 'includeDetails', includeDetails);
       }
 
-      // The graph's stored entities, checked against the rules the write routes
-      // enforce (#83: this used to answer `valid: true` with a "not yet
-      // implemented" note, whatever the graph held).
-      const { eventRepository, arcRepository, causalService } = await req.container.graphScopedRepositories(
-        requireGraphId(req)
+      // The graph as its history holds it, which is what an export writes, and
+      // as the live store does, which is what the app shows, each judged by
+      // every rule the importer has (#83: this used to answer `valid: true`
+      // with a "not yet implemented" note, whatever the graph held).
+      const graphId = requireGraphId(req);
+      const { graphRepository } = req.container;
+      const head = (await graphRepository.readHead(graphId))?.data ?? EMPTY_GRAPH;
+      const live = await liveGraph(await req.container.graphScopedRepositories(graphId));
+      const calendar = await requestCalendar(req);
+      const violations = eachOnce(
+        settleGraph(head, {
+          graphId,
+          calendar,
+          missingGraphs: await missingGraphs(
+            head,
+            graphId,
+            async (id) => (await graphRepository.findById(id)) !== null
+          ),
+        }).problems,
+        settleGraph(live, { graphId, calendar }).problems
       );
-      const [arcs, events, links, unsound, cycles] = await Promise.all([
-        arcRepository.findAll(),
-        eventRepository.findAll(),
-        causalService.getAllRelationships(),
-        req.container.graphWriteVersioningService.unsoundLinks(requireGraphId(req)),
-        causalService.detectCausalCycles(),
-      ]);
-      const violations = temporalViolations(
-        arcs,
-        events,
-        links,
-        unsound,
-        cycles.map((cycle) => cycle.events),
-        momentText(await requestCalendar(req))
-      );
+      const warnings = eachOnce(missingArcWarnings(head), missingArcWarnings(live));
       const withDetails = includeDetails === 'true';
 
       const constraints = {
         valid: violations.length === 0,
-        checked: { arcs: arcs.length, events: events.length, relationships: links.length },
+        checked: {
+          arcs: Object.keys(live.arcs).length,
+          events: Object.keys(live.events).length,
+          relationships: Object.keys(live.relationships).length,
+          pressures: Object.keys(head.pressures).length,
+        },
         violationCount: violations.length,
         violations: withDetails ? violations : violations.map(({ details: _details, ...rest }) => rest),
+        warnings: withDetails ? warnings : warnings.map(({ details: _details, ...rest }) => rest),
         includeDetails: withDetails,
       };
 

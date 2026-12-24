@@ -83,6 +83,7 @@ describe('Validate Routes', () => {
         graphScopedRepositories: mockGraphScopedRepositories,
         // One graph keeps a world calendar: its dates are read with it.
         graphRepository: {
+          getHeadIds: async () => [],
           findById: async (id: string) =>
             id === 'vael'
               ? {

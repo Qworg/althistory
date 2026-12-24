@@ -806,7 +806,7 @@ function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }:
  * own stack: a long chain must not overflow the call stack), each node to its
  * component's number.
  */
-function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<string, number> {
+export function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<string, number> {
   const order = new Map<string, number>();
   const low = new Map<string, number>();
   const component = new Map<string, number>();
@@ -855,7 +855,7 @@ function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<st
 }
 
 /** A directed graph from its edges, for {@link stronglyConnected}. */
-function successors(edges: Iterable<{ from: string; to: string }>): Map<string, string[]> {
+export function successors(edges: Iterable<{ from: string; to: string }>): Map<string, string[]> {
   const next = new Map<string, string[]>();
   for (const { from, to } of edges) {
     const list = next.get(from);

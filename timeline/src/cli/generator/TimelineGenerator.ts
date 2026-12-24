@@ -1273,19 +1273,28 @@ export class TimelineGenerator {
     run.checkpoint();
     // The expansion lies within the arc it belongs to: a window that spills
     // over it is cut to it, and one that does not meet it stands alone.
-    let expansionStart = instantOfAxisTime(windowStart) ?? new Date(NaN);
-    let expansionEnd = instantOfAxisTime(windowEnd) ?? new Date(NaN);
-    let expansionParent = parentArc;
-    if (expansionParent) {
-      if (compareInstants(expansionStart, expansionParent.start_time) < 0) expansionStart = expansionParent.start_time;
-      if (compareInstants(expansionEnd, expansionParent.end_time) > 0) expansionEnd = expansionParent.end_time;
-      if (compareInstants(expansionStart, expansionEnd) >= 0) {
-        expansionParent = null;
-        expansionStart = instantOfAxisTime(windowStart) ?? new Date(NaN);
-        expansionEnd = instantOfAxisTime(windowEnd) ?? new Date(NaN);
-      }
-    }
+    const [windowFrom, windowTo] = [windowStart, windowEnd].map((at) => instantOfAxisTime(at) ?? new Date(NaN)) as [
+      Date,
+      Date,
+    ];
     const createdArc = await withGraphWrite(options.graphId, async () => {
+      let expansionStart = windowFrom;
+      let expansionEnd = windowTo;
+      // Read again in this turn: another write may have moved or deleted it.
+      let expansionParent = parentArc ? await scoped.arcRepository.findById(parentArc.id) : null;
+      if (parentArc && !expansionParent) {
+        throw new Error(`The arc "${parentArc.name}" was deleted while it was being expanded; nothing was written`);
+      }
+      if (expansionParent) {
+        if (compareInstants(expansionStart, expansionParent.start_time) < 0)
+          expansionStart = expansionParent.start_time;
+        if (compareInstants(expansionEnd, expansionParent.end_time) > 0) expansionEnd = expansionParent.end_time;
+        if (compareInstants(expansionStart, expansionEnd) >= 0) {
+          expansionParent = null;
+          expansionStart = windowFrom;
+          expansionEnd = windowTo;
+        }
+      }
       const made = await scoped.arcRepository.create({
         name: expansionArcName,
         description: expansionParent
@@ -1313,12 +1322,14 @@ export class TimelineGenerator {
     for (const e of intermediateEvents) {
       run.checkpoint();
       const created = await withGraphWrite(options.graphId, async () => {
+        // The arc as it is now: an event is not put in one that has been deleted or moved away.
+        const arc = await scoped.arcRepository.findById(createdArc.id);
         const made = await scoped.eventRepository.create({
           description: e.description,
           timestamp: toInstant(e.timestamp),
           actor: e.actor,
           target: e.target,
-          metadata: { ...dateMetadataOf(e), importance: e.importance, ...inArc(createdArc, e.timestamp) },
+          metadata: { ...dateMetadataOf(e), importance: e.importance, ...(arc ? inArc(arc, e.timestamp) : {}) },
         });
         try {
           await container.graphWriteVersioningService.recordEvent(options.graphId, made, 'create');

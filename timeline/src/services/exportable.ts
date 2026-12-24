@@ -1,95 +1,808 @@
 /**
- * A graph's data as an export writes it: what an import takes back.
+ * A graph's data as an export writes it: what an import takes back, always.
  *
  * Every write now keeps the rules the importer judges by (`entityRules.ts`),
  * but a graph can hold what was written before them, and its backup must still
- * restore. So the export settles, in the document alone, the three things that
- * made one unusable, and counts them in `metadata.adjustments`:
+ * restore. {@link settleGraph} finds every place a graph breaks a rule the
+ * importer refuses, and says how the document settles it:
  *
- *   - an event dated outside the arc it is placed in leaves the arc; the arc's
- *     id is kept in its `metadata.unplacedArcId` (`eventsUnplaced`);
- *   - a link with an end in the graph that names no event of it is left out:
- *     it joins nothing (`linksLeftOut`);
+ *   - an arc whose parent is missing, does not hold it or is below it goes to
+ *     the top level, and the arcs under it move with it; an arc at a level
+ *     that does not fit its parent takes the one that does;
+ *   - an event dated outside the arc it is placed in leaves that arc;
  *   - a weight or a confidence that is no number from 0 to 1 is written as the
- *     default the app shows for it, 0.5 and 0.7 (`scoresReset`).
+ *     default the app shows for it, 0.5 and 0.7;
+ *   - what no import takes in any form (a link that joins nothing, runs
+ *     backwards in time or closes a loop, a record whose id another holds) is
+ *     left out.
  *
- * The graph is not changed, and `GET /api/temporal/constraints` names each.
+ * Nothing is lost: `metadata.adjustments` of the export holds the original
+ * values of whatever it changed and, whole, every record it left out. The
+ * graph itself is not changed.
+ *
+ * The validation routes judge by the same findings (`problems`), so what they
+ * pass is what an export writes unchanged and an import takes as it is. The
+ * test that holds the three to each other is `random-writes.test.ts`.
  */
 
+import {
+  type WorldCalendarSet,
+  compareInstants,
+  isoOfAxisTime,
+  readWorldTimestamp,
+  toAxisTime,
+  toInstant,
+} from '@althistory/calendar';
+import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { ResolvedGraphData } from '../repositories/VersionRepository';
-import { arcSpan, isScore, placedEvent, placementProblems, withoutArcs } from './entityRules';
+import { isTemporalInversion } from '../utils/causalOrder';
+import { readImportedTime } from '../utils/importedTime';
+import { LINK_TYPE_MESSAGE } from '../utils/inputLimits';
+import { momentText } from './ArcHierarchyService';
+import { stronglyConnected, successors } from './importPlan';
+import {
+  type ArcSpan,
+  arcSpan,
+  distanceOutside,
+  isScore,
+  placedEvent,
+  placementMessage,
+  placementProblems,
+  withoutArcs,
+} from './entityRules';
 
-/** How many entities an export settled so that it can be imported; a kind with none is left out. */
+export type GraphRule =
+  | 'id_shared'
+  | 'event_fields'
+  | 'event_within_arc'
+  | 'arc_fields'
+  | 'arc_order'
+  | 'arc_parent_missing'
+  | 'arc_within_parent'
+  | 'arc_parent_cycle'
+  | 'arc_level'
+  | 'link_event_missing'
+  | 'link_graph_missing'
+  | 'link_self'
+  | 'link_type'
+  | 'link_score'
+  | 'causal_order'
+  | 'causal_cycle'
+  | 'pressure_type'
+  | 'pressure_reference'
+  | 'reference_malformed';
+
+export type GraphEntityType = 'event' | 'arc' | 'relationship' | 'pressure';
+
+/** One place a graph breaks a rule the importer refuses. */
+export interface GraphProblem {
+  rule: GraphRule;
+  entityType: GraphEntityType;
+  entityId: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/** A record the export wrote differently from how the graph holds it. */
+export interface ChangedRecord {
+  type: GraphEntityType;
+  id: string;
+  /** Why, a sentence each. */
+  reasons: string[];
+  /** The fields that were changed, as the graph holds them. */
+  original: Record<string, unknown>;
+}
+
+/** A record the export left out of `data`, whole. */
+export interface LeftOutRecord {
+  type: GraphEntityType;
+  id: string;
+  reasons: string[];
+  record: Record<string, unknown>;
+}
+
+/** What an export changed or left out so that it can be imported (`metadata.adjustments`). */
 export interface ExportAdjustments {
-  eventsUnplaced?: number;
-  linksLeftOut?: number;
-  scoresReset?: number;
+  /** How many of each; one with none is left out. */
+  counts: Partial<Record<AdjustmentCount, number>>;
+  changed: ChangedRecord[];
+  leftOut: LeftOutRecord[];
+}
+
+export type AdjustmentCount =
+  | 'arcsLifted'
+  | 'arcsRelevelled'
+  | 'eventsUnplaced'
+  | 'scoresReset'
+  | 'otherChanges'
+  | 'eventsLeftOut'
+  | 'arcsLeftOut'
+  | 'linksLeftOut'
+  | 'pressuresLeftOut';
+
+const COUNT_WORDS: ReadonlyArray<[AdjustmentCount, one: string, many: string]> = [
+  ['arcsLifted', 'arc moved to the top level', 'arcs moved to the top level'],
+  ['arcsRelevelled', 'arc given the level its parent implies', 'arcs given the level their parents imply'],
+  [
+    'eventsUnplaced',
+    'event taken out of an arc its date is outside',
+    'events taken out of arcs their dates are outside',
+  ],
+  [
+    'scoresReset',
+    'link given the default weight or confidence for one that is no number from 0 to 1',
+    'links given the default weight or confidence for one that is no number from 0 to 1',
+  ],
+  [
+    'otherChanges',
+    'record with a value an import cannot read rewritten',
+    'records with a value an import cannot read rewritten',
+  ],
+  ['eventsLeftOut', 'event left out', 'events left out'],
+  ['arcsLeftOut', 'arc left out', 'arcs left out'],
+  ['linksLeftOut', 'link left out', 'links left out'],
+  ['pressuresLeftOut', 'pressure left out', 'pressures left out'],
+];
+
+/** What an export changed or left out, a line each: "2 arcs moved to the top level". */
+export function describeCounts(counts: ExportAdjustments['counts']): string[] {
+  return COUNT_WORDS.flatMap(([name, one, many]) => {
+    const count = counts[name];
+    return typeof count === 'number' && count > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
+  });
+}
+
+const isCounts = (value: unknown): value is ExportAdjustments['counts'] => isRecord(value);
+
+/** The counts of the adjustments a document records, if it records any. The document may be anyone's. */
+export function adjustmentCounts(document: unknown): ExportAdjustments['counts'] | undefined {
+  const adjustments = isRecord(document) && isRecord(document.metadata) ? document.metadata.adjustments : undefined;
+  const counts = isRecord(adjustments) ? adjustments.counts : undefined;
+  return isCounts(counts) && describeCounts(counts).length > 0 ? counts : undefined;
+}
+
+/** Entries of a document's adjustments an import names one by one. */
+const MAX_NAMED = 100;
+
+/** What an import of a document says of its adjustments: that the file alone has the originals, then each record. */
+export function adjustmentWarnings(metadata: unknown): Array<{ path: string; message: string }> {
+  const adjustments = isRecord(metadata) ? metadata.adjustments : undefined;
+  if (!isRecord(adjustments)) return [];
+  const path = '$.metadata.adjustments';
+  const entries = (['changed', 'leftOut'] as const).flatMap((list) => {
+    const records = adjustments[list];
+    return (Array.isArray(records) ? records : []).flatMap((record: unknown, index) => {
+      if (!isRecord(record)) return [];
+      const reasons = Array.isArray(record.reasons) ? record.reasons.filter(isText) : [];
+      const what = `${String(record.type)} "${String(record.id)}"`;
+      const said = list === 'changed' ? `The export changed ${what}` : `The export left out ${what}`;
+      return [
+        { path: `${path}.${list}[${index}]`, message: reasons.length > 0 ? `${said}: ${reasons.join('; ')}` : said },
+      ];
+    });
+  });
+  if (entries.length === 0) return [];
+  const more = entries.length - MAX_NAMED;
+  return [
+    {
+      path,
+      message:
+        'The graph this file came from broke rules an import checks, so the export changed or left out ' +
+        `${entries.length} of its records. Keep the file: their originals are only in its metadata.adjustments`,
+    },
+    ...entries.slice(0, MAX_NAMED),
+    ...(more > 0 ? [{ path, message: `And ${more} more, listed in the file's metadata.adjustments` }] : []),
+  ];
+}
+
+export interface SettleOptions {
+  graphId: string;
+  /** Every arc of the graph, when `data` is a part of it: an event is judged by the arcs it is in, there or not. */
+  arcs?: ResolvedGraphData['arcs'];
+  /** The graph's world calendars, for reading its dates and naming them. */
+  calendar?: WorldCalendarSet;
+  /** The other graphs its links name that do not exist ({@link missingGraphs}). */
+  missingGraphs?: ReadonlySet<string>;
+}
+
+export interface SettledGraph {
+  /** The graph's data as it can be imported: the same object when there was nothing to settle. */
+  data: ResolvedGraphData;
+  problems: GraphProblem[];
+  adjustments?: ExportAdjustments;
 }
 
 type Entity = Record<string, unknown>;
+type Kind = 'events' | 'arcs' | 'relationships' | 'pressures';
+type When = ReturnType<typeof momentText>;
+
+const TYPE_OF = { events: 'event', arcs: 'arc', relationships: 'relationship', pressures: 'pressure' } as const;
+const NAME_OF = { event: 'an event', arc: 'an arc', relationship: 'a link', pressure: 'a pressure' } as const;
+const LEFT_OUT_COUNT = {
+  event: 'eventsLeftOut',
+  arc: 'arcsLeftOut',
+  relationship: 'linksLeftOut',
+  pressure: 'pressuresLeftOut',
+} as const;
 
 /** What a read shows for a link's score when the stored one is no score (`CausalService`). */
 const SCORE_DEFAULTS = { weight: 0.5, confidence: 0.7 } as const;
+const LINK_TYPES = ['direct', 'indirect', 'contributory'];
+const PRESSURE_TYPES = ['economic', 'social', 'environmental', 'political'];
 
-/** `data` (the same object when there is nothing to settle), judging events by all the graph's `arcs`. */
-export function exportableData(
+const isText = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
+const isRecord = (value: unknown): value is Entity =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const has = (record: object, id: string): boolean => Object.prototype.hasOwnProperty.call(record, id);
+
+/** The parent an arc names: its own field, else what its metadata records (the order the export and the import read). */
+function parentOf(arc: Entity): string | null {
+  if (typeof arc.parent_arc_id === 'string' && arc.parent_arc_id !== '') return arc.parent_arc_id;
+  const recorded = isRecord(arc.metadata) ? arc.metadata.parentArcId : undefined;
+  return typeof recorded === 'string' && recorded !== '' ? recorded : null;
+}
+
+/** The other graph a link's end or a reference names, if any. */
+const graphOf = (link: Entity, end: 'cause' | 'effect', graphId: string): unknown => {
+  const named = link[`${end}GraphId`];
+  return named === undefined || named === null || named === '' || named === graphId ? undefined : named;
+};
+
+/** Whether a metadata's reference says which entity of which graph it is to: the export drops one that does not. */
+function namesAnEntity(reference: unknown): boolean {
+  if (!isRecord(reference)) return false;
+  const { referencedGraphId, referencedEntityId, referencedEntityType } = reference;
+  return (
+    typeof referencedGraphId === 'string' &&
+    referencedGraphId !== '' &&
+    typeof referencedEntityId === 'string' &&
+    referencedEntityId !== '' &&
+    (referencedEntityType === 'event' || referencedEntityType === 'arc')
+  );
+}
+
+/** Metadata an older version kept as JSON text, read. */
+function readMetadata(metadata: unknown): unknown {
+  if (typeof metadata !== 'string') return metadata;
+  try {
+    return JSON.parse(metadata) as unknown;
+  } catch {
+    return metadata;
+  }
+}
+
+/**
+ * The graphs the links of `data` name that are not there: an import refuses
+ * such a link. (A reference in an entity's metadata joins nothing, so an
+ * import takes one it cannot resolve, and an export says no more of it than
+ * the caller may know.)
+ */
+export async function missingGraphs(
   data: ResolvedGraphData,
   graphId: string,
-  arcs: ResolvedGraphData['arcs'] = data.arcs
-): { data: ResolvedGraphData; adjustments?: ExportAdjustments } {
-  const events = new Map<string, Entity>();
-  let eventsUnplaced = 0;
-  for (const [id, event] of Object.entries(data.events as Record<string, Entity>)) {
-    const outside = placementProblems(placedEvent({ ...event, id }), (arcId) => {
-      const arc = Object.prototype.hasOwnProperty.call(arcs, arcId) ? (arcs[arcId] as Entity) : undefined;
-      return arc && arcSpan({ ...(arc as { name: string }), id: arcId });
-    }).flatMap((problem) => (problem.kind === 'outside' ? [problem.arcId] : []));
-    if (outside.length === 0) continue;
-    eventsUnplaced += 1;
-    const metadata = withoutArcs(event.metadata as Entity, (arcId) => outside.includes(arcId));
-    events.set(id, { ...event, metadata: { ...metadata, unplacedArcId: outside[0] } });
-  }
-
-  const relationships = new Map<string, Entity>();
-  const leftOut = new Set<string>();
-  let scoresReset = 0;
-  const isHere = (rel: Entity, end: 'cause' | 'effect'): boolean => {
-    const elsewhere = rel[`${end}GraphId`];
-    if (typeof elsewhere === 'string' && elsewhere !== '' && elsewhere !== graphId) return true;
-    return Object.prototype.hasOwnProperty.call(data.events, String(rel[`${end}_event_id`]));
-  };
-  for (const [id, rel] of Object.entries(data.relationships as Record<string, Entity>)) {
-    if (!isHere(rel, 'cause') || !isHere(rel, 'effect')) {
-      leftOut.add(id);
-      continue;
+  exists: (graphId: string) => Promise<boolean>
+): Promise<Set<string>> {
+  const named = new Set<string>();
+  for (const link of Object.values(data.relationships) as Entity[]) {
+    for (const end of ['cause', 'effect'] as const) {
+      const other = graphOf(link, end, graphId);
+      if (typeof other === 'string') named.add(other);
     }
-    const reset = (['weight', 'confidence'] as const).filter((field) => !isScore(rel[field]));
-    if (reset.length === 0) continue;
-    scoresReset += 1;
-    relationships.set(id, {
-      ...rel,
-      ...Object.fromEntries(reset.map((field) => [field, SCORE_DEFAULTS[field]])),
-    });
+  }
+  const missing = new Set<string>();
+  for (const id of named) if (!(await exists(id).catch(() => false))) missing.add(id);
+  return missing;
+}
+
+class Settler {
+  readonly problems: GraphProblem[] = [];
+  private readonly when: When;
+  private readonly changed = new Map<string, ChangedRecord>();
+  private readonly leftOut = new Map<string, LeftOutRecord>();
+  private readonly counts: ExportAdjustments['counts'] = {};
+  /** Each kind's records as the document will have them; one that is left out is not here. */
+  private readonly now: Record<Kind, Map<string, Entity>>;
+
+  constructor(
+    private readonly data: ResolvedGraphData,
+    private readonly options: SettleOptions
+  ) {
+    this.when = momentText(options.calendar);
+    const kept = (kind: Kind): Map<string, Entity> => new Map(Object.entries(data[kind] as Record<string, Entity>));
+    this.now = {
+      events: kept('events'),
+      arcs: kept('arcs'),
+      relationships: kept('relationships'),
+      pressures: kept('pressures'),
+    };
   }
 
-  if (eventsUnplaced === 0 && leftOut.size === 0 && scoresReset === 0) return { data };
-  // Each entity keeps its place in the document.
-  const settled = <T>(from: Record<string, T>, changed: Map<string, Entity>, gone?: Set<string>): Record<string, T> =>
-    Object.fromEntries(
-      Object.entries(from).flatMap(([id, entity]) =>
-        gone?.has(id) ? [] : [[id, (changed.get(id) as T | undefined) ?? entity]]
+  run(): SettledGraph {
+    this.settleIds();
+    this.settleEvents();
+    this.settleArcs();
+    this.settlePlacement();
+    this.settleLinks();
+    this.settleLoops();
+    this.settleScores();
+    this.settlePressures();
+    if (this.changed.size === 0 && this.leftOut.size === 0) return { data: this.data, problems: this.problems };
+    return {
+      data: {
+        ...this.data,
+        events: Object.fromEntries(this.now.events),
+        arcs: Object.fromEntries(this.now.arcs),
+        relationships: Object.fromEntries(this.now.relationships),
+        pressures: Object.fromEntries(this.now.pressures),
+      } as ResolvedGraphData,
+      problems: this.problems,
+      adjustments: {
+        counts: this.counts,
+        changed: [...this.changed.values()],
+        leftOut: [...this.leftOut.values()],
+      },
+    };
+  }
+
+  private count(name: AdjustmentCount): void {
+    this.counts[name] = (this.counts[name] ?? 0) + 1;
+  }
+
+  private problem(rule: GraphRule, kind: Kind, id: string, message: string, details?: Record<string, unknown>): string {
+    this.problems.push({ rule, entityType: TYPE_OF[kind], entityId: id, message, ...(details ? { details } : {}) });
+    return message;
+  }
+
+  /** Write a record with other values, keeping the ones it had. */
+  private change(kind: Kind, id: string, values: Entity, reason: string): void {
+    const type = TYPE_OF[kind];
+    const current = this.now[kind].get(id)!;
+    const stored = (this.data[kind] as Record<string, Entity>)[id];
+    this.now[kind].set(id, { ...current, ...values });
+    const key = `${kind}:${id}`;
+    const change = this.changed.get(key) ?? { type, id, reasons: [], original: {} };
+    if (!change.reasons.includes(reason)) change.reasons.push(reason);
+    // JSON has no `undefined`: a field the graph does not have is null here.
+    for (const field of Object.keys(values)) change.original[field] = stored[field] ?? null;
+    this.changed.set(key, change);
+  }
+
+  private leave(kind: Kind, id: string, reasons: string[]): void {
+    this.leftOut.set(`${kind}:${id}`, {
+      type: TYPE_OF[kind],
+      id,
+      reasons,
+      record: { ...(this.data[kind] as Record<string, Entity>)[id], id },
+    });
+    this.changed.delete(`${kind}:${id}`);
+    this.now[kind].delete(id);
+    this.count(LEFT_OUT_COUNT[TYPE_OF[kind]]);
+  }
+
+  /** An id is one record's in a document, whatever its kind: the first keeps it. */
+  private settleIds(): void {
+    const owners = new Map<string, Kind>();
+    for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
+      for (const id of [...this.now[kind].keys()]) {
+        const owner = owners.get(id);
+        if (owner === undefined) owners.set(id, kind);
+        else {
+          const message = `The id "${id}" is used by ${NAME_OF[TYPE_OF[owner]]} and by ${NAME_OF[TYPE_OF[kind]]}`;
+          this.leave(kind, id, [this.problem('id_shared', kind, id, message, { alsoUsedBy: TYPE_OF[owner] })]);
+        }
+      }
+    }
+  }
+
+  /** A stored date as the document writes it: as it is when an import reads it, else its moment in ISO 8601. */
+  private dateOf(value: unknown, edge: 'start' | 'end'): string | undefined {
+    if (typeof value === 'string' && readImportedTime(value, this.options.calendar, edge)) return value;
+    if (typeof value !== 'string' && !(value instanceof Date)) return undefined;
+    const time = toAxisTime(toInstant(value));
+    return time === null ? undefined : isoOfAxisTime(time);
+  }
+
+  /** The metadata the document can carry; a reference no reader could follow is taken out of it. */
+  private settleMetadata(kind: 'events' | 'arcs', id: string): void {
+    const { metadata: stored } = this.now[kind].get(id)!;
+    if (stored === undefined || stored === null) return;
+    const metadata = readMetadata(stored);
+    if (!isRecord(metadata)) {
+      this.change(
+        kind,
+        id,
+        { metadata: {} },
+        this.problem(
+          `${TYPE_OF[kind] as 'event' | 'arc'}_fields`,
+          kind,
+          id,
+          `The metadata of ${TYPE_OF[kind]} "${id}" is not an object`
+        )
+      );
+      this.count('otherChanges');
+      return;
+    }
+    // The same metadata, kept as text by an older version: read, and nothing is different.
+    if (metadata !== stored) this.now[kind].set(id, { ...this.now[kind].get(id)!, metadata });
+    const { crossGraphRefs: listed } = metadata;
+    if (listed === undefined || listed === null) return;
+    const references = Array.isArray(listed) ? listed.filter(namesAnEntity) : [];
+    if (Array.isArray(listed) && references.length === listed.length) return;
+    this.change(
+      kind,
+      id,
+      { metadata: { ...metadata, crossGraphRefs: references } },
+      this.problem(
+        'reference_malformed',
+        kind,
+        id,
+        `The ${TYPE_OF[kind]} "${id}" has a reference into another graph that does not name what it refers to`
       )
     );
-  return {
-    data: {
-      ...data,
-      events: settled(data.events, events),
-      relationships: settled(data.relationships, relationships, leftOut),
-    },
-    adjustments: {
-      ...(eventsUnplaced > 0 ? { eventsUnplaced } : {}),
-      ...(leftOut.size > 0 ? { linksLeftOut: leftOut.size } : {}),
-      ...(scoresReset > 0 ? { scoresReset } : {}),
-    },
-  };
+    this.count('otherChanges');
+  }
+
+  private settleEvents(): void {
+    for (const [id, event] of [...this.now.events]) {
+      const missing = ['description', 'actor', 'target'].filter((field) => !isText(event[field]));
+      const timestamp = this.dateOf(event.timestamp, 'start');
+      if (timestamp === undefined) missing.push('timestamp');
+      if (id === '') missing.push('id');
+      if (missing.length > 0) {
+        const message = `The event "${id}" has no usable ${missing.join(', ')}`;
+        this.leave('events', id, [this.problem('event_fields', 'events', id, message, { fields: missing })]);
+        continue;
+      }
+      if (timestamp !== event.timestamp) {
+        this.change('events', id, { timestamp }, this.dateReason('events', id, 'timestamp', event.timestamp));
+        this.count('otherChanges');
+      }
+      this.settleMetadata('events', id);
+    }
+  }
+
+  private dateReason(kind: 'events' | 'arcs', id: string, field: string, value: unknown): string {
+    const message = `The ${field} of ${TYPE_OF[kind]} "${id}" is stored in a form no import reads: ${JSON.stringify(value)}`;
+    return this.problem(`${TYPE_OF[kind] as 'event' | 'arc'}_fields`, kind, id, message, { field });
+  }
+
+  private settleArcs(): void {
+    const { arcs } = this.now;
+    const spans = new Map<string, ArcSpan>();
+    for (const [id, arc] of [...arcs]) {
+      const [start, end] = [this.dateOf(arc.start_time, 'start'), this.dateOf(arc.end_time, 'end')];
+      const missing = [
+        ...(isText(arc.name) ? [] : ['name']),
+        ...(start === undefined ? ['start_time'] : []),
+        ...(end === undefined ? ['end_time'] : []),
+        ...(id === '' ? ['id'] : []),
+      ];
+      if (missing.length > 0) {
+        const message = `The arc "${id}" has no usable ${missing.join(', ')}`;
+        this.leave('arcs', id, [this.problem('arc_fields', 'arcs', id, message, { fields: missing })]);
+        continue;
+      }
+      const span = this.spanOf({ ...arc, start_time: start, end_time: end }, id);
+      if (arcSpanProblem(compareInstants(span.start!, span.end!)) !== null) {
+        const message = `Arc "${span.name}" does not start before it ends`;
+        const details = { start_time: span.start!.toISOString(), end_time: span.end!.toISOString() };
+        this.leave('arcs', id, [this.problem('arc_order', 'arcs', id, message, details)]);
+        continue;
+      }
+      spans.set(id, span);
+      for (const [field, read] of [
+        ['start_time', start],
+        ['end_time', end],
+      ] as const) {
+        if (read === arc[field]) continue;
+        this.change('arcs', id, { [field]: read }, this.dateReason('arcs', id, field, arc[field]));
+        this.count('otherChanges');
+      }
+      this.settleMetadata('arcs', id);
+    }
+    this.settleHierarchy(spans);
+  }
+
+  /** The dates of an arc as an import reads them: an end that names a day, a month or a year is the last of it. */
+  private spanOf(arc: Entity, id: string): ArcSpan {
+    const { calendar } = this.options;
+    const read = (value: unknown, edge: 'start' | 'end'): Date => {
+      const named = typeof value === 'string' ? readWorldTimestamp(calendar, value, edge) : null;
+      return toInstant(named?.iso ?? (value as string));
+    };
+    return {
+      ...arcSpan({ id, name: String(arc.name) }),
+      start: read(arc.start_time, 'start'),
+      end: read(arc.end_time, 'end'),
+    };
+  }
+
+  private settleHierarchy(spans: ReadonlyMap<string, ArcSpan>): void {
+    const { arcs } = this.now;
+    const parents = new Map<string, string>();
+    const lifted = new Map<string, string>();
+    for (const [id, arc] of arcs) {
+      const named = parentOf(arc);
+      if (named === null) continue;
+      const span = spans.get(id)!;
+      const parent = named === named.trim() ? spans.get(named) : undefined;
+      if (!parent) {
+        const message = `Arc "${span.name}" names a parent that is not an arc of the graph`;
+        lifted.set(id, this.problem('arc_parent_missing', 'arcs', id, message, { parentArcId: named }));
+      } else if (arc.level === 0) {
+        // The app shows it at the top, whatever an older version recorded beside it.
+        const message = `Arc "${span.name}" is at the top level and names a parent, "${parent.name}"`;
+        lifted.set(id, this.problem('arc_level', 'arcs', id, message, { level: 0, parentArcId: named }));
+      } else if (distanceOutside(span.start, parent) !== 0n || distanceOutside(span.end, parent) !== 0n) {
+        const message = `Arc "${span.name}" (${this.when(span.start)} to ${this.when(span.end)}) does not lie within its parent "${parent.name}" (${this.when(parent.start)} to ${this.when(parent.end)})`;
+        const span_ = { start_time: span.start!.toISOString(), end_time: span.end!.toISOString() };
+        const parentSpan = { start_time: parent.start!.toISOString(), end_time: parent.end!.toISOString() };
+        lifted.set(
+          id,
+          this.problem('arc_within_parent', 'arcs', id, message, { span: span_, parentSpan, parentArcId: named })
+        );
+      } else parents.set(id, named);
+    }
+
+    // A loop of parents is opened at the first of its arcs.
+    const reached = new Set<string>();
+    for (const start of arcs.keys()) {
+      const path = new Set<string>();
+      for (let id: string | undefined = start; id !== undefined && !reached.has(id); id = parents.get(id)) {
+        if (path.has(id)) {
+          const loop = [...path].slice([...path].indexOf(id));
+          const message = `Arc "${spans.get(id)!.name}" is its own ancestor (${[...loop, id].join(' under ')})`;
+          lifted.set(id, this.problem('arc_parent_cycle', 'arcs', id, message, { parentArcId: parents.get(id) }));
+          parents.delete(id);
+          break;
+        }
+        path.add(id);
+      }
+      for (const id of path) reached.add(id);
+    }
+
+    const levels = new Map<string, number>();
+    const levelOf = (id: string): number => {
+      const chain: string[] = [];
+      let at: string | undefined = id;
+      while (at !== undefined && !levels.has(at)) {
+        chain.push(at);
+        at = parents.get(at);
+      }
+      let level = at === undefined ? -1 : levels.get(at)!;
+      for (const next of chain.reverse()) levels.set(next, ++level);
+      return levels.get(id)!;
+    };
+    for (const [id, arc] of [...arcs]) {
+      const reason = lifted.get(id);
+      const level = levelOf(id);
+      if (reason !== undefined) {
+        const values: Entity = { level: 0, parent_arc_id: null };
+        if (isRecord(arc.metadata) && 'parentArcId' in arc.metadata) {
+          const { parentArcId: _was, ...rest } = arc.metadata;
+          values.metadata = rest;
+        }
+        this.change('arcs', id, values, reason);
+        // Where it was, though only its metadata said so.
+        this.changed.get(`arcs:${id}`)!.original.parent_arc_id = parentOf(arc);
+        this.count('arcsLifted');
+        continue;
+      }
+      if (arc.level === level) continue;
+      const { name } = spans.get(id)!;
+      const parentId = parents.get(id);
+      const parent = parentId === undefined ? undefined : (this.data.arcs[parentId] as Entity);
+      const fits = isArcLevel(arc.level) && parent !== undefined && arc.level === Number(parent.level) + 1;
+      this.change(
+        'arcs',
+        id,
+        { level },
+        fits
+          ? `Arc "${name}" moved with its parent "${String(parent.name)}"`
+          : this.problem(
+              'arc_level',
+              'arcs',
+              id,
+              parent === undefined
+                ? `Arc "${name}" has no parent and is at level ${String(arc.level)}, not at the top level (0)`
+                : `Arc "${name}" is at level ${String(arc.level)}, not one below its parent "${String(parent.name)}" (level ${String(parent.level)})`,
+              parent === undefined
+                ? { level: arc.level }
+                : { level: arc.level, parentArcId: parentId, parentLevel: parent.level }
+            )
+      );
+      this.count('arcsRelevelled');
+    }
+  }
+
+  private settlePlacement(): void {
+    const arcs = (this.options.arcs ?? this.data.arcs) as Record<string, Entity>;
+    const spans = new Map<string, ArcSpan | undefined>();
+    const arcOf = (id: string): ArcSpan | undefined => {
+      if (!spans.has(id)) {
+        const arc = has(arcs, id) ? arcs[id] : undefined;
+        // One the document leaves out is no arc to be outside of; one only a filter left out is.
+        const gone = this.leftOut.has(`arcs:${id}`);
+        spans.set(id, arc && !gone && isText(arc.name) ? this.spanOf(arc, id) : undefined);
+      }
+      return spans.get(id);
+    };
+    for (const [id, event] of [...this.now.events]) {
+      const outside = placementProblems(placedEvent({ ...event, id } as never), arcOf).filter(
+        ({ kind }) => kind === 'outside'
+      );
+      if (outside.length === 0) continue;
+      const gone = new Set(outside.map(({ arcId }) => arcId));
+      const metadata = withoutArcs(event.metadata as Entity, (arcId) => gone.has(arcId)) ?? {};
+      for (const problem of outside) {
+        this.change(
+          'events',
+          id,
+          { metadata },
+          this.problem('event_within_arc', 'events', id, placementMessage(problem, this.when), {
+            arcId: problem.arcId,
+            timestamp: problem.event.time?.toISOString(),
+            span: { start_time: problem.arc?.start?.toISOString(), end_time: problem.arc?.end?.toISOString() },
+          })
+        );
+      }
+      this.count('eventsUnplaced');
+    }
+  }
+
+  private timeOf(eventId: string): Date | undefined {
+    const timestamp = this.now.events.get(eventId)?.timestamp;
+    if (typeof timestamp !== 'string') return undefined;
+    return toInstant(readImportedTime(timestamp, this.options.calendar, 'start')?.iso ?? timestamp);
+  }
+
+  private settleLinks(): void {
+    const { graphId } = this.options;
+    for (const [id, link] of [...this.now.relationships]) {
+      const reasons: string[] = [];
+      const wrong = (rule: GraphRule, message: string, details?: Record<string, unknown>): void => {
+        reasons.push(this.problem(rule, 'relationships', id, message, details));
+      };
+      let here = true;
+      for (const end of ['cause', 'effect'] as const) {
+        const eventId = link[`${end}_event_id`];
+        const other = graphOf(link, end, graphId);
+        if (other !== undefined) {
+          here = false;
+          if (typeof other !== 'string' || this.options.missingGraphs?.has(other))
+            wrong('link_graph_missing', `Link ${id} joins an event of a graph that does not exist: ${String(other)}`, {
+              graphId: other,
+            });
+          else if (!isText(eventId)) wrong('link_event_missing', `Link ${id} names no ${end} event`);
+        } else if (typeof eventId !== 'string' || !this.now.events.has(eventId)) {
+          here = false;
+          wrong('link_event_missing', `Link ${id} names the event ${String(eventId)}, which is not in the graph`, {
+            eventId,
+          });
+        }
+      }
+      if (typeof link.relationship_type !== 'string' || !LINK_TYPES.includes(link.relationship_type))
+        wrong(
+          'link_type',
+          `The type of link ${id} is ${JSON.stringify(link.relationship_type)}: ${LINK_TYPE_MESSAGE}`,
+          {
+            relationship_type: link.relationship_type,
+          }
+        );
+      if (here) {
+        const [cause, effect] = [String(link.cause_event_id), String(link.effect_event_id)];
+        const [causeTime, effectTime] = [this.timeOf(cause), this.timeOf(effect)];
+        if (cause === effect) wrong('link_self', `Link ${id} joins the event ${cause} to itself`, { eventId: cause });
+        else if (causeTime && effectTime && isTemporalInversion(causeTime, effectTime))
+          wrong('causal_order', `The cause (${cause}) of link ${id} follows its effect (${effect})`, {
+            causeTimestamp: causeTime.toISOString(),
+            effectTimestamp: effectTime.toISOString(),
+          });
+      }
+      if (reasons.length > 0) {
+        this.leave('relationships', id, reasons);
+        continue;
+      }
+    }
+  }
+
+  /**
+   * Links between events at one moment can close a loop, which no other link
+   * in order can. Taken in the graph's order, the link that would close one is
+   * left out, so as few go as that order allows.
+   */
+  private settleLoops(): void {
+    const next = new Map<string, string[]>();
+    const links: Array<{ id: string; cause: string; effect: string }> = [];
+    for (const [id, link] of this.now.relationships) {
+      const { graphId } = this.options;
+      if (graphOf(link, 'cause', graphId) !== undefined || graphOf(link, 'effect', graphId) !== undefined) continue;
+      const [cause, effect] = [String(link.cause_event_id), String(link.effect_event_id)];
+      const [from, to] = [this.timeOf(cause), this.timeOf(effect)];
+      if (!from || !to || compareInstants(from, to) !== 0) continue;
+      links.push({ id, cause, effect });
+    }
+    // Only a link within one component can close a loop, so a graph without one costs one pass.
+    const component = stronglyConnected(successors(links.map(({ cause, effect }) => ({ from: cause, to: effect }))));
+    for (const { id, cause, effect } of links) {
+      if (component.get(cause) !== component.get(effect)) continue;
+      if (leadsTo(next, effect, cause)) {
+        const message = `Link ${id} (${cause} to ${effect}) closes a loop of causes among events at one moment`;
+        const details = { causeEventId: cause, effectEventId: effect };
+        this.leave('relationships', id, [this.problem('causal_cycle', 'relationships', id, message, details)]);
+        continue;
+      }
+      const from = next.get(cause);
+      if (from) from.push(effect);
+      else next.set(cause, [effect]);
+    }
+  }
+
+  private settleScores(): void {
+    for (const [id, link] of [...this.now.relationships]) {
+      const reset = (['weight', 'confidence'] as const).filter((field) => !isScore(link[field]));
+      for (const field of reset)
+        this.change(
+          'relationships',
+          id,
+          { [field]: SCORE_DEFAULTS[field] },
+          this.problem(
+            'link_score',
+            'relationships',
+            id,
+            `The ${field} of link ${id} is not a number between 0 and 1`,
+            {
+              field,
+              value: link[field],
+            }
+          )
+        );
+      if (reset.length > 0) this.count('scoresReset');
+    }
+  }
+
+  private settlePressures(): void {
+    for (const [id, pressure] of [...this.now.pressures]) {
+      if (id === '' || !PRESSURE_TYPES.includes(pressure.pressure_type as string)) {
+        const message = `The type of pressure ${id} is ${JSON.stringify(pressure.pressure_type)}, not one of ${PRESSURE_TYPES.join(', ')}`;
+        this.leave('pressures', id, [this.problem('pressure_type', 'pressures', id, message)]);
+        continue;
+      }
+      let trimmed = false;
+      for (const [field, there] of [
+        ['evidence_event_ids', this.now.events],
+        ['affected_arc_ids', this.now.arcs],
+      ] as const) {
+        const named = pressure[field];
+        if (!Array.isArray(named)) continue;
+        const kept = named.filter((other) => typeof other === 'string' && there.has(other));
+        if (kept.length === named.length) continue;
+        const gone = named.filter((other) => !kept.includes(other));
+        const message = `The pressure ${id} names ${field === 'affected_arc_ids' ? 'arcs' : 'events'} the graph does not hold: ${gone.join(', ')}`;
+        this.change('pressures', id, { [field]: kept }, this.problem('pressure_reference', 'pressures', id, message));
+        trimmed = true;
+      }
+      if (trimmed) this.count('otherChanges');
+    }
+  }
+}
+
+/** Whether links lead from one event to another. */
+function leadsTo(next: ReadonlyMap<string, readonly string[]>, from: string, to: string): boolean {
+  const seen = new Set([from]);
+  const open = [from];
+  for (let id = open.pop(); id !== undefined; id = open.pop()) {
+    if (id === to) return true;
+    for (const effect of next.get(id) ?? []) {
+      if (seen.has(effect)) continue;
+      seen.add(effect);
+      open.push(effect);
+    }
+  }
+  return false;
+}
+
+/** Every rule of the importer `data` breaks, and the data as an import takes it. */
+export function settleGraph(data: ResolvedGraphData, options: SettleOptions): SettledGraph {
+  return new Settler(data, options).run();
 }

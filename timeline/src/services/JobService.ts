@@ -14,6 +14,7 @@ import {
 } from '../models/AsyncJob';
 import { JobRepository, JobFilter, JobStats } from '../repositories/JobRepository';
 import { ExportService, ExportOptions } from './ExportService';
+import type { ExportAdjustments } from './exportable';
 import { GraphRepository } from '../repositories/GraphRepository';
 import type { ApiKey } from '../models/ApiKey';
 import { assertWebhookTarget, assertWebhookTargetResolved, WebhookResolver } from '../utils/webhookTarget';
@@ -561,11 +562,15 @@ export class JobService extends EventEmitter {
         });
     };
 
+    let adjustments: ExportAdjustments['counts'] | undefined;
     let filePath: string;
     try {
       filePath = await this.exportService.exportToFile(options, undefined, {
         onPhase: (phase) => {
           report(55, phase === 'hashing' ? 'Hashing export...' : 'Writing export...');
+        },
+        onAdjusted: (counts) => {
+          adjustments = counts;
         },
         onProgress: (fraction) => {
           const percent = Math.round(60 + fraction * 35);
@@ -586,6 +591,8 @@ export class JobService extends EventEmitter {
       summary: {
         graphId: params.graphId,
         scope: params.scope,
+        // What the file changes or leaves out so that it can be imported; the file has it in full.
+        ...(adjustments ? { adjustments } : {}),
       },
     };
   }

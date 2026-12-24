@@ -41,7 +41,7 @@ import {
 } from '../utils/exitCodes';
 import { toGenerationResultDto } from './simulationMapper';
 import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
-import { exportResult, renderExport } from '../export/GraphExporter';
+import { exportResult } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { readDocumentArgument } from '../utils/userPath';
 import { importRefusal } from '../export/importRefusal';
@@ -1555,7 +1555,7 @@ export class RemoteEngine implements IEngine {
 
       // The document as the daemon wrote it for `json`, else rendered from it,
       // exactly as the direct engine renders its own (`renderExport`).
-      return await exportResult(graphId, format, renderExport(document, format), outputPath);
+      return await exportResult(graphId, format, document, outputPath);
     } catch (err) {
       return this.handleError(err, 'exporting graph');
     }

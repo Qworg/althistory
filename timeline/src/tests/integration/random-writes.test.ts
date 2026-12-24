@@ -1,0 +1,300 @@
+/**
+ * Any sequence of writes the app accepts -- through the API, its batches and
+ * transactions, the stream, the direct engine and a rollback, some of them at
+ * the same moment -- leaves a graph whose export is written unchanged and
+ * imports, which the validation routes pass, and whose live store and history
+ * hold the same records. Each run is drawn from its seed, so a failure can be
+ * run again: RANDOM_WRITE_SEEDS=7 runs seed 7 alone, RANDOM_WRITE_RUNS=200 more
+ * of them.
+ */
+
+import { type Server, createServer } from 'http';
+import type { AddressInfo } from 'net';
+import { WebSocket } from 'ws';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DirectEngine } from '@/cli/engine/DirectEngine';
+import { type Body, type LocalApi, localApi } from '@/test/localApi';
+import { STREAM_PATH, StreamHandler, StreamSessionManager, getStreamTokenStore, streamGraphExists } from '@/websocket';
+
+const RUNS = Number(process.env.RANDOM_WRITE_RUNS ?? 12);
+const SEEDS = process.env.RANDOM_WRITE_SEEDS?.split(',').map(Number) ?? Array.from({ length: RUNS }, (_, i) => i + 1);
+const WRITES = 40;
+const CHECK_EVERY = 10;
+
+let api: LocalApi;
+let engine: DirectEngine;
+let server: Server;
+let handler: StreamHandler;
+let port: number;
+beforeAll(async () => {
+  api = await localApi();
+  const { container } = api;
+  handler = new StreamHandler({
+    tokenStore: getStreamTokenStore(),
+    sessionManager: new StreamSessionManager(),
+    deps: {
+      authService: container.authService,
+      graphScopedRepositories: (graphId) => container.graphScopedRepositories(graphId),
+      graphWriteVersioningService: container.graphWriteVersioningService,
+      graphExists: (graphId) => streamGraphExists(container.graphRepository, graphId),
+    },
+  });
+  server = createServer(api.app);
+  handler.attach(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  port = (server.address() as AddressInfo).port;
+  engine = new DirectEngine({} as ConstructorParameters<typeof DirectEngine>[0]);
+});
+afterAll(async () => {
+  await handler?.close();
+  await new Promise((resolve) => server.close(resolve));
+  await api?.close();
+});
+
+/** mulberry32: the same numbers for the same seed. */
+function numbersOf(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const EVENTS = ['e0', 'e1', 'e2', 'e3', 'e4', 'e5', 'a1'];
+const ARCS = ['a0', 'a1', 'a2', 'a3', 'e3', 'zz'];
+
+/** One write after another for one graph, each drawn from the seed: right ones and wrong ones alike. */
+function writerOf(
+  graphId: string,
+  random: () => number,
+  log: string[],
+  stream: (type: string, data: Body) => Promise<string>
+): () => Promise<void> {
+  const below = (n: number): number => Math.floor(random() * n);
+  const pick = <T>(list: readonly T[]): T => list[below(list.length)]!;
+  const date = () =>
+    pick([
+      '1800',
+      '1810-05',
+      '1820',
+      '1830-06-15',
+      '1840',
+      '1850',
+      '1870',
+      '-000044-03-15',
+      '1839-12-31T23:59:59.999Z',
+    ]);
+  const span = () => {
+    const from = 1800 + below(8) * 10;
+    return { start_time: String(from), end_time: String(from + 5 + below(80)) };
+  };
+  const metadata = (): unknown =>
+    pick<unknown>([
+      undefined,
+      {},
+      { note: 'x' },
+      { arcId: pick(ARCS) },
+      { arcId: pick(ARCS) },
+      { arcId: null },
+      { arc_ids: [pick(ARCS), pick(ARCS)] },
+      { arc_id: pick(ARCS) },
+      { arcId: 5 },
+    ]);
+  const score = (): unknown => pick<unknown>([0, 1, 0.3, undefined, 'x', 2]);
+  const event = (): Body => ({
+    id: pick(EVENTS),
+    description: 'An event',
+    actor: 'A',
+    target: 'B',
+    timestamp: date(),
+    metadata: metadata(),
+  });
+  const arc = (): Body => ({
+    id: pick(ARCS),
+    name: 'An arc',
+    ...span(),
+    level: pick([0, 0, 1, 2, undefined]),
+    ...(random() < 0.5 ? { parent_arc_id: pick([...ARCS, null, '']) } : {}),
+    ...(random() < 0.2 ? { metadata: { parentArcId: pick(ARCS) } } : {}),
+  });
+  const eventEdit = (): Body => ({
+    ...(random() < 0.6 ? { timestamp: date() } : {}),
+    ...(random() < 0.4 ? { metadata: metadata() } : {}),
+    ...(random() < 0.2 ? { description: `New ${below(99)}` } : {}),
+  });
+  const arcEdit = (): Body => ({
+    ...(random() < 0.6 ? span() : {}),
+    ...(random() < 0.3 ? { parent_arc_id: pick([...ARCS, null, '']) } : {}),
+    ...(random() < 0.2 ? { level: below(3) } : {}),
+    ...(random() < 0.2 ? { metadata: pick([{}, { note: 1 }, { parentArcId: pick(ARCS) }]) } : {}),
+  });
+  const link = (): Body => ({
+    cause_event_id: pick(EVENTS),
+    effect_event_id: pick(EVENTS),
+    evidence: 'why',
+    weight: score(),
+    confidence: score(),
+  });
+  const several = <T>(make: () => T): T[] => Array.from({ length: 1 + below(4) }, make);
+  const step = (): Body => {
+    const [type, data] = pick<() => [string, Body]>([
+      () => ['create_event', event()],
+      () => ['create_arc', arc()],
+      () => ['create_relationship', link()],
+      () => ['update_event', { id: pick(EVENTS), ...eventEdit() }],
+      () => ['update_arc', { id: pick(ARCS), ...arcEdit() }],
+      () => ['delete_event', { id: pick(EVENTS) }],
+      () => ['delete_arc', { id: pick(ARCS) }],
+    ])();
+    return { type, data };
+  };
+
+  const send = async (method: 'post' | 'put' | 'delete', url: string, body?: unknown): Promise<string> => {
+    const { status, body: answer } = await api.send(method, url, graphId, body);
+    if (status >= 500) throw new Error(`${status} ${method} ${url} ${JSON.stringify(body)}: ${JSON.stringify(answer)}`);
+    return `${status} ${method} ${url} ${JSON.stringify(body)}`;
+  };
+  /** A write in process, whose refusal is an error. */
+  const attempt = async (what: string, write: () => Promise<unknown>): Promise<string> =>
+    write().then(
+      () => `ok ${what}`,
+      (error: Error) => `refused ${what}: ${error.message}`
+    );
+
+  const writes: Array<() => Promise<string>> = [
+    () => send('post', '/api/events', event()),
+    () => send('post', '/api/events', event()),
+    () => send('post', '/api/arcs', arc()),
+    () => send('post', '/api/arcs', arc()),
+    () => send('put', `/api/events/${pick(EVENTS)}`, eventEdit()),
+    () => send('put', `/api/arcs/${pick(ARCS)}`, arcEdit()),
+    () => send('delete', `/api/events/${pick(EVENTS)}`),
+    () => send('delete', `/api/arcs/${pick(ARCS)}`),
+    () => {
+      const { cause_event_id: causeEventId, effect_event_id: effectEventId, ...relationship } = link();
+      const id = random() < 0.3 ? { id: pick([...EVENTS, ...ARCS, 'l1']) } : {};
+      return send(pick(['post', 'post', 'put'] as const), '/api/causal/link', {
+        causeEventId,
+        effectEventId,
+        relationship: { type: 'direct', ...relationship },
+        ...id,
+      });
+    },
+    () => {
+      const [kind, make] = pick<[string, () => Body]>([
+        ['events', event],
+        ['arcs', arc],
+        ['relationships', link],
+      ]);
+      return send('post', `/api/batch/${kind}`, {
+        [kind]: several(make),
+        validation: pick(['strict', 'lenient', 'skip']),
+      });
+    },
+    () => send('post', '/api/batch/transaction', { operations: several(step), atomic: pick([true, false]) }),
+    () => {
+      const { description, timestamp, metadata: given } = event();
+      const body = { description, timestamp, actor: 'A', target: 'B', metadata: given } as Parameters<
+        DirectEngine['createEvent']
+      >[1];
+      return attempt(`direct event ${JSON.stringify(body)}`, () => engine.createEvent(graphId, body));
+    },
+    () => {
+      const { start_time: startTime, end_time: endTime } = span();
+      const body = { name: 'Direct', startTime, endTime, parentArcId: random() < 0.5 ? pick(ARCS) : undefined };
+      return attempt(`direct arc ${JSON.stringify(body)}`, () => engine.createArc(graphId, body));
+    },
+    async () => {
+      const latest = await api.container.graphRepository.getLatestVersion(graphId);
+      const version = below((latest?.version ?? 0) + 1);
+      return attempt(`rollback to ${version}`, () => api.container.graphService.rollbackGraph(graphId, version));
+    },
+  ];
+  writes.push(
+    () => stream('event', event()),
+    () => stream('arc', arc()),
+    () => {
+      const { relationship_type: _type, ...body } = link();
+      return stream('relationship', body);
+    }
+  );
+  return async () => {
+    log.push(await pick(writes)());
+  };
+}
+
+/** A stream open on one graph: sends a message and answers how it was acknowledged. */
+async function openStream(
+  graphId: string
+): Promise<{ write: (type: string, data: Body) => Promise<string>; close: () => void }> {
+  const { body } = await api.send('post', '/api/stream/token', graphId, {}).expect(201);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${STREAM_PATH}?token=${body.token}`);
+  const waiting = new Map<string, (answer: string) => void>();
+  let sent = 0;
+  await new Promise<void>((resolve, reject) => {
+    socket.on('error', reject);
+    socket.on('message', (raw) => {
+      const message = JSON.parse(String(raw)) as {
+        type: string;
+        requestId?: string;
+        success?: boolean;
+        error?: string;
+      };
+      if (message.type === 'auth_result') resolve();
+      if (message.type === 'ack')
+        waiting.get(message.requestId!)?.(message.success ? 'ok' : `refused ${message.error}`);
+    });
+  });
+  return {
+    write: (type, data) =>
+      new Promise((resolve) => {
+        const requestId = `r${sent++}`;
+        waiting.set(requestId, (answer) => resolve(`${answer} stream ${type} ${JSON.stringify(data)}`));
+        socket.send(JSON.stringify({ type, requestId, data }));
+      }),
+    close: () => socket.close(),
+  };
+}
+
+describe('any writes the app accepts', () => {
+  it.each(SEEDS)(
+    'leave a graph that exports, imports and checks clean (seed %i)',
+    { timeout: 60_000 },
+    async (seed) => {
+      const graphId = await api.newGraph(`Seed ${seed}`);
+      const random = numbersOf(seed);
+      const log: string[] = [];
+      const stream = await openStream(graphId);
+      const write = writerOf(graphId, random, log, stream.write);
+      for (let done = 1; done <= WRITES; done++) {
+        if (random() < 0.25) await Promise.all([write(), write(), write()]);
+        else await write();
+        if (done % CHECK_EVERY !== 0) continue;
+        const said = `seed ${seed}, after:\n${log.slice(-15).join('\n')}`;
+
+        const document = await api.exportOf(graphId);
+        expect(document.metadata.adjustments, said).toBeUndefined();
+        const imported = await api.importNew(document);
+        expect(imported.errors ?? [], said).toEqual([]);
+        expect(imported.success, said).toBe(true);
+
+        const constraints = (await api.send('get', '/api/temporal/constraints', graphId)).body.data;
+        expect(constraints.violations, said).toEqual([]);
+        const { events, arcs, causalRelationships: relationships } = document.data;
+        const checked = (await api.send('post', '/api/validate/graph', graphId, { events, arcs, relationships })).body;
+        expect(checked.errors, said).toEqual({ temporal: [], causal: [], referential: [], data: [] });
+
+        const scoped = await api.container.graphScopedRepositories(graphId);
+        const idsOf = (list: Array<{ id: string }>): string[] => list.map(({ id }) => id).sort();
+        expect(idsOf(await scoped.eventRepository.findAll()), said).toEqual(idsOf(events));
+        expect(idsOf(await scoped.arcRepository.findAll()), said).toEqual(idsOf(arcs));
+        expect(idsOf(await scoped.causalService.getAllRelationships()), said).toEqual(idsOf(relationships));
+      }
+      stream.close();
+      // A run in which nearly everything is refused would prove nothing.
+      expect(log.filter((line) => /^(2\d\d|ok)/.test(line)).length).toBeGreaterThan(WRITES / 5);
+    }
+  );
+});

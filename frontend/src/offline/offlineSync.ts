@@ -84,7 +84,7 @@ export type { MutationSender, RejectedMutation, ReplayResult }
  */
 const MUTATION_REQUEST_TIMEOUT_MS = 30000
 
-/** A soft-deleted graph still answers 200, with `status: 'deleted'`. */
+/** A server from before deleted graphs answered 404 answers 200 for one, with `status: 'deleted'`. */
 async function graphIsDeleted(response: Response): Promise<boolean> {
   try {
     const body = (await response.json()) as { data?: { status?: string }; status?: string }

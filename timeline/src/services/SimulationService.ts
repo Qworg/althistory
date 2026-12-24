@@ -359,6 +359,18 @@ export class SimulationService {
       if (!dryRun) {
         // The milestone, its link and their versions in one turn on the graph.
         await withGraphWrite(graphId, async () => {
+          // Another write may have changed or deleted the event this one
+          // follows while the run waited its turn: it is read again, and judged
+          // as it is now.
+          const from = await repositories.eventRepository.findById(precursor.id);
+          if (!from) {
+            throw new NotFoundError(
+              `The simulation stopped at step ${index + 1}: the event it was to follow has been deleted`,
+              'Event',
+              precursor.id
+            );
+          }
+          repositories.temporalService.preventTemporalParadox(from, event);
           const persisted = await repositories.eventRepository.create({
             description: event.description,
             actor: event.actor,
@@ -379,7 +391,7 @@ export class SimulationService {
           kept.events.push(persisted.id);
 
           const relationship = this.buildRelationship(stepDomain, pressure, aggressiveness);
-          const link = await repositories.causalService.createCausalLink(precursor, persisted, relationship);
+          const link = await repositories.causalService.createCausalLink(from, persisted, relationship);
           try {
             await this.record(
               graphId,

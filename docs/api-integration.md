@@ -414,8 +414,10 @@ Every door that writes (`POST`/`PUT /api/events`, `/api/arcs`,
 `/api/causal/link`, every `POST /api/batch/*` route and the [write stream](#writing-over-a-websocket))
 applies the same rules, which are the importer's too, and
 `POST /api/causal/validate`, `POST /api/validate/graph` and
-`POST /api/validate/incremental` check by them, so a check passes exactly what a
-write would store, and what a graph holds its export can restore:
+`POST /api/validate/incremental` check by them, and what a graph holds its
+export can restore. (`POST /api/validate/graph` checks a graph as an import
+would: what an import takes but no write does -- an id with a slash, text over
+its limit, an event in an arc that is not there -- is among its `warnings`.)
 
 - **An event lies within the arc it is placed in.** `metadata.arcId` names an arc
   of the graph (a `400` otherwise), and the event's date is within its span
@@ -425,8 +427,9 @@ write would store, and what a graph holds its export can restore:
   so one transaction can move an arc and its events together. A graph from
   before this rule can hold events outside their arc: they can still be edited,
   as long as the edit does not take them further out, `GET
-  /api/temporal/constraints` lists them, and an export
-  [writes them without the arc](export-format.md#what-an-export-settles).
+  /api/temporal/constraints` lists them, as it lists whatever else an import
+  would refuse, and an export
+  [writes them without the arc and keeps the originals](export-format.md#what-an-export-settles).
 - **An `id` a client gives is usable text**: not empty, no space at its ends, at
   most 200 characters, no slash, backslash or control character. `metadata`, if
   given, is an object.
@@ -482,7 +485,9 @@ write would store, and what a graph holds its export can restore:
   a pass. It reports, as conflicts, what a write would refuse: missing fields,
   text over its limit, a link without evidence or of an unknown type, and a
   link whose cause follows its effect; an event outside its arc, or an arc outside
-  its parent, among the additions or in the graph; an unusable or repeated `id`;
+  its parent or at a level that does not fit it, or that is its own ancestor,
+  among the additions or in the graph; an unusable or repeated `id`, or one the
+  graph has for another kind of record;
   and a link from an event to itself, or one that closes a loop. An item that is
   not an object is a `400`.
 - **Writes to one graph take turns.** Each request reads, checks and writes as

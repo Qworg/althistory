@@ -199,7 +199,7 @@ describe('write integrity', () => {
       expect(await constraints(g)).toEqual([]);
     });
 
-    it('is reported, and its export restores without that arc, the arc kept in metadata', async () => {
+    it('is reported, and its export restores without that arc, the arc kept in the adjustments', async () => {
       const g = await oldGraph();
       expect(await constraints(g)).toEqual([
         expect.objectContaining({
@@ -209,14 +209,25 @@ describe('write integrity', () => {
         }),
       ]);
       const document = await exportOf(g);
-      expect(document.metadata.adjustments).toEqual({ eventsUnplaced: 1 });
-      expect(document.data.events.find((e) => e.id === 'out')!.metadata).toEqual({ note: 'n', unplacedArcId: 'v' });
+      expect(document.metadata.adjustments).toEqual({
+        counts: { eventsUnplaced: 1 },
+        changed: [
+          {
+            type: 'event',
+            id: 'out',
+            reasons: [expect.stringMatching(/falls outside arc "Victorian"/)],
+            original: { metadata: { note: 'n', arcId: 'v' } },
+          },
+        ],
+        leftOut: [],
+      });
+      expect(document.data.events.find((e) => e.id === 'out')!.metadata).toEqual({ note: 'n' });
       expect(document.data.events.find((e) => e.id === 'in')!.metadata).toEqual({ arcId: 'v' });
       // The streamed file is the same document, with the same checksum.
       const file = await container.exportService.exportToFile({ graphId: g, scope: 'full', includeProvenance: false });
       const streamed = JSON.parse(await fs.readFile(file, 'utf8'));
       expect(streamed.metadata.checksum).toBe(document.metadata.checksum);
-      expect(streamed.metadata.adjustments).toEqual({ eventsUnplaced: 1 });
+      expect(streamed.metadata.adjustments).toEqual(document.metadata.adjustments);
       const copy = await restore(g);
       expect(await constraints(copy)).toEqual([]);
       // The graph itself is as it was.
@@ -294,7 +305,10 @@ describe('write integrity', () => {
       ]);
       const document = await exportOf(g);
       expect(document.data.causalRelationships).toEqual([]);
-      expect(document.metadata.adjustments).toEqual({ linksLeftOut: 1 });
+      expect(document.metadata.adjustments).toMatchObject({
+        counts: { linksLeftOut: 1 },
+        leftOut: [{ id: 'dangling', record: { evidence: 'e' } }],
+      });
       await restore(g);
       await send('delete', '/api/causal/link', g, { causeEventId: 'a', effectEventId: 'gone' }).expect(200);
       expect(await constraints(g)).toEqual([]);
@@ -336,7 +350,10 @@ describe('write integrity', () => {
       expect((await constraints(g)).map(({ rule }) => rule)).toEqual(['link_score', 'link_score']);
       const document = await exportOf(g);
       expect(document.data.causalRelationships[0]).toMatchObject({ weight: 0.5, confidence: 0.7 });
-      expect(document.metadata.adjustments).toEqual({ scoresReset: 1 });
+      expect(document.metadata.adjustments).toMatchObject({
+        counts: { scoresReset: 1 },
+        changed: [{ original: { weight: 'banana', confidence: null } }],
+      });
       await restore(g);
     });
   });
@@ -428,7 +445,9 @@ describe('write integrity', () => {
       const outside = await report({ arcs: [decade], events: [event('e', '1900', { arcId: 'd' })] });
       expect(outside.body.errors.temporal).toHaveLength(1);
       const nowhere = await report({ events: [event('e', '1900', { arcId: 'nope' })] });
-      expect(nowhere.body.errors.referential).toHaveLength(1);
+      // An import takes it without the arc, so it is said and not refused.
+      expect(nowhere.body.valid).toBe(true);
+      expect(nowhere.body.warnings.map((w: { message: string }) => w.message).join()).toMatch(/nope/);
 
       const scores = await report({
         events: [event('a', '1900'), event('b', '1901')],

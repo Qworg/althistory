@@ -44,7 +44,6 @@ import {
   formatHistoricalDateAt,
   storedCalendarSet,
 } from '@althistory/calendar';
-import { isScore } from './entityRules';
 
 /** A write to a live entity that should be reflected in one named graph's version. */
 export type EntityWriteOperation = 'create' | 'update';
@@ -999,33 +998,16 @@ export class GraphWriteVersioningService {
    * does not hold it: only the head and an export do.
    */
   async danglingLinks(graphId: string): Promise<DanglingLink[]> {
-    return (await this.unsoundLinks(graphId)).dangling;
-  }
-
-  /**
-   * The head's links an import would not take: {@link danglingLinks}, and
-   * those whose weight or confidence is no number from 0 to 1. The live store
-   * reads such a score as its default, so only the head shows it.
-   */
-  async unsoundLinks(graphId: string): Promise<{
-    dangling: DanglingLink[];
-    scores: Array<{ id: string; field: 'weight' | 'confidence'; value: unknown }>;
-  }> {
     const { relationships } = this.graphRepository.checkoutSelected
       ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' })
       : await this.graphRepository.checkout(graphId);
-    if (Object.keys(relationships).length === 0) return { dangling: [], scores: [] };
+    if (Object.keys(relationships).length === 0) return [];
     const events = new Set(
       this.graphRepository.getHeadIds
         ? await this.graphRepository.getHeadIds(graphId, 'event')
         : Object.keys((await this.graphRepository.checkout(graphId)).events)
     );
-    const scores = Object.entries(relationships).flatMap(([id, rel]) =>
-      (['weight', 'confidence'] as const)
-        .filter((field) => !isScore(rel[field]))
-        .map((field) => ({ id, field, value: rel[field] }))
-    );
-    const dangling = Object.entries(relationships).flatMap(([id, rel]) => {
+    return Object.entries(relationships).flatMap(([id, rel]) => {
       const cause = String(rel.cause_event_id);
       const effect = String(rel.effect_event_id);
       const missing =
@@ -1036,7 +1018,6 @@ export class GraphWriteVersioningService {
             : undefined;
       return missing === undefined ? [] : [{ id, cause_event_id: cause, effect_event_id: effect, missing }];
     });
-    return { dangling, scores };
   }
 
   /**

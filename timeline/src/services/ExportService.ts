@@ -11,7 +11,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
-import { type ExportAdjustments, exportableData } from './exportable';
+import { type ExportAdjustments, type SettledGraph, missingGraphs, settleGraph } from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
 import { NotFoundError } from '../utils/errors';
 import { createLogger, ILogger } from '../utils/logger';
@@ -39,7 +39,10 @@ export interface ExportMetadata {
   graphVersion: number;
   checksum: string;
   filters?: ExportFilters;
-  /** What was settled so that the document can be imported; absent when nothing was (see exportable.ts). */
+  /**
+   * What was changed or left out so that the document can be imported, whole;
+   * absent when nothing was (see exportable.ts). Outside the checksum.
+   */
   adjustments?: ExportAdjustments;
   /** The graph's own calendar, when it has one. Outside the checksum, like the rest of `metadata`. */
   calendar?: WorldCalendarSet;
@@ -197,6 +200,8 @@ export interface ExportResult {
 export interface ExportHooks {
   onPhase?: (phase: 'hashing' | 'writing') => void;
   onProgress?: (fraction: number) => void;
+  /** Told what the document changes or leaves out so that it can be imported; not called when nothing. */
+  onAdjusted?: (counts: ExportAdjustments['counts']) => void;
 }
 
 export interface ExportServiceConfig {
@@ -352,7 +357,7 @@ export class ExportService {
     }
 
     // Convert to export format, as an import takes it back
-    const settled = exportableData(scoped, options.graphId, data.arcs);
+    const settled = await this.settle(scoped, data, options.graphId, graph.calendar);
     scoped = settled.data;
     const exportData = this.convertToExportFormat(scoped);
 
@@ -402,6 +407,26 @@ export class ExportService {
       size,
       entityCount: this.countExportDataEntities(exportData),
     };
+  }
+
+  /** What the document holds of `scoped`, a part or all of the graph's `data`: what an import takes back. */
+  private async settle(
+    scoped: ResolvedGraphData,
+    data: ResolvedGraphData,
+    graphId: string,
+    calendar: WorldCalendarSet | undefined
+  ): Promise<SettledGraph> {
+    return settleGraph(scoped, {
+      graphId,
+      arcs: data.arcs,
+      calendar,
+      missingGraphs: await missingGraphs(scoped, graphId, (id) => this.graphIsThere(id)),
+    });
+  }
+
+  /** Whether the importer would find a graph a record names (a deleted one's record is still there). */
+  private async graphIsThere(graphId: string): Promise<boolean> {
+    return (await this.graphRepository.findById(graphId)) !== null;
   }
 
   /**
@@ -507,11 +532,14 @@ export class ExportService {
     const versionRef = await this.resolveVersionRef(options);
     const data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
 
-    const { data: scoped, adjustments } = exportableData(
+    const { data: scoped, adjustments } = await this.settle(
       options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
+      data,
       options.graphId,
-      data.arcs
+      graph.calendar
     );
+
+    if (adjustments) hooks.onAdjusted?.(adjustments.counts);
 
     const filePath = outputPath || path.join(this.dataDir, 'exports', `export_${options.graphId}_${Date.now()}.json`);
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
