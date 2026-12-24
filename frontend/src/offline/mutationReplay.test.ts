@@ -93,6 +93,18 @@ describe('replay failure classification', () => {
     expect(readMutationQueue().map(({ id }) => id)).toEqual([held.id, after.id])
   })
 
+  it('does not send a write discarded while an earlier one was on its way (#178)', async () => {
+    const first = enqueueMutation({ method: 'POST', url: '/events' })
+    enqueueMutation({ method: 'POST', url: '/arcs' })
+    // Discard pressed (in this tab or another) during the first send.
+    const send = vi.fn<MutationSender>().mockImplementation(async () => clearMutationQueue())
+
+    const result = await replayMutationQueue(send)
+
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ replayed: [first.id], rejected: [], remaining: 0 })
+  })
+
   it.each([400, 404, 409, 422])(
     'removes a write the server permanently rejected with HTTP %i',
     async (status) => {

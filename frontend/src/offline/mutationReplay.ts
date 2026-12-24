@@ -226,6 +226,9 @@ async function executeReplayPass(
   for (const mutation of snapshot) {
     if (!checkOnline()) break
 
+    // Discarded since the snapshot, perhaps in another tab: it is not to be sent.
+    if (!readMutationQueue().some((queued) => queued.id === mutation.id)) continue
+
     if (options.holdWhen?.(mutation)) {
       held = true
       break
