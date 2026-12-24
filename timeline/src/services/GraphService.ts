@@ -39,11 +39,13 @@ import {
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
 import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
-import { problemsMade } from './mergeExportCheck';
+import { stronglyConnected, successors } from './importPlan';
+import { gapOf, problemsMade } from './mergeExportCheck';
 import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import {
+  type AxisTime,
   type WorldCalendarSet,
   calendarSetFromInput,
   sameCalendarSet,
@@ -104,7 +106,55 @@ export interface GraphServiceConfig {
    * `mergeExportCheck.ts`). A merge that would break one is refused; without
    * the check, only the merge's own checks are made.
    */
-  exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<GraphProblem[]>;
+  exportProblems?: (graph: IGraph, data: ResolvedGraphData, everyFault?: boolean) => Promise<GraphProblem[]>;
+}
+
+/** The events a link joins, under any name an older version gave them. */
+const linkEnds = (link: Record<string, unknown>): [cause: string | undefined, effect: string | undefined] => [
+  (link.cause_event_id || link.causeEventId || link.causeId) as string | undefined,
+  (link.effect_event_id || link.effectEventId || link.effectId) as string | undefined,
+];
+
+/** The links between two events at one moment, which alone can close a loop of causes. */
+function simultaneousLinks({ events, relationships }: ResolvedGraphData): Array<{ from: string; to: string }> {
+  const timeOf = (id: string): AxisTime | null =>
+    hasOwn(events, id) ? toAxisTime(events[id].timestamp || events[id].time) : null;
+  return Object.values(relationships).flatMap((link) => {
+    const [from, to] = linkEnds(link);
+    if (!from || !to || from === to) return [];
+    const time = timeOf(from);
+    return time !== null && time === timeOf(to) ? [{ from, to }] : [];
+  });
+}
+
+/**
+ * The loops of causes in `merged` that go through a link `before` does not have
+ * between the two events at one moment: one for each group of events that lead
+ * to each other. A link inside such a group is always on a loop.
+ */
+function causalCycles(merged: ResolvedGraphData, before: ResolvedGraphData): string[][] {
+  const links = simultaneousLinks(merged);
+  const next = successors(links);
+  const component = stronglyConnected(next);
+  const inLoop = links.filter(({ from, to }) => component.get(from) === component.get(to));
+  if (inLoop.length === 0) return [];
+  const edge = ({ from, to }: { from: string; to: string }): string => JSON.stringify([from, to]);
+  const had = new Set(simultaneousLinks(before).map(edge));
+  const said = new Set<number>();
+  return inLoop.flatMap((link) => {
+    const group = component.get(link.from)!;
+    if (said.has(group) || had.has(edge(link))) return [];
+    said.add(group);
+    // The shortest way back from the effect to the cause.
+    const cameFrom = new Map<string, string>([[link.to, link.from]]);
+    for (const id of cameFrom.keys()) {
+      if (id === link.from) break;
+      for (const effect of next.get(id) ?? []) if (!cameFrom.has(effect)) cameFrom.set(effect, id);
+    }
+    const back = [link.from];
+    for (let id = cameFrom.get(link.from)!; id !== link.from; id = cameFrom.get(id)!) back.unshift(id);
+    return [[link.from, ...back]];
+  });
 }
 
 /** The graph a branch was made from, when it is deleted. */
@@ -1125,10 +1175,14 @@ export class GraphService {
       const now = await this.exportProblems(targetGraph, result.merged);
       // A problem the target has already is not this merge's doing, and refusing
       // every merge for it would make the graph unmergeable rather than repair it.
-      const { made, kept } = problemsMade(
-        now,
-        now.length > 0 ? await this.exportProblems(targetGraph, targetData) : []
-      );
+      const had =
+        now.length > 0
+          ? [
+              ...(await this.exportProblems(targetGraph, targetData)),
+              ...(await this.exportProblems(targetGraph, targetData, true)),
+            ]
+          : [];
+      const { made, kept } = problemsMade(now, had);
       const said = new Set(anomalies.map((anomaly) => anomaly.type));
       for (const { rule, entityType, entityId, message } of made) {
         // Named above already, in the terms of the merge.
@@ -1222,11 +1276,20 @@ export class GraphService {
       Object.entries(target[`${type}s`]).map(([id, data]) => ({ type, id, data }))
     );
     const nothing: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    const identity = ({ type, details }: MergeAnomaly): string => JSON.stringify([type, details]);
-    const held = new Set(
-      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => identity(each))
+    // An inversion is one link's, and the merge's only when the cause now follows its effect by more.
+    const identity = ({ type, details }: MergeAnomaly): string =>
+      JSON.stringify([type, type === 'temporal_inversion' ? details?.relationshipId : details]);
+    const gap = ({ details }: MergeAnomaly): bigint => gapOf(details?.causeTimestamp, details?.effectTimestamp);
+    const held = new Map(
+      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => [
+        identity(each),
+        each,
+      ])
     );
-    return found.filter((each) => !held.has(identity(each)));
+    return found.filter((each) => {
+      const was = held.get(identity(each));
+      return !was || (each.type === 'temporal_inversion' && gap(each) > gap(was));
+    });
   }
 
   /** The anomalies that rest on what `changes` names; a loop `before` holds as it is, is not among them. */
@@ -1253,94 +1316,9 @@ export class GraphService {
       ...changes.deleted.filter((c) => c.type === 'event').map((c) => c.id),
     ]);
 
-    // 1. Causal cycle detection on candidate relationships
-    const adj = new Map<string, string[]>();
-    // The relationship each edge came from, so a cycle can be traced back to
-    // the relationships involved.
-    const edgeSource = new Map<string, string[]>();
-    for (const [relId, rel] of Object.entries(candidateRels)) {
-      const causeId = (rel.cause_event_id || rel.causeEventId || rel.causeId) as string | undefined;
-      const effectId = (rel.effect_event_id || rel.effectEventId || rel.effectId) as string | undefined;
-      if (causeId && effectId) {
-        if (causeId === effectId && changedRelIds.has(relId)) {
-          anomalies.push({
-            type: 'causal_cycle',
-            message: `Self-causation detected: event ${causeId} cannot cause itself`,
-            details: { relationshipId: relId, cycle: [causeId, effectId] },
-          });
-        }
-        const list = adj.get(causeId) || [];
-        list.push(effectId);
-        adj.set(causeId, list);
-        const sources = edgeSource.get(causeId) || [];
-        sources.push(relId);
-        edgeSource.set(causeId, sources);
-      }
-    }
-
-    // DFS for unique directed cycle detection
-    const cycles: string[][] = [];
-    const foundCycles = new Set<string>();
-    const globalVisited = new Set<string>();
-
-    for (const startNode of adj.keys()) {
-      if (globalVisited.has(startNode)) continue;
-
-      const visited = new Set<string>();
-      const recursionStack = new Set<string>();
-      const path: string[] = [];
-
-      const dfs = (node: string): void => {
-        visited.add(node);
-        recursionStack.add(node);
-        path.push(node);
-
-        const neighbors = adj.get(node) || [];
-        for (const neighbor of neighbors) {
-          if (!visited.has(neighbor)) {
-            dfs(neighbor);
-          } else if (recursionStack.has(neighbor)) {
-            const cycleStart = path.indexOf(neighbor);
-            const cycle = [...path.slice(cycleStart), neighbor];
-            const nodesWithoutEnd = cycle.slice(0, -1);
-            if (nodesWithoutEnd.length > 0) {
-              const minNode = nodesWithoutEnd.reduce((m, n) => (n < m ? n : m), nodesWithoutEnd[0]);
-              const minIdx = nodesWithoutEnd.indexOf(minNode);
-              const normalized = [...nodesWithoutEnd.slice(minIdx), ...nodesWithoutEnd.slice(0, minIdx), minNode];
-              const cycleKey = normalized.join('->');
-              if (!foundCycles.has(cycleKey)) {
-                foundCycles.add(cycleKey);
-                cycles.push(cycle);
-              }
-            }
-          }
-        }
-
-        path.pop();
-        recursionStack.delete(node);
-      };
-
-      dfs(startNode);
-      for (const v of visited) {
-        globalVisited.add(v);
-      }
-    }
-
-    const edge = (causeId: unknown, effectId: unknown): string => JSON.stringify([causeId, effectId]);
-    const edgesBefore = new Set(
-      cycles.length > 0
-        ? Object.values(before.relationships).map((rel) => edge(rel.cause_event_id, rel.effect_event_id))
-        : []
-    );
-    for (const cycle of cycles) {
-      // A cycle that the merge did not touch is not this merge's doing.
-      const involvesChange = cycle.some(
-        (eventId) =>
-          changedEventIds.has(eventId) || (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
-      );
-      if (!involvesChange) continue;
-      if (cycle.slice(1).every((effectId, at) => edgesBefore.has(edge(cycle[at], effectId)))) continue;
-
+    // 1. Causal cycles, which only links between events at one moment can close:
+    // any other link moves forward in time, or is an inversion and said below.
+    for (const cycle of causalCycles(merged, before)) {
       anomalies.push({
         type: 'causal_cycle',
         message: `Causal cycle detected: ${cycle.join(' -> ')}`,
@@ -1348,10 +1326,20 @@ export class GraphService {
       });
     }
 
+    for (const [relId, rel] of Object.entries(candidateRels)) {
+      const [causeId, effectId] = linkEnds(rel);
+      if (causeId && causeId === effectId && changedRelIds.has(relId)) {
+        anomalies.push({
+          type: 'causal_cycle',
+          message: `Self-causation detected: event ${causeId} cannot cause itself`,
+          details: { relationshipId: relId, cycle: [causeId, effectId] },
+        });
+      }
+    }
+
     // 2. Temporal inversions & orphan checks
     for (const [relId, rel] of Object.entries(candidateRels)) {
-      const causeId = (rel.cause_event_id || rel.causeEventId || rel.causeId) as string | undefined;
-      const effectId = (rel.effect_event_id || rel.effectEventId || rel.effectId) as string | undefined;
+      const [causeId, effectId] = linkEnds(rel);
       if (!causeId || !effectId) continue;
 
       // The relationship itself changed, or one of its endpoints did: a

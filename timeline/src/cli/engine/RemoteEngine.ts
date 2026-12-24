@@ -53,7 +53,7 @@ import {
   ExitCode,
 } from '../utils/exitCodes';
 import { toGenerationResultDto } from './simulationMapper';
-import { GraphValidator, CrossGraphLookup, ScopedGraphServices } from '../validation/GraphValidator';
+import { GraphValidator, CrossGraphLookup, ScopedGraphServices, isNotFoundError } from '../validation/GraphValidator';
 import { exportResult } from '../export/GraphExporter';
 import { isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { readDocumentArgument } from '../utils/userPath';
@@ -1493,23 +1493,26 @@ export class RemoteEngine implements IEngine {
   }
 
   /**
-   * Send one write of a repair, and again while another change holds the graph:
-   * direct mode waits its turn too, and half a repair (a link removed, its
-   * reversal refused) is worse than a late one.
+   * Make one repair, and again while another change holds the graph: direct
+   * mode waits its turn too, and half a repair (a link removed, its reversal
+   * refused) is worse than a late one. What was read before the first wait may
+   * be out of date after it, for this repair and for every later one.
    */
-  private async repairWrite<T>(repairs: RepairProgress, send: () => Promise<T>): Promise<T> {
-    for (let waited = 0; ; ) {
-      try {
-        const answer = await send();
-        repairs.saved += 1;
-        return answer;
-      } catch (err) {
-        if (!isGraphBusy(err) || waited >= REPAIR_WAIT_MS) throw err;
-        const wait = retryAfterMs(err) ?? 1000;
-        waited += wait;
-        await this.sleep(wait);
+  private repairAttempts(): NonNullable<ScopedGraphServices['attempt']> {
+    let stale = false;
+    return async (repair) => {
+      for (let waited = 0; ; ) {
+        try {
+          return await repair(stale);
+        } catch (err) {
+          if (!isGraphBusy(err) || waited >= REPAIR_WAIT_MS) throw err;
+          const wait = retryAfterMs(err) ?? 1000;
+          waited += wait;
+          stale = true;
+          await this.sleep(wait);
+        }
       }
-    }
+    };
   }
 
   /**
@@ -1517,13 +1520,20 @@ export class RemoteEngine implements IEngine {
    * uses, so both engines run the same validator.
    */
   private remoteScopedServices(graphId: string, repairs: RepairProgress): ScopedGraphServices {
+    const saved = async <T>(write: Promise<T>): Promise<T> => {
+      const answer = await write;
+      repairs.saved += 1;
+      return answer;
+    };
     const findEvent = async (id: string): Promise<Event | null> => {
       try {
         const res = await this.client.get(`/api/events/${segment(id)}`, {
           headers: this.graphHeaders(graphId),
         });
         return this.toEvent(unwrap(res.data));
-      } catch {
+      } catch (err) {
+        // An answer that says nothing of the record is not one that it is gone.
+        if (!isNotFoundError(err)) throw err;
         return null;
       }
     };
@@ -1534,12 +1544,15 @@ export class RemoteEngine implements IEngine {
           headers: this.graphHeaders(graphId),
         });
         return this.toArc(unwrap(res.data));
-      } catch {
+      } catch (err) {
+        // An answer that says nothing of the record is not one that it is gone.
+        if (!isNotFoundError(err)) throw err;
         return null;
       }
     };
 
     return {
+      attempt: this.repairAttempts(),
       eventRepository: {
         findAll: async (): Promise<Event[]> => {
           const events = await this.fetchAll('/api/events', graphId);
@@ -1547,7 +1560,7 @@ export class RemoteEngine implements IEngine {
         },
         findById: findEvent,
         update: async (id, updates): Promise<Event | null> => {
-          const res = await this.repairWrite(repairs, () =>
+          const res = await saved(
             this.client.put(
               `/api/events/${segment(id)}`,
               {
@@ -1563,7 +1576,7 @@ export class RemoteEngine implements IEngine {
           return this.toEvent(unwrap(res.data));
         },
         delete: async (id: string): Promise<boolean> => {
-          await this.repairWrite(repairs, () =>
+          await saved(
             this.client.delete(`/api/events/${segment(id)}`, {
               headers: this.graphHeaders(graphId),
             })
@@ -1578,7 +1591,7 @@ export class RemoteEngine implements IEngine {
         },
         findById: findArc,
         update: async (id, updates): Promise<Arc | null> => {
-          const res = await this.repairWrite(repairs, () =>
+          const res = await saved(
             this.client.put(
               `/api/arcs/${segment(id)}`,
               {
@@ -1595,7 +1608,7 @@ export class RemoteEngine implements IEngine {
           return this.toArc(unwrap(res.data));
         },
         delete: async (id: string): Promise<boolean> => {
-          await this.repairWrite(repairs, () =>
+          await saved(
             this.client.delete(`/api/arcs/${segment(id)}`, {
               headers: this.graphHeaders(graphId),
             })
@@ -1624,7 +1637,7 @@ export class RemoteEngine implements IEngine {
           });
         },
         createCausalLink: async (cause: Event, effect: Event, relationship: CausalRelationship) => {
-          await this.repairWrite(repairs, () =>
+          await saved(
             this.client.post(
               '/api/causal/link',
               {
@@ -1642,7 +1655,7 @@ export class RemoteEngine implements IEngine {
           );
         },
         deleteCausalLink: async (causeId: string, effectId: string) => {
-          await this.repairWrite(repairs, () =>
+          await saved(
             this.client.delete('/api/causal/link', {
               data: { causeEventId: causeId, effectEventId: effectId },
               headers: this.graphHeaders(graphId),

@@ -9,6 +9,7 @@ import type { Express } from 'express';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { requestTimeout } from '@/api/middleware';
 import { type LocalApi, localApi } from '@/test/localApi';
+import { DirectEngine } from '@/cli/engine/DirectEngine';
 import { RemoteEngine } from '@/cli/engine/RemoteEngine';
 import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
 import { GenerationCancelledError } from '@/cli/generator/GenerationHooks';
@@ -171,6 +172,56 @@ describe('background work and work half done', () => {
   });
 });
 
+describe('a write of the command line in process', () => {
+  const engine = new DirectEngine();
+  const state = async (): Promise<string> => JSON.stringify(await api.container.graphRepository.checkout(graph));
+  const arc = { name: 'line', startTime: '1890', endTime: '1910' };
+  const dated = { description: 'line', actor: 'a', target: 'b', timestamp: '1900' };
+  let line: string;
+  let one: string;
+  let two: string;
+  let three: string;
+
+  beforeAll(async () => {
+    line = (await engine.createArc(graph, arc)).id;
+    one = (await engine.createEvent(graph, dated)).id;
+    two = (await engine.createEvent(graph, dated)).id;
+    three = (await engine.createEvent(graph, dated)).id;
+    await engine.createCausalLink(graph, { causeId: one, effectId: two, reasoning: 'it led to it' });
+  });
+
+  it.each<[string, () => Promise<unknown>, changes?: boolean]>([
+    ['createEvent', () => engine.createEvent(graph, { ...dated, description: 'another' })],
+    ['updateEvent', () => engine.updateEvent(graph, one, { description: 'said anew' })],
+    ['assignEventToArc', () => engine.assignEventToArc(graph, one, line)],
+    ['createArc', () => engine.createArc(graph, { ...arc, name: 'another' })],
+    ['updateArc', () => engine.updateArc(graph, line, { name: 'renamed' })],
+    ['deleteCausalLink', () => engine.deleteCausalLink(graph, one, two)],
+    [
+      'createCausalLink',
+      () => engine.createCausalLink(graph, { causeId: one, effectId: two, reasoning: 'it led to it' }),
+    ],
+    ['deleteEvent', () => engine.deleteEvent(graph, three)],
+    ['deleteArc', () => engine.deleteArc(graph, line)],
+    [
+      'ingestText',
+      () => engine.ingestText(graph, 'In 1905, Einstein published his papers in Bern.', { mode: 'pattern' }),
+    ],
+    ['a repair', () => engine.validateGraph(graph, false, true), false],
+  ])('%s waits for its graph', async (_name, write, changes = true) => {
+    const before = await state();
+    const { release, done } = hold();
+    let answered = false;
+    const written = write().then(() => (answered = true));
+    await pause(150);
+    const during = [answered, (await state()) === before];
+    release();
+    await Promise.all([done, written]);
+    expect(during).toEqual([false, true]);
+    expect((await state()) !== before).toBe(changes);
+  });
+});
+
 describe('a repair over HTTP, one request for each change', () => {
   /** A graph with two events, each outside its arc or in one that is `gone`, as an older version could store. */
   async function brokenGraph(gone = false): Promise<string> {
@@ -225,6 +276,70 @@ describe('a repair over HTTP, one request for each change', () => {
     expect(report.repairsApplied).toHaveLength(2);
     expect(report.repairFailures).toBeUndefined();
     expect(waits).toEqual([1000, 1000, 1000]);
+  });
+
+  /** What the other change did, which the repair waited for: written as a whole import or merge is. */
+  const change = async (id: string, modified: Array<{ type: string; id: string; data: Record<string, unknown> }>) => {
+    await api.container.graphRepository.commitChanges(id, { added: [], modified, deleted: [] } as never, 'update');
+    await api.container.liveStoreSyncService.materialize(id);
+  };
+  const during = async (id: string, by: (data: Head) => Parameters<typeof change>[1]) => {
+    const before = await api.container.graphRepository.checkout(id);
+    let changed = false;
+    const report = await repair(id, await busyApp(1, 1), async () => {
+      if (!changed) await change(id, by(before));
+      changed = true;
+    });
+    expect(changed).toBe(true);
+    return { report, after: await api.container.graphRepository.checkout(id) };
+  };
+  type Head = Awaited<ReturnType<typeof api.container.graphRepository.checkout>>;
+
+  it('works a repair of an event out again after the change it waited for, and leaves what that put right', async () => {
+    const { report, after } = await during(await brokenGraph(true), ({ events, arcs }) => [
+      { type: 'event', id: 'in-p', data: { ...events['in-p'], metadata: { arcId: 'no-p', note: 'kept' } } },
+      { type: 'event', id: 'in-q', data: { ...events['in-q'], metadata: { arcId: 'q', note: 'kept' } } },
+      { type: 'arc', id: 'q', data: { ...arcs.q, end_time: '1960-01-01T00:00:00.000Z' } },
+    ]);
+    expect(report.repairsApplied).toHaveLength(1);
+    expect(after.events['in-p'].metadata).toEqual({ note: 'kept' });
+    expect(after.events['in-q'].metadata).toEqual({ arcId: 'q', note: 'kept' });
+  });
+
+  it('works the dates of an arc out again too', async () => {
+    const { report, after } = await during(await brokenGraph(), ({ arcs }) => [
+      { type: 'arc', id: 'p', data: { ...arcs.p, start_time: '1850-01-01T00:00:00.000Z' } },
+      { type: 'arc', id: 'q', data: { ...arcs.q, end_time: '1960-01-01T00:00:00.000Z' } },
+    ]);
+    expect(report.repairsApplied).toHaveLength(1);
+    expect(after.arcs.p).toMatchObject({
+      start_time: '1850-01-01T00:00:00.000Z',
+      end_time: '1950-01-01T00:00:00.000Z',
+    });
+    expect(after.arcs.q.end_time).toBe('1960-01-01T00:00:00.000Z');
+  });
+
+  it('does not turn round a link that the change an earlier repair waited for put in order', async () => {
+    const id = await brokenGraph();
+    const { events, arcs } = await api.container.graphRepository.checkout(id);
+    const link = { cause_event_id: 'late', effect_event_id: 'early', weight: 0.5, confidence: 0.5, evidence: 'x' };
+    const late = { ...events['in-p'], id: 'late', timestamp: '1905-01-01T00:00:00.000Z', metadata: {} };
+    const added = [
+      { type: 'event', id: 'late', data: late },
+      { type: 'event', id: 'early', data: { ...late, id: 'early', timestamp: '1901-01-01T00:00:00.000Z' } },
+      { type: 'relationship', id: 'l', data: { id: 'l', relationship_type: 'direct', ...link } },
+    ];
+    await api.container.graphRepository.commitChanges(id, { added, modified: [], deleted: [] } as never, 'update');
+    await api.container.liveStoreSyncService.materialize(id);
+
+    const end_time = '1960-01-01T00:00:00.000Z';
+    const { report, after } = await during(id, () => [
+      { type: 'arc', id: 'p', data: { ...arcs.p, end_time } },
+      { type: 'arc', id: 'q', data: { ...arcs.q, end_time } },
+      { type: 'event', id: 'late', data: { ...late, timestamp: '1900-01-01T00:00:00.000Z' } },
+    ]);
+    expect(report.repairsApplied).toEqual([]);
+    expect(Object.values(after.relationships)).toMatchObject([link]);
   });
 
   it('says what it saved when it has to stop, not that nothing was', async () => {

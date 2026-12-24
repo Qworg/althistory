@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useRestoreGraph } from '@/hooks/useGraphs'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { getHttpStatus } from './mutationReplay'
 import { discardGraphWrites, releaseGraphWrites } from './offlineSync'
 
@@ -20,6 +21,7 @@ const focusPage = () => document.getElementById('main-view')?.focus({ preventScr
 
 function PromptBody({ graphId, name, count }: { graphId: string; name: string; count: number }) {
   const restore = useRestoreGraph()
+  const changing = useKeyAccess('write:graphs')
   const [confirming, setConfirming] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
 
@@ -83,6 +85,7 @@ function PromptBody({ graphId, name, count }: { graphId: string; name: string; c
               disabled={restore.isPending}
               onClick={() => void handleRestore()}
               className={`${button} bg-ink text-canvas hover:opacity-90`}
+              {...gated(changing)}
             >
               {restore.isPending ? 'Restoring…' : 'Restore the graph'}
             </button>

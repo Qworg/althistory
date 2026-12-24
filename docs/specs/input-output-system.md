@@ -253,9 +253,9 @@ document; it is then kept, drawn apart in the causal graph (2), and exported (4)
 
 1. WHEN an admin views the dashboard THEN the system SHALL display all keys with masked values and usage stats
 2. WHEN creating a key THEN the system SHALL display the full key once with a copy button
-3. WHEN editing a key THEN the system SHALL allow changing permissions and rate limits
+3. WHEN editing a key THEN the system SHALL allow changing permissions, graphs, rate limits and expiry
 4. WHEN viewing usage THEN the system SHALL show requests over time and remaining limits
-5. WHEN revoking a key THEN the system SHALL require confirmation and immediately invalidate it
+5. WHEN revoking a key THEN the system SHALL require confirmation and immediately invalidate it, for good
 
 ### Requirement 21: Local Mode Compatibility
 
@@ -278,5 +278,5 @@ document; it is then kept, drawn apart in the causal graph (2), and exported (4)
 1. WHEN a job is created THEN the system SHALL return immediately with a job ID
 2. WHEN a job is processing THEN the system SHALL update progress percentage
 3. WHEN a job completes THEN the system SHALL store results for retrieval
-4. WHEN a job has a webhook configured THEN the system SHALL POST to the URL on completion
+4. WHEN a job has a webhook configured THEN the system SHALL POST to the URL on completion, signed with that webhook's secret, and SHALL show in the job how the delivery went
 5. WHEN jobs expire THEN the system SHALL clean up result files automatically

@@ -692,6 +692,40 @@ describe('the live change feed over the WebSocket', () => {
     });
   });
 
+  describe('between two sweeps', () => {
+    const ends: Array<[string, (id: string) => Promise<unknown>, Record<string, unknown>]> = [
+      ['revoked', (id) => container.authService.revokeApiKey(id), { type: 'error', code: 'KEY_INVALID' }],
+      ['deleted', (id) => container.authService.deleteApiKey(id), { type: 'error', code: 'KEY_INVALID' }],
+      [
+        'expired',
+        async (id) => {
+          (await container.authService.getApiKey(id))!.expiresAt = '2001-01-01T00:00:00.000Z';
+        },
+        { type: 'error', code: 'KEY_INVALID' },
+      ],
+      [
+        'left without read:events',
+        (id) => container.authService.updateApiKey(id, { permissions: ['read:graphs'] }),
+        { type: 'error', code: 'PERMISSION_DENIED' },
+      ],
+      [
+        'left without the graph',
+        (id) => container.authService.updateApiKey(id, { allowedGraphs: [graphB] }),
+        { type: 'unsubscribed', reason: 'access_revoked' },
+      ],
+    ];
+    it.each(ends)('a key %s hears no further change, and is told at the first one', async (_how, end, told) => {
+      const key = await container.authService.createApiKey({ name: 'Ending', permissions: ['read:events'] });
+      const client = await watcher(key.key, graphA);
+      await end(key.id);
+      await agentAddsEvent(graphA, 'Not for that key');
+      // No sweep ran: the next message is the end, not the change.
+      expect(await client.next()).toMatchObject(told);
+      await settle();
+      expect(client.drain().filter((message) => message.type === 'change')).toEqual([]);
+    });
+  });
+
   describe('the graph list', () => {
     it('announces a graph made, changed and deleted, only for graphs the key may access', async () => {
       const limited = (

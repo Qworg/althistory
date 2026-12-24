@@ -205,6 +205,12 @@ export interface SettleOptions {
   missingGraphs?: ReadonlySet<string>;
   /** How a problem names a moment, in place of the API's way (a world's date, then ISO 8601). */
   when?: (date: Date) => string;
+  /**
+   * Find every fault of a record, also what an export has no need to look at
+   * once it has left the record out or moved it. For the problems alone: the
+   * data and the adjustments are then not a document's.
+   */
+  everyFault?: boolean;
 }
 
 export interface SettledGraph {
@@ -374,7 +380,12 @@ class Settler {
     this.changed.set(key, change);
   }
 
-  private leave(kind: Kind, id: string, reasons: string[]): void {
+  /**
+   * Leave a record out of the document. Not while every fault is looked for,
+   * unless it cannot be read: false then, and its other rules are checked too.
+   */
+  private leave(kind: Kind, id: string, reasons: string[], readable = true): boolean {
+    if (this.options.everyFault && readable) return false;
     this.leftOut.set(`${kind}:${id}`, {
       type: TYPE_OF[kind],
       id,
@@ -384,6 +395,7 @@ class Settler {
     this.changed.delete(`${kind}:${id}`);
     this.now[kind].delete(id);
     this.count(LEFT_OUT_COUNT[TYPE_OF[kind]]);
+    return true;
   }
 
   /** An id is one record's in a document, whatever its kind: the first keeps it. */
@@ -457,8 +469,8 @@ class Settler {
       if (id === '') missing.push('id');
       if (missing.length > 0) {
         const message = `The event "${id}" has no usable ${missing.join(', ')}`;
-        this.leave('events', id, [this.problem('event_fields', 'events', id, message, { fields: missing })]);
-        continue;
+        const reason = this.problem('event_fields', 'events', id, message, { fields: missing });
+        if (this.leave('events', id, [reason], timestamp !== undefined)) continue;
       }
       if (timestamp !== event.timestamp) {
         this.change('events', id, { timestamp }, this.dateReason('events', id, 'timestamp', event.timestamp));
@@ -486,15 +498,14 @@ class Settler {
       ];
       if (missing.length > 0) {
         const message = `The arc "${id}" has no usable ${missing.join(', ')}`;
-        this.leave('arcs', id, [this.problem('arc_fields', 'arcs', id, message, { fields: missing })]);
-        continue;
+        const reason = this.problem('arc_fields', 'arcs', id, message, { fields: missing });
+        if (this.leave('arcs', id, [reason], start !== undefined && end !== undefined)) continue;
       }
       const span = this.spanOf({ ...arc, start_time: start, end_time: end }, id);
       if (arcSpanProblem(compareInstants(span.start!, span.end!)) !== null) {
         const message = `Arc "${span.name}" does not start before it ends`;
         const details = { start_time: span.start!.toISOString(), end_time: span.end!.toISOString() };
-        this.leave('arcs', id, [this.problem('arc_order', 'arcs', id, message, details)]);
-        continue;
+        if (this.leave('arcs', id, [this.problem('arc_order', 'arcs', id, message, details)])) continue;
       }
       spans.set(id, span);
       for (const [field, read] of [
@@ -526,6 +537,7 @@ class Settler {
 
   private settleHierarchy(spans: ReadonlyMap<string, ArcSpan>): void {
     const { arcs } = this.now;
+    const { everyFault } = this.options;
     const parents = new Map<string, string>();
     const lifted = new Map<string, string>();
     for (const [id, arc] of arcs) {
@@ -540,7 +552,9 @@ class Settler {
         // The app shows it at the top, whatever an older version recorded beside it.
         const message = `Arc "${span.name}" is at the top level and names a parent, "${parent.name}"`;
         lifted.set(id, this.problem('arc_level', 'arcs', id, message, { level: 0, parentArcId: named }));
-      } else if (distanceOutside(span.start, parent) !== 0n || distanceOutside(span.end, parent) !== 0n) {
+      }
+      if (!parent || (lifted.has(id) && !everyFault)) continue;
+      if (distanceOutside(span.start, parent) !== 0n || distanceOutside(span.end, parent) !== 0n) {
         const message = `Arc "${span.name}" (${this.when(span.start)} to ${this.when(span.end)}) does not lie within its parent "${parent.name}" (${this.when(parent.start)} to ${this.when(parent.end)})`;
         const span_ = { start_time: span.start!.toISOString(), end_time: span.end!.toISOString() };
         const parentSpan = { start_time: parent.start!.toISOString(), end_time: parent.end!.toISOString() };
@@ -548,7 +562,18 @@ class Settler {
           id,
           this.problem('arc_within_parent', 'arcs', id, message, { span: span_, parentSpan, parentArcId: named })
         );
-      } else parents.set(id, named);
+      }
+      if (!lifted.has(id) || everyFault) parents.set(id, named);
+    }
+    // A level is wrong beside the one its parent has now, whatever an export would make of the two.
+    if (everyFault) {
+      for (const [id, { level }] of arcs) {
+        const parentArcId = parents.get(id);
+        const fits = parentArcId === undefined ? 0 : Number(arcs.get(parentArcId)!.level) + 1;
+        if (level === fits) continue;
+        const message = `Arc "${spans.get(id)!.name}" is at level ${String(level)}, not ${fits}`;
+        this.problem('arc_level', 'arcs', id, message, { level, ...(parentArcId ? { parentArcId } : {}) });
+      }
     }
 
     // A loop of parents is opened at the first of its arcs.
@@ -567,6 +592,8 @@ class Settler {
       }
       for (const id of path) reached.add(id);
     }
+
+    if (everyFault) return;
 
     const levels = new Map<string, number>();
     const levelOf = (id: string): number => {
@@ -630,7 +657,7 @@ class Settler {
         const arc = has(arcs, id) ? arcs[id] : undefined;
         // One the document leaves out is no arc to be outside of; one only a filter left out is.
         const gone = this.leftOut.has(`arcs:${id}`);
-        spans.set(id, arc && !gone && isText(arc.name) ? this.spanOf(arc, id) : undefined);
+        spans.set(id, arc && !gone && (isText(arc.name) || this.options.everyFault) ? this.spanOf(arc, id) : undefined);
       }
       return spans.get(id);
     };
@@ -706,10 +733,7 @@ class Settler {
             effectTimestamp: effectTime.toISOString(),
           });
       }
-      if (reasons.length > 0) {
-        this.leave('relationships', id, reasons);
-        continue;
-      }
+      if (reasons.length > 0) this.leave('relationships', id, reasons);
     }
   }
 
@@ -733,7 +757,7 @@ class Settler {
     const component = stronglyConnected(successors(links.map(({ cause, effect }) => ({ from: cause, to: effect }))));
     for (const { id, cause, effect } of links) {
       if (component.get(cause) !== component.get(effect)) continue;
-      if (leadsTo(next, effect, cause)) {
+      if (this.options.everyFault || leadsTo(next, effect, cause)) {
         const message = `Link ${id} (${cause} to ${effect}) closes a loop of causes among events at one moment`;
         const details = { causeEventId: cause, effectEventId: effect };
         this.leave('relationships', id, [this.problem('causal_cycle', 'relationships', id, message, details)]);
@@ -772,8 +796,7 @@ class Settler {
     for (const [id, pressure] of [...this.now.pressures]) {
       if (id === '' || !PRESSURE_TYPES.includes(pressure.pressure_type as string)) {
         const message = `The type of pressure ${id} is ${JSON.stringify(pressure.pressure_type)}, not one of ${PRESSURE_TYPES.join(', ')}`;
-        this.leave('pressures', id, [this.problem('pressure_type', 'pressures', id, message)]);
-        continue;
+        if (this.leave('pressures', id, [this.problem('pressure_type', 'pressures', id, message)])) continue;
       }
       let trimmed = false;
       for (const [field, there] of [
@@ -785,7 +808,12 @@ class Settler {
         const kinds = field === 'affected_arc_ids' ? 'arcs' : 'events';
         if (!Array.isArray(named)) {
           const message = `The ${kinds} the pressure ${id} names are not a list: ${JSON.stringify(named)}`;
-          this.change('pressures', id, { [field]: [] }, this.problem('pressure_reference', 'pressures', id, message));
+          this.change(
+            'pressures',
+            id,
+            { [field]: [] },
+            this.problem('pressure_reference', 'pressures', id, message, { field })
+          );
           trimmed = true;
           continue;
         }
@@ -793,7 +821,12 @@ class Settler {
         if (kept.length === named.length) continue;
         const gone = named.filter((other) => !kept.includes(other));
         const message = `The pressure ${id} names ${kinds} the graph does not hold: ${gone.join(', ')}`;
-        this.change('pressures', id, { [field]: kept }, this.problem('pressure_reference', 'pressures', id, message));
+        this.change(
+          'pressures',
+          id,
+          { [field]: kept },
+          this.problem('pressure_reference', 'pressures', id, message, { field, missing: gone })
+        );
         trimmed = true;
       }
       if (trimmed) this.count('otherChanges');

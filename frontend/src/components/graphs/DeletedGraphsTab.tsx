@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { countNoun, quoted } from '@/components/branch/branchUi'
 import { useGraphs, useRestoreGraph } from '@/hooks/useGraphs'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { Graph } from '@/types'
 import { PermanentDeleteDialog } from './DeleteGraphDialog'
 
@@ -11,6 +12,8 @@ interface DeletedGraphsTabProps {
   /** Something happened here to say above the tabs' contents. */
   onDone: (message: string) => void
 }
+
+const ADMIN_ONLY = 'This browser’s key can’t delete graphs permanently (it needs admin).'
 
 /** When it was deleted, in the viewer's own time (it is not historical time). */
 function deletedOn(graph: Graph): string | null {
@@ -24,6 +27,8 @@ function deletedOn(graph: Graph): string | null {
 export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
   const { data, error, refetch, isFetching, isLoading } = useGraphs({ status: 'deleted' })
   const restore = useRestoreGraph()
+  const changing = useKeyAccess('write:graphs')
+  const { allowed: isAdmin } = useKeyAccess('admin')
   const [removing, setRemoving] = useState<Graph | null>(null)
   const [failure, setFailure] = useState<{ id: string; reason: string } | null>(null)
 
@@ -73,6 +78,7 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       disabled={restore.isPending}
                       aria-label={`Restore ${graph.name}`}
                       className="rounded bg-baseline px-3 py-1 text-sm text-on-accent hover:bg-baseline/90 disabled:opacity-50"
+                      {...gated(changing)}
                     >
                       {restoring ? 'Restoring…' : 'Restore'}
                     </button>
@@ -82,6 +88,7 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       disabled={restoring}
                       aria-label={`Delete ${graph.name} permanently`}
                       className="rounded border border-danger/40 px-3 py-1 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
+                      {...gated({ allowed: isAdmin, reason: ADMIN_ONLY })}
                     >
                       Delete permanently…
                     </button>

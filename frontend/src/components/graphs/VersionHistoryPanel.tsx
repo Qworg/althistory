@@ -10,6 +10,8 @@
  * "Current version v52" over a list whose newest entry was version 48.
  */
 
+import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { nothingChanged, refusalMessage } from '@/services/keyRefusals'
 import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
   useGraphVersions,
@@ -124,12 +126,12 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 
   const saveLabel = useCallback(
     async (version: number, label: string) => {
-      if (!activeGraphId) return false
+      if (!activeGraphId) return 'No graph is open.'
       try {
         await setLabel.mutateAsync({ id: activeGraphId, version, label })
-        return true
-      } catch {
-        return false
+        return null
+      } catch (error) {
+        return refusalMessage(error) ?? "Couldn't save the name. Try again."
       }
     },
     [activeGraphId, setLabel]
@@ -166,7 +168,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
       const said = /[.!?]$/.test(reason) ? reason : `${reason}.`
       // A damaged version is refused however often it is tried, and the server says so.
       const damaged = err instanceof APIError && err.code === 'DATA_CORRUPTION'
-      setRestoreError(damaged ? said : `Couldn't restore version ${target}: ${said} Nothing was changed; try again.`)
+      setRestoreError(damaged ? said : `Couldn't restore version ${target}: ${said} ${nothingChanged(err)}`)
     }
   }, [restoreTarget, rollbackMutation])
 
@@ -466,8 +468,8 @@ interface VersionItemProps {
   onViewClick: () => void
   onBranchClick: () => void
   onRestoreClick: () => void
-  /** Save a name for this version (empty clears it); resolves to success. */
-  onSaveLabel: (label: string) => Promise<boolean>
+  /** Save a name for this version (empty clears it); resolves to why not, or null once saved. */
+  onSaveLabel: (label: string) => Promise<string | null>
 }
 
 const VersionItem = memo(function VersionItem({
@@ -480,6 +482,8 @@ const VersionItem = memo(function VersionItem({
   onRestoreClick,
   onSaveLabel,
 }: VersionItemProps) {
+  const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   const [naming, setNaming] = useState(false)
   const [draft, setDraft] = useState(version.label ?? '')
   const [nameError, setNameError] = useState<string | null>(null)
@@ -497,8 +501,9 @@ const VersionItem = memo(function VersionItem({
   const submitName = async (event: FormEvent) => {
     event.preventDefault()
     setNameError(null)
-    if (await onSaveLabel(draft)) setNaming(false)
-    else setNameError("Couldn't save the name. Try again.")
+    const problem = await onSaveLabel(draft)
+    if (problem) setNameError(problem)
+    else setNaming(false)
   }
   const timestamp = new Date(version.timestamp)
   const timeAgo = getTimeAgo(timestamp)
@@ -606,6 +611,7 @@ const VersionItem = memo(function VersionItem({
           e.stopPropagation()
           onBranchClick()
         }}
+        {...gated(making)}
         className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
       >
         Branch…
@@ -619,6 +625,7 @@ const VersionItem = memo(function VersionItem({
             setDraft(version.label ?? '')
             setNaming(true)
           }}
+          {...gated(changing)}
           className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
         >
           {version.label ? 'Rename…' : 'Name…'}
@@ -631,6 +638,7 @@ const VersionItem = memo(function VersionItem({
             e.stopPropagation()
             onRestoreClick()
           }}
+          {...gated(changing)}
           className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
         >
           <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">

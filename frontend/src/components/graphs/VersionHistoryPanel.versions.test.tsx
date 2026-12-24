@@ -1,11 +1,12 @@
 /** Viewing a version and branching from it, with the real hooks over a small server (#184). */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
 import { APIError, apiClient } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
+import { READS, setBrowserKey } from '@/test/browserKey'
 import type { Arc, CausalRelationship, Event, Graph, GraphContents, GraphVersion } from '@/types'
 
 const event = (id: string, description: string, year: number, rest: Partial<Event> = {}): Event =>
@@ -63,6 +64,20 @@ beforeEach(() => {
 })
 
 describe('viewing a version (#184)', () => {
+  it('holds back branching and restoring for a key that may not', async () => {
+    setBrowserKey(READS)
+    try {
+      const user = open()
+      expect(await screen.findByRole('button', { name: 'Branch from version 3…' })).toHaveAttribute('aria-disabled', 'true')
+      await user.click(screen.getByRole('button', { name: 'View version 3' }))
+      const dialog = within(screen.getByRole('dialog', { name: 'Version 3: Before the strike' }))
+      expect(dialog.getByRole('button', { name: 'Branch from version 3…' })).toHaveAttribute('aria-disabled', 'true')
+      expect(dialog.getByRole('button', { name: 'Restore version 3…' })).toHaveAttribute('aria-disabled', 'true')
+    } finally {
+      act(() => setBrowserKey(null))
+    }
+  })
+
   it('shows what differs from now, in events, arcs and links, then what it holds', async () => {
     const user = open()
     await user.click(await screen.findByRole('button', { name: 'View version 3' }))

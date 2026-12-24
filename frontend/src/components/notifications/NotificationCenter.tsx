@@ -1,6 +1,7 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { ErrorState } from '@/types'
 import { DeletedGraphPrompt } from '@/offline/DeletedGraphPrompt'
+import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import { RetryCountdown } from './RetryCountdown'
@@ -97,6 +98,7 @@ export function NotificationCenter() {
     >
       <UnscopedPrompt />
       <DeletedGraphPrompt />
+      <HeldPrompt />
       <OfflineIndicator />
 
       {loadingOperations.size > 0 && (

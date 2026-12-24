@@ -4,6 +4,7 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { countNoun, joinList, PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
 import { describeChanges, describeOtherDifferences, describeUnreadable, namesOf, withoutRecords } from '@/components/branch/differences'
 import { useGraphContents } from '@/hooks/useGraphs'
+import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import {
   analyzeArcDivergence,
   analyzeEventDivergence,
@@ -229,6 +230,8 @@ export function VersionViewDialog({
 }: VersionViewDialogProps) {
   const isCurrent = version === headVersion
   const [view, setView] = useState<View>(isCurrent ? 'contents' : 'differences')
+  const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   const [query, setQuery] = useState('')
   const needle = useDeferredValue(query.trim().toLowerCase())
   const filterId = useId()
@@ -332,11 +335,11 @@ export function VersionViewDialog({
       size="4xl"
       footer={
         <div className="flex flex-wrap justify-end gap-3">
-          <button type="button" onClick={onBranch} disabled={damaged.length > 0} className={SECONDARY_BUTTON}>
+          <button type="button" onClick={onBranch} disabled={damaged.length > 0} className={SECONDARY_BUTTON} {...gated(making)}>
             Branch from version {version}…
           </button>
           {!isCurrent && (
-            <button type="button" onClick={onRestore} disabled={damaged.length > 0} className={PRIMARY_BUTTON}>
+            <button type="button" onClick={onRestore} disabled={damaged.length > 0} className={PRIMARY_BUTTON} {...gated(changing)}>
               Restore version {version}…
             </button>
           )}

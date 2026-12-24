@@ -971,7 +971,15 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       includeProvenance: { type: 'boolean' },
       embedReferences: { type: 'boolean' },
       version: { type: 'integer' },
-      webhook: { type: 'string' },
+      webhook: { type: 'string', description: 'The URL to POST the result to when the job ends.' },
+      webhookSecret: {
+        type: 'string',
+        minLength: 16,
+        maxLength: 256,
+        writeOnly: true,
+        description:
+          'What to sign the webhook with (HMAC-SHA256), as printable ASCII without spaces. Left out, the server makes one and returns it once, in this answer.',
+      },
     },
     required: ['scope'],
   },
@@ -1042,7 +1050,22 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       keyPrefix: { type: 'string' },
       permissions: { type: 'array', items: { type: 'string' } },
       allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
-      isActive: { type: 'boolean' },
+      rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimit' },
+      rateLimitExempt: {
+        type: 'boolean',
+        description: "True for the server's own key (ADMIN_API_KEY), which is not rate limited.",
+      },
+      createdAt: { type: 'string', format: 'date-time' },
+      createdBy: {
+        type: 'string',
+        description: 'The id of the key that created this one. Absent on older keys, and from /api/keys/me.',
+      },
+      lastUsedAt: { type: 'string', format: 'date-time' },
+      isActive: {
+        type: 'boolean',
+        description: 'False once the key is revoked. An expired key is still true: see expiresAt.',
+      },
+      revokedAt: { type: 'string', format: 'date-time' },
       expiresAt: { type: 'string', format: 'date-time' },
     },
   },
@@ -1117,20 +1140,30 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       permissions: { type: 'array', items: { type: 'string' } },
       allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
       rateLimit: { type: 'object' },
+      createdAt: { type: 'string', format: 'date-time' },
+      expiresAt: { type: 'string', format: 'date-time' },
     },
     required: ['id', 'key'],
   },
   ApiKeyRequest: {
     type: 'object',
-    description: 'A malformed field is a 400, and nothing is stored.',
+    description: 'A malformed or unknown field is a 400, and nothing is stored.',
     properties: {
       name: { type: 'string', minLength: 1 },
       permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
       allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
       rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
-      expiresAt: { type: 'string', format: 'date-time' },
+      expiresAt: { $ref: '#/components/schemas/ApiKeyExpiry' },
     },
     required: ['name', 'permissions'],
+    additionalProperties: false,
+  },
+  ApiKeyExpiry: {
+    type: 'string',
+    format: 'date-time',
+    nullable: true,
+    description:
+      'When the key stops working: ISO 8601, a day that exists, in the future, with its time zone (Z or an offset). A date alone is the start of that day in UTC. null is no expiry.',
   },
   ApiKeyPermissions: {
     type: 'array',
@@ -1183,6 +1216,13 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         },
       },
       error: { type: 'string' },
+      webhookDeliveryStatus: {
+        type: 'string',
+        enum: ['pending', 'delivered', 'failed', 'abandoned'],
+        description:
+          "How the job's webhook went, apart from the job's own status. `abandoned`: the server stopped first. Absent when the job has no webhook.",
+      },
+      webhookDeliveryError: { type: 'string', description: 'Why the webhook was not delivered.' },
     },
   },
   ValidationReport: {
@@ -1771,6 +1811,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       jobId: { type: 'string' },
       estimatedSize: { type: 'number' },
       estimatedTime: { type: 'number' },
+      webhookSecret: {
+        type: 'string',
+        description:
+          "The secret the server made to sign this job's webhook, shown only here. Absent when the request gave one.",
+      },
     },
     required: ['jobId'],
   },
@@ -2210,14 +2255,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   ApiKeyUpdate: {
     type: 'object',
     description:
-      'Every field is optional: only the ones that are given are changed. A malformed field is a 400, and nothing is changed.',
+      'Only the fields that are given are changed; at least one must be. A malformed or unknown field is a 400, and nothing is changed.',
     properties: {
       name: { type: 'string', minLength: 1 },
       permissions: { $ref: '#/components/schemas/ApiKeyPermissions' },
       allowedGraphs: { $ref: '#/components/schemas/ApiKeyAllowedGraphs' },
       rateLimit: { $ref: '#/components/schemas/ApiKeyRateLimitRequest' },
-      isActive: { type: 'boolean' },
+      expiresAt: { $ref: '#/components/schemas/ApiKeyExpiry' },
+      isActive: {
+        type: 'boolean',
+        description: 'false revokes the key, which is final: true on a revoked key is a 409 (KEY_REVOKED).',
+      },
     },
+    minProperties: 1,
+    additionalProperties: false,
   },
   ServiceInfo: {
     type: 'object',

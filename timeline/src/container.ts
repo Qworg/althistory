@@ -711,7 +711,7 @@ export class Container implements ServiceContainer {
         beforeRestore: (graphId) => this.repairDeletedGraph(graphId),
         removeGraphData: (graphId) => this.removeGraphData(graphId),
         // A merge never commits a graph whose own export would not import.
-        exportProblems: (graph, data) => this.exportService.problemsOf(graph, data),
+        exportProblems: (graph, data, everyFault) => this.exportService.problemsOf(graph, data, everyFault),
       });
     }
     return this._graphService;

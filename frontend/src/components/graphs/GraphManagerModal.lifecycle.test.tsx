@@ -8,6 +8,7 @@ import { apiClient } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
 import { setWaitingSwitch } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
+import { READS, setBrowserKey } from '@/test/browserKey'
 import type { Graph } from '@/types'
 
 const graph = (id: string, name: string, rest: Partial<Graph> = {}): Graph =>
@@ -87,6 +88,25 @@ beforeEach(() => {
   vi.spyOn(api, 'deletePermanently').mockImplementation(async (id) => {
     graphs = graphs.filter((each) => each.id !== id)
   })
+})
+
+it.each([
+  ['a key that only reads', READS, [true, true]],
+  ['a key that changes graphs and is no admin', [...READS, 'write:graphs' as const], [null, true]],
+  ['an admin key', ['admin' as const], [null, null]],
+])('offers %s what it may do with a deleted graph', async (_key, permissions, [restore, remove]) => {
+  graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, status: 'deleted' } : each))
+  setBrowserKey([...permissions])
+  try {
+    const user = open()
+    await user.click(await screen.findByRole('tab', { name: 'deleted' }))
+    const heldBack = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled')
+    await screen.findByRole('button', { name: 'Restore Vael' })
+    expect(heldBack('Restore Vael')).toBe(restore && 'true')
+    expect(heldBack('Delete Vael permanently')).toBe(remove && 'true')
+  } finally {
+    act(() => setBrowserKey(null))
+  }
 })
 
 describe('deleting a graph (#167)', () => {

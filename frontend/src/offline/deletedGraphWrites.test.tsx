@@ -8,7 +8,7 @@ import type { Graph } from '@/types'
 import { DeletedGraphPrompt } from './DeletedGraphPrompt'
 import { clearMutationQueue, enqueueMutation, readMutationQueue } from './mutationQueue'
 import { OfflineIndicator } from './OfflineIndicator'
-import { releaseGraphWrites, startOfflineSync, submitMutation } from './offlineSync'
+import { discardHeldMutations, releaseGraphWrites, startOfflineSync, submitMutation } from './offlineSync'
 
 vi.mock('./connectivity', () => ({
   isOnline: vi.fn(() => true),
@@ -56,6 +56,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
       }
       const probed = /\/graphs\/(\w+)$/.exec(url)
       if (probed) return answer(graphs[probed[1]!] === 'there' ? 200 : 404)
+      if ((init.headers as Record<string, string>)['X-Graph-Id'] === 'refused') return answer(403, { error: { code: 'GRAPH_ACCESS_DENIED' } })
       if (graphs[(init.headers as Record<string, string>)['X-Graph-Id']!] !== 'there') return answer(404)
       sent.push((JSON.parse(String(init.body)) as { description: string }).description)
       return answer(201)
@@ -101,6 +102,26 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     await waitFor(() => expect(screen.queryByRole('group')).not.toBeInTheDocument())
     expect(document.getElementById('main-view')).toHaveFocus()
     expect(waiting()).toEqual([])
+  })
+
+  it('wait apart from those the key may not send: neither holds the other back, or goes with it', async () => {
+    queueEvent('of a deleted graph', 'engine')
+    queueEvent('not allowed', 'refused')
+    queueEvent('elsewhere', 'vael')
+    await start()
+    expect(sent).toEqual(['elsewhere'])
+    expect(useGlobalStore.getState().deletedGraphMutations).toMatchObject([{ graphId: 'engine', count: 1 }])
+    expect(useGlobalStore.getState().heldMutations).toMatchObject({ count: 1 })
+    const asked = fetchMock.mock.calls.length
+    await settle()
+    expect(fetchMock).toHaveBeenCalledTimes(asked)
+
+    act(() => void discardHeldMutations())
+    expect(waiting()).toEqual(['of a deleted graph'])
+    graphs.engine = 'there'
+    releaseGraphWrites('engine')
+    await settle()
+    expect(sent).toEqual(['elsewhere', 'of a deleted graph'])
   })
 
   it('are reported as lost once the graph is deleted permanently', async () => {
