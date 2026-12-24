@@ -30,7 +30,14 @@ import {
   ExportFormat,
   ExportResultDto,
   ImportResultDto,
+  VersionDto,
+  IngestionJobDto,
+  IngestionReviewDto,
+  ApproveIngestionOptions,
 } from '../types';
+import { parseVersionArgument } from '../utils/argumentChecks';
+import { type CausalPathsResult, findPaths } from '../utils/causalPaths';
+import { checkImportShape } from '../utils/importShape';
 import {
   ConnectionErrorCLI,
   AuthErrorCLI,
@@ -50,6 +57,11 @@ import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { CausalRelationship, CausalRelationshipType } from '@/models/relationships';
 import type { SimulationResult } from '@/services/SimulationService';
+
+/** How long an extraction may take: the daemon reads pages and asks a model before it answers. */
+const INGEST_TIMEOUT_MS = 300_000;
+/** How long a simulation or an approval may take: the daemon writes as it goes before it answers. */
+const WRITE_TIMEOUT_MS = 120_000;
 
 /**
  * The header the daemon reads to scope a request to one graph.
@@ -238,7 +250,9 @@ export class RemoteEngine implements IEngine {
         throw new NotFoundErrorCLI(`Resource not found: ${message}`);
       }
       if (status === 400 || status === 422) {
-        throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, body);
+        // Only the refusal's own details: the envelope's path and request id say nothing to the caller.
+        const details = isRecord(body) && isRecord(body.error) ? body.error.details : undefined;
+        throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, details);
       }
       // The daemon's code and details (a simulation step that could not be
       // versioned says what was kept), as direct mode gives them: the
@@ -329,7 +343,6 @@ export class RemoteEngine implements IEngine {
       id: readString(graph.id),
       name: readString(graph.name),
       description: readOptionalString(graph.description),
-      currentVersion: readString(graph.currentVersion || graph.version, 'v1'),
       parentGraphId: readOptionalString(graph.parentGraphId),
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
@@ -350,7 +363,7 @@ export class RemoteEngine implements IEngine {
   async createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto> {
     try {
       const res = await this.client.post('/api/graphs', { name, description, calendar });
-      return this.toGraphSummary(unwrap(res.data));
+      return await this.withVersion(this.toGraphSummary(unwrap(res.data)));
     } catch (err) {
       return this.handleError(err, 'creating graph');
     }
@@ -405,19 +418,50 @@ export class RemoteEngine implements IEngine {
     return read.iso;
   }
 
-  async getGraph(id: string): Promise<GraphSummaryDto> {
+  async getGraph(id: string, options: { withVersion?: boolean } = {}): Promise<GraphSummaryDto> {
     try {
-      const res = await this.client.get(`/api/graphs/${id}`);
-      return this.toGraphSummary(unwrap(res.data));
+      const res = await this.client.get(`/api/graphs/${encodeURIComponent(id)}`);
+      const summary = this.toGraphSummary(unwrap(res.data));
+      return options.withVersion ? await this.withVersion(summary) : summary;
     } catch (err) {
       return this.handleError(err, `getting graph ${id}`);
+    }
+  }
+
+  /** The graph with its latest version; left out when the history cannot be read. */
+  private async withVersion(summary: GraphSummaryDto): Promise<GraphSummaryDto> {
+    const latest = await this.listVersions(summary.id, 1).then(
+      (history) => history.versions[0],
+      () => undefined
+    );
+    return latest ? { ...summary, currentVersion: latest.version } : summary;
+  }
+
+  async listVersions(id: string, limit = 50): Promise<{ versions: VersionDto[]; total: number }> {
+    try {
+      const res = await this.client.get(`/api/graphs/${encodeURIComponent(id)}/versions`, { params: { limit } });
+      const payload = unwrap(res.data);
+      const list = (Array.isArray(payload) ? payload : []).filter(isRecord);
+      const pagination = isRecord(res.data) ? readRecord(res.data.pagination) : undefined;
+      return {
+        total: readNumber(pagination?.total, list.length),
+        versions: list.map((v) => ({
+          version: `v${readNumber(v.version, 0)}`,
+          timestamp: readString(v.timestamp),
+          operation: readString(v.operation),
+          ...(typeof v.description === 'string' && v.description ? { description: v.description } : {}),
+          ...(typeof v.label === 'string' && v.label ? { label: v.label } : {}),
+        })),
+      };
+    } catch (err) {
+      return this.handleError(err, `listing the versions of graph ${id}`);
     }
   }
 
   async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
     try {
       const res = await this.client.post(`/api/graphs/${id}/branch`, { name });
-      return this.toGraphSummary(unwrap(res.data));
+      return await this.withVersion(this.toGraphSummary(unwrap(res.data)));
     } catch (err) {
       return this.handleError(err, `branching graph ${id}`);
     }
@@ -524,13 +568,21 @@ export class RemoteEngine implements IEngine {
     };
   }
 
-  async rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }> {
+  async rollbackGraph(
+    id: string,
+    version: string
+  ): Promise<{ success: boolean; restoredVersion: string; currentVersion: string }> {
+    const target = parseVersionArgument(version);
     try {
-      const res = await this.client.post(`/api/graphs/${id}/rollback/${version}`);
-      const graph = isRecord(unwrap(res.data)) ? (unwrap(res.data) as Record<string, unknown>) : {};
+      const res = await this.client.post(`/api/graphs/${id}/rollback/${target}`, undefined, {
+        timeout: WRITE_TIMEOUT_MS,
+      });
+      // `data` is the graph; `version` beside it is the record the rollback made.
+      const made = isRecord(res.data) ? readRecord(res.data.version) : undefined;
       return {
         success: true,
-        currentVersion: readString(graph.version, version),
+        restoredVersion: `v${target}`,
+        currentVersion: `v${readNumber(made?.version, target)}`,
       };
     } catch (err) {
       return this.handleError(err, `rolling back graph ${id}`);
@@ -565,7 +617,7 @@ export class RemoteEngine implements IEngine {
           description: data.description,
           timestamp: read.iso,
           actor: data.actor || 'Unknown',
-          target: data.target || 'Unknown',
+          target: data.target || 'None',
           metadata: {
             ...precisionMetadata(read),
             ...(data.metadata || {}),
@@ -601,7 +653,7 @@ export class RemoteEngine implements IEngine {
   ): Promise<EventDto[]> {
     try {
       const params: Record<string, string | number | undefined> = {};
-      if (filters?.actor) params.actor = filters.actor;
+      if (filters?.actor) params.actor = filters.actor.trim();
       // The daemon searches the description, the actor and the target, in any case.
       if (filters?.search?.trim()) params.q = filters.search.trim();
       if (filters?.from || filters?.to) {
@@ -745,6 +797,31 @@ export class RemoteEngine implements IEngine {
     }
   }
 
+  async updateArc(
+    graphId: string,
+    arcId: string,
+    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string }>
+  ): Promise<ArcDto> {
+    const startTime = data.startTime !== undefined ? (await this.readDate(graphId, data.startTime)).iso : undefined;
+    const endTime = data.endTime !== undefined ? (await this.readDate(graphId, data.endTime, 'end')).iso : undefined;
+    try {
+      const res = await this.client.put(
+        `/api/arcs/${encodeURIComponent(arcId)}`,
+        {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.description !== undefined ? { description: data.description } : {}),
+          ...(startTime !== undefined ? { start_time: startTime } : {}),
+          ...(endTime !== undefined ? { end_time: endTime } : {}),
+          ...(data.parentArcId !== undefined ? { parentArcId: data.parentArcId } : {}),
+        },
+        { headers: this.graphHeaders(graphId) }
+      );
+      return this.toArcDto(unwrap(res.data), graphId);
+    } catch (err) {
+      return this.handleError(err, `updating arc ${arcId}`);
+    }
+  }
+
   async deleteArc(graphId: string, arcId: string): Promise<void> {
     try {
       await this.client.delete(`/api/arcs/${arcId}`, {
@@ -790,6 +867,9 @@ export class RemoteEngine implements IEngine {
     graphId: string,
     data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }
   ): Promise<CausalRelationshipDto> {
+    if (data.type !== undefined && readRelationshipType(data.type) !== data.type) {
+      throw new ValidationErrorCLI(`type must be one of direct, indirect, contributory (got "${data.type}")`);
+    }
     // Every link says why: refused here, as the daemon would refuse it.
     const evidence = readLinkEvidence(data.reasoning);
     if (evidence === undefined) throw new ValidationErrorCLI(LINK_EVIDENCE_REQUIRED);
@@ -881,40 +961,14 @@ export class RemoteEngine implements IEngine {
    * that answers "every path between these two events", so the paths are
    * computed here from the graph's relationships.
    */
-  async findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }> {
-    try {
-      const relationships = await this.listCausalLinks(graphId);
-      const adjacency = new Map<string, string[]>();
-      for (const rel of relationships) {
-        const neighbours = adjacency.get(rel.causeId) || [];
-        neighbours.push(rel.effectId);
-        adjacency.set(rel.causeId, neighbours);
-      }
-
-      const paths: string[][] = [];
-      const maxDepth = 10;
-
-      const walk = (current: string, path: string[], visited: Set<string>): void => {
-        if (current === toId) {
-          paths.push([...path]);
-          return;
-        }
-        if (path.length >= maxDepth) return;
-        for (const next of adjacency.get(current) || []) {
-          if (visited.has(next)) continue;
-          visited.add(next);
-          path.push(next);
-          walk(next, path, visited);
-          path.pop();
-          visited.delete(next);
-        }
-      };
-
-      walk(fromId, [fromId], new Set([fromId]));
-      return { paths, count: paths.length };
-    } catch (err) {
-      return this.handleError(err, 'finding causal paths');
+  async findCausalPaths(graphId: string, fromId: string, toId: string, maxDepth?: number): Promise<CausalPathsResult> {
+    const links = await this.listCausalLinks(graphId);
+    // An event that is not there is "not found", not "no path", as in direct
+    // mode. One a link names is there, so only the others are asked for.
+    for (const id of [fromId, toId]) {
+      if (!links.some((link) => link.causeId === id || link.effectId === id)) await this.getEvent(graphId, id);
     }
+    return findPaths(links, fromId, toId, maxDepth);
   }
 
   /**
@@ -934,7 +988,7 @@ export class RemoteEngine implements IEngine {
       : undefined;
   }
 
-  private toIngestResult(raw: unknown, graphId: string | undefined): IngestResultDto {
+  private toIngestResult(raw: unknown, graphId: string | undefined, dryRun: boolean): IngestResultDto {
     const body = isRecord(raw) ? raw : {};
     const llmError = this.llmErrorOf(raw);
     const extraction = isRecord(body.extraction) ? body.extraction : {};
@@ -948,9 +1002,12 @@ export class RemoteEngine implements IEngine {
       eventsCreated: 0,
       arcsCreated: 0,
       relationshipsCreated: 0,
-      dryRun: true,
+      dryRun,
       pendingReview: {
         jobId: readString(body.jobId, 'pending'),
+        approve: `althistory ingest approve ${readString(body.jobId, 'pending')} ${
+          graphId ? `-g ${graphId}` : '--graph-name "<name>"'
+        }`,
         events: events.length,
         arcs: arcs.length,
         relationships: relationships.length,
@@ -1030,12 +1087,111 @@ export class RemoteEngine implements IEngine {
     return sources.some((entry) => isRecord(entry) && entry.type === 'llm-generated');
   }
 
+  /**
+   * The daemon's ingestion routes take the text or the page and little else,
+   * and hold the result for review. Refuse what they would silently drop.
+   */
+  private refuseUnsentOptions(options: IngestTextOptions): void {
+    const dropped = (
+      [
+        ['groupArcs', options.groupArcs],
+        ['inferCauses', options.inferCauses],
+        ['minConfidence', options.minConfidence !== undefined],
+        ['provider', options.provider !== undefined],
+        ['model', options.model !== undefined],
+        ['temperature', options.temperature !== undefined],
+      ] as const
+    )
+      .filter(([, given]) => Boolean(given))
+      .map(([name]) => name);
+    if (dropped.length > 0) {
+      throw new ValidationErrorCLI(
+        `The running app does not take ${dropped.join(', ')} when it ingests: leave ${
+          dropped.length === 1 ? 'it' : 'them'
+        } out (the app uses its own model settings), or stop the app first`
+      );
+    }
+  }
+
+  async listIngestionJobs(): Promise<IngestionJobDto[]> {
+    try {
+      const res = await this.client.get('/api/ingest/jobs');
+      const jobs = isRecord(res.data) && Array.isArray(res.data.jobs) ? res.data.jobs.filter(isRecord) : [];
+      return jobs.map((job) => ({
+        jobId: readString(job.id),
+        status: readString(job.status),
+        source: readString(job.source),
+        createdAt: readString(job.createdAt),
+        events: readNumber(job.events, 0),
+        arcs: readNumber(job.arcs, 0),
+        relationships: readNumber(job.relationships, 0),
+      }));
+    } catch (err) {
+      return this.handleError(err, 'listing ingestion jobs');
+    }
+  }
+
+  async getIngestionReview(jobId: string): Promise<IngestionReviewDto> {
+    const url = `/api/ingest/jobs/${encodeURIComponent(jobId)}`;
+    try {
+      const job = await this.client.get(url);
+      const preview = await this.client.get(`${url}/preview`);
+      const { entities } = this.toIngestResult(preview.data, undefined, false);
+      const issues = isRecord(preview.data) && Array.isArray(preview.data.validationIssues) ? preview.data : undefined;
+      return {
+        jobId,
+        status: readString(isRecord(job.data) ? job.data.status : undefined),
+        // Not in a graph yet: it goes into the one the approval names.
+        events: entities.events.map((e) => ({ ...e, graphId: '' })),
+        arcs: entities.arcs.map((a) => ({ ...a, graphId: '' })),
+        relationships: entities.relationships.map((r) => ({ ...r, graphId: '' })),
+        validationIssues: ((issues?.validationIssues as unknown[]) ?? []).filter(isRecord).map((issue) => ({
+          entityId: readString(issue.entityTempId),
+          severity: readString(issue.severity),
+          message: readString(issue.message),
+        })),
+      };
+    } catch (err) {
+      return this.handleError(err, `reading ingestion job ${jobId}`);
+    }
+  }
+
+  async approveIngestion(jobId: string, options: ApproveIngestionOptions): Promise<ImportResultDto> {
+    if (Boolean(options.graphId) === Boolean(options.graphName)) {
+      throw new ValidationErrorCLI('Approve into one graph: give its id, or a name for a new one');
+    }
+    // Refused before a graph is made for it: an unknown job, or one already approved.
+    const review = await this.getIngestionReview(jobId);
+    if (review.status !== 'review') {
+      throw new ValidationErrorCLI(`Ingestion job ${jobId} is not awaiting review (status: ${review.status})`);
+    }
+    const unknown = (options.eventIds ?? []).filter((id) => !review.events.some((e) => e.id === id));
+    if (unknown.length > 0) {
+      throw new ValidationErrorCLI(`Ingestion job ${jobId} has no event ${unknown.join(', ')}`);
+    }
+    const graphId = options.graphId ?? (await this.createGraph(options.graphName!)).id;
+    try {
+      const res = await this.client.post(
+        `/api/ingest/jobs/${encodeURIComponent(jobId)}/approve`,
+        options.eventIds ? { approvedEventIds: options.eventIds } : {},
+        { headers: this.graphHeaders(graphId), timeout: WRITE_TIMEOUT_MS }
+      );
+      return importOutcome(res.data, 'skip');
+    } catch (err) {
+      // The graph made for this approval is not left behind empty.
+      if (!options.graphId) await this.deleteGraph(graphId).catch(() => undefined);
+      if (err instanceof CLIError) throw err;
+      return this.handleError(err, `approving ingestion job ${jobId}`);
+    }
+  }
+
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {
+    this.refuseUnsentOptions(options);
     try {
       const res = await this.client.post(
         '/api/ingest/text',
         { text, useLLM: options.mode !== 'pattern' },
-        { headers: this.graphHeaders(graphId) }
+        { headers: this.graphHeaders(graphId), timeout: INGEST_TIMEOUT_MS }
       );
       if (options.mode === 'llm' && !this.wasModelUsed(res.data)) {
         // The daemon read the text with its patterns, because it has no model
@@ -1052,7 +1208,7 @@ export class RemoteEngine implements IEngine {
             '--mode hybrid, which falls back to pattern extraction.'
         );
       }
-      return this.toIngestResult(res.data, graphId);
+      return this.toIngestResult(res.data, graphId, Boolean(options.dryRun));
     } catch (err) {
       return this.handleError(err, 'ingesting text');
     }
@@ -1062,6 +1218,7 @@ export class RemoteEngine implements IEngine {
     // The daemon's ingestion route reads Wikipedia articles. A page on any
     // other site is a web document, and the daemon has no route for that, so
     // the CLI says so rather than letting the request fail as a server error.
+    this.refuseUnsentOptions(options);
     if (!isWikipediaUrl(url)) {
       throw new ValidationErrorCLI(
         `The daemon reads Wikipedia articles only, so "${url}" cannot be ingested in remote mode. ` +
@@ -1081,15 +1238,16 @@ export class RemoteEngine implements IEngine {
             linkFilter: options.filter,
           },
         },
-        { headers: this.graphHeaders(graphId) }
+        { headers: this.graphHeaders(graphId), timeout: INGEST_TIMEOUT_MS }
       );
-      return this.toIngestResult(res.data, graphId);
+      return this.toIngestResult(res.data, graphId, Boolean(options.dryRun));
     } catch (err) {
       return this.handleError(err, 'ingesting url');
     }
   }
 
   async ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto> {
+    this.refuseUnsentOptions(options);
     try {
       const res = await this.client.post(
         '/api/ingest/wikidata',
@@ -1102,9 +1260,9 @@ export class RemoteEngine implements IEngine {
           customQuery: options.sparql,
           limit: options.limit,
         },
-        { headers: this.graphHeaders(graphId) }
+        { headers: this.graphHeaders(graphId), timeout: INGEST_TIMEOUT_MS }
       );
-      return this.toIngestResult(res.data, graphId);
+      return this.toIngestResult(res.data, graphId, Boolean(options.dryRun));
     } catch (err) {
       return this.handleError(err, 'ingesting wikidata');
     }
@@ -1269,7 +1427,9 @@ export class RemoteEngine implements IEngine {
           seedContext: options.seedContext,
           dryRun: options.dryRun,
         },
-        { headers: this.graphHeaders(options.graphId) }
+        // The daemon answers when every step is written; giving up sooner would
+        // report a failure for a run that still happens.
+        { headers: this.graphHeaders(options.graphId), timeout: WRITE_TIMEOUT_MS }
       );
       return toGenerationResultDto(res.data.data, 'Forward Simulation');
     } catch (err) {
@@ -1650,6 +1810,7 @@ export class RemoteEngine implements IEngine {
     } catch {
       throw new ValidationErrorCLI('Import content must be valid JSON');
     }
+    checkImportShape(document);
     try {
       const res = await this.client.post(
         '/api/import',

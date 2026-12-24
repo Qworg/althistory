@@ -12,7 +12,9 @@ Written from the implementation: `timeline/src/services/ingestion/`
 1. **Extract** dated events (and, optionally, arcs and causal links) from a
    source — pasted text, a web page, or Wikidata.
 2. **Validate** what came out and report what it could not use.
-3. **Persist** it, either immediately (CLI) or after a review step (API).
+3. **Persist** it: immediately (the CLI or MCP working on the files, without
+   the app), or after a review step (the API, which the CLI and MCP use while
+   the app is running).
 
 The extractor produces *events*, not prose. Each one has a description, an
 actor, a target, a timestamp and a confidence. Nothing is invented: if the
@@ -130,8 +132,19 @@ cat article.txt | althistory ingest text
 
 # A web page (HTTPS only)
 althistory ingest url https://en.wikipedia.org/wiki/French_Revolution
-althistory ingest wikidata Q6534
+althistory ingest wikidata --preset historical-events --limit 50
 ```
+
+With the app running these commands only stage the extraction. Write it with:
+
+```bash
+althistory ingest jobs                              # what is waiting
+althistory ingest review <jobId>
+althistory ingest approve <jobId> -g <graphId>      # or --graph-name "<name>"
+```
+
+The flags below from `--provider` to `--min-confidence` work only without the
+app; with it they are refused.
 
 | Flag | Meaning |
 | --- | --- |
@@ -168,6 +181,7 @@ naming the field (`context.defaultTimeRange.start`).
 | `POST /api/ingest/text` | Extract from pasted text. Answers a **preview**. |
 | `POST /api/ingest/url` | Extract from a Wikipedia page (`strategy: "wikipedia"` or `"auto"`). |
 | `POST /api/ingest/wikidata` | Extract from a Wikidata item. |
+| `GET /api/ingest/jobs` | The key's own jobs, newest first. |
 | `GET /api/ingest/jobs/:id` | The job's status. |
 | `GET /api/ingest/jobs/:id/preview` | What was extracted, for review. |
 | `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to a graph. |

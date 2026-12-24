@@ -53,7 +53,9 @@ describe('CLI Phase 4: Graph, Event, Arc & Causal CRUD Engine', () => {
       expect(updated.description).toBe('First Continental Congress convenes in Philadelphia');
 
       // 4. List with filter
-      const list = await engine.listEvents(graphId, { actor: 'Delegates' });
+      // The exact name, as the API matches it (#168): part of a name is --search's job.
+      expect(await engine.listEvents(graphId, { actor: 'Delegates' })).toEqual([]);
+      const list = await engine.listEvents(graphId, { actor: 'Colonial Delegates' });
       expect(list).toHaveLength(1);
       expect(list[0].id).toBe(event.id);
       // A search reads the description, the actor and the target, in any case (#106).

@@ -3,18 +3,26 @@ import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { IEngine } from '../engine/IEngine';
 import { MCP_TOOLS } from './toolDefinitions';
 import { MCP_PROMPTS, renderPrompt } from './prompts';
-import { isSimulationDomain } from '@/services/SimulationService';
+import type { SimulationDomain } from '@/services/SimulationService';
+import { readArguments } from './validateArguments';
 import { calendarFrom, partialCalendarFrom } from '../utils/calendarOptions';
 import { ValidationErrorCLI } from '../utils/exitCodes';
 import { storedCalendarSet } from '@althistory/calendar';
 import { withAxisTimes, withWorldDates } from './worldDates';
 
-const CAUSAL_LINK_TYPES = ['direct', 'indirect', 'contributory'] as const;
-
-/** An optional text argument: absent, or a string. */
+/** An optional text argument, already checked against the tool's schema. */
 function optionalString(value: unknown): string | undefined {
-  return value === undefined || value === null || value === '' ? undefined : String(value);
+  return value as string | undefined;
 }
+
+/** An update with nothing to change is a mistake to say, not a silent no-op. */
+function requireChange(changes: Record<string, unknown>): void {
+  if (Object.values(changes).every((value) => value === undefined)) {
+    throw new ValidationErrorCLI(`Give at least one of ${Object.keys(changes).join(', ')} to change`);
+  }
+}
+
+class MethodNotFoundError extends Error {}
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -111,7 +119,7 @@ export class McpServer {
         error: {
           // A request the server understood but whose parameters are wrong
           // (an unknown prompt, a missing argument) is the caller's to fix.
-          code: err instanceof ValidationErrorCLI ? -32602 : -32603,
+          code: err instanceof MethodNotFoundError ? -32601 : err instanceof ValidationErrorCLI ? -32602 : -32603,
           message: (err as Error).message,
         },
       };
@@ -169,7 +177,7 @@ export class McpServer {
       }
 
       default:
-        throw new Error(`Method not found: ${method}`);
+        throw new MethodNotFoundError(`Method not found: ${method}`);
     }
   }
 
@@ -178,18 +186,14 @@ export class McpServer {
    */
   private async callTool(params?: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const name = String(params?.name || '');
-    const args = (params?.arguments as Record<string, unknown> | undefined) || {};
 
     try {
-      // A required argument that is missing would otherwise reach the engine
-      // as the text "undefined".
       const definition = MCP_TOOLS.find((tool) => tool.name === name);
-      const missing = (definition?.inputSchema.required ?? []).filter(
-        (key) => args[key] === undefined || args[key] === null || args[key] === ''
-      );
-      if (missing.length > 0) {
-        throw new Error(`${name} needs ${missing.map((key) => `"${key}"`).join(', ')}`);
+      if (!definition) {
+        return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
       }
+      // Checked against the tool's schema before anything runs.
+      const args = readArguments(definition, params?.arguments);
 
       let toolOutput: unknown;
 
@@ -266,16 +270,6 @@ export class McpServer {
         }
 
         case 'althistory_link_events': {
-          const type = args.type === undefined ? 'direct' : args.type;
-          if (typeof type !== 'string' || !(CAUSAL_LINK_TYPES as readonly string[]).includes(type)) {
-            throw new Error(`type must be one of ${CAUSAL_LINK_TYPES.join(', ')}`);
-          }
-          if (
-            args.weight !== undefined &&
-            (typeof args.weight !== 'number' || !Number.isFinite(args.weight) || args.weight < 0 || args.weight > 1)
-          ) {
-            throw new Error('weight must be a number from 0 to 1');
-          }
           // `reasoning` is the older name for `evidence`; one of the two must have something in it.
           const evidence = readLinkEvidence(args.evidence) ?? readLinkEvidence(args.reasoning);
           if (evidence === undefined) {
@@ -284,30 +278,22 @@ export class McpServer {
           toolOutput = await this.engine.createCausalLink(String(args.graphId), {
             causeId: String(args.causeId),
             effectId: String(args.effectId),
-            type,
-            weight: typeof args.weight === 'number' ? args.weight : undefined,
+            type: optionalString(args.type) ?? 'direct',
+            weight: args.weight as number | undefined,
             reasoning: evidence,
           });
           break;
         }
 
         case 'althistory_ingest_text': {
-          const validModes = ['pattern', 'llm', 'hybrid'] as const;
-          const mode =
-            typeof args.mode === 'string' && (validModes as readonly string[]).includes(args.mode)
-              ? (args.mode as 'pattern' | 'llm' | 'hybrid')
-              : 'hybrid';
-
-          toolOutput = await this.engine.ingestText(
-            args.graphId ? String(args.graphId) : undefined,
-            String(args.text),
-            {
-              mode,
-              groupArcs: args.groupArcs !== false,
-              inferCauses: args.inferCauses !== false,
-              dryRun: Boolean(args.dryRun),
-            }
-          );
+          // Through the app these two are refused, so they are only defaulted on without it.
+          const byDefault = this.engine.mode === 'direct';
+          toolOutput = await this.engine.ingestText(optionalString(args.graphId), String(args.text), {
+            mode: (args.mode as 'pattern' | 'llm' | 'hybrid' | undefined) ?? 'hybrid',
+            groupArcs: (args.groupArcs as boolean | undefined) ?? byDefault,
+            inferCauses: (args.inferCauses as boolean | undefined) ?? byDefault,
+            dryRun: Boolean(args.dryRun),
+          });
           break;
         }
 
@@ -338,6 +324,7 @@ export class McpServer {
               branchName: String(args.branchName),
               eventCount: typeof args.eventCount === 'number' ? args.eventCount : undefined,
               dryRun: Boolean(args.dryRun),
+              keepLaterEvents: Boolean(args.keepLaterEvents),
             },
             { signal }
           );
@@ -345,7 +332,7 @@ export class McpServer {
         }
 
         case 'althistory_simulate_timeline': {
-          const domain = isSimulationDomain(args.domain) ? args.domain : undefined;
+          const domain = args.domain as SimulationDomain | undefined;
           toolOutput = await this.engine.generateSimulate({
             graphId: String(args.graphId),
             steps: typeof args.steps === 'number' ? args.steps : undefined,
@@ -363,7 +350,8 @@ export class McpServer {
           toolOutput = await this.engine.findCausalPaths(
             String(args.graphId),
             String(args.fromEventId),
-            String(args.toEventId)
+            String(args.toEventId),
+            args.maxDepth as number | undefined
           );
           break;
         }
@@ -378,27 +366,113 @@ export class McpServer {
         }
 
         case 'althistory_export_context': {
-          const validFormats = ['markdown', 'json', 'dot'] as const;
-          const format =
-            typeof args.format === 'string' && (validFormats as readonly string[]).includes(args.format)
-              ? (args.format as 'markdown' | 'json' | 'dot')
-              : 'markdown';
+          const format = (args.format as 'markdown' | 'json' | 'dot' | undefined) ?? 'markdown';
 
           const exported = await this.engine.exportGraph(String(args.graphId), format);
           toolOutput = exported.content;
           break;
         }
 
-        default:
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `Unknown tool: ${name}`,
-              },
-            ],
+        case 'althistory_list_events': {
+          toolOutput = await this.engine.listEvents(String(args.graphId), {
+            actor: optionalString(args.actor),
+            search: optionalString(args.search),
+            from: optionalString(args.from),
+            to: optionalString(args.to),
+          });
+          break;
+        }
+
+        case 'althistory_get_event': {
+          toolOutput = await this.engine.getEvent(String(args.graphId), String(args.eventId));
+          break;
+        }
+
+        case 'althistory_update_event': {
+          const changes = {
+            description: optionalString(args.description),
+            timestamp: optionalString(args.timestamp),
+            actor: optionalString(args.actor),
+            target: optionalString(args.target),
           };
+          requireChange(changes);
+          toolOutput = await this.engine.updateEvent(String(args.graphId), String(args.eventId), changes);
+          break;
+        }
+
+        case 'althistory_delete_event': {
+          await this.engine.deleteEvent(String(args.graphId), String(args.eventId));
+          toolOutput = { success: true, deleted: args.eventId };
+          break;
+        }
+
+        case 'althistory_unlink_events': {
+          await this.engine.deleteCausalLink(String(args.graphId), String(args.causeId), String(args.effectId));
+          toolOutput = { success: true, unlinked: { cause: args.causeId, effect: args.effectId } };
+          break;
+        }
+
+        case 'althistory_list_arcs': {
+          toolOutput = await this.engine.listArcs(String(args.graphId));
+          break;
+        }
+
+        case 'althistory_update_arc': {
+          const changes = {
+            name: optionalString(args.name),
+            description: optionalString(args.description),
+            startTime: optionalString(args.startTime),
+            endTime: optionalString(args.endTime),
+            parentArcId: optionalString(args.parentArcId),
+          };
+          requireChange(changes);
+          toolOutput = await this.engine.updateArc(String(args.graphId), String(args.arcId), changes);
+          break;
+        }
+
+        case 'althistory_delete_arc': {
+          await this.engine.deleteArc(String(args.graphId), String(args.arcId));
+          toolOutput = { success: true, deleted: args.arcId };
+          break;
+        }
+
+        case 'althistory_delete_graph': {
+          await this.engine.deleteGraph(String(args.graphId));
+          // Returned here: there is no graph left to read a calendar from.
+          return { content: [{ type: 'text', text: JSON.stringify({ success: true, deleted: args.graphId }) }] };
+        }
+
+        case 'althistory_list_versions': {
+          toolOutput = await this.engine.listVersions(String(args.graphId), args.limit as number | undefined);
+          break;
+        }
+
+        case 'althistory_rollback_graph': {
+          toolOutput = await this.engine.rollbackGraph(String(args.graphId), String(args.version));
+          break;
+        }
+
+        case 'althistory_list_ingestions': {
+          toolOutput = await this.engine.listIngestionJobs();
+          break;
+        }
+
+        case 'althistory_review_ingestion': {
+          toolOutput = await this.engine.getIngestionReview(String(args.jobId));
+          break;
+        }
+
+        case 'althistory_approve_ingestion': {
+          toolOutput = await this.engine.approveIngestion(String(args.jobId), {
+            graphId: optionalString(args.graphId),
+            graphName: optionalString(args.graphName),
+            eventIds: args.eventIds as string[] | undefined,
+          });
+          break;
+        }
+
+        default:
+          return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
       }
 
       // In a world, every date in the result also as the world writes it.

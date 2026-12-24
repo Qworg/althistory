@@ -1101,6 +1101,13 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
   },
+  'GET /api/ingest/jobs': {
+    summary:
+      "The key's own extraction jobs, newest first: `{ jobs: [{ id, source, status, createdAt, events, arcs, relationships }] }`.",
+    response: 'GenericObject',
+    envelope: 'bare',
+    auth: 'required',
+  },
   'GET /api/ingest/jobs/:id/preview': {
     summary: 'The entities an extraction found, for review.',
     response: 'IngestPreview',

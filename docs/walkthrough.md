@@ -109,6 +109,8 @@ and scripts can build histories too:
 ```bash
 ./bin/althistory graph create "The Engine Age"
 ./bin/althistory ingest url "https://en.wikipedia.org/wiki/Analytical_engine" -g <graphId>
+# With the app running that only stages it; write it with:
+./bin/althistory ingest approve <jobId> -g <graphId>
 ./bin/althistory export <graphId> --format markdown
 ./bin/althistory mcp          # stdio MCP server for Claude, Cursor and others
 ```

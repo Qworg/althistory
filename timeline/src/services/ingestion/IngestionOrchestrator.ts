@@ -88,6 +88,7 @@ type ExtractionResultSource = 'wikipedia' | 'wikidata' | 'text' | 'llm';
 export interface IngestionJobStore {
   set(job: IngestionJob): void;
   get(id: string): IngestionJob | undefined;
+  list(): IngestionJob[];
   delete(id: string): boolean;
 }
 
@@ -109,6 +110,10 @@ export class InMemoryIngestionJobStore implements IngestionJobStore {
 
   get(id: string): IngestionJob | undefined {
     return this.jobs.get(id);
+  }
+
+  list(): IngestionJob[] {
+    return [...this.jobs.values()];
   }
 
   delete(id: string): boolean {
@@ -268,6 +273,14 @@ export class IngestionOrchestrator {
     if (!job) return undefined;
     if (job.ownerKeyId !== undefined && job.ownerKeyId !== ownerKeyId) return undefined;
     return job;
+  }
+
+  /** The key's own jobs, newest first. */
+  listJobs(ownerKeyId?: string): IngestionJob[] {
+    return this.jobStore
+      .list()
+      .filter((job) => job.ownerKeyId === undefined || job.ownerKeyId === ownerKeyId)
+      .reverse();
   }
 
   getPreview(jobId: string, ownerKeyId?: string): IngestionPreview {

@@ -1,5 +1,5 @@
 import { ArcHierarchyService } from '@/services/ArcHierarchyService';
-import { CausalParadoxError, ValidationError } from '@/utils/errors';
+import { CausalParadoxError, NotFoundError, ValidationError } from '@/utils/errors';
 import { IEngine, type GenerationRunHooks } from './IEngine';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import type { GenerationHooks } from '../generator/GenerationHooks';
@@ -19,7 +19,15 @@ import {
   ExportFormat,
   ExportResultDto,
   ImportResultDto,
+  VersionDto,
+  IngestionJobDto,
+  IngestionReviewDto,
+  ApproveIngestionOptions,
 } from '../types';
+import { parseVersionArgument } from '../utils/argumentChecks';
+import { type CausalPathsResult, findPaths } from '../utils/causalPaths';
+import { checkImportShape } from '../utils/importShape';
+import { readDocumentArgument } from '../utils/userPath';
 import { GraphValidator, CrossGraphLookup } from '../validation/GraphValidator';
 import { exportResult, renderExport } from '../export/GraphExporter';
 import type { ExportOptions } from '@/services/ExportService';
@@ -37,6 +45,26 @@ interface IngestTarget {
   graphId?: string;
   graphName?: string;
   fallbackName: string;
+}
+
+/** A link type the app does not know is refused, not stored as something else. */
+function checkLinkType(type: string): void {
+  if (!['direct', 'indirect', 'contributory'].includes(type)) {
+    throw new ValidationErrorCLI(`type must be one of direct, indirect, contributory (got "${type}")`);
+  }
+}
+
+/** A URL nothing could be read from is the caller's mistake (exit 2), as through the app. */
+function checkWebUrl(url: string): void {
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // Not a URL at all.
+  }
+  if (!parsed || !/^https?:$/.test(parsed.protocol) || !/[.:]/.test(parsed.hostname)) {
+    throw new ValidationErrorCLI(`"${url}" is not a web page address (give an http or https URL)`);
+  }
 }
 
 /** Refuse text over its length limit, as the HTTP routes do (#86). */
@@ -107,9 +135,8 @@ function toGraphSummary(graph: IGraph): GraphSummaryDto {
     id: graph.id,
     name: graph.name,
     description: graph.description,
-    currentVersion: 'v1',
     parentGraphId: graph.parentGraphId,
-    branchPointVersion: undefined,
+    branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
     createdAt: graph.createdAt,
     updatedAt: graph.updatedAt,
     ...(graph.calendar ? { calendar: graph.calendar } : {}),
@@ -175,7 +202,9 @@ export class DirectEngine implements IEngine {
           // that found no app may meet that repair: it then writes nothing,
           // rather than writing to stores being rebuilt under it.
           try {
-            await container.initialize({ whenRepairLocked: 'fail' });
+            // No admin key is made (and printed) for a command that asked for none;
+            // the app makes it when it first starts.
+            await container.initialize({ whenRepairLocked: 'fail', createAdminKey: false });
           } catch (error) {
             if (error instanceof RepairLockHeldError) {
               throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'REPAIR_IN_PROGRESS');
@@ -247,7 +276,27 @@ export class DirectEngine implements IEngine {
       description,
       calendar,
     });
-    return toGraphSummary(created);
+    return this.withVersion(toGraphSummary(created));
+  }
+
+  private async withVersion(summary: GraphSummaryDto): Promise<GraphSummaryDto> {
+    const [latest] = (await this.listVersions(summary.id, 1)).versions;
+    return latest ? { ...summary, currentVersion: latest.version } : summary;
+  }
+
+  async listVersions(id: string, limit = 50): Promise<{ versions: VersionDto[]; total: number }> {
+    const container = await this.getInitializedContainer();
+    const { versions, total } = await container.graphService.getVersionHistory(id, limit, 0);
+    return {
+      total,
+      versions: versions.map((v) => ({
+        version: `v${v.version}`,
+        timestamp: v.timestamp,
+        operation: v.operation,
+        ...(v.description ? { description: v.description } : {}),
+        ...(v.label ? { label: v.label } : {}),
+      })),
+    };
   }
 
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
@@ -256,13 +305,22 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(updated);
   }
 
-  async getGraph(id: string): Promise<GraphSummaryDto> {
+  /** "Not found" (exit 4), naming the graph, before a run that would fail some other way. */
+  private async requireGraph(id: string): Promise<void> {
+    const container = await this.getInitializedContainer();
+    await container.graphService.getGraph(id).catch((error) => {
+      if (error instanceof NotFoundError) throw new NotFoundErrorCLI(`Graph not found: ${id}`);
+      throw error;
+    });
+  }
+
+  async getGraph(id: string, options: { withVersion?: boolean } = {}): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const graph = await container.graphService.getGraph(id);
     if (!graph) {
       throw new NotFoundErrorCLI(`Graph not found: ${id}`);
     }
-    return toGraphSummary(graph);
+    return options.withVersion ? this.withVersion(toGraphSummary(graph)) : toGraphSummary(graph);
   }
 
   async branchGraph(id: string, name: string): Promise<GraphSummaryDto> {
@@ -270,7 +328,7 @@ export class DirectEngine implements IEngine {
     const branched = await container.graphService.branchGraph(id, {
       name,
     });
-    return toGraphSummary(branched);
+    return this.withVersion(toGraphSummary(branched));
   }
 
   async mergeGraph(
@@ -286,7 +344,7 @@ export class DirectEngine implements IEngine {
     });
     return {
       success: result.success,
-      version: result.newVersion !== undefined ? String(result.newVersion) : undefined,
+      version: result.newVersion !== undefined ? `v${result.newVersion}` : undefined,
     };
   }
 
@@ -325,14 +383,14 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }> {
+  async rollbackGraph(
+    id: string,
+    version: string
+  ): Promise<{ success: boolean; restoredVersion: string; currentVersion: string }> {
+    const versionNum = parseVersionArgument(version);
     const container = await this.getInitializedContainer();
-    const versionNum = parseInt(version, 10) || 0;
     const versionRef = await container.graphService.rollbackGraph(id, versionNum);
-    return {
-      success: true,
-      currentVersion: versionRef ? String(versionRef.version) : version,
-    };
+    return { success: true, restoredVersion: `v${versionNum}`, currentVersion: `v${versionRef.version}` };
   }
 
   async deleteGraph(id: string): Promise<void> {
@@ -390,7 +448,9 @@ export class DirectEngine implements IEngine {
     let events = await scoped.eventRepository.findAll();
 
     if (filters?.actor) {
-      events = events.filter((e) => e.actor.toLowerCase().includes(filters.actor!.toLowerCase()));
+      // The exact name, as `GET /api/events?actor=` matches it, so both modes answer alike.
+      const actor = filters.actor.trim();
+      events = events.filter((e) => e.actor === actor);
     }
     // As `GET /api/events?q=` searches: the description, the actor or the target, in any case;
     // and refused past the length the route refuses, so both engines answer alike.
@@ -406,18 +466,16 @@ export class DirectEngine implements IEngine {
     }
     // Read as every date an agent gives is (in a world, its notation too): a
     // "to" of a day, month or year is its last moment.
-    if (filters?.from) {
-      const fromTime = toInstant(
-        readAgentTimestamp(filters.from, await this.worldCalendarFor(graphId, filters.from)).iso
-      );
-      events = events.filter((e) => compareInstants(e.timestamp, fromTime) >= 0);
+    const bound = async (text: string | undefined, edge: 'start' | 'end') =>
+      text ? toInstant(readAgentTimestamp(text, await this.worldCalendarFor(graphId, text), edge).iso) : undefined;
+    const fromTime = await bound(filters?.from, 'start');
+    const toTime = await bound(filters?.to, 'end');
+    // As the API refuses a range that ends before it starts.
+    if (fromTime && toTime && compareInstants(fromTime, toTime) > 0) {
+      throw new ValidationErrorCLI('startTime must be before endTime');
     }
-    if (filters?.to) {
-      const toTime = toInstant(
-        readAgentTimestamp(filters.to, await this.worldCalendarFor(graphId, filters.to), 'end').iso
-      );
-      events = events.filter((e) => compareInstants(e.timestamp, toTime) <= 0);
-    }
+    if (fromTime) events = events.filter((e) => compareInstants(e.timestamp, fromTime) >= 0);
+    if (toTime) events = events.filter((e) => compareInstants(e.timestamp, toTime) <= 0);
 
     return events.map((e) => ({
       id: e.id,
@@ -566,7 +624,43 @@ export class DirectEngine implements IEngine {
       startTime: created.start_time.toISOString(),
       endTime: created.end_time.toISOString(),
       parentArcId: data.parentArcId,
+      level: created.level,
     };
+  }
+
+  async updateArc(
+    graphId: string,
+    arcId: string,
+    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string }>
+  ): Promise<ArcDto> {
+    refuseOverTextLimits(data, ['name', 'description']);
+    const container = await this.getInitializedContainer();
+    const scoped = await container.graphScopedRepositories(graphId);
+    if (!(await scoped.arcRepository.findById(arcId))) {
+      throw new NotFoundErrorCLI(`Arc not found: ${arcId} in graph ${graphId}`);
+    }
+    const read = async (text: string, edge: 'start' | 'end') =>
+      toInstant(readAgentTimestamp(text, await this.worldCalendarFor(graphId, text), edge).iso);
+    const updates = {
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.startTime !== undefined ? { start_time: await read(data.startTime, 'start') } : {}),
+      ...(data.endTime !== undefined ? { end_time: await read(data.endTime, 'end') } : {}),
+      ...(data.parentArcId !== undefined ? { parentArcId: data.parentArcId } : {}),
+    };
+    const updated = await new ArcHierarchyService(container.graphWriteVersioningService)
+      .updateArc(
+        graphId,
+        { arcRepository: scoped.arcRepository, eventRepository: scoped.eventRepository },
+        arcId,
+        updates
+      )
+      .catch((error) => {
+        if (error instanceof ValidationError) throw new ValidationErrorCLI(error.message);
+        throw error;
+      });
+    if (!updated) throw new NotFoundErrorCLI(`Arc not found: ${arcId} in graph ${graphId}`);
+    return this.getArc(graphId, arcId);
   }
 
   async listArcs(graphId: string): Promise<ArcDto[]> {
@@ -669,6 +763,7 @@ export class DirectEngine implements IEngine {
     graphId: string,
     data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }
   ): Promise<CausalRelationshipDto> {
+    if (data.type !== undefined) checkLinkType(data.type);
     // Every link says why: refused before anything is read.
     const evidence = readLinkEvidence(data.reasoning);
     if (evidence === undefined) throw new ValidationErrorCLI(LINK_EVIDENCE_REQUIRED);
@@ -748,7 +843,7 @@ export class DirectEngine implements IEngine {
     }
   }
 
-  async findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }> {
+  async findCausalPaths(graphId: string, fromId: string, toId: string, maxDepth?: number): Promise<CausalPathsResult> {
     const container = await this.getInitializedContainer();
     const scoped = await container.graphScopedRepositories(graphId);
     const fromEvent = await scoped.eventRepository.findById(fromId);
@@ -757,41 +852,23 @@ export class DirectEngine implements IEngine {
     if (!toEvent) throw new NotFoundErrorCLI(`Event not found: ${toId}`);
 
     const rels = await scoped.causalService.getAllRelationships();
-    const adj = new Map<string, string[]>();
-    for (const r of rels) {
-      const existing = adj.get(r.cause_event_id) || [];
-      existing.push(r.effect_event_id);
-      adj.set(r.cause_event_id, existing);
-    }
+    const links = rels.map((r) => ({ causeId: r.cause_event_id, effectId: r.effect_event_id }));
+    return findPaths(links, fromId, toId, maxDepth);
+  }
 
-    const paths: string[][] = [];
-    const maxDepth = 10;
+  async listIngestionJobs(): Promise<IngestionJobDto[]> {
+    return [];
+  }
 
-    const dfs = (curr: string, currentPath: string[], visited: Set<string>) => {
-      if (curr === toId) {
-        paths.push([...currentPath]);
-        return;
-      }
-      if (currentPath.length >= maxDepth) return;
+  async getIngestionReview(jobId: string): Promise<IngestionReviewDto> {
+    throw new NotFoundErrorCLI(
+      `Ingestion job not found: ${jobId}. Jobs are staged in a running app; without it, ingest writes at once.`
+    );
+  }
 
-      const neighbors = adj.get(curr) || [];
-      for (const next of neighbors) {
-        if (!visited.has(next)) {
-          visited.add(next);
-          currentPath.push(next);
-          dfs(next, currentPath, visited);
-          currentPath.pop();
-          visited.delete(next);
-        }
-      }
-    };
-
-    dfs(fromId, [fromId], new Set([fromId]));
-
-    return {
-      paths,
-      count: paths.length,
-    };
+  async approveIngestion(jobId: string, _options: ApproveIngestionOptions): Promise<ImportResultDto> {
+    await this.getIngestionReview(jobId);
+    throw new Error('unreachable');
   }
 
   /** Every entity an ingest makes is saved to the live store once, when it is done (#56). */
@@ -1196,6 +1273,7 @@ export class DirectEngine implements IEngine {
   }
 
   async ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto> {
+    checkWebUrl(url);
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Web Document Ingestion' };
     const llmClient = createLLMClient({
       provider: options.provider,
@@ -1261,6 +1339,7 @@ export class DirectEngine implements IEngine {
 
   async generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(options.sourceGraphId);
     const llmClient = createLLMClient({
       provider: options.provider,
       model: options.model,
@@ -1276,6 +1355,8 @@ export class DirectEngine implements IEngine {
 
   async generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    await this.requireGraph(options.graphId);
+    if (options.arcId) await this.getArc(options.graphId, options.arcId);
     const llmClient = createLLMClient({
       provider: options.provider,
       model: options.model,
@@ -1291,6 +1372,8 @@ export class DirectEngine implements IEngine {
 
   async generateSimulate(options: GenerateSimulateOptions): Promise<GenerationResultDto> {
     const container = await this.getInitializedContainer();
+    // A graph that is not there is "not found", not a run that could not be recorded.
+    await this.requireGraph(options.graphId);
 
     const request: SimulationRequest = {
       graphId: options.graphId,
@@ -1433,7 +1516,15 @@ export class DirectEngine implements IEngine {
   ): Promise<ImportResultDto> {
     const container = await this.getInitializedContainer();
     const importer = new GraphImporter();
+    const content = await readDocumentArgument(contentOrPath);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content);
+    } catch {
+      throw new ValidationErrorCLI('Import content must be valid JSON');
+    }
+    checkImportShape(parsed);
     // Saved to the live store once, when the import is done (#56).
-    return deferLiveStoreSaves(() => importer.import(contentOrPath, container, options));
+    return deferLiveStoreSaves(() => importer.import(content, container, options));
   }
 }

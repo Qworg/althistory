@@ -1515,6 +1515,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       sourceGraphId: { type: 'string', description: 'Optional; when given it must be the graph `X-Graph-Id` names.' },
       divergeAtEventId: { type: 'string' },
       counterfactualPrompt: { type: 'string' },
+      keepLaterEvents: {
+        type: 'boolean',
+        description: "Keep the source's events after the point of divergence in the branch. Default false.",
+      },
       branchName: { type: 'string' },
       eventCount: { type: 'integer' },
       provider: { type: 'string', enum: ['openai', 'anthropic'] },

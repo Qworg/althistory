@@ -28,6 +28,7 @@ export interface OptionSchema {
   required: boolean;
   takesValue: boolean;
   default?: string;
+  choices?: string[];
 }
 
 /** A command and everything under it. */
@@ -59,6 +60,7 @@ function describeOptions(options: readonly Option[]): OptionSchema[] {
       required: option.mandatory,
       takesValue: Boolean(option.required || option.optional),
       default: option.defaultValue === undefined ? undefined : String(option.defaultValue),
+      ...(option.argChoices ? { choices: [...option.argChoices] } : {}),
     }));
 }
 
@@ -92,6 +94,7 @@ function commandDefinition(schema: CommandSchema): Record<string, unknown> {
       // schema says the same about every option, and the two have to agree.
       type: option.takesValue ? ['string', 'number', 'boolean'] : 'boolean',
       ...(option.default !== undefined ? { default: option.default } : {}),
+      ...(option.choices ? { enum: option.choices } : {}),
     };
   }
 

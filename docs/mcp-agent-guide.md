@@ -70,7 +70,10 @@ the handover waits for a call still running before it closes the files. The
 one window left is a write made between the app loading a graph and the
 server's next look for the app (a few seconds): the app does not see it until
 it next reads the graph from disk.
-Every tool works either way, `althistory_generate_timeline` and
+Ingestion is the one tool that behaves differently: without the app
+`althistory_ingest_text` writes at once; with it, the app only stages the
+extraction, and `althistory_approve_ingestion` writes it. Every other tool
+works either way, `althistory_generate_timeline` and
 `althistory_branch_timeline` included: through the app they run as its
 generation jobs (see [Watching an agent work](#watching-an-agent-work)), with
 no need to stop the app. Do not add `--direct` while the app is running: it
@@ -265,7 +268,7 @@ sentence undated (nothing is created without a review), so use a model.
 
 ## 4. Available MCP Tools Reference
 
-The server exposes 14 tools. `althistory schema --mcp` prints their JSON
+The server exposes 28 tools. `althistory schema --mcp` prints their JSON
 schemas. A required argument that is missing is refused by name. Every
 `timestamp` a tool returns is an ISO 8601 stored date (see the calendar
 above; a year beyond 0000-9999 is signed with six digits or more), and the same
@@ -275,6 +278,11 @@ in a world its notation, as each tool below says.
 
 ### Reading
 
+A call's arguments are checked against the tool's schema: an unknown argument,
+a value of the wrong type or a choice that is not offered is refused, naming the
+argument. A boolean or a number sent as text is read by what it says (`"false"`
+is false).
+
 #### `althistory_list_graphs`
 List the graphs, with their calendars. No parameters.
 
@@ -283,9 +291,24 @@ Read a whole graph back.
 - `graphId` *(required)*
 - `format`: `"markdown"` (default: arcs, events with their arc and what they lead to, causal links with reasoning; dated in the world's calendar when there is one, otherwise year first as typed, at the precision recorded: `1871`, `44-03-15 BCE`) | `"json"` (the [export document](export-format.md)) | `"dot"`.
 
+#### `althistory_list_events`
+A graph's events with their ids.
+- `graphId` *(required)*, `actor` (the exact name), `search`, `from`, `to`.
+
+#### `althistory_get_event`
+- `graphId`, `eventId` *(required)*.
+
+#### `althistory_list_arcs`
+- `graphId` *(required)*.
+
+#### `althistory_list_versions`
+What each write did, newest first, as `v3`, `v2`, ...
+- `graphId` *(required)*, `limit` (default 50).
+
 #### `althistory_query_causal_path`
 Every causal path from one event to another.
 - `graphId`, `fromEventId`, `toEventId` *(all required)*
+- `maxDepth`: the longest path followed, in links (default 100). `truncated: true`, with a `note`, means the search stopped early, so there may be paths it does not list.
 
 ### Writing by hand
 
@@ -294,6 +317,33 @@ Create an empty graph to write into.
 - `name` *(required)*, `description`
 - `epochYear`, `eraLabel`, `calendarName`, `monthNames`: a simple world calendar (the Gregorian one with the world's year count and month names). A label, name or month names need `epochYear`. `monthNames` is a list of twelve.
 - `calendar`: instead, world calendars of any shape (a calendar set; see *Inventing a world*). Not with the simple fields.
+
+#### `althistory_update_event`
+Correct an event in place; give only what changes. Its links stay.
+- `graphId`, `eventId` *(required)*; `description`, `timestamp`, `actor`, `target`.
+
+#### `althistory_update_arc`
+- `graphId`, `arcId` *(required)*; `name`, `description`, `startTime`, `endTime`, `parentArcId`.
+
+#### `althistory_delete_event`
+Removes the event and every link to or from it. Destructive.
+- `graphId`, `eventId` *(required)*.
+
+#### `althistory_unlink_events`
+Removes a causal link; both events stay. Destructive.
+- `graphId`, `causeId`, `effectId` *(required)*.
+
+#### `althistory_delete_arc`
+Its events stay, in no arc; child arcs move up. Destructive.
+- `graphId`, `arcId` *(required)*.
+
+#### `althistory_delete_graph`
+Removes a whole graph for good, such as a rejected draft. Destructive; a rollback does not bring it back.
+- `graphId` *(required)*.
+
+#### `althistory_rollback_graph`
+Puts the graph back as it was at an earlier version, as a new version. Destructive.
+- `graphId` *(required)*, `version` *(required)*: `"v2"` or `"2"`.
 
 #### `althistory_set_calendar`
 Give a graph a world calendar, change it, or remove it.
@@ -336,6 +386,7 @@ Draft a new graph whole-cloth. Give **either** `premise` and `divergencePoint`
 Branch a graph at one of its events and draft a different course from there. Like generation, it drafts with a model only when the server has a key, and its result's `source` says which.
 - `sourceGraphId`, `divergeAtEventId`, `counterfactualPrompt`, `branchName` *(required)*
 - `eventCount` (default 6), `dryRun`.
+- The branch keeps the history up to the pivot. The source's events, links and arcs after it are left out of the branch (`droppedLaterEvents` counts them) unless `keepLaterEvents` is true.
 
 #### `althistory_simulate_timeline`
 Evolve a graph forward from an event with a mechanical model of the pressures between its actors. It never calls a model: its events are terse and often repetitive, which makes them prompts for what to write rather than finished history.
@@ -344,8 +395,21 @@ Evolve a graph forward from an event with a mechanical model of the pressures be
 - `domain`: `"political"` | `"military"` | `"economic"` | `"scientific"` | `"social"` | `"environmental"`
 - `aggressiveness` (0–1, default 0.5), `seedContext`, `dryRun`.
 
+#### `althistory_list_ingestions`
+The extractions waiting in the running app, newest first.
+
+#### `althistory_review_ingestion`
+What one holds: events, arcs, links and problems, with the ids to approve.
+- `jobId` *(required)*.
+
+#### `althistory_approve_ingestion`
+Write it into a graph.
+- `jobId` *(required)*; `graphId`, or `graphName` for a new graph; `eventIds` (only these events).
+
+The app keeps staged jobs in memory: a restart drops them, and only the API key that made a job can see it.
+
 #### `althistory_ingest_text`
-Extract events, arcs and causal links from prose.
+Extract events, arcs and causal links from prose. **With the app running it writes nothing**: the result has `pendingReview.jobId` for the two tools above, and `groupArcs` and `inferCauses` must be left out.
 - `text` *(required)*, `graphId` (a new graph when omitted)
 - `mode`: `"pattern"` | `"llm"` | `"hybrid"` (default)
 - `groupArcs`, `inferCauses` (default true), `dryRun`.

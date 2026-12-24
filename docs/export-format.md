@@ -272,10 +272,14 @@ From the CLI:
 
 ```bash
 althistory export <graph-id> --format json          # the document above
+althistory export <graph-id> -o export.json         # the same, to a file
 althistory export <graph-id> --format markdown      # LLM-friendly context
 althistory export <graph-id> --format dot           # Graphviz
 althistory export <graph-id> --format graphml       # GraphML for graph tools
 ```
+
+Without `--format` (or with `--json`) the CLI prints its JSON envelope, with the
+document as text in `data.content`; `import` wants the document.
 
 Only `json` is this format. The others are renderings of the same data.
 Both CLI engines write the same document: in remote mode it is the daemon's,

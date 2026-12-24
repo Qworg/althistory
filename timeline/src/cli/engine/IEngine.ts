@@ -17,7 +17,12 @@ import {
   ExportFormat,
   ExportResultDto,
   ImportResultDto,
+  VersionDto,
+  IngestionJobDto,
+  IngestionReviewDto,
+  ApproveIngestionOptions,
 } from '../types';
+import type { CausalPathsResult } from '../utils/causalPaths';
 import type { CalendarInput } from '../../models/Graph';
 
 /**
@@ -57,11 +62,17 @@ export interface IEngine {
   createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto>;
   /** Give a graph its own calendars (a set, or the earlier form), or remove them with `null`. */
   setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto>;
-  getGraph(id: string): Promise<GraphSummaryDto>;
+  getGraph(id: string, options?: { withVersion?: boolean }): Promise<GraphSummaryDto>;
+  /** The graph's versions, newest first. */
+  listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
   branchGraph(id: string, name: string): Promise<GraphSummaryDto>;
   mergeGraph(sourceId: string, targetId: string, strategy?: string): Promise<{ success: boolean; version?: string }>;
   diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>>;
-  rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }>;
+  /** `version` is "2" or "v2"; anything else is refused. The rollback is itself a new version. */
+  rollbackGraph(
+    id: string,
+    version: string
+  ): Promise<{ success: boolean; restoredVersion: string; currentVersion: string }>;
   deleteGraph(id: string): Promise<void>;
 
   // Event CRUD
@@ -95,6 +106,11 @@ export interface IEngine {
   ): Promise<ArcDto>;
   listArcs(graphId: string): Promise<ArcDto[]>;
   getArc(graphId: string, arcId: string): Promise<ArcDto>;
+  updateArc(
+    graphId: string,
+    arcId: string,
+    data: Partial<{ name: string; startTime: string; endTime: string; description: string; parentArcId: string }>
+  ): Promise<ArcDto>;
   deleteArc(graphId: string, arcId: string): Promise<void>;
   /** Put an event inside an arc, by recording the arc on the event. */
   assignEventToArc(graphId: string, eventId: string, arcId: string): Promise<EventDto>;
@@ -107,12 +123,16 @@ export interface IEngine {
   ): Promise<CausalRelationshipDto>;
   listCausalLinks(graphId: string): Promise<CausalRelationshipDto[]>;
   deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void>;
-  findCausalPaths(graphId: string, fromId: string, toId: string): Promise<{ paths: string[][]; count: number }>;
+  findCausalPaths(graphId: string, fromId: string, toId: string, maxDepth?: number): Promise<CausalPathsResult>;
 
   // Ingestion & Generation
   ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto>;
   ingestUrl(graphId: string | undefined, url: string, options: IngestUrlOptions): Promise<IngestResultDto>;
   ingestWikidata(graphId: string | undefined, options: IngestWikidataOptions): Promise<IngestResultDto>;
+  /** Extractions staged in the app for review. An engine working on the files stages none. */
+  listIngestionJobs(): Promise<IngestionJobDto[]>;
+  getIngestionReview(jobId: string): Promise<IngestionReviewDto>;
+  approveIngestion(jobId: string, options: ApproveIngestionOptions): Promise<ImportResultDto>;
   generateTimeline(options: GenerateTimelineOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto>;
   generateBranch(options: GenerateBranchOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto>;
   generateExpand(options: GenerateExpandOptions, hooks?: GenerationRunHooks): Promise<GenerationResultDto>;

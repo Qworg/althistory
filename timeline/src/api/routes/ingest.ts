@@ -426,6 +426,24 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
     })
   );
 
+  /** GET /api/ingest/jobs — the caller's own jobs, newest first, with what each holds. */
+  router.get(
+    '/jobs',
+    asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+      res.status(200).json({
+        jobs: orchestrator.listJobs(ownerKeyId(req)).map((job) => ({
+          id: job.id,
+          source: job.source,
+          status: job.status,
+          createdAt: job.createdAt,
+          events: job.extraction.events.length,
+          arcs: job.extraction.arcs.length,
+          relationships: job.extraction.relationships.length,
+        })),
+      });
+    })
+  );
+
   /** GET /api/ingest/jobs/:id — job status. */
   router.get(
     '/jobs/:id',

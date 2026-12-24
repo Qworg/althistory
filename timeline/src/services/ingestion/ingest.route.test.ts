@@ -233,6 +233,16 @@ describe('Ingestion routes', () => {
     expect(response.body.extraction.events).toHaveLength(1);
   });
 
+  it('lists the jobs the key made, so a review can be found again (#168)', async () => {
+    await request(app).post('/api/ingest/text').set('X-API-Key', INGEST_KEY).send({ text: 'x' });
+
+    const mine = await request(app).get('/api/ingest/jobs').set('X-API-Key', INGEST_KEY);
+    expect(mine.status).toBe(200);
+    expect(mine.body.jobs).toMatchObject([{ id: 'job-1', status: 'review', events: 1 }]);
+    expect((await request(app).get('/api/ingest/jobs').set('X-API-Key', OTHER_GRAPH_KEY)).body.jobs).toEqual([]);
+    expect((await request(app).get('/api/ingest/jobs').set('X-API-Key', NO_INGEST_KEY)).status).toBe(403);
+  });
+
   describe('text bound for a graph with a world calendar', () => {
     const calendars: Record<string, GraphCalendar> = {
       'graph-1': {

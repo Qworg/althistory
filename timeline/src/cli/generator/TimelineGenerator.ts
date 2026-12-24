@@ -56,6 +56,7 @@ import {
 } from '@althistory/calendar';
 import { formatHistoricalDate } from '@/utils/historicalDate';
 import { ValidationErrorCLI } from '../utils/exitCodes';
+import { NotFoundError } from '@/utils/errors';
 import { COUNTERFACTUAL_PROMPT_LIMIT, fitText } from '@/utils/inputLimits';
 import { GenerationRun, type GenerationHooks } from './GenerationHooks';
 
@@ -789,7 +790,11 @@ export class TimelineGenerator {
     const sourceScoped = await container.graphScopedRepositories(options.sourceGraphId);
     const pivotEvent = await sourceScoped.eventRepository.findById(options.divergeAtEventId);
     if (!pivotEvent) {
-      throw new Error(`Divergence pivot event not found: ${options.divergeAtEventId}`);
+      throw new NotFoundError(
+        `Divergence pivot event not found: ${options.divergeAtEventId}`,
+        'event',
+        options.divergeAtEventId
+      );
     }
 
     // Exactly: the branch's events start a day after the pivot, to the millisecond.
@@ -890,7 +895,13 @@ export class TimelineGenerator {
         })),
       ];
       const arcPreview = { start_time: isoOf(arcStart), end_time: isoOf(arcEnd) };
+      const droppedInPreview = options.keepLaterEvents
+        ? 0
+        : (await sourceScoped.eventRepository.findAll()).filter(
+            (e) => compareInstants(e.timestamp, pivotEvent.timestamp) > 0
+          ).length;
       return {
+        droppedLaterEvents: droppedInPreview,
         graphId: dryGraphId,
         graphName: options.branchName,
         premise: options.counterfactualPrompt,
@@ -957,6 +968,14 @@ export class TimelineGenerator {
     }
     if (!branchPivotEvent) {
       branchPivotEvent = pivotEvent;
+    }
+
+    // The other course replaces what came after the divergence, unless the
+    // caller asked to keep it beside the new events.
+    let droppedLaterEvents = 0;
+    if (!options.keepLaterEvents) {
+      run.checkpoint();
+      droppedLaterEvents = await this.dropLaterHistory(container, branchedGraphId, pivotEvent);
     }
 
     // The branch's arc holds the events it adds, so it is made first and each
@@ -1105,6 +1124,7 @@ export class TimelineGenerator {
       events: persistedEvents,
       arcs: persistedArcs,
       relationships: persistedRels,
+      droppedLaterEvents,
       validation: {
         valid: true,
         graphId: branchedGraphId,
@@ -1113,6 +1133,38 @@ export class TimelineGenerator {
         issues: [],
       },
     };
+  }
+
+  /**
+   * Take out of a new branch what happened after its point of divergence: the
+   * events, their links, and the arcs that begin after it. Recorded as one
+   * version, so the branch can be rolled back to the full copy. Returns how
+   * many events went.
+   */
+  private async dropLaterHistory(container: Container, graphId: string, pivot: Event): Promise<number> {
+    const scoped = await container.graphScopedRepositories(graphId);
+    const later = (await scoped.eventRepository.findAll()).filter(
+      (e) => compareInstants(e.timestamp, pivot.timestamp) > 0
+    );
+    const gone = new Set(later.map((e) => e.id));
+    const links = (await scoped.causalService.getAllRelationships()).filter(
+      (r) => gone.has(r.cause_event_id) || gone.has(r.effect_event_id)
+    );
+    const arcs = (await scoped.arcRepository.findAll()).filter(
+      (a) => compareInstants(a.start_time, pivot.timestamp) > 0
+    );
+    for (const event of later) await scoped.eventRepository.delete(event.id);
+    for (const arc of arcs) await scoped.arcRepository.delete(arc.id);
+    await container.graphWriteVersioningService.recordDeletions(
+      graphId,
+      [
+        ...later.map((e) => ({ type: 'event' as const, id: e.id })),
+        ...links.map((r) => ({ type: 'relationship' as const, id: r.id })),
+        ...arcs.map((a) => ({ type: 'arc' as const, id: a.id })),
+      ],
+      `Left out ${later.length} events after the point of divergence`
+    );
+    return later.length;
   }
 
   /**
@@ -1151,6 +1203,7 @@ export class TimelineGenerator {
 
     if (options.arcId) {
       const arc = await scoped.arcRepository.findById(options.arcId);
+      if (!arc) throw new NotFoundError(`Arc not found: ${options.arcId}`, 'arc', options.arcId);
       if (arc) {
         parentArc = arc;
         windowStart = toAxisTime(arc.start_time) ?? windowStart;
