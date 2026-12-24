@@ -48,7 +48,7 @@ describe('problemKinds', () => {
       [{ code: 'ARC_LEFT_OUT', message: 'The event event_1 names arc arc_1, which is not there.', path: '$.data.events[0]' }],
       names
     )
-    expect(kind!.said).toBe('1 event names an arc that neither the file nor the graph has, and comes in without it.')
+    expect(kind!.said).toBe('1 event names an arc the graph does not end up with, and comes in without it.')
     expect(kind!.records).toEqual(['The event “The engine runs” names arc “The Engine Age”, which is not there.'])
   })
 

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { ModalBase } from '@/components/modals/ModalBase'
 import { ExportPanel } from './ExportPanel'
 import { useExportCount, useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph, useGraphs } from '@/hooks/useGraphs'
@@ -387,6 +388,23 @@ describe('ExportPanel', () => {
       expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
       expect(closed).not.toHaveBeenCalled()
       document.removeEventListener('keydown', closed)
+    })
+
+    it('leaves the dialog it is in open when Escape closes the list', async () => {
+      const onClose = vi.fn()
+      render(
+        <ModalBase isOpen onClose={onClose} title="Export graph">
+          <ExportPanel collapsible={false} />
+        </ModalBase>
+      )
+      await user.click(screen.getByText('Only some events'))
+      await user.click(screen.getByText('Choose which events'))
+      await user.type(screen.getByRole('combobox', { name: 'Actors' }), 'zz')
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+      await user.keyboard('{Escape}')
+      expect(onClose).toHaveBeenCalledTimes(1)
     })
 
     it('searches the server in a graph with more actors than it lists', async () => {

@@ -110,6 +110,8 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
           id={`${id}-field`}
           type="text"
           role="combobox"
+          // Marks it as a popup of its own, so Escape closes the list before the dialog (useStackedDialogKeys).
+          aria-haspopup="listbox"
           autoComplete="off"
           aria-autocomplete="list"
           aria-expanded={open}

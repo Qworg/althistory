@@ -129,14 +129,17 @@ function placeOf(path: string): Place {
   return { section: section as Section, ...(found[2] ? { index: Number(found[2]) } : {}), field: found[3] ?? '' }
 }
 
+/** Kinds said without their records: they are about the file. */
+const ABOUT_THE_FILE = new Set(['CHECKSUM_MISMATCH', 'MISSING_CHECKSUM', 'EMPTY_COLLECTION'])
+
 /** Where a problem leaves out the sentence for its code, its own message is shown. */
 function sentenceOf(code: string, { section, field }: Place, n: number, settleable: boolean): string | undefined {
+  if (!section && !ABOUT_THE_FILE.has(code) && code !== 'EXPORT_ADJUSTED') return undefined
   const count = section ? counted(n, NOUNS[section]) : ''
   const be = (one: string, many: string) => (n === 1 ? one : many)
   const have = be('has', 'have')
   switch (code) {
     case 'ORPHAN_REFERENCE': {
-      if (!section) return undefined
       if (field.endsWith('GraphId')) return `${count} ${be('leads', 'lead')} to a graph that is not here.`
       const what =
         section === 'causalRelationships'
@@ -154,7 +157,7 @@ function sentenceOf(code: string, { section, field }: Place, n: number, settleab
       if (field === 'weight' || field === 'confidence') return `${count} ${have} a ${field} that is not from 0 to 1.`
       return `${count} ${have} a value that cannot be used.`
     case 'INVALID_TYPE':
-      return section && n > 0 ? `${count} ${be('is', 'are')} not written the way an export writes ${be('it', 'them')}.` : undefined
+      return section ? `${count} ${be('is', 'are')} not written the way an export writes ${be('it', 'them')}.` : undefined
     case 'DUPLICATE_ID':
       return section ? `${count} ${be('has', 'have')} an id that another record has too.` : undefined
     case 'TEMPORAL_VIOLATION':
@@ -198,7 +201,7 @@ function sentenceOf(code: string, { section, field }: Place, n: number, settleab
     case 'PRESSURE_LEFT_OUT':
       return `${count} ${be('names', 'name')} events or arcs that are skipped, and ${be('is', 'are')} left out or trimmed.`
     case 'ARC_LEFT_OUT':
-      return `${count} ${be('names', 'name')} an arc that neither the file nor the graph has, and ${be('comes', 'come')} in without it.`
+      return `${count} ${be('names', 'name')} an arc the graph does not end up with, and ${be('comes', 'come')} in without it.`
     case 'EXPORT_ADJUSTED':
       return 'When this file was exported, records that break the rules of an import were changed or left out. The file has each original.'
     case 'REFERENCE_NOT_FOUND':
@@ -207,9 +210,6 @@ function sentenceOf(code: string, { section, field }: Place, n: number, settleab
       return undefined
   }
 }
-
-/** Kinds said without their records: they are about the file. */
-const ABOUT_THE_FILE = new Set(['CHECKSUM_MISMATCH', 'MISSING_CHECKSUM', 'EMPTY_COLLECTION'])
 
 /**
  * The problems by kind, in the order the first of each came. `settleable` for
