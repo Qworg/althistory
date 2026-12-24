@@ -11,7 +11,8 @@ import {
   ExportJob,
   CreateExportJobRequest,
   AlthistoryExport,
-  ExportFilters
+  ExportFilters,
+  ExportFormat,
 } from '@/types'
 
 // Query keys
@@ -21,6 +22,7 @@ export const exportKeys = {
   jobsList: (filters?: { status?: string }) => [...exportKeys.jobs(), filters] as const,
   job: (id: string) => [...exportKeys.jobs(), id] as const,
   stats: () => [...exportKeys.all, 'stats'] as const,
+  count: (graphId: string, filters: ExportFilters | null) => [...exportKeys.all, 'count', graphId, filters] as const,
 }
 
 /**
@@ -145,6 +147,28 @@ export function useSyncExport() {
   })
 }
 
+/** The same, as a document to read. */
+export function useSyncDocument() {
+  return useMutation({
+    mutationFn: (data: Parameters<typeof apiClient.export.documentSync>[0]) => apiClient.export.documentSync(data),
+  })
+}
+
+/**
+ * How many records an export of these events would hold; asks nothing without
+ * filters. Always asked again: the graph may have changed since.
+ */
+export function useExportCount(graphId: string | null, filters: ExportFilters | null) {
+  return useQuery({
+    queryKey: exportKeys.count(graphId ?? '', filters),
+    queryFn: ({ signal }) => apiClient.export.count({ graphId: graphId!, scope: 'filtered', filters: filters! }, signal),
+    enabled: graphId !== null && filters !== null,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  })
+}
+
 /**
  * Hook to validate an export file
  */
@@ -175,6 +199,7 @@ export function useExportManagement(graphId?: string) {
   const downloadExport = useDownloadExport()
   const { mutateAsync: download } = downloadExport
   const syncExport = useSyncExport()
+  const syncDocument = useSyncDocument()
   const validateExport = useValidateExport()
 
   // Handle export creation
@@ -182,6 +207,7 @@ export function useExportManagement(graphId?: string) {
     scope: 'full' | 'filtered'
     filters?: ExportFilters
     includeProvenance?: boolean
+    format?: ExportFormat
   }) => {
     if (!graphId) {
       throw new Error('No graph selected')
@@ -192,6 +218,7 @@ export function useExportManagement(graphId?: string) {
       scope: options.scope,
       filters: options.filters,
       includeProvenance: options.includeProvenance,
+      ...(options.format && options.format !== 'json' ? { format: options.format } : {}),
     })
     
     setActiveJobId(result.jobId)
@@ -215,6 +242,16 @@ export function useExportManagement(graphId?: string) {
       includeProvenance: options.includeProvenance,
     })
   }, [graphId, syncExport])
+
+  /** The whole graph as a document to read, in one request. */
+  const { mutateAsync: readDocument } = syncDocument
+  const handleSyncDocument = useCallback(async (format: Exclude<ExportFormat, 'json'>) => {
+    if (!graphId) {
+      throw new Error('No graph selected')
+    }
+
+    return readDocument({ graphId, scope: 'full', format })
+  }, [graphId, readDocument])
 
   // Handle download
   const handleDownload = useCallback(async (jobId: string, filename?: string) => {
@@ -264,11 +301,12 @@ export function useExportManagement(graphId?: string) {
     downloadProgress: downloadExport.progress,
     isCancelling: cancelJob.isPending,
     isValidating: validateExport.isPending,
-    isSyncExporting: syncExport.isPending,
+    isSyncExporting: syncExport.isPending || syncDocument.isPending,
     
     // Actions
     createExport: handleCreateExport,
     syncExport: handleSyncExport,
+    syncDocument: handleSyncDocument,
     downloadExport: handleDownload,
     cancelExport: handleCancel,
     validateExport: handleValidate,

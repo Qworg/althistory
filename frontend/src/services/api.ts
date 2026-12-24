@@ -78,6 +78,9 @@ import {
   BranchGraphRequest,
   MergeGraphRequest,
   ExportJob,
+  ExportAdjustmentCounts,
+  ExportCounts,
+  ExportFormat,
   CreateExportJobRequest,
   AlthistoryExport,
   ExportValidationResult,
@@ -1705,6 +1708,39 @@ class APIClient {
                     }))
                 return { export: response.data.data, size: response.data.size }
             } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** The same as a document to read: `format` says which. */
+        documentSync: async (
+            data: CreateExportJobRequest & { format: Exclude<ExportFormat, 'json'> }
+        ): Promise<{ content: string; adjustments?: ExportAdjustmentCounts }> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: { content: string; adjustments?: ExportAdjustmentCounts } }> =
+                    await transfer((config) => this.client.post('/export/sync', body, {
+                        ...config,
+                        headers: { 'X-Graph-Id': graphId },
+                    }))
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How many records an export would hold; makes no file. */
+        count: async (
+            data: Pick<CreateExportJobRequest, 'graphId' | 'scope' | 'filters'>,
+            signal?: AbortSignal
+        ): Promise<ExportCounts> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: ExportCounts }> =
+                    await this.client.post('/export/count', body, { headers: { 'X-Graph-Id': graphId }, signal })
+                return response.data.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
         },

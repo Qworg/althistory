@@ -5,12 +5,17 @@
  */
 
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
-import { ExportHistoryList } from './ExportHistoryList'
+import { ActorPicker } from './ActorPicker'
+import { DOCUMENT_DIFFERS, ExportHistoryList } from './ExportHistoryList'
 import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
-import { useExportManagement } from '@/hooks/useExport'
-import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
+import { describeExportCounts, EXPORT_FORMATS } from './exportWords'
+import { countNoun } from '@/components/branch/branchUi'
+import { useDebounce } from '@/hooks/useDebounce'
+import { useExportCount, useExportManagement } from '@/hooks/useExport'
+import { useActiveGraphId, useActiveGraph, useGraphs } from '@/hooks/useGraphs'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { TransferProgress } from '@/services/api'
-import { ExportAdjustmentCounts, ExportAdjustments, ExportFilters, ExportJob } from '@/types'
+import { ExportAdjustmentCounts, ExportAdjustments, ExportFilters, ExportFormat, ExportJob } from '@/types'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
@@ -72,19 +77,25 @@ export const ExportPanel = memo(function ExportPanel({
   const [includeProvenance, setIncludeProvenance] = useState(false)
   const [filters, setFilters] = useState<ExportFilters>({})
   const [showFilters, setShowFilters] = useState(false)
+  const [format, setFormat] = useState<ExportFormat>('json')
   // The range as typed: a date picker's value, or in a world its notation.
   // What is sent is the instant each names (an end, the end of its day,
   // month or year in a world).
   const worldCalendar = useWorldCalendar()
   const [rangeText, setRangeText] = useState({ start: '', end: '' })
-  // The actors as typed. Rebuilt from the parsed list, the field ate a comma
-  // as soon as it was typed ("Napoleon, Wellington" became one name).
-  const [actorsText, setActorsText] = useState('')
 
-
+  const access = useKeyAccess('export')
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useActiveGraph()
-  
+  const { data: graphList } = useGraphs()
+  // What was picked is of the graph it was picked in.
+  const [pickedIn, setPickedIn] = useState(activeGraphId)
+  if (pickedIn !== activeGraphId) {
+    setPickedIn(activeGraphId)
+    setFilters({})
+    setRangeText({ start: '', end: '' })
+  }
+
   const {
     activeJob,
     stats,
@@ -94,6 +105,7 @@ export const ExportPanel = memo(function ExportPanel({
     isSyncExporting,
     createExport,
     syncExport,
+    syncDocument,
     downloadExport,
     cancelExport,
     hasActiveJobs,
@@ -110,7 +122,7 @@ export const ExportPanel = memo(function ExportPanel({
     setFailure(`${what}${why ? `: ${why}` : '.'}`)
   }, [])
   /** The job that prepares the whole graph, whose file is downloaded as soon as it is ready. */
-  const [awaited, setAwaited] = useState<{ jobId: string; graphId: string; graphName: string | undefined; name: string } | null>(null)
+  const [awaited, setAwaited] = useState<{ jobId: string; graphId: string; graphName: string | undefined; name: string; format: ExportFormat } | null>(null)
 
   // Handlers
   const handleExport = useCallback(async () => {
@@ -121,54 +133,67 @@ export const ExportPanel = memo(function ExportPanel({
       await createExport({
         scope,
         filters: scope === 'filtered' ? filters : undefined,
-        includeProvenance,
+        // Where each record came from is kept by the JSON alone.
+        includeProvenance: format === 'json' && includeProvenance,
+        ...(format === 'json' ? {} : { format }),
       })
     } catch (error) {
       report('The export was not made', error)
     }
-  }, [createExport, scope, filters, includeProvenance, report])
+  }, [createExport, scope, filters, includeProvenance, format, report])
 
   const counts = activeGraph?.metadata
   const records = counts ? counts.eventCount + counts.arcCount + counts.relationshipCount + counts.pressureCount : 0
 
   // What the file last downloaded here changed, by the graph it is of.
-  const [adjusted, setAdjusted] = useState<{ graphId: string; counts: ExportAdjustmentCounts; records?: ExportAdjustments; jobId?: string } | null>(null)
+  const [adjusted, setAdjusted] = useState<{ graphId: string; counts: ExportAdjustmentCounts; records?: ExportAdjustments; jobId?: string; format: ExportFormat } | null>(null)
 
-  const handleQuickExport = useCallback(async () => {
+  const handleWholeGraph = useCallback(async (format: ExportFormat) => {
     if (!activeGraphId) return
     setFailure(null)
     setAdjusted(null)
     const whole = { scope: 'full', includeProvenance: false } as const
-    const name = `${activeGraph?.name || 'export'}_${Date.now()}.json`
+    const { extension, mime } = EXPORT_FORMATS[format]
+    const name = `${activeGraph?.name || 'export'}_${Date.now()}.${extension}`
     try {
       if (records <= RECORDS_IN_ONE_REQUEST) {
         try {
+          if (format !== 'json') {
+            const { content, adjustments } = await syncDocument(format)
+            saveFile(new Blob([content], { type: mime }), name)
+            if (adjustments) setAdjusted({ graphId: activeGraphId, counts: adjustments, format })
+            return
+          }
           const result = await syncExport(whole)
-          saveFile(new Blob([JSON.stringify(result.export, null, 2)], { type: 'application/json' }), name)
+          saveFile(new Blob([JSON.stringify(result.export, null, 2)], { type: mime }), name)
           const { adjustments, graphId } = result.export.metadata
-          if (adjustments) setAdjusted({ graphId, counts: adjustments.counts, records: adjustments })
+          if (adjustments) setAdjusted({ graphId, counts: adjustments.counts, records: adjustments, format })
           return
         } catch (error) {
           // Too much for one request after all (a busy server): prepared as a large graph is.
           if (!isTimedOut(error)) throw error
         }
       }
-      const { jobId } = await createExport(whole)
-      setAwaited({ jobId, graphId: activeGraphId, graphName: activeGraph?.name, name })
+      const { jobId } = await createExport(format === 'json' ? whole : { ...whole, format })
+      setAwaited({ jobId, graphId: activeGraphId, graphName: activeGraph?.name, name, format })
     } catch (error) {
       report('The graph was not downloaded', error)
     }
-  }, [syncExport, createExport, activeGraph, activeGraphId, records, report])
+  }, [syncExport, syncDocument, createExport, activeGraph, activeGraphId, records, report])
 
   const handleDownload = useCallback(async (jobId: string, name?: string) => {
     setFailure(null)
     setAdjusted(null)
+    // One listed below: named after the graph it is of, which need not be the one open.
+    const listed = completedJobs.find(({ id }) => id === jobId)?.result?.summary
+    const { extension } = EXPORT_FORMATS[listed?.format ?? 'json']
+    const of = listed?.graphName ?? (listed?.graphId === undefined || listed.graphId === activeGraphId ? activeGraph?.name : undefined)
     try {
-      await downloadExport(jobId, name ?? `${activeGraph?.name || 'export'}_${jobId}.json`)
+      await downloadExport(jobId, name ?? `${of || 'export'}_${jobId}.${extension}`)
     } catch (error) {
       report('The file was not downloaded', error)
     }
-  }, [downloadExport, activeGraph, report])
+  }, [downloadExport, completedJobs, activeGraph, activeGraphId, report])
 
   const handleCancel = useCallback(async (jobId: string) => {
     setFailure(null)
@@ -192,7 +217,7 @@ export const ExportPanel = memo(function ExportPanel({
     } else if (endedJob.status === 'completed' && waitedFor) {
       void handleDownload(waitedFor.jobId, waitedFor.name).finally(() => setAwaited(null))
       const counts = endedJob.result?.summary?.adjustments
-      if (counts) setAdjusted({ graphId: waitedFor.graphId, counts, jobId: waitedFor.jobId })
+      if (counts) setAdjusted({ graphId: waitedFor.graphId, counts, jobId: waitedFor.jobId, format: waitedFor.format })
       return
     }
     if (waitedFor) setAwaited(null)
@@ -239,6 +264,26 @@ export const ExportPanel = memo(function ExportPanel({
   // With nothing chosen, "only some events" would be all of them.
   const filtersEmpty = scope === 'filtered' && !rangeUnread && !filters.timeRange && !filters.actors?.length
 
+  // What the file would hold, counted by the server as it would make it.
+  const chosen = scope === 'filtered' && isExpanded && !rangeUnread && !filtersEmpty && access.allowed ? filters : null
+  const settled = useDebounce(chosen, 300)
+  const counted = useExportCount(activeGraphId, settled)
+  const matching = settled === chosen && chosen ? counted.data : undefined
+  const nothingMatches = matching !== undefined && Object.values(matching).every((count) => count === 0)
+  const contents = !chosen
+    ? scope === 'full' && counts && records > 0
+      ? `The file will have ${describeExportCounts({ events: counts.eventCount, arcs: counts.arcCount, relationships: counts.relationshipCount, pressures: counts.pressureCount })}.`
+      : ''
+    : matching
+      ? nothingMatches
+        ? 'Nothing in this graph matches, so there is nothing to export.'
+        : matching.events === 0
+          ? `No events match. The file will have only ${describeExportCounts(matching)}.`
+          : `The file will have ${describeExportCounts(matching)}.`
+      : settled === chosen && counted.isError
+        ? 'What matches could not be counted. You can export it all the same.'
+        : 'Counting what matches…'
+
   if (!activeGraphId) {
     return (
       <div className={`p-4 ${className}`}>
@@ -282,13 +327,16 @@ export const ExportPanel = memo(function ExportPanel({
       {/* Content */}
       {isExpanded && (
         <div className={collapsible ? 'p-4 space-y-4' : 'space-y-4'}>
+          {!access.allowed && <p className="text-sm text-ink-secondary">{access.reason}</p>}
+
           {/* Quick Export */}
           <div>
           <div className="flex gap-2">
             <button
-              onClick={handleQuickExport}
+              onClick={() => void handleWholeGraph('json')}
               disabled={busy}
-              className="flex-1 px-4 py-2 bg-baseline text-on-accent rounded-lg hover:bg-baseline/90 disabled:opacity-50 flex items-center justify-center gap-2"
+              className="flex-1 px-4 py-2 bg-baseline text-on-accent rounded-lg hover:bg-baseline/90 disabled:opacity-50 aria-disabled:opacity-50 flex items-center justify-center gap-2"
+              {...gated(access)}
             >
               {busy ? (
                 <>
@@ -308,6 +356,23 @@ export const ExportPanel = memo(function ExportPanel({
               )}
             </button>
           </div>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {(['readable', 'html'] as const).map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                onClick={() => void handleWholeGraph(kind)}
+                disabled={busy}
+                className="px-3 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 text-sm font-medium"
+                {...gated(access)}
+              >
+                {EXPORT_FORMATS[kind].label}
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs text-ink-muted">
+            Keep the .json as your backup: only it can be imported again. The other two are for reading.
+          </p>
           {isDownloading && downloadProgress && (
             <p className="pt-2 text-xs text-ink-secondary">
               <span className="font-mono-code">{describeTransfer(downloadProgress)}</span> downloaded
@@ -317,7 +382,11 @@ export const ExportPanel = memo(function ExportPanel({
           <div role="status">
             {adjusted && adjusted.graphId === activeGraphId && (
               <div className="pt-3">
-                <ExportAdjustmentsNotice counts={adjusted.counts} records={adjusted.records} />
+                {adjusted.format === 'json' ? (
+                  <ExportAdjustmentsNotice counts={adjusted.counts} records={adjusted.records} />
+                ) : (
+                  <p className="text-sm text-ink-secondary">{DOCUMENT_DIFFERS}</p>
+                )}
               </div>
             )}
           </div>
@@ -413,35 +482,39 @@ export const ExportPanel = memo(function ExportPanel({
                     </div>
 
                     {/* Actors */}
-                    <div>
-                      <label htmlFor="export-actors" className="text-xs text-ink-muted">Actors, separated by commas</label>
-                      <input
-                        id="export-actors"
-                        type="text"
-                        value={actorsText}
-                        onChange={(e) => {
-                          setActorsText(e.target.value)
-                          handleFilterChange('actors', e.target.value.split(',').map(s => s.trim()).filter(Boolean))
-                        }}
-                        placeholder="e.g., Napoleon, Wellington"
-                        className="w-full px-2 py-1 border border-line bg-card text-ink rounded text-sm"
-                      />
-                    </div>
+                    <ActorPicker picked={filters.actors ?? []} onChange={(actors) => handleFilterChange('actors', actors)} />
                   </div>
                 )}
               </div>
             )}
 
-            {/* Include Provenance */}
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={includeProvenance}
-                onChange={(e) => setIncludeProvenance(e.target.checked)}
-                className="rounded"
-              />
-              <span>Include where each record came from (its source and how it was extracted)</span>
+            <label className="block text-sm text-ink">
+              File
+              <select
+                value={format}
+                onChange={(e) => setFormat(e.target.value as ExportFormat)}
+                className="mt-1 block w-full px-2 py-1.5 border border-line bg-card text-ink rounded text-sm"
+              >
+                {Object.entries(EXPORT_FORMATS).map(([kind, { label }]) => (
+                  <option key={kind} value={kind}>
+                    {label}
+                  </option>
+                ))}
+              </select>
             </label>
+
+            {/* Include Provenance */}
+            {format === 'json' && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={includeProvenance}
+                  onChange={(e) => setIncludeProvenance(e.target.checked)}
+                  className="rounded"
+                />
+                <span>Include where each record came from (its source and how it was extracted)</span>
+              </label>
+            )}
 
             {/* Start Export Button */}
             {rangeUnread && (
@@ -454,10 +527,12 @@ export const ExportPanel = memo(function ExportPanel({
                 Choose a date or an actor to export only some events.
               </p>
             )}
+            <p aria-live="polite" className={contents ? 'text-xs text-ink-secondary' : 'sr-only'}>{contents}</p>
             <button
               onClick={handleExport}
-              disabled={isCreating || rangeUnread || filtersEmpty}
-              className="w-full px-4 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 text-sm font-medium"
+              disabled={isCreating || rangeUnread || filtersEmpty || nothingMatches}
+              className="w-full px-4 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 text-sm font-medium"
+              {...gated(access)}
             >
               {isCreating ? 'Preparing…' : 'Prepare export file'}
             </button>
@@ -492,7 +567,7 @@ export const ExportPanel = memo(function ExportPanel({
             </div>
           )}
 
-          {jobsError && (
+          {jobsError && access.allowed && (
             <LoadFailed what="your recent exports" error={jobsError} onRetry={() => reloadJobs()} isRetrying={isReloadingJobs} />
           )}
 
@@ -503,6 +578,8 @@ export const ExportPanel = memo(function ExportPanel({
               <ExportHistoryList
                 // Said above already, of the file just downloaded.
                 jobs={completedJobs.map((job) => (job.id === adjusted?.jobId ? withoutAdjustments(job) : job))}
+                graphs={graphList && graphList.graphs.length >= graphList.total ? graphList.graphs : undefined}
+                access={access}
                 maxItems={3}
                 onDownload={handleDownload}
                 isDownloading={isDownloading}
@@ -520,7 +597,7 @@ export const ExportPanel = memo(function ExportPanel({
           {/* Stats */}
           {stats && stats.total > 0 && (
             <div className="text-xs text-ink-muted pt-2 border-t border-line">
-              {stats.total} total exports - {stats.completed} completed
+              {countNoun(stats.total, 'export')} so far, {stats.completed === stats.total ? 'all ready' : `${stats.completed} ready`}
             </div>
           )}
         </div>

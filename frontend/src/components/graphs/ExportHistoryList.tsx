@@ -5,13 +5,20 @@
  * and action buttons for each job.
  */
 
-import { memo, useCallback } from 'react'
-import { ExportJob, ExportJobStatus } from '@/types'
+import { memo, useCallback, useState } from 'react'
+import { ExportJob, ExportJobStatus, Graph } from '@/types'
+import { countNoun, quoted } from '@/components/branch/branchUi'
+import { gated, type KeyAccess } from '@/hooks/useKeyAccess'
 import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
+import { describeExportCounts, describeExportFilters, describeSize, EXPORT_FORMATS } from './exportWords'
 
 interface ExportHistoryListProps {
   /** List of export jobs to display */
   jobs: ExportJob[]
+  /** Every graph there is, to say which each file is of; undefined until they are known. */
+  graphs?: readonly Graph[]
+  /** Whether the key may download. */
+  access?: KeyAccess
   /** Called when download button is clicked */
   onDownload?: (jobId: string) => void
   /** Called when delete/cancel button is clicked */
@@ -22,9 +29,22 @@ interface ExportHistoryListProps {
   isDownloading?: boolean
   /** Additional CSS classes */
   className?: string
-  /** Maximum number of jobs to display */
+  /** How many jobs to show before the rest are asked for */
   maxItems?: number
 }
+
+/** The graph a file is of: by the name in the file, and what became of it since. */
+function graphOf(job: ExportJob, graphs: readonly Graph[] | undefined): { name: string; since?: string; graph?: Graph } {
+  const { graphId, graphName } = job.result?.summary ?? {}
+  const graph = graphs?.find(({ id }) => id === graphId)
+  const name = graphName ?? graph?.name
+  if (name === undefined) return { name: 'An earlier export', since: graphs && graphId ? 'its graph was deleted' : undefined }
+  if (graph && graph.name !== name) return { name: quoted(name), since: `now ${quoted(graph.name)}`, graph }
+  return { name: quoted(name), since: graphs && !graph ? 'the graph was deleted since' : undefined, graph }
+}
+
+/** Of a document to read, which has no originals to keep. */
+export const DOCUMENT_DIFFERS = 'This document differs from the graph. It says how, at its start.'
 
 const statusConfig: Record<ExportJobStatus, { 
   icon: React.ReactNode
@@ -51,7 +71,7 @@ const statusConfig: Record<ExportJobStatus, {
         <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
       </svg>
     ),
-    bg: 'bg-blue-100',
+    bg: 'bg-baseline/10',
     text: 'text-baseline',
     label: 'Processing',
   },
@@ -61,8 +81,8 @@ const statusConfig: Record<ExportJobStatus, {
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
       </svg>
     ),
-    bg: 'bg-green-100',
-    text: 'text-green-600',
+    bg: 'bg-success/10',
+    text: 'text-success',
     label: 'Completed',
   },
   failed: {
@@ -71,8 +91,8 @@ const statusConfig: Record<ExportJobStatus, {
         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
       </svg>
     ),
-    bg: 'bg-red-100',
-    text: 'text-red-600',
+    bg: 'bg-danger/10',
+    text: 'text-danger',
     label: 'Failed',
   },
   cancelled: {
@@ -91,6 +111,8 @@ const statusConfig: Record<ExportJobStatus, {
 
 export const ExportHistoryList = memo(function ExportHistoryList({
   jobs,
+  graphs,
+  access = { allowed: true },
   onDownload,
   onDelete,
   onRetry,
@@ -98,17 +120,8 @@ export const ExportHistoryList = memo(function ExportHistoryList({
   className = '',
   maxItems,
 }: ExportHistoryListProps) {
-  const displayedJobs = maxItems ? jobs.slice(0, maxItems) : jobs
-
-  const formatDate = (dateString: string): string => {
-    const date = new Date(dateString)
-    return date.toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
+  const [showAll, setShowAll] = useState(false)
+  const displayedJobs = maxItems && !showAll ? jobs.slice(0, maxItems) : jobs
 
   const handleDownload = useCallback((jobId: string) => {
     onDownload?.(jobId)
@@ -141,6 +154,15 @@ export const ExportHistoryList = memo(function ExportHistoryList({
       {displayedJobs.map(job => {
         const status = statusConfig[job.status]
         const isActive = job.status === 'pending' || job.status === 'processing'
+        const summary = job.result?.summary
+        const { name, since, graph } = graphOf(job, graphs)
+        const format = summary?.format ?? 'json'
+        // A graph that is gone took the calendar its dates are in with it.
+        const what = summary?.filters
+          ? describeExportFilters(summary.filters, graph ? (graph.calendar ?? null) : undefined)
+          : summary?.scope === 'filtered'
+            ? 'Only some events'
+            : 'Everything'
 
         return (
           <div
@@ -158,13 +180,13 @@ export const ExportHistoryList = memo(function ExportHistoryList({
                   {status.icon}
                 </span>
                 
-                {/* Job ID and Date */}
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-ink truncate">
-                    Export {job.id.slice(-8)}
-                  </div>
+                  <div className="text-sm font-medium text-ink break-words">{name}</div>
+                  {since && <div className="text-xs text-ink-muted break-words">{since}</div>}
                   <div className="text-xs text-ink-muted">
-                    {job.completedAt ? new Date(job.completedAt).toLocaleString() : formatDate(job.createdAt)}
+                    <time dateTime={job.completedAt ?? job.createdAt}>
+                      {new Date(job.completedAt ?? job.createdAt).toLocaleString()}
+                    </time>
                   </div>
                 </div>
               </div>
@@ -193,31 +215,40 @@ export const ExportHistoryList = memo(function ExportHistoryList({
 
             {/* Error Message (for failed jobs) */}
             {job.status === 'failed' && job.error && (
-              <div className="mt-2 text-xs text-red-600 bg-red-50 border border-red-100 rounded p-2">
+              <div className="mt-2 text-xs text-ink bg-danger/10 border border-danger/40 rounded p-2">
                 <span className="font-medium">Error:</span> {job.error}
               </div>
             )}
 
-            {/* Result Summary (for completed jobs) */}
-            {job.status === 'completed' && job.result?.summary && (
-              <div className="mt-2 text-xs text-ink-muted">
-                {Object.entries(job.result.summary).filter(([key]) => key !== 'adjustments').slice(0, 3).map(([key, value]) => (
-                  <span key={key} className="mr-3">
-                    {key}: {String(value)}
-                  </span>
-                ))}
+            {/* What the file is and holds */}
+            {job.status === 'completed' && summary && (
+              <div className="mt-2 text-xs text-ink-secondary">
+                <p className="break-words">{what}</p>
+                <p>
+                  {[
+                    EXPORT_FORMATS[format].label,
+                    summary.counts && describeExportCounts(summary.counts),
+                    summary.size !== undefined && describeSize(summary.size),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
               </div>
             )}
 
-            {job.status === 'completed' && job.result?.summary?.adjustments && (
+            {job.status === 'completed' && summary?.adjustments && (
               <div className="mt-2">
-                <ExportAdjustmentsNotice counts={job.result.summary.adjustments} />
+                {format === 'json' ? (
+                  <ExportAdjustmentsNotice counts={summary.adjustments} />
+                ) : (
+                  <p className="text-xs text-ink-secondary">{DOCUMENT_DIFFERS}</p>
+                )}
               </div>
             )}
 
             {/* Warnings (for completed jobs) */}
             {job.status === 'completed' && job.result?.warnings && job.result.warnings.length > 0 && (
-              <div className="mt-2 text-xs text-yellow-600">
+              <div className="mt-2 text-xs text-warning">
                 {job.result.warnings.length} warning{job.result.warnings.length !== 1 ? 's' : ''}
               </div>
             )}
@@ -229,7 +260,8 @@ export const ExportHistoryList = memo(function ExportHistoryList({
                 <button
                   onClick={() => handleDownload(job.id)}
                   disabled={isDownloading}
-                  className="px-3 py-1.5 text-xs bg-green-100 text-green-700 rounded hover:bg-green-200 disabled:opacity-50 transition-colors flex items-center gap-1"
+                  className="px-3 py-1.5 text-xs border border-line bg-card text-ink rounded hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 transition-colors flex items-center gap-1"
+                  {...gated(access)}
                 >
                   <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
@@ -244,7 +276,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
               {job.status === 'failed' && onRetry && (
                 <button
                   onClick={() => handleRetry(job.id)}
-                  className="px-3 py-1.5 text-xs bg-blue-100 text-blue-700 rounded hover:bg-blue-200 transition-colors flex items-center gap-1"
+                  className="px-3 py-1.5 text-xs border border-line bg-card text-ink rounded hover:bg-subtle transition-colors flex items-center gap-1"
                 >
                   <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} 
@@ -259,7 +291,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
               {isActive && onDelete && (
                 <button
                   onClick={() => handleDelete(job.id)}
-                  className="px-3 py-1.5 text-xs text-red-600 border border-red-200 rounded hover:bg-red-50 transition-colors"
+                  className="px-3 py-1.5 text-xs text-danger border border-danger/40 rounded hover:bg-danger/10 transition-colors"
                 >
                   Cancel
                 </button>
@@ -279,11 +311,15 @@ export const ExportHistoryList = memo(function ExportHistoryList({
         )
       })}
 
-      {/* Show "more" indicator */}
       {maxItems && jobs.length > maxItems && (
-        <div className="text-center text-xs text-ink-muted py-2">
-          +{jobs.length - maxItems} more exports
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowAll(!showAll)}
+          aria-expanded={showAll}
+          className="w-full rounded py-2 text-center text-xs text-baseline hover:underline"
+        >
+          {showAll ? 'Show fewer' : `Show ${countNoun(jobs.length - maxItems, 'more export')}`}
+        </button>
       )}
     </div>
   )
