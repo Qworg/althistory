@@ -37,18 +37,31 @@ describe('TaskSlots', () => {
     expect(most).toBe(3);
   });
 
+  it('lets a request that has saved something wait on, though its client left', async () => {
+    const slots = new TaskSlots(1);
+    const first = slots.run(() => pause(10));
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.markCommitted();
+    const waiting = runWithBudget(budget, () => slots.run(async () => 'finished'));
+    budget.abandon();
+    await first;
+    await expect(waiting).resolves.toBe('finished');
+  });
+
   it.each(['answered 408', 'left by its client'])(
-    'does not start the work of a request that was %s while it waited',
+    'answers a request that was %s while it waited at once, and does not start its work',
     async (how) => {
       const slots = new TaskSlots(1);
-      const first = slots.run(() => pause(10));
+      let end!: () => void;
+      const first = slots.run(() => new Promise<void>((resolve) => (end = resolve)));
       const budget = new RequestBudget(60_000, () => undefined);
       const task = vi.fn(async () => undefined);
       const waiting = runWithBudget(budget, () => slots.run(task));
       if (how === 'answered 408') budget.expireNow();
       else budget.abandon();
-      await first;
       await expect(waiting).rejects.toBeInstanceOf(RequestCancelledError);
+      end();
+      await first;
       expect(task).not.toHaveBeenCalled();
       await expect(slots.run(async () => 'free')).resolves.toBe('free');
     }

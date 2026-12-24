@@ -112,21 +112,21 @@ describe('while the graph is read whole', () => {
     const graph = await graphOf(30);
     // The read stops where it takes the records, until the deletion has been asked for.
     // On the prototype: each service has a repository of its own over the same files.
-    const { getObject } = VersionRepository.prototype;
+    const { getObjects } = VersionRepository.prototype;
     let reached!: () => void;
     const reading = new Promise<void>((resolve) => (reached = resolve));
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
-    const spy = vi.spyOn(VersionRepository.prototype, 'getObject').mockImplementation(async function (
+    const spy = vi.spyOn(VersionRepository.prototype, 'getObjects').mockImplementation(async function (
       this: VersionRepository,
       graphId,
-      hash
+      hashes
     ) {
       if (graphId === graph) {
         reached();
         await gate;
       }
-      return getObject.call(this, graphId, hash);
+      return getObjects.call(this, graphId, hashes);
     });
     const result = Promise.resolve(read(graph));
     await reading;
