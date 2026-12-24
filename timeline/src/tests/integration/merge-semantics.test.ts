@@ -1,13 +1,8 @@
 /**
  * Acceptance tests for merge semantics.
  *
- * SCOPE OF THE MERGE ITSELF: it is a TWO-WAY diff of the source tree against
- * the target tree, not a three-way merge. `branchGraph` records the fork point
- * (`IGraph.branchPoint`) so a three-way merge is possible later, and a merge
- * commit records both parents exactly, but the diff has no common-ancestor base:
- * an entity changed on one side is reported as a conflict, a target-side
- * deletion is re-added, and a source-side deletion does not apply. These tests
- * assert that behaviour rather than claiming more.
+ * What a three-way merge takes from each side is in
+ * `three-way-merge.test.ts`; these are the rules around it.
  *
  * Covered here:
  *

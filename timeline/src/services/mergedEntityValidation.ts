@@ -76,8 +76,8 @@ export function validateMergedEntity(
   payload: Record<string, unknown>,
   /**
    * The source entity the payload was blended from. A field may be cleared to
-   * null only where the data already allows a null -- that is, where either
-   * side has null for it. Without this, a payload could clear a relationship's
+   * null only where either side has null for it or the source does not have
+   * it. Without this, a payload could clear a relationship's
    * `cause_event_id` and leave a link pointing at nothing.
    */
   sourceEntity?: Record<string, unknown>
@@ -138,10 +138,10 @@ export function validateMergedEntity(
     const payloadKind = valueKind(value);
 
     if (payloadKind === 'null') {
-      // Clearing a field is only allowed where the data has a null to clear:
-      // either side being null means the field is nullable here.
-      const sourceValue = sourceEntity ? sourceEntity[field] : undefined;
-      if (targetKind !== 'null' && valueKind(sourceValue) !== 'null') {
+      // Clearing a field is only allowed where the data has a null to clear, or
+      // the source lacks the field: taking its side of it is to clear it.
+      const cleared = sourceEntity !== undefined && (sourceEntity[field] === null || sourceEntity[field] === undefined);
+      if (targetKind !== 'null' && !cleared) {
         problems.push({
           field,
           message: 'must not be cleared to null; the field has no null in the graph',
