@@ -631,6 +631,23 @@ describe('merging a branch', () => {
         [arc('a', 1900, 1800), event('x', 1950, inArc)],
         { modified: [arc('a', 1800, 1900)] },
       ],
+      [
+        'an event without an actor moved further out of its arc',
+        [arc('a', 1800, 1850), event('x', 1870, { ...inArc, actor: '' })],
+        { modified: [event('x', 1890, { ...inArc, actor: '' })] },
+        'invalid_export',
+      ],
+      [
+        'an event placed in an arc that is the wrong way round',
+        [arc('a', 1900, 1800), event('x')],
+        { modified: [event('x', 1850, inArc)] },
+        'invalid_export',
+      ],
+      [
+        'an arc put the right way round in a parent that is not',
+        [arc('p', 1900, 1800), arc('c', 1830, 1820, 1, 'p')],
+        { modified: [arc('c', 1830, 1840, 1, 'p')] },
+      ],
     ])('%s', async (_name, held, did, refusedFor) => {
       const target = await newGraph();
       await legacy(target, { added: held });
@@ -641,6 +658,46 @@ describe('merging a branch', () => {
       if (refusedFor) expect(result.body.anomalies).toMatchObject([{ type: refusedFor }]);
       else expect(result.body.warnings).toMatchObject(already);
     });
+
+    it('says each fault once, and which field an event lacks that a link joins', async () => {
+      const target = await newGraph();
+      await legacy(target, { added: [arc('a', 1800, 1850), event('x', 1870, inArc), event('y')] });
+      const branch = await branchOf(target);
+      await legacy(branch, { modified: [event('x', 1890, { ...inArc, actor: '' })], added: [link('l', 'y', 'x')] });
+      const refused = await merge(target, branch);
+      expect(refused.status).toBe(409);
+      const { anomalies } = refused.body as { anomalies: Array<{ message: string; details: Body }> };
+      expect(anomalies.map(({ details }) => `${details.rule} ${details.entityId}`).sort()).toEqual([
+        'event_fields x',
+        'event_within_arc x',
+        'link_event_missing l',
+      ]);
+      expect(anomalies.find(({ details }) => details.entityId === 'l')?.message).toMatch(
+        /joins an event .*"x" has no usable actor/
+      );
+    });
+  });
+
+  it('brings a link back with its event after a merge that brought it was undone', async () => {
+    const target = await newGraph();
+    const [one, two] = [await addEvent(target, 'one', 1850), await addEvent(target, 'two', 1860)];
+    const branch = await branchOf(target);
+    await addLink(branch, one, two);
+    const before = (await container.graphRepository.getLatestVersion(target))!.version;
+    expect((await merge(target, branch)).status).toBe(200);
+    await send('post', `/graphs/${target}/rollback/${before}`, target);
+    await send('delete', `/events/${one}`, target);
+    await editEvent(branch, one, { description: 'one, reworded' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-target' })).status).toBe(200);
+    expect(Object.keys((await head(target)).relationships)).toEqual([]);
+
+    // The undoing took the link away, not a person: it went with its event, and returns with it.
+    await editEvent(branch, one, { description: 'one, again' });
+    expect((await merge(target, branch, { conflictResolution: 'keep-source' })).status).toBe(200);
+    expect(await said(target)).toEqual(['one, again', 'two']);
+    expect(Object.values((await head(target)).relationships)).toMatchObject([
+      { cause_event_id: one, effect_event_id: two },
+    ]);
   });
 
   it('refuses choices made on a preview of versions that have moved on', async () => {

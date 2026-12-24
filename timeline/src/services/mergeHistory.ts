@@ -48,7 +48,8 @@ export type MergeBase = (
       upToDate: boolean;
       /**
        * Each side's own versions, newest first, then those of the graph it was
-       * branched from up to the branch point, and so on back.
+       * branched from up to the branch point, and so on back. A restore that
+       * undid a merge is left out: what it took away nobody deleted.
        */
       lines: Record<'target' | 'source', VersionRef[]>;
     }
@@ -64,6 +65,8 @@ interface GraphLine {
   refs: VersionRef[];
   /** For each of `refs`, the versions of this graph it follows directly. */
   follows: number[][];
+  /** The restores among `refs` that undid a merge. */
+  undoings: ReadonlySet<VersionRef>;
 }
 
 const EMPTY: ReadonlySet<number> = new Set();
@@ -92,8 +95,9 @@ function placeOf(refs: readonly VersionRef[], version: number): number {
 }
 
 /** What each version of a graph follows in the graph: the one before it, and for a restore, see the file's comment. */
-function followsOf(refs: readonly VersionRef[]): number[][] {
+function followsOf(refs: readonly VersionRef[]): Pick<GraphLine, 'follows' | 'undoings'> {
   const follows: number[][] = [];
+  const undoings = new Set<VersionRef>();
   // The merges each version holds, as places in `refs`. One that changes none shares the set.
   const merges: Array<ReadonlySet<number>> = [];
   refs.forEach((ref, i) => {
@@ -110,6 +114,7 @@ function followsOf(refs: readonly VersionRef[]): number[][] {
       if (kept(before)) {
         follows.push([i - 1, ...back]);
       } else {
+        undoings.add(ref);
         // Everything it followed that holds no merge this undoes.
         const verdicts = new Map<ReadonlySet<number>, boolean>();
         const seen = new Set<number>([i - 1]);
@@ -125,7 +130,7 @@ function followsOf(refs: readonly VersionRef[]): number[][] {
     }
     merges.push(mergedIn(ref) ? new Set([...held, i]) : held);
   });
-  return follows.map((places) => places.map((place) => refs[place].version));
+  return { follows: follows.map((places) => places.map((place) => refs[place].version)), undoings };
 }
 
 const KINDS = ['events', 'arcs', 'relationships', 'pressures'] as const;
@@ -152,7 +157,7 @@ class History {
         // A graph removed for good has no versions left to read.
         const read = await this.reader.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
         const refs = [...(read?.versions ?? [])].sort((a, b) => a.version - b.version);
-        return { refs, follows: followsOf(refs) };
+        return { refs, ...followsOf(refs) };
       })();
       this.lines.set(graphId, line);
     }
@@ -235,7 +240,7 @@ class History {
     return fork !== null && followed.has(keyOf(fork));
   }
 
-  /** The versions up to one, newest first: its graph's, then those its graph was branched from, and so on back. */
+  /** The versions up to one, newest first, as `lines` of {@link MergeBase} says. */
   async lineBack(start: HistoryPoint): Promise<VersionRef[]> {
     const found: VersionRef[] = [];
     const seen = new Set<string>();
@@ -243,8 +248,10 @@ class History {
     while (at && !seen.has(at.graphId)) {
       seen.add(at.graphId);
       const { graphId, version }: HistoryPoint = at;
-      const { refs } = await this.line(graphId);
-      for (let place = placeOf(refs, version); place >= 0; place--) found.push(refs[place]);
+      const { refs, undoings } = await this.line(graphId);
+      for (let place = placeOf(refs, version); place >= 0; place--) {
+        if (!undoings.has(refs[place])) found.push(refs[place]);
+      }
       at = await this.fork(graphId);
     }
     return found;
