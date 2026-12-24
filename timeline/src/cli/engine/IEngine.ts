@@ -1,3 +1,4 @@
+import type { MergeOptions, MergeOutcome } from './mergeGraphs';
 import {
   HealthInfo,
   GraphSummaryDto,
@@ -66,7 +67,8 @@ export interface IEngine {
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
   branchGraph(id: string, name: string): Promise<GraphSummaryDto>;
-  mergeGraph(sourceId: string, targetId: string, strategy?: string): Promise<{ success: boolean; version?: string }>;
+  /** Merge `sourceId` into `targetId`; refused (a `CLIError`) rather than choosing a side (see `mergeGraphs.ts`). */
+  mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome>;
   diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>>;
   /** `version` is "2" or "v2"; anything else is refused. The rollback is itself a new version. */
   rollbackGraph(

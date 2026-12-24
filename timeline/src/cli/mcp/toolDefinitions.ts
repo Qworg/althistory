@@ -747,6 +747,45 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
   {
+    name: 'althistory_merge_graphs',
+    description:
+      'Bring what one graph changed (usually a branch) into another (usually the graph it was made from). Without apply it only reports what would be added, changed and deleted, and the conflicts: show the author that first. With apply it merges; pass the targetVersion and sourceVersion of the preview, so that exactly what was shown is merged. A conflict stops it unless strategy settles them all one way. Rollback undoes it.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceGraphId: { type: 'string', description: 'The graph whose changes are brought in' },
+        targetGraphId: { type: 'string', description: 'The graph that receives them' },
+        apply: { type: 'boolean', description: 'true to merge; otherwise nothing is written (default false)' },
+        strategy: {
+          type: 'string',
+          enum: ['keep-source', 'keep-target'],
+          description: 'Which side wins every conflict. Ask the author; without it a conflict stops the merge',
+        },
+        allowUnrelated: {
+          type: 'boolean',
+          description:
+            'Merge graphs with no version in common: everything in the source is added, nothing is deleted (default false)',
+        },
+        allowIncompleteHistory: {
+          type: 'boolean',
+          description:
+            'Merge although versions of the history are missing, so the merge may bring back or undo what one of them settled (default false)',
+        },
+        expectedTargetVersion: {
+          type: ['string', 'integer'],
+          description:
+            'The targetVersion the preview reported, as "v3", 3 or "none". If the graph has changed since, nothing is merged',
+        },
+        expectedSourceVersion: {
+          type: ['string', 'integer'],
+          description: 'The sourceVersion the preview reported, in the same way',
+        },
+      },
+      required: ['sourceGraphId', 'targetGraphId'],
+    },
+  },
+  {
     name: 'althistory_list_ingestions',
     description: 'List the extractions waiting in the running app for review (none without it: ingest writes at once)',
     annotations: { readOnlyHint: true },

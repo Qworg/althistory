@@ -15,6 +15,11 @@ function optionalString(value: unknown): string | undefined {
   return value as string | undefined;
 }
 
+/** An optional version, "v2" or 2, checked in the same way. */
+function optionalVersion(value: unknown): string | undefined {
+  return value === undefined || value === null ? undefined : String(value);
+}
+
 /** An update with nothing to change is a mistake to say, not a silent no-op. */
 function requireChange(changes: Record<string, unknown>): void {
   if (Object.values(changes).every((value) => value === undefined)) {
@@ -454,6 +459,19 @@ export class McpServer {
 
         case 'althistory_rollback_graph': {
           toolOutput = await this.engine.rollbackGraph(String(args.graphId), String(args.version));
+          break;
+        }
+
+        case 'althistory_merge_graphs': {
+          toolOutput = await this.engine.mergeGraph(String(args.sourceGraphId), String(args.targetGraphId), {
+            strategy: optionalString(args.strategy),
+            dryRun: args.apply !== true,
+            allowUnrelated: args.allowUnrelated === true,
+            allowIncompleteHistory: args.allowIncompleteHistory === true,
+            expectedTargetVersion: optionalVersion(args.expectedTargetVersion),
+            expectedSourceVersion: optionalVersion(args.expectedSourceVersion),
+            caller: 'mcp',
+          });
           break;
         }
 

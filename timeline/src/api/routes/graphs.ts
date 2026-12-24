@@ -954,22 +954,36 @@ graphRoutes.post(
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
       const result = await service.mergeGraph(req.params.id, request);
 
+      // What the merge found and would do, the same in a preview, a refusal and a result.
+      const report = {
+        conflicts: result.conflicts,
+        anomalies: result.anomalies,
+        mode: result.mode,
+        base: result.base,
+        targetVersion: result.targetVersion,
+        sourceVersion: result.sourceVersion,
+        summary: result.summary,
+        changes: result.changes,
+        warnings: result.warnings,
+        upToDate: result.upToDate === true,
+      };
+
       if (!result.success) {
-        // The conflicts and anomalies beside the error envelope, where clients read them.
+        const [code, message] = result.stale
+          ? ([
+              'MERGE_STALE',
+              'One of the graphs has changed since the preview, so nothing was merged. Check the new preview and merge again.',
+            ] as const)
+          : (['MERGE_CONFLICTS', 'Merge has conflicts or validation anomalies that need resolution'] as const);
+        // The report beside the error envelope, where clients read it.
         sendError(
           req,
           res,
           409,
-          'MERGE_CONFLICTS',
-          'Merge has conflicts or validation anomalies that need resolution',
+          code,
+          message,
           {},
-          {
-            success: false,
-            conflicts: result.conflicts,
-            anomalies: result.anomalies,
-            message: 'Merge has conflicts or validation anomalies that need resolution',
-            requestId: req.requestId,
-          }
+          { success: false, ...report, stale: result.stale === true, message, requestId: req.requestId }
         );
         return;
       }
@@ -984,12 +998,16 @@ graphRoutes.post(
               const rebuild = req.container.liveStoreSyncService?.takeReport?.(req.params.id);
               return rebuild ? { rebuild } : {};
             })()),
-        conflicts: result.conflicts,
-        anomalies: result.anomalies,
+        ...report,
         // Present (and true) only for a preview, so a client that asked for a dry
         // run can tell it apart from a commit even when there were no conflicts.
         dryRun: result.dryRun === true,
-        message: result.dryRun === true ? 'Merge preview generated' : 'Merge completed successfully',
+        message:
+          result.dryRun === true
+            ? 'Merge preview generated'
+            : result.newVersion === undefined
+              ? 'Already up to date: there was nothing to merge'
+              : 'Merge completed successfully',
         requestId: req.requestId,
       });
     } catch (error) {
