@@ -157,10 +157,10 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
               onChange={e => setDomain(e.target.value as DomainChoice)}
               className={FIELD}
             >
-              <option value={AUTO_DOMAIN}>The strongest one inferred</option>
+              <option value={AUTO_DOMAIN}>Strongest inferred</option>
               {SIMULATION_DOMAINS.map(option => (
                 <option key={option} value={option}>
-                  {option}
+                  {option.charAt(0).toUpperCase() + option.slice(1)}
                 </option>
               ))}
             </select>

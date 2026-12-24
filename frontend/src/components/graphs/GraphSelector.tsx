@@ -12,10 +12,12 @@ import {
   useGraphManagement,
   useGraphHeadVersion,
 } from '@/hooks/useGraphs'
-import { useGlobalStore } from '@/stores/globalStore'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { GraphStatus } from '@/types'
-import { RetryCountdown } from '@/components/notifications/NotificationCenter'
+import { RetryCountdown } from '@/components/notifications/RetryCountdown'
+import { LoadFailed } from '@/components/ui/LoadFailed'
+import { reportApiError } from '@/services/rateLimitNotice'
+import { isOnline } from '@/offline/connectivity'
 import { formatHistoricalRange, historicalYear } from '@/utils/historicalTime'
 import { storedCalendarSet } from '@althistory/calendar'
 import { buildGraphTree, branchLabel } from './graphTree'
@@ -83,7 +85,8 @@ function GraphSheet({ onClose, children }: { onClose: () => void; children: Reac
 }
 
 interface GraphSelectorProps {
-  onOpenManager?: () => void
+  /** Open the Graph Manager; with `create`, on its New Graph form, with the name typed so far. */
+  onOpenManager?: (options?: { create: { name: string } }) => void
   className?: string
   /** Open as a bottom sheet (phones) rather than a panel under the button. */
   sheet?: boolean
@@ -106,6 +109,10 @@ export const GraphSelector = memo(function GraphSelector({
     activeGraphId,
     activeGraph,
     graphs,
+    graphsUnavailable = false,
+    reloadGraphs,
+    isReloadingGraphs = false,
+    error: graphsError,
     switchGraph,
     createGraph,
     isLoading,
@@ -223,12 +230,8 @@ export const GraphSelector = memo(function GraphSelector({
       setNewGraphName('')
       setIsOpen(false)
     } catch (error) {
-      console.error('Failed to create graph:', error)
-      const addError = useGlobalStore.getState?.()?.addError
-      addError?.({
-        type: 'network',
-        message: `Failed to create graph: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      })
+      // The name stays in the field, to try again.
+      reportApiError('Failed to create graph', error)
     } finally {
       creatingRef.current = false
     }
@@ -259,7 +262,13 @@ export const GraphSelector = memo(function GraphSelector({
     ? accessProblem === 'forbidden'
       ? 'Key can’t read graphs'
       : 'API key needed'
-    : activeGraph?.name || (isLoading ? 'Loading graph…' : 'Select a graph')
+    : activeGraph?.name || (isLoading
+        ? 'Loading graph…'
+        : graphsUnavailable
+        ? isOnline()
+          ? 'Graph list unavailable'
+          : 'Offline: graph list unavailable'
+        : 'Select a graph')
   const isDisabled = isLoading || isSwitching || Boolean(accessProblem)
 
   const panelBody = (
@@ -287,7 +296,22 @@ export const GraphSelector = memo(function GraphSelector({
               Prevail" under "The Engine Age"). The full name stays the
               accessible name, and names wrap instead of truncating. */}
           <div className="max-h-80 overflow-y-auto">
-            {graphTree.length === 0 ? (
+            {graphsUnavailable ? (
+              // Not "no graphs": the list could not be read.
+              isOnline() ? (
+                <LoadFailed
+                  what="the list of graphs"
+                  error={graphsError}
+                  onRetry={() => reloadGraphs?.()}
+                  isRetrying={isReloadingGraphs}
+                  className="m-3"
+                />
+              ) : (
+                <p role="status" className="px-4 py-3 text-sm text-ink-secondary">
+                  You are offline, so the list of graphs can’t be read. It loads when the connection is back.
+                </p>
+              )
+            ) : graphTree.length === 0 ? (
               <div className="px-4 py-3 text-sm text-ink-muted text-center">
                 No {filter !== 'all' ? filter : ''} graphs found
               </div>
@@ -389,6 +413,7 @@ export const GraphSelector = memo(function GraphSelector({
           {/* Create New Graph */}
           <div className="border-t border-line p-2">
             {isCreating ? (
+              <>
               <div className="flex gap-2">
                 <input
                   ref={inputRef}
@@ -418,6 +443,19 @@ export const GraphSelector = memo(function GraphSelector({
                   </svg>
                 </button>
               </div>
+              {onOpenManager && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    closePanel()
+                    onOpenManager({ create: { name: newGraphName.trim() } })
+                  }}
+                  className="mt-1.5 rounded px-1 text-left text-xs font-medium text-ink-secondary underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                >
+                  Add a description or world calendars…
+                </button>
+              )}
+              </>
             ) : (
               <div className="flex gap-2">
                 <button
@@ -487,12 +525,12 @@ export const GraphSelector = memo(function GraphSelector({
 
         {/* Version Badge: the Version history number, the one merge and
             restore speak in (see useGraphHeadVersion) */}
-        {activeGraph && headVersion !== null && (
+        {activeGraph && headVersion !== null && headVersion > 0 && (
           <span
             className="font-mono-code text-xs text-ink-muted bg-subtle px-1.5 py-0.5 rounded"
             title={`Version ${headVersion} in Version history`}
           >
-            v{headVersion}
+            Version {headVersion}
           </span>
         )}
 
