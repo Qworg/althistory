@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { withGraphWrite } from './graphWriteLock';
+import { GraphBusyError } from './errors';
 import { RequestBudget, runWithBudget } from './requestBudget';
 
 const pause = (ms = 5): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,5 +74,66 @@ describe('withGraphWrite', () => {
     await first;
     await expect(waiting).rejects.toThrow(/ran out of time/);
     expect(wrote).toBe(false);
+  });
+
+  /** A write that holds the graph until it is let go. */
+  function hold(graphId: string): { release: () => void; done: Promise<void> } {
+    let release!: () => void;
+    const done = withGraphWrite(graphId, () => new Promise<void>((resolve) => (release = resolve)));
+    return { release: () => release(), done };
+  }
+
+  it('does not use up the budget of a request while it waits, and runs it on what was left', async () => {
+    const { release, done } = hold('b');
+    let expired = 0;
+    const budget = new RequestBudget(60, () => void (expired += 1));
+    budget.start();
+    const wrote = runWithBudget(budget, () => withGraphWrite('b', async () => 'wrote'));
+    await pause(150);
+    expect(expired).toBe(0);
+    release();
+    await done;
+    await expect(wrote).resolves.toBe('wrote');
+    await pause(100);
+    expect(expired).toBe(1);
+    budget.dispose();
+  });
+
+  it('gives a wait up after its limit, and the write behind it still waits for the one before', async () => {
+    const { release, done } = hold('w');
+    const log: string[] = [];
+    const busy = withGraphWrite('w', async () => void log.push('never'), { maxWaitMs: 20 });
+    const next = withGraphWrite('w', async () => void log.push('next'));
+    await expect(busy).rejects.toBeInstanceOf(GraphBusyError);
+    await pause(20);
+    expect(log).toEqual([]);
+    release();
+    await Promise.all([done, next]);
+    expect(log).toEqual(['next']);
+  });
+
+  it('gives up the place of a request whose client is gone', async () => {
+    const { release, done } = hold('c');
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.start();
+    let wrote = false;
+    const waiting = runWithBudget(budget, () => withGraphWrite('c', async () => void (wrote = true)));
+    budget.abandon();
+    await expect(waiting).rejects.toThrow(/went away/);
+    release();
+    await done;
+    expect(wrote).toBe(false);
+  });
+
+  it('lets work of a request that has its answer wait as long as it takes', async () => {
+    const { release, done } = hold('d');
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.start();
+    budget.dispose();
+    const job = runWithBudget(budget, () => withGraphWrite('d', async () => 'job'));
+    await pause(20);
+    release();
+    await done;
+    await expect(job).resolves.toBe('job');
   });
 });

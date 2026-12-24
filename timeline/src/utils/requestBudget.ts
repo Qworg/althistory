@@ -50,6 +50,12 @@ export class RequestBudget {
   private committed = false;
   private done = false;
   private rearms = 0;
+  /** When the running timer was set, and how long it was set for: what a pause leaves of it. */
+  private armedAt = 0;
+  private armedFor = 0;
+  /** What is left of the budget while it is paused; undefined while it runs. */
+  private left?: number;
+  private readonly gone = new AbortController();
 
   /**
    * @param ms       the budget
@@ -84,6 +90,40 @@ export class RequestBudget {
     if (this.timer) clearTimeout(this.timer);
   }
 
+  /** Whether the request has its answer (or a stream has begun one): what still runs for it is background work. */
+  get isAnswered(): boolean {
+    return this.done || this.answered();
+  }
+
+  /**
+   * Stop the clock while the request waits for something that is not its own
+   * work (its turn on a graph), and start it again with what was left. The
+   * wait has a limit of its own (`withGraphWrite`).
+   */
+  pause(): void {
+    if (this.done || this.left !== undefined || !this.timer) return;
+    clearTimeout(this.timer);
+    this.left = Math.max(1, this.armedFor - (Date.now() - this.armedAt));
+  }
+
+  resume(): void {
+    if (this.left === undefined) return;
+    const left = this.left;
+    this.left = undefined;
+    if (!this.done) this.arm(left);
+  }
+
+  /** The client closed the connection before it was answered. */
+  abandon(): void {
+    this.gone.abort(new RequestCancelledError('The client went away before its turn came; nothing was saved'));
+    this.dispose();
+  }
+
+  /** Fires when the client is gone. Only a wait gives up on it: work under way is finished. */
+  get abandoned(): AbortSignal {
+    return this.gone.signal;
+  }
+
   /** A durable step begins: the request is past the point of no return. */
   markCommitted(): void {
     this.committed = true;
@@ -94,9 +134,11 @@ export class RequestBudget {
     this.expire();
   }
 
-  private arm(): void {
+  private arm(ms: number = this.ms): void {
     if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.expire(), this.ms);
+    this.armedAt = Date.now();
+    this.armedFor = ms;
+    this.timer = setTimeout(() => this.expire(), ms);
   }
 
   private expire(): void {

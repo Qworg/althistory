@@ -486,7 +486,10 @@ function createIdempotencyMiddleware(config: ImportRouterConfig) {
     const originalJson = res.json.bind(res);
     res.json = (body: unknown) => {
       const entry = idempotencyMap.get(idempotencyKey);
-      if (entry) {
+      if (res.statusCode === 408 || res.statusCode === 503) {
+        // Nothing was saved, and the client is told to try again: its retry is a new attempt, not this answer again.
+        idempotencyMap.delete(idempotencyKey);
+      } else if (entry) {
         entry.response = {
           status: res.statusCode,
           body,

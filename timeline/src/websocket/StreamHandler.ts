@@ -112,6 +112,8 @@ import type { CreateEventRequest } from '@/models/Event';
 import type { CreateArcRequest } from '@/models/Arc';
 import { ArcHierarchySession, momentText } from '@/services/ArcHierarchyService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { loadConfig } from '@/utils/config';
+import { GraphBusyError } from '@/utils/errors';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { CausalRelationshipType } from '@/models/relationships';
 import type { StoredCausalRelationship } from '@/services/CausalService';
@@ -1183,11 +1185,28 @@ export class StreamHandler {
     }
 
     // The only write on its graph, from its checks to its version.
-    await withGraphWrite(context.graphId, async () => {
-      if (entityType === 'event') await this.writeEvent(ws, context, data, requestId);
-      else if (entityType === 'arc') await this.writeArc(ws, context, data, requestId);
-      else await this.writeRelationship(ws, context, data, requestId);
-    });
+    try {
+      await withGraphWrite(
+        context.graphId,
+        async () => {
+          if (entityType === 'event') await this.writeEvent(ws, context, data, requestId);
+          else if (entityType === 'arc') await this.writeArc(ws, context, data, requestId);
+          else await this.writeRelationship(ws, context, data, requestId);
+        },
+        { maxWaitMs: loadConfig().performance.graphWriteWaitMs }
+      );
+    } catch (error) {
+      if (!(error instanceof GraphBusyError)) throw error;
+      this.send(ws, {
+        type: 'ack',
+        requestId,
+        entityType,
+        entityId: null,
+        success: false,
+        code: error.code,
+        error: error.message,
+      });
+    }
   }
 
   // --- The live change feed -------------------------------------------------

@@ -15,12 +15,22 @@
  * It is re-entrant: work a write does inside its turn (a merge that then
  * rebuilds the live store) runs at once. What a write starts and leaves
  * running past its turn (a job) does not count as inside it: it waits like
- * any other. The lock is per process, as the version store's own is; the
+ * any other.
+ *
+ * A request does not wait for ever, and its wait is not its work: its time
+ * budget stands still while it waits, and after `GRAPH_WRITE_WAIT_MS` it is
+ * answered 503 `GRAPH_BUSY` with a `Retry-After`, having saved nothing. A
+ * request whose client is gone gives its place up. Work with nobody waiting
+ * on it (a job, the CLI) waits as long as it takes.
+ *
+ * The lock is per process, as the version store's own is; the
  * deployment is one replica (`CLOUD_SINGLE_REPLICA_STATE`).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { checkpoint } from './requestBudget';
+import { loadConfig } from './config';
+import { GraphBusyError } from './errors';
+import { type RequestBudget, checkpoint, currentBudget } from './requestBudget';
 
 /** A turn on one graph; `active` until the write that holds it ends. */
 interface Turn {
@@ -41,24 +51,79 @@ function holds(graphId: string): boolean {
   return false;
 }
 
+/** How long a request waits for its turn when the configuration does not say. */
+const DEFAULT_WAIT_MS = 5000;
+
+function configuredWaitMs(): number {
+  return loadConfig().performance.graphWriteWaitMs ?? DEFAULT_WAIT_MS;
+}
+
+/** Wait for the writes before this one, within the limits a caller that is waited on has. */
+function waitTurn(
+  graphId: string,
+  previous: Promise<void>,
+  budget: RequestBudget | null,
+  maxWaitMs: number | undefined
+): Promise<void> {
+  // Nobody waits for a request that has its answer: what it left running is a job.
+  const limit = maxWaitMs ?? (budget && !budget.isAnswered ? configuredWaitMs() : undefined);
+  if (limit === undefined) return previous;
+  return new Promise<void>((resolve, reject) => {
+    const settle = (end: () => void): void => {
+      clearTimeout(timer);
+      budget?.abandoned.removeEventListener('abort', leave);
+      end();
+    };
+    const leave = (): void => settle(() => reject(budget!.abandoned.reason));
+    const timer = setTimeout(() => {
+      // Answered since (a 202): it is a job now, and waits on.
+      if (maxWaitMs === undefined && budget?.isAnswered) return;
+      settle(() => reject(new GraphBusyError(graphId, Math.max(1, Math.ceil(limit / 1000)))));
+    }, limit);
+    if (budget?.abandoned.aborted) return leave();
+    budget?.abandoned.addEventListener('abort', leave, { once: true });
+    void previous.then(() => settle(resolve));
+  });
+}
+
 /**
  * Run `fn` as the only write on the graph. A request that ran out of time
- * while it waited writes nothing (`checkpoint`), as its 408 says.
+ * writes nothing (`checkpoint`), as its 408 says. `maxWaitMs` limits the wait
+ * of a caller that has no request (a stream's message).
  */
-export async function withGraphWrite<T>(graphId: string, fn: () => Promise<T>): Promise<T> {
+export async function withGraphWrite<T>(
+  graphId: string,
+  fn: () => Promise<T>,
+  options: { maxWaitMs?: number } = {}
+): Promise<T> {
   if (holds(graphId)) return fn();
   const previous = tails.get(graphId);
   let release!: () => void;
   const tail = new Promise<void>((resolve) => (release = resolve));
   tails.set(graphId, tail);
   const turn: Turn = { graphId, active: true, outer: held.getStore() };
-  try {
-    if (previous) await previous;
-    checkpoint();
-    return await held.run(turn, fn);
-  } finally {
+  const end = (): void => {
     turn.active = false;
     if (tails.get(graphId) === tail) tails.delete(graphId);
     release();
+  };
+  if (previous) {
+    const budget = currentBudget();
+    budget?.pause();
+    try {
+      await waitTurn(graphId, previous, budget, options.maxWaitMs);
+    } catch (error) {
+      // Its place in the queue goes when the writes before it are done, so the next still waits for them.
+      void previous.then(end);
+      throw error;
+    } finally {
+      budget?.resume();
+    }
+  }
+  try {
+    checkpoint();
+    return await held.run(turn, fn);
+  } finally {
+    end();
   }
 }

@@ -34,6 +34,7 @@ import {
   type EventStep,
   type PlanStep,
 } from '@/services/ArcHierarchyService';
+import { currentSignal } from '@/utils/requestBudget';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import {
   type PlacementProblem,
@@ -435,21 +436,27 @@ const MAX_BATCH_SIZE = 1000;
  * A batch handler, run with its live-store saves held back until it is done
  * (`deferLiveStoreSaves`: one save, not one per entity), and answered only
  * once they are on disk (#56). The answer it gives is held and sent after
- * the save; a save that fails turns it into an error.
+ * the save; a save that fails turns it into an error. The timeout's 408 is not
+ * the handler's answer: it goes to the client at once.
  */
 function batchHandler(handler: (req: AuthenticatedRequest, res: Response) => Promise<unknown>): RequestHandler {
   return asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const send = res.json;
+    const signal = currentSignal();
     let answer: { body: unknown } | undefined;
-    res.json = ((body: unknown) => {
+    const hold = ((body: unknown) => {
+      // Out of time: this is the 408, sent as the signal fires.
+      if (signal?.aborted) return send.call(res, body);
       answer = { body };
       return res;
     }) as Response['json'];
+    res.json = hold;
     try {
       // The only write on its graph from its first check to its last save.
       await withGraphWrite(requireGraphId(req), () => deferLiveStoreSaves(() => handler(req, res)));
     } finally {
-      res.json = send;
+      // Still ours, unless the 408 went out and silenced the response.
+      if (res.json === hold) res.json = send;
     }
     if (answer) res.json(answer.body);
   }) as RequestHandler;

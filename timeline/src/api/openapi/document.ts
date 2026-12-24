@@ -70,6 +70,10 @@ const ERROR_RESPONSES: Record<string, string> = {
   500: 'The server failed to complete the request.',
 };
 
+/** What a write to a graph answers when another write held the graph for too long. */
+const GRAPH_BUSY_RESPONSE =
+  'The graph is busy with another change (`GRAPH_BUSY`): an import, a merge or a long batch held it for longer than a request waits (`GRAPH_WRITE_WAIT_MS`, 5 seconds by default). Nothing was saved; try again after `Retry-After`.';
+
 const AUTH_ERROR_RESPONSES: Record<string, string> = {
   401: 'No API key was presented, or the key is not valid.',
   403: 'The key may not perform this operation on this graph.',
@@ -2074,6 +2078,9 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
           ? Object.fromEntries(
               Object.entries(AUTH_ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
             )
+          : {}),
+        ...(spec.graphScoped && route.method.toLowerCase() !== 'get'
+          ? { 503: errorResponse(GRAPH_BUSY_RESPONSE) }
           : {}),
         ...Object.fromEntries(
           Object.entries(spec.responses ?? {}).map(([code, description]) => [code, { description }])

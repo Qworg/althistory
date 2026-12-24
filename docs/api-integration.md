@@ -740,6 +740,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
@@ -766,6 +767,7 @@ still gets a `requestId`.
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
@@ -782,6 +784,16 @@ finish rather than leave the live graph and its version history disagreeing; you
 then get that write's own reply (a late `201`), not a `408`. So the rule is
 simple: a `408` is never a partial or a completed write. A batch or an import
 that has already committed its first entity likewise runs to its end.
+
+### A `503` `GRAPH_BUSY` means try again
+
+A graph takes one write at a time, so a write behind an import, a merge or a
+long batch waits its turn. The wait does not count against the request's time
+budget. After `GRAPH_WRITE_WAIT_MS` (5 s by default) the write is answered `503`
+`GRAPH_BUSY` with a `Retry-After`: nothing was saved, and the same request can be
+sent again. On the stream the message's `ack` has `success: false` and the code
+`GRAPH_BUSY`. A write whose client closed the connection while it waited is
+dropped. Jobs wait as long as it takes, and reads never wait.
 
 Log the `requestId` on any non-2xx: it is the only thing that ties your failed
 request to a server log line.
