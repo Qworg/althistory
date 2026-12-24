@@ -201,6 +201,14 @@ describe('ImportExecuteStep', () => {
       expect(screen.getByText('Skipped')).toBeInTheDocument()
     })
 
+    it('says how to add causes when the file brought events and no links (#164)', () => {
+      const none = { ...successfulResult, imported: { ...successfulResult.imported, relationships: 0 }, skipped: { ...successfulResult.skipped, relationships: 0 } }
+      const { rerender } = render(<ImportExecuteStep isExecuting={false} progress={100} error={null} result={none} onExecute={vi.fn()} onBack={vi.fn()} onComplete={vi.fn()} />)
+      expect(screen.getByText(/No causes came with these events.*Add cause or Add effect/)).toBeInTheDocument()
+      rerender(<ImportExecuteStep isExecuting={false} progress={100} error={null} result={successfulResult} onExecute={vi.fn()} onBack={vi.fn()} onComplete={vi.fn()} />)
+      expect(screen.queryByText(/No causes came/)).not.toBeInTheDocument()
+    })
+
     it('should display imported counts', () => {
       renderComponent({ result: successfulResult })
       

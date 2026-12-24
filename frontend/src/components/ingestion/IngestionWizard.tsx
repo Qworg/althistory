@@ -29,6 +29,7 @@ import { useActiveGraph } from '@/hooks/useGraphs'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
+import { NoCausesHint } from '@/components/import/NoCausesHint'
 import {
   useApproveIngestion,
   useDeleteIngestionJob,
@@ -769,6 +770,7 @@ export function IngestionWizard({
             Imported {result.imported.events} events, {result.imported.arcs} arcs and{' '}
             {result.imported.relationships} relationships.
           </p>
+          <NoCausesHint imported={result.imported} />
           {result.errors.length > 0 && (
             <ul className="list-disc pl-5 text-xs text-red-600">
               {result.errors.map((importError) => (

@@ -6,6 +6,7 @@
 
 // React import not needed with new JSX transform
 import { ImportResult, EntityCounts } from '@/types'
+import { NoCausesHint } from './NoCausesHint'
 
 export interface ImportExecuteStepProps {
   isExecuting: boolean
@@ -175,6 +176,7 @@ export function ImportExecuteStep({
               <CountSummary title="Skipped" counts={result.skipped} />
               {result.deleted && <CountSummary title="Deleted" counts={result.deleted} />}
             </div>
+            <NoCausesHint imported={result.imported} skipped={result.skipped} />
           </div>
 
           {/* Warnings */}
