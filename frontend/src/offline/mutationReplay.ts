@@ -6,7 +6,7 @@
  * stated here and enforced below.
  *
  * 1. A permanent rejection is a client error the server will keep refusing for
- *    this payload (400, 403, 404, 409, 410, 422, ...). The write is removed from
+ *    this payload (400, 404, 409, 410, 422, ...). The write is removed from
  *    the queue and reported through `onRejected` so the UI can surface it. It is
  *    NOT retried forever, because it will not become a success by waiting.
  * 2. A transient failure stays queued, in order, and is retried later:
@@ -18,14 +18,19 @@
  *    Nothing is dropped and nothing is reported as a rejection. Removal from the
  *    queue is NOT attempted for a transient failure, so 401/408/429 writes are
  *    preserved rather than surfaced as lost.
- * 3. Same-entity ordering. If a queued write carries an `entityKey` and a
+ * 3. A 403 is about the key, not the write: another key may send it. The write
+ *    stays queued with every later write to the same graph, in order, and
+ *    `onHeld` is told; waiting will not change it, so it is not retried. Writes
+ *    to other graphs do not depend on it and still replay, so that work done
+ *    with a key for one graph is not stuck behind work it may not send.
+ * 4. Same-entity ordering. If a queued write carries an `entityKey` and a
  *    permanent rejection removes it, later queued writes with the same
  *    `entityKey` are presumed to depend on the rejected one (e.g. a create
  *    followed by an update). They are skipped and reported through `onRejected`
  *    with `skippedDependent: true` rather than replayed into a guaranteed
  *    failure. Writes without an `entityKey`, or to a different entity, still
  *    replay.
- * 4. If a write was sent but could not be removed from local storage, the entry
+ * 5. If a write was sent but could not be removed from local storage, the entry
  *    stays queued (it may be sent again) and the failure is reported through
  *    `onStorageError`; the pass stops so the rest stays in order. A write is only
  *    counted as `replayed` once it is gone from storage.
@@ -62,6 +67,8 @@ export class HttpMutationError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    /** Why, in words for the person, where the sender knows it. */
+    public readonly reason?: string,
   ) {
     super(message)
     this.name = 'HttpMutationError'
@@ -83,7 +90,8 @@ const RETRYABLE_STATUSES = new Set([401, 408, 429])
  *
  * `null` means the request never produced an HTTP response (network failure or
  * timeout), which is retryable. 401 (expired token), 408 (request timeout), 429
- * (rate limited) and every 5xx are retryable. Every other 4xx is a permanent
+ * (rate limited) and every 5xx are retryable. A 403 is not, but holds the write
+ * for another key (see the policy above). Every other 4xx is a permanent
  * rejection for this payload.
  *
  * A retryable failure is NOT a rejection: the write stays in the queue.
@@ -92,6 +100,17 @@ export function isRetryableStatus(status: number | null): boolean {
   if (status === null) return true
   if (RETRYABLE_STATUSES.has(status)) return true
   return status >= 500
+}
+
+/** The graph a write is for, as the queue records it. */
+type WriteGraph = MutationRequest['graphId']
+
+/**
+ * Whether writes to these two may be writes to one graph, so that their order
+ * matters. `null` is whichever graph the server has active: possibly either.
+ */
+export function mayBeSameGraph(a: WriteGraph, b: WriteGraph): boolean {
+  return a === b || a == null || b == null
 }
 
 export interface RejectedMutation {
@@ -115,8 +134,9 @@ export interface ReplayResult {
    */
   retryable: boolean
   /**
-   * True when the pass stopped at a write `holdWhen` refused to send. Waiting
-   * will not change that, so it is not `retryable`: a person has to decide.
+   * True when the pass stopped at a write `holdWhen` refused to send, or left
+   * writes this key may not send. Waiting will not change that, so it is not
+   * `retryable`: a person has to decide.
    */
   held: boolean
 }
@@ -129,6 +149,10 @@ export interface ReplayOptions {
    * it never marks its `entityKey` as failed.
    */
   holdWhen?: (mutation: QueuedMutation) => boolean
+  /** Graphs whose writes are held already: the server refused them to this key. */
+  heldGraphs?: readonly WriteGraph[]
+  /** The server refused this write to the key (403); it and its graph's later writes stay queued. */
+  onHeld?: (mutation: QueuedMutation, error: unknown) => void
   /** Connectivity check between writes. Defaults to always-online. */
   isOnline?: () => boolean
   onRejected?: (rejected: RejectedMutation) => void
@@ -192,6 +216,7 @@ async function executeReplayPass(
   const replayed: string[] = []
   const rejected: RejectedMutation[] = []
   const failedEntityKeys = new Set<string>()
+  const heldGraphs: WriteGraph[] = [...(options.heldGraphs ?? [])]
   let retryable = false
   let held = false
 
@@ -201,9 +226,17 @@ async function executeReplayPass(
   for (const mutation of snapshot) {
     if (!checkOnline()) break
 
+    // Discarded since the snapshot, perhaps in another tab: it is not to be sent.
+    if (!readMutationQueue().some((queued) => queued.id === mutation.id)) continue
+
     if (options.holdWhen?.(mutation)) {
       held = true
       break
+    }
+
+    if (heldGraphs.some((graphId) => mayBeSameGraph(graphId, mutation.graphId))) {
+      held = true
+      continue
     }
 
     if (mutation.entityKey !== undefined && failedEntityKeys.has(mutation.entityKey)) {
@@ -227,6 +260,13 @@ async function executeReplayPass(
     } catch (error) {
       const status = getHttpStatus(error)
       const message = error instanceof Error ? error.message : String(error)
+
+      if (status === 403) {
+        held = true
+        heldGraphs.push(mutation.graphId)
+        options.onHeld?.(mutation, error)
+        continue
+      }
 
       if (!isRetryableStatus(status)) {
         const rejection: RejectedMutation = {

@@ -44,6 +44,9 @@ interface GlobalState {
   // How many of those predate graph recording (see offlineSync.ts); the
   // indicator asks what to do with them.
   unscopedMutationCount: number
+  // Those the server would not take from this browser's key, and why; null when
+  // there are none. They wait for another key (see offlineSync.ts).
+  heldMutations: { count: number; reason: string } | null
   // True while a replay pass is walking the queue. The indicator uses it to say
   // "Syncing" only when a pass is actually running.
   syncInProgress: boolean
@@ -93,6 +96,7 @@ interface GlobalState {
   setOnline: (online: boolean) => void
   setPendingMutationCount: (count: number) => void
   setUnscopedMutationCount: (count: number) => void
+  setHeldMutations: (held: { count: number; reason: string } | null) => void
   setSyncInProgress: (inProgress: boolean) => void
   
   // Persistence actions
@@ -213,6 +217,7 @@ export const useGlobalStore = create<GlobalState>()(
       isOnline: true,
       pendingMutationCount: 0,
       unscopedMutationCount: 0,
+      heldMutations: null,
       syncInProgress: false,
 
       // Selection actions
@@ -368,6 +373,7 @@ export const useGlobalStore = create<GlobalState>()(
       setOnline: (online) => set({ isOnline: online }),
       setPendingMutationCount: (count) => set({ pendingMutationCount: count }),
       setUnscopedMutationCount: (count) => set({ unscopedMutationCount: count }),
+      setHeldMutations: (held) => set({ heldMutations: held }),
       setSyncInProgress: (inProgress) => set({ syncInProgress: inProgress }),
       
       // Persistence actions

@@ -24,6 +24,8 @@ export interface AtomicWriteOptions {
    * rename still makes it whole or absent against a killed process.
    */
   durable?: boolean;
+  /** The file's permission bits, for one that holds a secret (0o600). Default: the process's own. */
+  mode?: number;
 }
 
 /**
@@ -36,13 +38,13 @@ export interface AtomicWriteOptions {
 export async function writeFileAtomically(
   target: string,
   content: string | Uint8Array,
-  { syncDirectory: syncTheDirectory = true, durable = true }: AtomicWriteOptions = {}
+  { syncDirectory: syncTheDirectory = true, durable = true, mode }: AtomicWriteOptions = {}
 ): Promise<void> {
   const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     // `flush` fsyncs the temporary file before it is closed, so the rename
     // below can never publish a name whose data is still only in memory.
-    await fs.promises.writeFile(temporary, content, { encoding: 'utf-8', flush: durable && fsyncEnabled() });
+    await fs.promises.writeFile(temporary, content, { encoding: 'utf-8', mode, flush: durable && fsyncEnabled() });
     // On Windows a rename onto a file that a scanner or indexer has open
     // fails for a moment (EPERM, EBUSY, EACCES); it is retried briefly.
     for (let attempt = 0; ; attempt++) {

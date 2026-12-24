@@ -2,6 +2,8 @@
  * API Key model for external system authentication
  */
 
+import { parseIsoInstant } from '@althistory/calendar';
+
 export type Permission =
   | 'read:events'
   | 'write:events'
@@ -37,6 +39,10 @@ export interface IApiKey {
   lastUsedAt?: string;
   expiresAt?: string;
   isActive: boolean;
+  /** When the key was revoked, which is final. Absent on keys revoked by an earlier version. */
+  revokedAt?: string;
+  /** The id of the key that created this one, when it was made through the API. */
+  createdBy?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -108,6 +114,40 @@ export function rateLimitError(value: unknown): string | null {
   return null;
 }
 
+/** An ISO 8601 time that says its zone: `Z` (or UTC, GMT), or an offset. */
+const NAMES_ITS_ZONE = /(?:z|utc|gmt|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/** The last moment a Date holds. */
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * A key's expiry as sent, as the one spelling that is stored, or why it cannot
+ * be one: a day that exists, in ISO 8601, and a time only with its zone.
+ * `new Date(text)` read "2999-02-31" as 3 March, and prose and zone-less times
+ * in the server's zone (#178). A date alone is the start of that day in UTC.
+ */
+export function readKeyExpiry(value: unknown, now: number = Date.now()): { iso: string } | { error: string } {
+  const text = typeof value === 'string' ? value.trim() : '';
+  const parsed = text ? parseIsoInstant(text) : null;
+  if (!parsed || parsed.precision === 'year' || parsed.precision === 'month') {
+    return {
+      error: 'expiresAt must be an ISO 8601 date-time string that names a real day, such as 2030-06-01T12:00:00Z',
+    };
+  }
+  if (parsed.precision === 'time' && !NAMES_ITS_ZONE.test(text)) {
+    return { error: 'expiresAt must name its time zone: end it with Z, or an offset such as +02:00' };
+  }
+  // An expiry is compared as a Date, which ends in the year 275760.
+  const instant = Number(parsed.time);
+  if (instant > MAX_DATE_MS) return { error: 'expiresAt is too far in the future' };
+  if (instant <= now) return { error: 'expiresAt must be in the future; to stop a key now, revoke it' };
+  return { iso: new Date(instant).toISOString() };
+}
+
+/** What a body may hold when a key is created, and when one is changed. */
+const CREATE_FIELDS = ['name', 'permissions', 'rateLimit', 'allowedGraphs', 'expiresAt'] as const;
+const UPDATE_FIELDS = [...CREATE_FIELDS, 'isActive'] as const;
+
 /**
  * Why the body of `POST /api/keys` (`create`) or `PUT /api/keys/:id`
  * (`update`, where every field is optional) cannot be applied, or null if it
@@ -120,6 +160,17 @@ export function apiKeyRequestError(body: unknown, mode: 'create' | 'update'): st
   }
   const input = body as Record<string, unknown>;
   const has = (field: string): boolean => input[field] !== undefined;
+
+  // A field that is not one of a key's was dropped and answered 200, so a
+  // mistyped `expiresAt` read as an expiry that was set (#178).
+  const known: readonly string[] = mode === 'create' ? CREATE_FIELDS : UPDATE_FIELDS;
+  const unknown = Object.keys(input).filter((field) => !known.includes(field));
+  if (unknown.length > 0) {
+    return `Unknown field: ${unknown.join(', ')}. ${mode === 'create' ? 'A key is made of' : 'What can be changed is'} ${known.join(', ')}`;
+  }
+  if (mode === 'update' && !known.some(has)) {
+    return `Nothing to change: give at least one of ${known.join(', ')}`;
+  }
 
   if (mode === 'create' || has('name')) {
     if (typeof input.name !== 'string' || input.name.trim().length === 0) {
@@ -149,9 +200,11 @@ export function apiKeyRequestError(body: unknown, mode: 'create' | 'update'): st
     if (error) return error;
   }
 
-  // `null` is taken as "no expiry", as an omitted field is.
-  if (mode === 'create' && has('expiresAt') && input.expiresAt !== null && typeof input.expiresAt !== 'string') {
-    return 'expiresAt must be an ISO 8601 date-time string';
+  // `null` is "no expiry": as an omitted field on create, and taking the
+  // expiry away on update.
+  if (has('expiresAt') && input.expiresAt !== null) {
+    const expiry = readKeyExpiry(input.expiresAt);
+    if ('error' in expiry) return expiry.error;
   }
 
   if (mode === 'update' && has('isActive') && typeof input.isActive !== 'boolean') {
@@ -238,6 +291,8 @@ export class ApiKey implements IApiKey {
   public lastUsedAt?: string;
   public expiresAt?: string;
   public isActive: boolean;
+  public revokedAt?: string;
+  public readonly createdBy?: string;
   public metadata?: Record<string, unknown>;
   /**
    * True only for the key configured as `ADMIN_API_KEY` -- the app's own key.
@@ -272,6 +327,8 @@ export class ApiKey implements IApiKey {
     this.lastUsedAt = data.lastUsedAt;
     this.expiresAt = data.expiresAt;
     this.isActive = data.isActive ?? true;
+    this.revokedAt = data.revokedAt;
+    this.createdBy = data.createdBy;
     this.metadata = data.metadata;
   }
 
@@ -380,10 +437,11 @@ export class ApiKey implements IApiKey {
   }
 
   /**
-   * Revoke the key
+   * Revoke the key. Revoking one already revoked keeps when it first was.
    */
   revoke(): void {
     this.isActive = false;
+    this.revokedAt ??= new Date().toISOString();
   }
 
   /**
@@ -409,6 +467,8 @@ export class ApiKey implements IApiKey {
       lastUsedAt: this.lastUsedAt,
       expiresAt: this.expiresAt,
       isActive: this.isActive,
+      revokedAt: this.revokedAt,
+      createdBy: this.createdBy,
       metadata: this.metadata,
     };
   }
@@ -496,6 +556,8 @@ const STORED_KEY_FIELDS: ReadonlySet<string> = new Set([
   'lastUsedAt',
   'expiresAt',
   'isActive',
+  'revokedAt',
+  'createdBy',
   'metadata',
 ]);
 
@@ -566,7 +628,8 @@ export function storedKeyErrors(fields: { name: unknown; permissions: unknown; a
  * being tidied:
  *
  * - `isActive` is `isActive ?? true`, read for truth: `0` and `""` are
- *   inactive, as they were (and `"false"`, a non-empty string, active);
+ *   inactive, as they were (and `"false"`, a non-empty string, active); a
+ *   record that says when it was revoked is inactive whatever `isActive` says;
  * - `expiresAt` is kept as stored -- an ISO string, epoch milliseconds -- and
  *   read as `new Date(expiresAt)` was; one that is not a date never expired
  *   and still does not; an empty one never expires;
@@ -611,6 +674,7 @@ export function readStoredKey(data: IApiKey): {
 
   const name = typeof raw.name === 'string' ? raw.name.trim() : raw.name;
   const expiresAt = raw.expiresAt === null ? undefined : raw.expiresAt;
+  const revokedAt = typeof raw.revokedAt === 'string' && raw.revokedAt ? raw.revokedAt : undefined;
 
   return {
     fields: {
@@ -624,7 +688,9 @@ export function readStoredKey(data: IApiKey): {
       createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : undefined,
       lastUsedAt: data.lastUsedAt,
       expiresAt: expiresAt as string | undefined,
-      isActive: Boolean(raw.isActive ?? true),
+      isActive: Boolean(raw.isActive ?? true) && revokedAt === undefined,
+      revokedAt,
+      createdBy: typeof raw.createdBy === 'string' && raw.createdBy ? raw.createdBy : undefined,
       metadata: data.metadata,
     },
     extras,
@@ -644,6 +710,8 @@ export interface CreateApiKeyData {
   lastUsedAt?: string;
   expiresAt?: string;
   isActive?: boolean;
+  revokedAt?: string;
+  createdBy?: string;
   metadata?: Record<string, unknown>;
 }
 
@@ -670,7 +738,9 @@ export interface CreateApiKeyResponse {
   name: string;
   permissions: Permission[];
   rateLimit: RateLimitConfig;
+  allowedGraphs: string[] | '*';
   createdAt: string;
+  expiresAt?: string;
 }
 
 export interface UpdateApiKeyRequest {
@@ -678,6 +748,9 @@ export interface UpdateApiKeyRequest {
   permissions?: Permission[];
   rateLimit?: Partial<RateLimitConfig>;
   allowedGraphs?: string[] | '*';
+  /** A new expiry, or null for none. */
+  expiresAt?: string | null;
+  /** `false` revokes the key; a revoked key cannot be made active again. */
   isActive?: boolean;
 }
 

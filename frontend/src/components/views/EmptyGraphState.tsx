@@ -1,4 +1,5 @@
-import { openToolbarTool } from './toolbarTools'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
+import { openToolbarTool, TOOLBAR_NEEDS } from './toolbarTools'
 
 interface EmptyGraphStateProps {
   /**
@@ -21,6 +22,9 @@ interface EmptyGraphStateProps {
  * then adding an event by hand, then importing an export.
  */
 export function EmptyGraphState({ kind, onClearFilters, noun = 'events' }: EmptyGraphStateProps) {
+  const extracting = useKeyAccess(...TOOLBAR_NEEDS['ingest-data']!)
+  const creating = useKeyAccess(...TOOLBAR_NEEDS['create-event']!)
+  const importing = useKeyAccess(...TOOLBAR_NEEDS['import-data']!)
   if (kind === 'filtered') {
     return (
       <div className="mx-auto max-w-prose py-12 text-center" data-testid="empty-graph-filtered">
@@ -52,6 +56,7 @@ export function EmptyGraphState({ kind, onClearFilters, noun = 'events' }: Empty
         <button
           type="button"
           onClick={() => openToolbarTool('ingest')}
+          {...gated(extracting)}
           className="rounded-md bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/90"
         >
           Extract from text or Wikipedia
@@ -59,6 +64,7 @@ export function EmptyGraphState({ kind, onClearFilters, noun = 'events' }: Empty
         <button
           type="button"
           onClick={() => openToolbarTool('create-event')}
+          {...gated(creating)}
           className="rounded-md border border-line bg-card px-4 py-2 text-sm font-medium text-ink hover:bg-subtle"
         >
           Create the first event
@@ -69,6 +75,7 @@ export function EmptyGraphState({ kind, onClearFilters, noun = 'events' }: Empty
         <button
           type="button"
           onClick={() => openToolbarTool('import')}
+          {...gated(importing)}
           className="font-medium text-baseline underline underline-offset-2 hover:no-underline"
         >
           Import it

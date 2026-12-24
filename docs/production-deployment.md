@@ -141,10 +141,11 @@ matter most:
   `/api/temporal` and `/api/inference` require an API key. Defaults to `true`;
   the compose file sets it explicitly. Do not turn it off on a reachable host.
 - `ADMIN_API_KEY` — a key the API trusts as `admin`, registered on any start
-  where the key store does not already hold it. A revoked one stays revoked
-  while another admin key works; when none does, it is enabled again, and a
+  where the key store does not already hold it. One that was revoked or limited
+  to certain graphs stays so while another admin key for all graphs works; when
+  none does, it is restored with access to all graphs (the log says so), and a
   revoked or expired earlier key that shares its first characters does not
-  keep it out. If no admin key works even so (the key's own record was
+  keep it out. If there is still no admin key for all graphs (the key's own record was
   narrowed below `admin`, say), the API generates one as below, so the server
   always has an admin key. Leave it
   blank and the API generates one, printing it in the log and writing it to

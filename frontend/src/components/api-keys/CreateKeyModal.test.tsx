@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CreateKeyModal } from './CreateKeyModal'
+import { setBrowserKey } from '@/test/browserKey'
 import type { CreateApiKeyRequest } from '@/types'
 
 function renderModal(props: Partial<React.ComponentProps<typeof CreateKeyModal>> = {}) {
@@ -48,6 +49,18 @@ describe('CreateKeyModal', () => {
     await user.click(screen.getByLabelText(/Key name/))
     await user.tab()
     expect(screen.getByText('Give the key a name.')).toBeInTheDocument()
+  })
+
+  it('offers a key limited to certain graphs no wider key to make', async () => {
+    setBrowserKey(['admin'], { allowedGraphs: ['g1'] })
+    const user = userEvent.setup()
+    const { onCreate } = renderModal({ graphs: [{ id: 'g1', name: 'The Engine Age' }] })
+    expect(screen.getByRole('radio', { name: /^All graphs \(this browser’s key is limited/ })).toBeDisabled()
+    await user.type(screen.getByLabelText(/Key name/), 'Narrow')
+    await user.click(screen.getByRole('checkbox', { name: 'The Engine Age' }))
+    await user.click(screen.getByRole('button', { name: 'Create API Key' }))
+    expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ allowedGraphs: ['g1'] }))
+    setBrowserKey(null)
   })
 
   it('says, in the hint, that no preset includes admin', () => {

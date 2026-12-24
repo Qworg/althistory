@@ -9,7 +9,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomically } from '../utils/atomicWrite';
-import { AsyncJob, IAsyncJob, JobType, JobStatus, CreateJobData } from '../models/AsyncJob';
+import { AsyncJob, StoredJob, JobType, JobStatus, CreateJobData } from '../models/AsyncJob';
 
 export interface JobRepositoryConfig {
   dataDir: string;
@@ -265,7 +265,7 @@ export class JobRepository {
 
         try {
           const content = await fs.promises.readFile(path.join(this.jobsDir, file), 'utf8');
-          const data = JSON.parse(content) as IAsyncJob;
+          const data = JSON.parse(content) as StoredJob;
           const job = AsyncJob.fromJSON(data);
           this.jobs.set(job.id, job);
         } catch (err) {
@@ -291,7 +291,8 @@ export class JobRepository {
       .catch(() => undefined)
       // Atomically: a crash mid-write left a file that does not parse, and the
       // job was then lost (a copy's job is how its half-made graph is found).
-      .then(() => writeFileAtomically(jobPath, JSON.stringify(job.toJSON(), null, 2)));
+      // Readable by the server's user alone: a job can hold its webhook's secret.
+      .then(() => writeFileAtomically(jobPath, JSON.stringify(job.toStorage(), null, 2), { mode: 0o600 }));
     this.writes.set(job.id, write);
     const settled = (): void => {
       if (this.writes.get(job.id) === write) this.writes.delete(job.id);
