@@ -215,12 +215,22 @@ the graph's history has no deletion of it. When the version it would come from
 cannot be read the restore is refused (`500`), rather than bringing back an older
 state of the event. The app takes the `409` as an undo that is already done.
 
+`POST /api/arcs/:id/restore` and `POST /api/causal/link/:id/restore` do the
+same for an arc and for a link, with the same `404`, `409` and `500`. An arc
+returns with the events and child arcs its deletion let go of, and its place in
+the pressures that act on it. Only the deletion is taken back: an event put in
+another arc since, or a child arc moved since, stays there, and one whose dates
+no longer fit is left out (`leftEvents`, `leftChildArcs`, each with a reason).
+An arc whose parent is gone, or no longer covers it, returns at the top level
+(`releasedFromParent`). A link returns only when both its events are in the
+graph (`404`) and still in order (`400`).
+
 ## 6. Where it lives
 
 | Layer | File |
 | :--- | :--- |
 | The merge | `mergeGraph` in `timeline/src/services/GraphService.ts`; `threeWayMerge.ts`, `mergeHistory.ts`, `mergedEntityValidation.ts` and `mergeExportCheck.ts` beside it |
-| Restoring an event | `timeline/src/services/restoreDeletedEvent.ts` |
+| Restoring an event, an arc, a link | `restoreDeletedEvent.ts`, `restoreDeletedArc.ts` and `restoreDeletedLink.ts` in `timeline/src/services/` |
 | CLI | `timeline/src/cli/engine/mergeGraphs.ts`; see [`timeline/src/cli/README.md`](../timeline/src/cli/README.md) |
 | API client | `apiClient.graphs.mergeDetailed` in `frontend/src/services/api.ts` (returns a refused merge's report instead of throwing) |
 | Comparison | `BranchComparisonModal.tsx` and `comparePair.ts` in `frontend/src/components/branch/` |

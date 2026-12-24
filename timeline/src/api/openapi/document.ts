@@ -582,6 +582,46 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['event', 'links', 'lostLinks', 'deletedInVersion'],
   },
+  RestoredArc: {
+    type: 'object',
+    properties: {
+      arc: { $ref: '#/components/schemas/Arc' },
+      events: { type: 'array', items: { type: 'string' }, description: 'The ids of the events back in the arc.' },
+      childArcs: { type: 'array', items: { type: 'string' }, description: 'The ids of the arcs back under it.' },
+      leftEvents: {
+        type: 'array',
+        description: 'The events that were in it and stay as they are now, and why.',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string' }, reason: { type: 'string' } },
+          required: ['id', 'reason'],
+        },
+      },
+      leftChildArcs: {
+        type: 'array',
+        description: 'The arcs that were under it and stay as they are now, and why.',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string' }, reason: { type: 'string' } },
+          required: ['id', 'reason'],
+        },
+      },
+      releasedFromParent: {
+        type: 'string',
+        description: 'The arc it was under, when that arc is gone or no longer covers it: it is then top level.',
+      },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['arc', 'events', 'childArcs', 'leftEvents', 'leftChildArcs', 'deletedInVersion'],
+  },
+  RestoredLink: {
+    type: 'object',
+    properties: {
+      relationship: { $ref: '#/components/schemas/CausalRelationship' },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['relationship', 'deletedInVersion'],
+  },
   Event: {
     type: 'object',
     properties: {

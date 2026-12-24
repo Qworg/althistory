@@ -5,6 +5,7 @@ import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { EventRepository } from '@/repositories/EventRepository';
 import { CausalService } from '@/services/CausalService';
+import { restoreDeletedLink } from '@/services/restoreDeletedLink';
 import { createLogger } from '@/utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
@@ -998,6 +999,28 @@ causalRoutes.delete(
           cause: causeEvent.toJSON(),
           effect: effectEvent.toJSON(),
         },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /causal/link/:id/restore - Take back a causal link's deletion, under
+ * the same id (see `restoreDeletedLink`).
+ */
+causalRoutes.post(
+  '/link/:id/restore',
+  ...entityPermission('write:relationships'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const restored = await restoreDeletedLink(req.container, requireGraphId(req), req.params.id);
+      res.status(201).json({
+        success: true,
+        data: restored,
+        message: 'Causal link restored successfully',
         requestId: req.requestId,
       });
     } catch (error) {

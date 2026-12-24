@@ -488,6 +488,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
+  'POST /api/arcs/:id/restore': {
+    summary:
+      'Take back the deletion of an arc: it returns under the same id, as the version history last held it, with the ' +
+      'events and child arcs its deletion let go of and its place in the pressures that act on it. What was moved ' +
+      'elsewhere since stays there, and what the graph no longer allows is left out; both are listed.',
+    response: 'RestoredArc',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'The graph’s history has no deletion of an arc with this id.',
+      409: 'The arc is in the graph already.',
+    },
+  },
   'GET /api/arcs/:id/events': {
     summary: 'The events an arc contains, with the arc itself.',
     response: 'ArcEvents',
@@ -536,6 +550,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
+  },
+  'POST /api/causal/link/:id/restore': {
+    summary:
+      'Take back the deletion of a causal link: it returns under the same id, as the version history last held it. ' +
+      '`400` if its events are no longer in the order a cause takes.',
+    response: 'RestoredLink',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'The graph’s history has no deletion of a link with this id, or one of its events is no longer in the graph.',
+      409: 'The link is in the graph already.',
+    },
   },
   'GET /api/causal/chain/:eventId': {
     summary:

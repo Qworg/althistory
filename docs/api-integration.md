@@ -204,9 +204,9 @@ can supply it one of these ways:
 | `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
 | `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), take back a deletion (`POST /api/events/:id/restore`: the same id, with its links), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
-| `write:arcs` | Create, update and delete arcs. |
+| `write:arcs` | Create, update and delete arcs, and take back a deletion (`POST /api/arcs/:id/restore`: the same id, with its events and child arcs). |
 | `read:relationships` | Read causal links and suggestions. |
-| `write:relationships` | Create, update and delete causal links; `POST /api/inference/simulate` also writes them. |
+| `write:relationships` | Create, update and delete causal links, and take back a deletion (`POST /api/causal/link/:id/restore`: the same id); `POST /api/inference/simulate` also writes them. |
 | `read:graphs`, `write:graphs` | Read, and create/update/delete, graphs. |
 | `export` | Export a graph. |
 | `import` | Import a document into a graph. |

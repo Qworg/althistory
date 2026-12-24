@@ -7,6 +7,7 @@ import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { createLogger } from '@/utils/logger';
 import { ArcHierarchyService, describeMoves, namedParent } from '@/services/ArcHierarchyService';
+import { restoreDeletedArc } from '@/services/restoreDeletedArc';
 import { checkTextLimits } from '@/utils/inputLimits';
 
 const logger = createLogger('ArcRoutes');
@@ -448,6 +449,28 @@ arcRoutes.delete(
             ? describeMoves(existingArc.name, 'delete', moved.length, unassigned.length)
             : 'Arc deleted successfully',
         data: { id, movedChildArcs: moved, unassignedEvents: unassigned },
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /arcs/:id/restore - Take back an arc's deletion: the same id, with its
+ * events and child arcs (see `restoreDeletedArc`).
+ */
+arcRoutes.post(
+  '/:id/restore',
+  ...entityPermission('write:arcs'),
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const restored = await restoreDeletedArc(req.container, requireGraphId(req), req.params.id);
+      res.status(201).json({
+        success: true,
+        data: { ...restored, arc: restored.arc.toJSON() },
+        message: 'Arc restored successfully',
         requestId: req.requestId,
       });
     } catch (error) {
