@@ -1,7 +1,8 @@
 /**
  * VersionHistoryPanel Component
  *
- * The current graph's Version history, newest first, with restore.
+ * The current graph's Version history, newest first: view a version, branch
+ * from it, name it or restore it.
  *
  * Every number here is a Version-history number (the head commit and the
  * versions below it), never `Graph.version`, which is an internal change
@@ -9,7 +10,7 @@
  * "Current version v52" over a list whose newest entry was version 48.
  */
 
-import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import { nothingChanged, refusalMessage } from '@/services/keyRefusals'
 import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
@@ -19,6 +20,7 @@ import {
   useActiveGraphId,
   useActiveGraph,
   useGraphHeadVersion,
+  useGraphContents,
 } from '@/hooks/useGraphs'
 import { useEvents, useArcs, useCausalRelationships } from '@/hooks/useAPI'
 import { ModalBase } from '@/components/modals/ModalBase'
@@ -26,6 +28,11 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { GraphVersion } from '@/types'
 import { buildVersionNameLookup, describeVersionChanges, summarizeVersion } from './versionSummary'
 import { describeRestore, groupVersionSessions } from './versionSessions'
+import { DamagedNotice, VersionViewDialog } from './VersionViewDialog'
+import { describeUnreadable, namesOf } from '@/components/branch/differences'
+import { countNoun } from '@/components/branch/branchUi'
+import { APIError } from '@/services/api'
+import { BranchFromVersionDialog } from './BranchFromVersionDialog'
 
 /** Sessions longer than this show their newest edits and fold the rest. */
 const SESSION_PREVIEW = 3
@@ -46,11 +53,12 @@ interface RestoreOutcome {
   savedAs: number | null
 }
 
-/** The version to restore and the graph it is a version of, kept from when the dialog opened. */
-interface RestoreTarget {
+/** A version and the graph it is a version of, kept from when a dialog opened on it. */
+interface VersionTarget {
   graphId: string
   graphName: string | undefined
   version: number
+  label?: string
 }
 
 export const VersionHistoryPanel = memo(function VersionHistoryPanel({
@@ -61,7 +69,9 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 }: VersionHistoryPanelProps) {
   const [expandedState, setIsExpanded] = useState(true)
   const isExpanded = hideHeader || expandedState
-  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
+  const [restoreTarget, setRestoreTarget] = useState<VersionTarget | null>(null)
+  const [viewTarget, setViewTarget] = useState<VersionTarget | null>(null)
+  const [branchTarget, setBranchTarget] = useState<VersionTarget | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RestoreOutcome | null>(null)
   const [query, setQuery] = useState('')
@@ -127,11 +137,14 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
     [activeGraphId, setLabel]
   )
 
-  const openRestore = useCallback((version: number) => {
+  const targetOf = ({ version, label }: GraphVersion): VersionTarget | null =>
+    activeGraphId ? { graphId: activeGraphId, graphName, version, label } : null
+
+  const openRestore = (target: VersionTarget | null) => {
     setRestoreError(null)
     setOutcome(null)
-    if (activeGraphId) setRestoreTarget({ graphId: activeGraphId, graphName, version })
-  }, [activeGraphId, graphName])
+    setRestoreTarget(target)
+  }
 
   const closeRestore = useCallback(() => {
     if (rollbackMutation.isPending) return
@@ -152,7 +165,10 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
     } catch (err) {
       console.error('Rollback failed:', err)
       const reason = err instanceof Error && err.message.trim() ? err.message.trim() : 'The server did not say why.'
-      setRestoreError(`${/[.!?]$/.test(reason) ? reason : `${reason}.`} ${nothingChanged(err)}`)
+      const said = /[.!?]$/.test(reason) ? reason : `${reason}.`
+      // A damaged version is refused however often it is tried, and the server says so.
+      const damaged = err instanceof APIError && err.code === 'DATA_CORRUPTION'
+      setRestoreError(damaged ? said : `Couldn't restore version ${target}: ${said} ${nothingChanged(err)}`)
     }
   }, [restoreTarget, rollbackMutation])
 
@@ -276,7 +292,9 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                               summary={summaries.get(version.version) ?? ''}
                               isCurrent={version.version === headVersion}
                               onClick={() => handleVersionClick(version)}
-                              onRestoreClick={() => openRestore(version.version)}
+                              onViewClick={() => setViewTarget(targetOf(version))}
+                              onBranchClick={() => setBranchTarget(targetOf(version))}
+                              onRestoreClick={() => openRestore(targetOf(version))}
                               onSaveLabel={(label) => saveLabel(version.version, label)}
                             />
                           ))}
@@ -299,6 +317,24 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
           )}
         </div>
       )}
+
+      {viewTarget !== null && (
+        <VersionViewDialog
+          {...viewTarget}
+          headVersion={headVersion}
+          onClose={() => setViewTarget(null)}
+          onRestore={() => {
+            setViewTarget(null)
+            openRestore(viewTarget)
+          }}
+          onBranch={() => {
+            setViewTarget(null)
+            setBranchTarget(viewTarget)
+          }}
+        />
+      )}
+
+      {branchTarget !== null && <BranchFromVersionDialog {...branchTarget} onClose={() => setBranchTarget(null)} />}
 
       {restoreTarget !== null && (
         <RestoreVersionDialog
@@ -348,6 +384,12 @@ function RestoreVersionDialog({
   const descriptionId = useId()
   const graph = graphName ? `“${graphName}”` : 'this graph'
   const next = headVersion !== null ? headVersion + 1 : null
+  // Read before it is asked for, so that a damaged version says so here. Not
+  // waited for: the server refuses one whatever this finds.
+  const { data: contents } = useGraphContents(graphId, target)
+  const damaged = contents?.unreadable ?? []
+  // What the version cannot name, the graph as it is now may.
+  const { data: now } = useGraphContents(graphId, damaged.length > 0 ? headVersion : null)
   const kept =
     headVersion === null || headVersion <= target
       ? null
@@ -368,7 +410,7 @@ function RestoreVersionDialog({
       <button
         type="button"
         onClick={onConfirm}
-        disabled={isRestoring}
+        disabled={isRestoring || damaged.length > 0}
         aria-describedby={descriptionId}
         className="inline-flex items-center justify-center rounded-md bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
       >
@@ -402,12 +444,17 @@ function RestoreVersionDialog({
           </ul>
         )}
         <p>Earlier versions are kept, so you can switch back.</p>
+        {contents && damaged.length > 0 && (
+          <DamagedNotice>
+            Version {target} can’t be restored: {countNoun(damaged.length, 'record')} of it can’t be read, {describeUnreadable(damaged, namesOf(contents, ...(now ? [now] : [])))}.
+          </DamagedNotice>
+        )}
         {error && (
           <p
             role="alert"
             className="rounded-md border border-red-200 bg-red-50 p-3 text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
           >
-            Couldn't restore version {target}: {error}
+            {error}
           </p>
         )}
       </div>
@@ -420,6 +467,8 @@ interface VersionItemProps {
   summary: string
   isCurrent: boolean
   onClick: () => void
+  onViewClick: () => void
+  onBranchClick: () => void
   onRestoreClick: () => void
   /** Save a name for this version (empty clears it); resolves to why not, or null once saved. */
   onSaveLabel: (label: string) => Promise<string | null>
@@ -430,10 +479,13 @@ const VersionItem = memo(function VersionItem({
   summary,
   isCurrent,
   onClick,
+  onViewClick,
+  onBranchClick,
   onRestoreClick,
   onSaveLabel,
 }: VersionItemProps) {
   const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   const [naming, setNaming] = useState(false)
   const [draft, setDraft] = useState(version.label ?? '')
   const [nameError, setNameError] = useState<string | null>(null)
@@ -543,6 +595,29 @@ const VersionItem = memo(function VersionItem({
       )}
 
       <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        aria-label={`View version ${version.version}`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onViewClick()
+        }}
+        className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        View
+      </button>
+      <button
+        type="button"
+        aria-label={`Branch from version ${version.version}…`}
+        onClick={(e) => {
+          e.stopPropagation()
+          onBranchClick()
+        }}
+        {...gated(making)}
+        className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        Branch…
+      </button>
       {!naming && (
         <button
           ref={nameButton}

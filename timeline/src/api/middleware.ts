@@ -445,16 +445,21 @@ export function requestLogger(req: RequestWithContainer, res: Response, next: Ne
 /**
  * Request timeout middleware with enhanced logging.
  *
- * `overrides` maps a path prefix to its own budget. The default budget is
- * sized for queries (2 s); a Wikipedia crawl takes tens of seconds, and under
- * the default it was answered 408 while the crawl went on in the background.
+ * `overrides` maps a path prefix to its own budget, `*` in it standing for any
+ * one segment. The default budget is sized for queries (2 s); a Wikipedia crawl
+ * takes tens of seconds, and under the default it was answered 408 while the
+ * crawl went on in the background.
  */
 export function requestTimeout(timeoutMs: number = 30000, overrides: Record<string, number> = {}) {
-  const prefixes = Object.entries(overrides);
+  const prefixes = Object.entries(overrides).map(([prefix, ms]) => [prefix.split('/'), ms] as const);
   return (req: RequestWithContainer, res: Response, next: NextFunction): void => {
     const requestId = req.requestId || 'unknown';
     const path = req.originalUrl.split('?')[0];
-    const budgetMs = prefixes.find(([prefix]) => path === prefix || path.startsWith(`${prefix}/`))?.[1] ?? timeoutMs;
+    const segments = path.split('/');
+    const budgetMs =
+      prefixes.find(([prefix]) =>
+        prefix.every((part, i) => part === segments[i] || (part === '*' && !!segments[i]))
+      )?.[1] ?? timeoutMs;
 
     // The budget's signal fires just before the 408 goes out, so the work
     // behind the request stops (a write is refused or rolled back) and a 408

@@ -400,10 +400,7 @@ describe('CausalRelationshipModal', () => {
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
-    expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-      message: 'Weight must be between 0 and 1',
-      type: 'validation'
-    })
+    expect(screen.getByRole('alert')).toHaveTextContent('Weight must be between 0 and 1')
     
     expect(apiClient.causal.updateLink).not.toHaveBeenCalled()
   })
@@ -424,10 +421,7 @@ describe('CausalRelationshipModal', () => {
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
-    expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-      message: 'Confidence must be between 0 and 1',
-      type: 'validation'
-    })
+    expect(screen.getByRole('alert')).toHaveTextContent('Confidence must be between 0 and 1')
     
     expect(apiClient.causal.updateLink).not.toHaveBeenCalled()
   })
@@ -449,12 +443,9 @@ describe('CausalRelationshipModal', () => {
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
-    await waitFor(() => {
-      expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: 'Failed to update causal relationship: Network error',
-        type: 'network'
-      })
-    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The link could not be saved: The server didn’t answer.')
+    // In the form alone: a notice would say it again beneath the form.
+    expect(mockGlobalStore.addError).not.toHaveBeenCalled()
   })
 
   it('should delete relationship when delete button is clicked and confirmed', async () => {
@@ -525,12 +516,8 @@ describe('CausalRelationshipModal', () => {
     await user.click(deleteButton)
     await user.click(screen.getByRole('button', { name: 'Delete link' }))
 
-    await waitFor(() => {
-      expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: 'Failed to delete causal relationship: Network error',
-        type: 'network'
-      })
-    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('The link could not be removed: The server didn’t answer.')
+    expect(mockGlobalStore.addError).not.toHaveBeenCalled()
   })
 
   it('should show loading state during save operation', async () => {
@@ -614,11 +601,8 @@ describe('CausalRelationshipModal', () => {
     )
     fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: 'A letter' } })
     await user.click(screen.getByText('Save Changes'))
-    await waitFor(() =>
-      expect(mockGlobalStore.addError).toHaveBeenCalledWith(
-        expect.objectContaining({ message: expect.stringMatching(/^Failed to update causal relationship/) })
-      )
-    )
+    expect(await screen.findByRole('alert')).toHaveTextContent('The link could not be saved: The server reported an error (500).')
+    expect(mockGlobalStore.addError).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A letter')
     expect(mockOnClose).not.toHaveBeenCalled()
   })
@@ -730,32 +714,32 @@ describe('CausalRelationshipModal', () => {
     })
 
     it.each([
-      [409, 'Causal relationship already exists between these events', 'request'],
-      [400, 'Evidence is too long', 'validation'],
-    ] as const)('says why the server refused a new link (%i), not that the network failed', async (status, reason, type) => {
+      [409, 'Causal relationship already exists between these events'],
+      [400, 'Evidence is too long'],
+    ] as const)('says why the server refused a new link (%i), not that the network failed', async (status, reason) => {
       const onCreate = vi.fn().mockRejectedValue(Object.assign(new Error(reason), { status }))
       render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
       await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
 
-      await waitFor(() => {
-        expect(mockGlobalStore.addError).toHaveBeenCalledWith({ message: `Failed to create causal relationship: ${reason}`, type })
-      })
-      expect(mockGlobalStore.addError).toHaveBeenCalledTimes(1)
+      expect(await screen.findByRole('alert')).toHaveTextContent(`The link could not be made: ${reason}.`)
+      expect(mockGlobalStore.addError).not.toHaveBeenCalled()
       expect(mockOnClose).not.toHaveBeenCalled()
     })
 
-    it('reports a failure its thrower already reported only once, and stays open', async () => {
-      const onCreate = vi.fn().mockRejectedValue(
-        Object.assign(new Error('Causal relationship already exists between these events'), { reported: true })
-      )
-      render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
+    it('says once that the pair is linked already when the button and a refused save both know it', async () => {
+      const reason = 'Causal relationship already exists between these events'
+      const onCreate = vi.fn().mockRejectedValue(Object.assign(new Error(reason), { status: 409 }))
+      const { rerender } = render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
       await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
 
-      await waitFor(() => expect(onCreate).toHaveBeenCalled())
+      await screen.findByRole('alert')
+      // The links are read again, and hold the pair.
+      rerender(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} cannotCreateReason={reason} />)
+      expect(screen.getAllByText(new RegExp(reason))).toHaveLength(1)
       expect(mockGlobalStore.addError).not.toHaveBeenCalled()
       expect(mockOnClose).not.toHaveBeenCalled()
       expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')

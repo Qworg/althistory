@@ -35,7 +35,7 @@ import {
   type PlanStep,
 } from '@/services/ArcHierarchyService';
 import { currentSignal } from '@/utils/requestBudget';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { inTurnOnGraph } from '../entityWrites';
 import {
   type PlacementProblem,
   arcsOf,
@@ -458,7 +458,7 @@ function batchHandler(handler: (req: AuthenticatedRequest, res: Response) => Pro
     res.json = hold;
     try {
       // The only write on its graph from its first check to its last save.
-      await withGraphWrite(requireGraphId(req), () => deferLiveStoreSaves(() => handler(req, res)));
+      await inTurnOnGraph(req, () => deferLiveStoreSaves(() => handler(req, res)));
     } finally {
       // Still ours, unless the 408 went out and silenced the response.
       if (res.json === hold) res.json = send;

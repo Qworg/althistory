@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { LiveChange } from '@/types'
+import { releaseGraphWrites } from '@/offline/offlineSync'
 import { changesGraphCounts, describeChanges, freshIdsOf, generationNotice, queryRootsFor, rebuildNotice } from './liveChanges'
 import { GRAPH_LIST_CHANNEL } from './liveFeedClient'
 import { outsideTimelinePages, wasPatched } from './timelinePages'
@@ -208,6 +209,11 @@ export class LiveChangeApplier {
       else this.invalidateData(root, freshByRoot.get(root), root === 'events' && pagesTookIt)
     }
     if (changesGraphCounts(batch)) this.scheduleGraphCounts()
+
+    // Restored, or gone for good: edits made in it offline waited to know which.
+    for (const change of batch) {
+      if (change.kind === 'graph' && (change.operation === 'delete' || change.fields?.includes('deleted'))) releaseGraphWrites(change.graphId)
+    }
 
     const notices = describeChanges(
       announced.filter((change) => change.kind !== 'generation'),

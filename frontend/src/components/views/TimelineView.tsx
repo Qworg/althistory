@@ -17,6 +17,7 @@ import { useDebounce } from '@/hooks/useDebounce'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
+import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
 import {
   useUpdateEvent,
   useDeleteArc,
@@ -65,6 +66,7 @@ import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
+import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
@@ -109,12 +111,6 @@ function movesWhole(arc: Arc, bounds: { start: Date; end: Date }): boolean {
   return start !== 0 && start === compareInstants(bounds.end, toInstant(arc.end_time))
 }
 
-/** A change made while offline is only queued: the status line says so until it can be sent. */
-function whileOffline(description: string, takenBack: boolean): string {
-  return !takenBack && typeof navigator !== 'undefined' && navigator.onLine === false
-    ? `Queued: ${description}. It is sent when you are back online`
-    : description
-}
 /** No links yet: one array, so the memos that read it stay put. */
 const NO_LINKS: CausalRelationship[] = []
 
@@ -585,7 +581,7 @@ export function TimelineView() {
     if (outcome.delivery === 'sent') {
       recorded.arcCreated(outcome.value)
       setSelectedArc(outcome.value)
-    } else recorded.queued(`create the arc "${data.name}"`)
+    } else recorded.queued(`create the arc "${data.name}"`, outcome)
   }, [createArcMutation, setSelectedArc, recorded, inGraph])
 
   const handleCreateEventSave = useCallback(async (eventData: Partial<Event>, extras?: EventSaveExtras) => {
@@ -705,7 +701,7 @@ export function TimelineView() {
    * known: a drag puts the event at a day (none), a month or a year, and
    * undoing it restores the one the event was dated to.
    */
-  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod): Promise<void> => {
+  const writeEventTime = useCallback(async (event: Event, newTimestamp: Date, restored?: DatePeriod) => {
     // The precision goes with the time: a month an event was dated to no
     // longer applies once it is dragged to an exact instant (left in place it
     // would show the move as "May 1871"). Metadata is sent only when that
@@ -720,7 +716,7 @@ export function TimelineView() {
     // still on its way), and would read as nothing to change.
     const changed = next.datePrecision !== undefined || datePrecision !== next.datePrecision || dateCalendar !== next.dateCalendar
     const metadata = changed ? { ...rest, ...next } : undefined
-    await updateEventMutation.mutateAsync({
+    return updateEventMutation.mutateAsync({
       id: event.id,
       ...inGraph,
       data: { timestamp: newTimestamp.toISOString(), ...(metadata ? { metadata } : {}) },
@@ -728,54 +724,52 @@ export function TimelineView() {
     })
   }, [updateEventMutation, inGraph])
 
-  /** Validate and persist an event moved by hand; resolves to whether it was written. */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<boolean> => {
+  /** Validate and persist an event moved by hand; resolves to what the write came to, null when there was none. */
+  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<{ outcome: unknown } | null> => {
     const reason = eventMoveViolation(event, newTimestamp)
     if (reason) {
       addError({
         type: 'validation',
         message: `Cannot move "${event.description}" ${reason}. The event was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      await writeEventTime(event, newTimestamp, period)
-      return true
+      return { outcome: await writeEventTime(event, newTimestamp, period) }
     } catch (error) {
       reportApiError(`Failed to move "${event.description}"`, error)
-      return false
+      return null
     }
   }, [eventMoveViolation, writeEventTime, addError])
 
-  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }): Promise<void> => {
-    await updateArcMutation.mutateAsync({
+  const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }) => {
+    return updateArcMutation.mutateAsync({
       id: arc.id,
       ...inGraph,
       data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
     })
   }, [updateArcMutation, inGraph])
 
-  /** Validate and persist an arc's new bounds; resolves to whether it was written. */
-  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<boolean> => {
+  /** Validate and persist an arc's new bounds; resolves as {@link moveEvent} does. */
+  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<{ outcome: unknown } | null> => {
     const violation = arcResizeViolation(arc, newBounds)
     if (violation) {
       addError({
         type: 'validation',
         message: `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`,
       })
-      return false
+      return null
     }
     try {
-      await writeArcBounds(arc, newBounds)
-      return true
+      return { outcome: await writeArcBounds(arc, newBounds) }
     } catch (error) {
       reportApiError(`Failed to resize "${arc.name}"`, error)
-      return false
+      return null
     }
   }, [arcResizeViolation, writeArcBounds, addError])
 
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
-  const deleteEventUndoably = useUndoableEventDelete(recordEdit)
+  const deleteEventUndoably = useUndoableEventDelete(recordEdit, recorded.queued)
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
   const editKeys = useMemo(() => editShortcutLabels(), [])
   // A delete under way, held here: a second click on the button lands before
@@ -796,8 +790,8 @@ export function TimelineView() {
   const deleteArcUndoably = useCallback(async (arc: Arc) => {
     const now = fetchedArcsRef.current.find((a) => a.id === arc.id) ?? arc
     const outcome = await deleteArcMutation.mutateAsync({ id: arc.id, ...inGraph })
-    if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`)
-    else recorded.arcDeleted(now)
+    if (outcome?.delivery === 'queued') recorded.queued(`delete the arc "${now.name}"`, outcome)
+    else recorded.arcDeleted(now, outcome?.value)
   }, [deleteArcMutation, recorded, inGraph])
 
   /**
@@ -825,9 +819,11 @@ export function TimelineView() {
     const calendar = getActiveCalendar()
     const toPeriod: DatePeriod | undefined =
       precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
-    if (!(await moveEvent(event, newTimestamp, toPeriod))) return
+    const moved = await moveEvent(event, newTimestamp, toPeriod)
+    if (!moved) return
     const by: MovedBy<Event, EventMoment> = {
-      offline: () => moving.current.events.current.find((e) => e.id === event.id),
+      ...moved,
+      copy: () => moving.current.events.current.find((e) => e.id === event.id),
       write: (current, moment) => moving.current.event(current, moment),
     }
     recordEdit(
@@ -837,7 +833,7 @@ export function TimelineView() {
         { timestamp: from, ...fromPeriod },
         { timestamp: to, ...toPeriod },
         // Written when shown, in the calendar shown then (a world's viewer may switch).
-        (takenBack) => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`, takenBack),
+        () => `moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`,
         by
       )
     )
@@ -846,9 +842,11 @@ export function TimelineView() {
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
     const from = { start_time: arc.start_time, end_time: arc.end_time }
     const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
-    if (!(await resizeArc(arc, newBounds))) return
+    const resized = await resizeArc(arc, newBounds)
+    if (!resized) return
     const by: MovedBy<Arc, ArcBounds> = {
-      offline: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+      ...resized,
+      copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
       write: (current, bounds) => moving.current.arc(current, bounds),
     }
     recordEdit(
@@ -857,7 +855,7 @@ export function TimelineView() {
         arc,
         from,
         to,
-        (takenBack) => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`, takenBack),
+        () => `${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`,
         by
       )
     )
@@ -906,7 +904,7 @@ export function TimelineView() {
     })
     const arcName = arcId ? fetchedArcs.find((arc) => arc.id === arcId)?.name : null
     const what = arcName ? `assigned "${latest.description}" to the arc "${arcName}"` : `took "${latest.description}" out of its arc`
-    if (outcome?.delivery === 'queued') recorded.queued(what)
+    if (outcome?.delivery === 'queued') recorded.queued(what, outcome)
     else recorded.eventEdited(latest, { ...latest, metadata }, what)
     setAssignmentTarget(null)
   }, [assignmentTarget, fetchedEvents, fetchedArcs, updateEventMutation, recorded, inGraph])
@@ -1003,7 +1001,7 @@ export function TimelineView() {
         data: updates,
         ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
       })
-      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`)
+      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`, outcome)
       else recorded.eventEdited(before, { ...before, ...updates })
       setEditModal(null)
     }
@@ -1020,6 +1018,12 @@ export function TimelineView() {
     }
   }, [editModal, deleteEventUndoably, relationships, fetchedEvents, selectedEvent, setSelectedEvent, activeGraphId])
 
+  /** The arc in the panel as it is now, with its edits not sent yet, as the panel shows it. */
+  const editedArcNow = useCallback((edited: Arc): Arc => {
+    const now = fetchedArcsRef.current.find((a) => a.id === edited.id) ?? edited
+    return withQueuedEdits(now, queuedEditsOf(`arc:${edited.id}`, activeGraphId))
+  }, [activeGraphId])
+
   /**
    * Why the arc being edited in the panel cannot take the edges changed in
    * it, or null: the rule a drag or a resize is judged by (arcResizeViolation),
@@ -1030,19 +1034,19 @@ export function TimelineView() {
    */
   const editedArcBoundsViolation = useCallback((changed: { start?: Date; end?: Date }, parentArcId: string | null): string | null => {
     if (editModal?.type !== 'arc') return null
-    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const arc = editedArcNow(editModal.item as Arc)
     return arcResizeViolation({ ...arc, parent_arc_id: parentArcId }, {
       start: changed.start ?? toInstant(arc.start_time),
       end: changed.end ?? toInstant(arc.end_time),
     })?.reason ?? null
-  }, [editModal, arcResizeViolation])
+  }, [editModal, arcResizeViolation, editedArcNow])
 
   // Save arc changes. The panel sends only the fields that were changed, so a
   // rename or resize made meanwhile (a drag, a live update) is not written over.
   const handleArcSave = useCallback(async (updates: UpdateArcRequest) => {
     if (editModal?.type !== 'arc') return
     // Judged against the arc as it is now; the edge not changed keeps its time.
-    const arc = fetchedArcsRef.current.find((a) => a.id === editModal.item.id) ?? (editModal.item as Arc)
+    const arc = editedArcNow(editModal.item as Arc)
     const parentArcId = updates.parent_arc_id !== undefined ? updates.parent_arc_id : arc.parent_arc_id
     const bounds = {
       start: toInstant(updates.start_time ?? arc.start_time),
@@ -1067,10 +1071,10 @@ export function TimelineView() {
       ...inGraph,
       data: updates
     })
-    if (outcome?.delivery === 'queued') recorded.queued(`edit the arc "${arc.name}"`)
+    if (outcome?.delivery === 'queued') recorded.queued(`edit the arc "${arc.name}"`, outcome)
     else recorded.arcEdited(arc, { ...arc, ...updates })
     setEditModal(null)
-  }, [editModal, updateArcMutation, arcResizeViolation, recorded, inGraph])
+  }, [editModal, updateArcMutation, arcResizeViolation, recorded, inGraph, editedArcNow])
 
   // Delete arc from modal
   const handleArcDelete = useCallback(async () => {
@@ -1167,6 +1171,7 @@ export function TimelineView() {
       : (deleteConfirm.item as Arc).name
     : ''
 
+  const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // The sheet covers the status line under the canvas, and its Undo: it shows them then.
   const statusInSheet = hasInspector && inspectorIsSheet
@@ -1198,7 +1203,13 @@ export function TimelineView() {
           />
         )}
         <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 mb-2 empty:hidden">
-          {baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
+          {deletedParent && (
+            <p className="text-sm text-ink-secondary" data-testid="branch-context">
+              {deletedParentText(deletedParent)}
+              {deletedParent.restorable && '. It can be restored from Deleted in the Graph Manager.'}
+            </p>
+          )}
+          {!deletedParent && baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
             {/* On a branch: which baseline it came from and where it departs,
                 with the full comparison one click away. */}
             {baselineGhost.branch && baselineGhost.baseline && (
@@ -1689,6 +1700,7 @@ export function TimelineView() {
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
           arcs={fetchedArcs}
+          arcsAreLoaded={arcsQuery.isSuccess}
           validateTimeRange={editedArcBoundsViolation}
         />
       )}

@@ -44,7 +44,7 @@ describe('useCreateEventWithCause', () => {
 
   it('says so when, offline, the event is queued without its cause link (#100)', async () => {
     useGlobalStore.getState().clearErrors()
-    createEvent.mockResolvedValue({ delivery: 'queued' })
+    createEvent.mockResolvedValue({ delivery: 'queued', mutation: { id: 'q1' } })
     const { result } = renderHook(() => useCreateEventWithCause())
     const outcome = await result.current(data, { cause: { eventId: 'e1', type: 'direct', evidence: 'Because' } })
     expect(outcome).toEqual({ status: 'queued', linkSkipped: true })

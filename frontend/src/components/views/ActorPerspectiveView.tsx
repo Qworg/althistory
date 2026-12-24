@@ -406,7 +406,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       data: updates,
       ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
     })
-    if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`)
+    if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`, outcome)
     else recorded.eventEdited(before, { ...before, ...updates })
     setEditedEvent(null)
   }

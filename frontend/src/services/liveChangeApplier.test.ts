@@ -10,6 +10,9 @@ import {
   LiveChangeApplier,
 } from './liveChangeApplier'
 import { notePatchedEvent, resetPatchedForTests } from './timelinePages'
+import { releaseGraphWrites } from '@/offline/offlineSync'
+
+vi.mock('@/offline/offlineSync', () => ({ releaseGraphWrites: vi.fn() }))
 
 let seq = 0
 function added(graphId: string, type: 'event' | 'arc' | 'relationship', id: string, extra: Partial<LiveChange> = {}): LiveChange {
@@ -99,6 +102,15 @@ describe('LiveChangeApplier', () => {
     applier.push({ kind: 'graph', graphId: 'g9', seq: ++seq, at: 'x', actor: { kind: 'cli' }, operation: 'create', name: 'Vael', summary: 'x' })
     vi.advanceTimersByTime(150)
     expect(invalidated).toEqual(['graphs'])
+  })
+
+  it('lets the edits that waited for a deleted graph go when someone else restores it, or removes it for good', () => {
+    const graphChange = { kind: 'graph' as const, at: 'x', actor: { kind: 'cli' as const }, summary: 'x' }
+    applier.push({ ...graphChange, graphId: 'g8', seq: ++seq, operation: 'update', fields: ['name'] })
+    applier.push({ ...graphChange, graphId: 'g9', seq: ++seq, operation: 'update', fields: ['deleted'] })
+    applier.push({ ...graphChange, graphId: 'g7', seq: ++seq, operation: 'delete' })
+    vi.advanceTimersByTime(150)
+    expect(vi.mocked(releaseGraphWrites).mock.calls).toEqual([['g9'], ['g7']])
   })
 
   it('refetches the data a bounded number of times for a burst of writes lasting seconds', () => {

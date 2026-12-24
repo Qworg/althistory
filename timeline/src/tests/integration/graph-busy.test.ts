@@ -138,9 +138,11 @@ describe('background work and work half done', () => {
         if (step.index === 0) holder = hold();
       })
     );
+    // Time for the first step on a slow machine, and less than the wait after it.
+    const patient = await api.appWith(requestTimeout(WAIT_MS) as never);
     try {
       const run = api
-        .send('post', '/api/inference/simulate', graph, { anchorEventId: 'held', steps: 3 }, app)
+        .send('post', '/api/inference/simulate', graph, { anchorEventId: 'held', steps: 3 }, patient)
         .then((r) => r);
       await vi.waitFor(() => expect(holder).toBeDefined(), { timeout: 5000 });
       await pause(WAIT_MS * 1.5);

@@ -77,7 +77,8 @@ async function ended(id: string): Promise<Job> {
   for (;;) {
     const job = await jobOf(id);
     if (!['pending', 'processing'].includes(job.status)) return job;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Not closer: the import routes take 600 requests a minute, which a slow machine used up.
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 const startImport = async (graphId: string, mode: 'merge' | 'replace', count = EVENTS): Promise<string> => {

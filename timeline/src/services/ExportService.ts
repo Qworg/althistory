@@ -20,11 +20,12 @@ import {
   settleGraph,
 } from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
-import type { IGraph } from '../models/Graph';
+import type { EntityType, IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { pressureWithin } from './CopyVersioning';
+import { withGraphRead } from '../utils/graphReaders';
 import { createLogger, ILogger } from '../utils/logger';
 import { rangeBound } from '../utils/rangeBound';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
@@ -298,6 +299,9 @@ function endsFrom(end: AxisTime | null | undefined, moment: AxisTime): boolean {
   return end === undefined || (end !== null && end >= moment);
 }
 
+/** A graph an export refers to, and which of its records could not be read. */
+type ReferencedGraph = ResolvedGraphData & { unreadable: Array<{ type: EntityType; id: string }> };
+
 export class ExportService {
   private readonly graphRepository: GraphRepository;
   private readonly dataDir: string;
@@ -331,10 +335,14 @@ export class ExportService {
   /**
    * Export a graph to the Althistory format
    */
-  async exportGraph(options: ExportOptions): Promise<ExportResult> {
+  exportGraph(options: ExportOptions): Promise<ExportResult> {
+    return withGraphRead(options.graphId, 'export', () => this.exportGraphNow(options));
+  }
+
+  private async exportGraphNow(options: ExportOptions): Promise<ExportResult> {
     // Get graph metadata
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
@@ -359,7 +367,7 @@ export class ExportService {
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
       data = this.withoutStamps(
-        await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+        await this.checkoutWhole(options.graphId, versionRef?.version ?? options.version),
         options
       );
       scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
@@ -368,7 +376,7 @@ export class ExportService {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
       // the guard runs before the tree is loaded.
       estimatedSize = await this.estimateExportSize(options);
-      data = this.withoutStamps(await this.graphRepository.checkout(options.graphId, versionRef?.version), options);
+      data = this.withoutStamps(await this.checkoutWhole(options.graphId, versionRef?.version), options);
       scoped = data;
     }
 
@@ -456,6 +464,14 @@ export class ExportService {
   }
 
   /**
+   * Everything a version names. A record that cannot be read is an error
+   * (`UnreadableRecordsError`): an export without it would pass for the graph.
+   */
+  private checkoutWhole(graphId: string, version: number | undefined): Promise<ResolvedGraphData> {
+    return this.graphRepository.checkout(graphId, version, { strict: true });
+  }
+
+  /**
    * The committed version an export is built from: the pinned one, or the head.
    * Absent history yields `null` (an empty graph), which callers label as 0.
    */
@@ -486,13 +502,17 @@ export class ExportService {
    * back to loading that exact tree, because neither the metadata counts nor
    * the filter predicates can be evaluated without it.
    */
-  async countEntities(options: ExportOptions): Promise<number> {
+  countEntities(options: ExportOptions): Promise<number> {
+    return withGraphRead(options.graphId, 'export', () => this.countEntitiesNow(options));
+  }
+
+  private async countEntitiesNow(options: ExportOptions): Promise<number> {
     const useMetadata =
       options.version === undefined && !(options.scope === 'filtered' && options.filters !== undefined);
 
     if (useMetadata) {
       const graph = await this.graphRepository.findById(options.graphId);
-      if (!graph) {
+      if (!graph || graph.status === 'deleted') {
         throw new Error(`Graph not found: ${options.graphId}`);
       }
 
@@ -506,7 +526,7 @@ export class ExportService {
       await this.resolveVersionRef(options);
     }
 
-    const data = await this.graphRepository.checkout(options.graphId, options.version);
+    const data = await this.checkoutWhole(options.graphId, options.version);
     const scoped =
       options.scope === 'filtered' && options.filters
         ? this.applyFilters(data, options.filters, (await this.graphRepository.findById(options.graphId))?.calendar)
@@ -549,9 +569,13 @@ export class ExportService {
    * the indented form would have to be reproduced string-for-string to keep the
    * checksum identical.
    */
-  async exportToFile(options: ExportOptions, outputPath?: string, hooks: ExportHooks = {}): Promise<string> {
+  exportToFile(options: ExportOptions, outputPath?: string, hooks: ExportHooks = {}): Promise<string> {
+    return withGraphRead(options.graphId, 'export', () => this.exportToFileNow(options, outputPath, hooks));
+  }
+
+  private async exportToFileNow(options: ExportOptions, outputPath?: string, hooks: ExportHooks = {}): Promise<string> {
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
@@ -745,9 +769,13 @@ export class ExportService {
   /**
    * Estimate export size without generating full export
    */
-  async estimateExportSize(options: ExportOptions): Promise<number> {
+  estimateExportSize(options: ExportOptions): Promise<number> {
+    return withGraphRead(options.graphId, 'export', () => this.estimateExportSizeNow(options));
+  }
+
+  private async estimateExportSizeNow(options: ExportOptions): Promise<number> {
     const graph = await this.graphRepository.findById(options.graphId);
-    if (!graph) {
+    if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
 
@@ -757,7 +785,7 @@ export class ExportService {
     // version into the same NotFoundError every other read path produces.
     if (options.version !== undefined) {
       await this.resolveVersionRef(options);
-      const data = await this.graphRepository.checkout(options.graphId, options.version);
+      const data = await this.checkoutWhole(options.graphId, options.version);
       return this.estimateExportSizeFromData(data);
     }
 
@@ -1233,6 +1261,7 @@ export class ExportService {
         continue;
       }
 
+      const unread = new Set(referenced.unreadable.map(({ type, id }) => `${type}:${id}`));
       // One converted copy per entity, not per reference: ten thousand
       // references to the same entity must not produce ten thousand copies of
       // it.
@@ -1254,7 +1283,7 @@ export class ExportService {
           const source = ref.referencedEntityType === 'event' ? referenced.events : referenced.arcs;
           if (!Object.prototype.hasOwnProperty.call(source, ref.referencedEntityId) || !raw) {
             for (const missing of graphRefs.filter((r) => r.referencedEntityId === ref.referencedEntityId)) {
-              missing.embeddedEntityStatus = 'missing';
+              missing.embeddedEntityStatus = unread.has(entityKey) ? 'unreadable' : 'missing';
             }
             continue;
           }
@@ -1306,7 +1335,7 @@ export class ExportService {
    * could not be read, which is a different thing: a consumer must not treat
    * a transient read error as "the referenced entity is gone".
    */
-  private async loadGraphIfItExists(graphId: string): Promise<ResolvedGraphData | null | 'unreadable'> {
+  private async loadGraphIfItExists(graphId: string): Promise<ReferencedGraph | null | 'unreadable'> {
     // The id comes from free-form metadata, so it is checked before it is used
     // as a path.
     try {
@@ -1327,7 +1356,10 @@ export class ExportService {
     if (graph.status === 'deleted') return null;
 
     try {
-      return await this.graphRepository.checkout(graphId);
+      return await withGraphRead(graphId, 'export', async () => {
+        const unreadable: ReferencedGraph['unreadable'] = [];
+        return { ...(await this.graphRepository.checkout(graphId, undefined, { missing: unreadable })), unreadable };
+      });
     } catch (error) {
       this.logger.error('Could not read a referenced graph for embedding', error, { graphId });
       return 'unreadable';

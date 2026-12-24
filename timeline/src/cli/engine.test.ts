@@ -246,14 +246,17 @@ describe('an engine that follows the app (the MCP server)', () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const original = DirectEngine.prototype.createEvent;
+    let entered: () => void = () => undefined;
+    const running = new Promise<void>((resolve) => (entered = resolve));
     vi.spyOn(DirectEngine.prototype, 'createEvent').mockImplementation(async function (this: DirectEngine, ...args) {
+      entered();
       await gate;
       return original.apply(this, args);
     });
     const shutdown = vi.spyOn(DirectEngine.prototype, 'shutdown');
     try {
       const slow = engine.createEvent(graph.id, { description: 'Slow event', timestamp: '1802-01-01T00:00:00Z' });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await running;
       startApp();
       // A second call finds the app and starts the handover; the slow call is still running.
       const next = engine.getHealth().catch(() => undefined);

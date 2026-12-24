@@ -3,6 +3,8 @@ import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { setTabGraphId } from '@/services/activeGraph'
 import type { Arc, CausalRelationship, Event, InferredPressure } from '@/types'
+import { clearMutationQueue, enqueueMutation, getQueuedMutations, removeMutation } from '@/offline/mutationQueue'
+import type { QueuedWrite } from '@/offline/waiting'
 import * as edits from './graphEdits'
 
 /** A graph as a server holds it: the calls an undo makes, on maps. */
@@ -126,6 +128,8 @@ beforeEach(() => {
       delete metadata.arcId
       events.set(inside.id, { ...inside, metadata })
     }
+    const { events: unassignedEvents, childArcs: movedChildArcs } = deleted.get(id)!
+    return { unassignedEvents, movedChildArcs }
   })
   vi.spyOn(apiClient.arcs, 'restore').mockImplementation(async (id) => {
     if (arcs.has(id)) throw there()
@@ -481,7 +485,7 @@ describe('after an attempt that failed', () => {
       arcs.set('r', arc('r'))
       events.set('in', inside)
       void apiClient.arcs.delete('r')
-      return { entry: edits.arcDeleted(ctx, arc('r')), undo: apiClient.arcs.restore, redo: apiClient.arcs.delete }
+      return { entry: edits.arcDeleted(ctx, arc('r'), { unassignedEvents: ['in'], movedChildArcs: [] }), undo: apiClient.arcs.restore, redo: apiClient.arcs.delete }
     },
     'a drawn link': () => {
       events.set('a', event('a'))
@@ -531,13 +535,64 @@ describe('after an attempt that failed', () => {
     expect(await entry.undo()).toEqual(standsAside(/no longer exists/))
   })
 
-  it('deletes again what someone else brought back, as it is now', async () => {
-    const { entry } = made['a deleted arc']!()
-    await apiClient.arcs.restore('r')
-    arcs.set('r', arc('r', { name: 'Renamed meanwhile' }))
-    expect(await entry.undo()).toBe(true)
-    expect(await entry.redo()).toBe(true)
-    expect(arcs.has('r')).toBe(false)
+  describe('when someone else brought back what was deleted', () => {
+    /** Each kind that can be brought back, with the steps that bring it back and that delete it again. */
+    const kinds: Record<string, () => { restore: () => Promise<unknown>; remove: () => Promise<unknown>; there: () => boolean }> = {
+      'a created event': () => {
+        const { entry } = made['a created event']!()
+        return { restore: () => entry.undo().then(() => apiClient.events.restore('a')).then(() => entry.redo()), remove: entry.undo, there: () => events.has('a') }
+      },
+      'a created arc': () => {
+        const { entry } = made['a created arc']!()
+        return { restore: () => entry.undo().then(() => apiClient.arcs.restore('r')).then(() => entry.redo()), remove: entry.undo, there: () => arcs.has('r') }
+      },
+      'a deleted arc': () => {
+        const { entry } = made['a deleted arc']!()
+        return { restore: () => apiClient.arcs.restore('r').then(() => entry.undo()), remove: entry.redo, there: () => arcs.has('r') }
+      },
+      'a drawn link': () => {
+        const { entry } = made['a drawn link']!()
+        return { restore: () => entry.undo().then(() => apiClient.causal.restoreLink('l')).then(() => entry.redo()), remove: entry.undo, there: () => links.has('l') }
+      },
+    }
+
+    it.each(Object.keys(kinds))('deletes %s again while it is as it was', async (kind) => {
+      const { restore, remove, there } = kinds[kind]!()
+      expect(await restore()).toBe(true)
+      expect(await remove()).toBe(true)
+      expect(there()).toBe(false)
+    })
+
+    /** What they did with it after they brought it back. */
+    const theirs: Array<[kind: string, what: string, change: () => void]> = [
+      ['a created event', 'was edited', () => events.set('a', event('a', { actor: 'Theirs' }))],
+      ['a created event', 'was given another link', () => links.set('theirs', link('theirs', 'a', 'b'))],
+      ['a created event', 'had its link edited', () => links.set('l', link('l', 'b', 'a', { evidence: 'theirs' }))],
+      ['a created arc', 'was renamed', () => arcs.set('r', arc('r', { name: 'Theirs' }))],
+      ['a created arc', 'was given an event', () => events.set('b', event('b', { metadata: { arcId: 'r' } }))],
+      ['a deleted arc', 'was renamed', () => arcs.set('r', arc('r', { name: 'Theirs' }))],
+      ['a deleted arc', 'was given data of theirs', () => arcs.set('r', arc('r', { metadata: { note: 'theirs' } }))],
+      ['a deleted arc', 'was given an event', () => events.set('b', event('b', { metadata: { arcId: 'r' } }))],
+      ['a deleted arc', 'was given an arc', () => arcs.set('sub', arc('sub', { parent_arc_id: 'r' }))],
+      ['a drawn link', 'was edited', () => links.set('l', link('l', 'a', 'b', { evidence: 'theirs' }))],
+    ]
+    it.each(theirs)('leaves %s that %s', async (kind, _what, change) => {
+      const { restore, remove, there } = kinds[kind]!()
+      // Changed as soon as they have it back, before the step finds it there.
+      const restoreOf = { 'a created event': apiClient.events.restore, 'a created arc': apiClient.arcs.restore, 'a deleted arc': apiClient.arcs.restore, 'a drawn link': apiClient.causal.restoreLink }[kind] as unknown
+      const spy = vi.mocked(restoreOf as (...args: unknown[]) => Promise<unknown>)
+      const real = spy.getMockImplementation()!
+      spy.mockImplementationOnce(async (...args) => {
+        const back = await real(...args)
+        change()
+        return back
+      })
+      expect(await restore()).toBe(true)
+      const now = graph()
+      expect(await remove()).toEqual(standsAside(/has been changed elsewhere since/))
+      expect(there()).toBe(true)
+      expect(graph()).toBe(now)
+    })
   })
 
   it('keeps the entry on the first server error, and drops it on the second, saying so', async () => {
@@ -556,5 +611,98 @@ describe('after an attempt that failed', () => {
     vi.mocked(undo as typeof apiClient.events.update).mockRejectedValueOnce(fail(0))
     await entry.undo()
     expect(messages()[0]).toMatch(/^network: /)
+  })
+})
+
+describe('while a change waits in the offline queue and the browser is online', () => {
+  beforeEach(() => clearMutationQueue())
+  const [t0, t1] = [{ timestamp: '1900-01-01T00:00:00.000Z' }, { timestamp: '1910-01-01T00:00:00.000Z' }]
+  /** A write to an event, queued as the app's own are. */
+  const queue = (id: string, graphId = 'g1') => ({
+    delivery: 'queued' as const,
+    mutation: enqueueMutation({ method: 'PUT', url: `/events/${id}`, entityKey: `event:${id}`, graphId }),
+  })
+  const move = (outcome: unknown, write: (current: Event, to: edits.EventMoment) => Promise<unknown>) =>
+    edits.eventMoved(ctx, event('a'), t0, t1, 'moved', { outcome, copy: () => events.get('a'), write })
+  const fate = (result: unknown) => (result as { queued: QueuedWrite }).queued
+  const queuedLine = (result: unknown) => fate(result).waits()
+
+  it('undoes and redoes a move that is not sent yet behind it, without asking the server', async () => {
+    // The server has the date from before the move.
+    events.set('a', event('a'))
+    const write = vi.fn<(current: Event, to: edits.EventMoment) => Promise<unknown>>(async () => queue('a'))
+    const entry = move(queue('a'), write)
+    expect(entry.queued!.waits()).toBe('It is not sent yet')
+    expect(queuedLine(await entry.undo())).toBe('It is not sent yet')
+    expect(queuedLine(await entry.redo())).toBe('It is not sent yet')
+    expect(write.mock.calls.map(([, to]) => to)).toEqual([t0, t1])
+    expect(apiClient.events.getById).not.toHaveBeenCalled()
+    for (const { id } of getQueuedMutations()) removeMutation(id, { sent: true })
+    expect(entry.queued!.waits()).toBeNull()
+    expect(entry.queued!.dropped()).toBe(false)
+  })
+
+  it('takes a move that was refused or discarded for not made, not for changed elsewhere', async () => {
+    events.set('a', event('a'))
+    const write = vi.fn(async () => queue('a'))
+    const entry = move(queue('a'), write)
+    clearMutationQueue()
+    expect(entry.queued!.dropped()).toBe(true)
+    // It is where the undo would put it: nothing to send, and it can be made again.
+    expect(await entry.undo()).toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    const again = await entry.redo()
+    expect(write).toHaveBeenCalledOnce()
+    clearMutationQueue()
+    expect(fate(again).dropped()).toBe(true)
+    // Made on top of another that was not saved either: it is not there to be taken back.
+    events.set('a', event('a', { timestamp: '1890-01-01T00:00:00.000Z' }))
+    expect(await entry.undo()).toEqual(standsAside(/the change to "Event a" was not saved/))
+  })
+
+  it('knows a move for standing when its undo was not saved', async () => {
+    events.set('a', event('a', t1))
+    queue('a')
+    const entry = move(undefined, vi.fn(async () => queue('a')))
+    const undone = await entry.undo()
+    expect(entry.stands!()).toBe(false)
+    clearMutationQueue()
+    expect(fate(undone).dropped()).toBe(true)
+    expect(entry.stands!()).toBe(true)
+  })
+
+  it('gives an undo the event as its queued changes make it, with the precision they set', async () => {
+    events.set('a', event('a'))
+    const mutation = enqueueMutation({
+      method: 'PUT', url: '/events/a', entityKey: 'event:a', graphId: 'g1', body: t1, metadataPatch: { set: { datePrecision: 'year' }, remove: [] },
+    })
+    const write = vi.fn<(current: Event, to: edits.EventMoment) => Promise<unknown>>(async () => queue('a'))
+    await move({ delivery: 'queued', mutation }, write).undo()
+    expect(write.mock.calls[0]![0].metadata).toEqual({ datePrecision: 'year' })
+  })
+
+  it('still asks the server about an event none of whose changes wait', async () => {
+    events.set('a', event('a', { timestamp: '1931-01-01T00:00:00.000Z' }))
+    queue('b')
+    queue('a', 'another graph')
+    const write = vi.fn(async () => ({ delivery: 'sent', value: event('a') }))
+    expect(await move(undefined, write).undo()).toEqual(standsAside(/changed elsewhere/))
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an edit', () => edits.eventEdited(ctx, event('a'), event('a', { actor: 'C' }))!],
+    ['a new event', () => edits.eventCreated(ctx, event('a', { actor: 'C' }))],
+  ])('does not send the undo of %s ahead of what waits, and keeps it', async (_what, make) => {
+    events.set('a', event('a', { actor: 'C' }))
+    queue('a')
+    const entry = make()
+    expect(await entry.undo()).toBe(false)
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual(['Earlier changes are still waiting to be sent, so this cannot be undone yet.'])
+    expect(events.get('a')!.actor).toBe('C')
+    expect(getQueuedMutations()).toHaveLength(1)
+    clearMutationQueue()
+    expect(await entry.undo()).toBe(true)
+    expect(useGlobalStore.getState().errors).toEqual([])
   })
 })

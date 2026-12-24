@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useMemo } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
-import type { Arc, CausalRelationship, Event, InferredPressure } from '@/types'
+import type { Arc, CausalRelationship, DeletedArc, Event, InferredPressure } from '@/types'
+import type { OfflineWriteOutcome } from '@/offline/offlineSync'
+import { queuedWrite } from '@/offline/waiting'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
@@ -12,23 +14,23 @@ export interface GraphEdits {
   eventEdited: (before: Event, after: Event, description?: EditHistoryEntry['description']) => void
   arcCreated: (arc: Arc) => void
   arcEdited: (before: Arc, after: Arc) => void
-  arcDeleted: (arc: Arc) => void
+  arcDeleted: (arc: Arc, held?: DeletedArc) => void
   linkCreated: (link: CausalRelationship, name: string) => void
   linkEdited: (before: CausalRelationship, after: CausalRelationship, name: string) => void
   linkDeleted: (link: CausalRelationship, name: string) => void
   pressureKept: (pressure: InferredPressure) => void
   pressureRemoved: (pressure: InferredPressure) => void
-  /** A change queued while offline: it cannot be undone until it is sent, and nor can what came before it. */
-  queued: (what: string) => void
+  /** A change that waits in the offline queue: it cannot be undone until it is sent, and nor can what came before it. */
+  queued: (what: string, outcome: OfflineWriteOutcome<unknown>) => void
 }
 
-/** A line that holds while changes wait to be sent, and goes once none does. */
-function untilSent(line: string): () => string | null {
-  let waited = false
+/** Says that a change is queued while it waits to be sent, and goes once it is; or that it was not saved. */
+function untilSent(what: string, outcome: OfflineWriteOutcome<unknown>): () => string | null {
+  const write = queuedWrite(outcome)
   return () => {
-    const waiting = useGlobalStore.getState().pendingMutationCount > 0
-    waited = waited || waiting
-    return waited && !waiting ? null : line
+    const waits = write?.waits()
+    if (waits) return `Queued: ${what}. ${waits}.`
+    return write?.dropped() ? `Not saved: ${what}` : null
   }
 }
 
@@ -71,8 +73,9 @@ export function useGraphEditHistory(): GraphEditHistory {
   const { record: put, clear } = history
   // A write that ends after another graph was opened is not put in that one's history.
   const record = useCallback((entry: EditHistoryEntry) => put(entry, graphId), [put, graphId])
-  // What is said of a queued change is read again as the queue empties.
+  // What is said of a queued change is read again as the queue empties, and as the connection comes and goes.
   useGlobalStore((state) => state.pendingMutationCount)
+  useGlobalStore((state) => state.isOnline)
 
   const recorded = useMemo<GraphEdits>(() => {
     const ctx = { queryClient, graphId }
@@ -84,13 +87,13 @@ export function useGraphEditHistory(): GraphEditHistory {
       eventEdited: (before, after, description) => keep(edits.eventEdited(ctx, before, after, description)),
       arcCreated: (arc) => keep(edits.arcCreated(ctx, arc)),
       arcEdited: (before, after) => keep(edits.arcEdited(ctx, before, after)),
-      arcDeleted: (arc) => keep(edits.arcDeleted(ctx, arc)),
+      arcDeleted: (arc, held) => keep(edits.arcDeleted(ctx, arc, held)),
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
       pressureKept: (pressure) => keep(edits.pressureKept(ctx, pressure)),
       pressureRemoved: (pressure) => keep(edits.pressureRemoved(ctx, pressure)),
-      queued: (what) => clear(untilSent(`Queued: ${what}. It is sent when you are back online.`), graphId),
+      queued: (what, outcome) => clear(untilSent(what, outcome), graphId),
     }
   }, [queryClient, record, clear, graphId])
   const recordedIn = useCallback((id: string | null | undefined) => (!id || id === graphId ? recorded : NOT_KEPT), [recorded, graphId])

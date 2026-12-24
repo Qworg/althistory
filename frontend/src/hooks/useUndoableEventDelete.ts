@@ -5,6 +5,8 @@ import type { CausalRelationship, Event } from '@/types'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline } from '@/offline/connectivity'
+import type { OfflineWriteOutcome } from '@/offline/offlineSync'
+import { hasWaiting, queuedWrite } from '@/offline/waiting'
 import { changedSince, dropReason, goneSince, linksAt, readEvent, ReadFailed, sameLink, sameValue, Tries } from './graphEdits'
 import { entryNotices } from './undoNotices'
 
@@ -34,10 +36,11 @@ const MAX_NAMED_LINKS = 3
  * same id with its links and its place in an arc, so a branch, a merge or an
  * older version still knows it. Redo deletes it again.
  *
- * A delete queued while offline is not recorded: the server has not seen it,
- * and the replay queue owns it.
+ * A delete that is queued is not recorded: the server has not seen it, and the
+ * replay queue owns it. `queued` is told instead, as nothing before it can be
+ * undone until it is sent.
  */
-export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void) {
+export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void, queued?: (what: string, outcome: OfflineWriteOutcome<unknown>) => void) {
   // mutateAsync is stable across renders, so the entries' closures, which
   // outlive this render, keep working.
   const { mutateAsync: deleteEvent } = useDeleteEvent()
@@ -57,7 +60,10 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         (link) => link.cause_event_id === event.id || link.effect_event_id === event.id
       )
       const outcome = await deleteEvent({ id: event.id, ...scope })
-      if (outcome.delivery === 'queued') return
+      if (outcome.delivery === 'queued') {
+        queued?.(`delete "${event.description}"`, outcome)
+        return
+      }
       // An earlier undo may have restored this event: it is gone again.
       restoredEvents.get(event.id)?.()
       restoredEvents.delete(event.id)
@@ -67,7 +73,11 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       const { tell } = notices
       const clearState = () => notices.clear('state')
       const clearFailure = () => notices.clear('failure')
-      /** The event as the undo left it, with the ids of its links: what a redo may delete. */
+      /**
+       * The event as this entry last knew it, with the ids of its links: what a
+       * redo may delete. When someone else brought it back it stays as it was
+       * before the deletion, so that what they did with it since is not deleted.
+       */
       let left = { event, links: links.map((link) => link.id) }
       const linkCount = links.length
       const description = `deleted "${event.description}"${
@@ -90,6 +100,11 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           clearFailure()
           if (!isOnline()) {
             tell('You are offline, so the deletion cannot be undone yet.', 'failure', 'network')
+            return false
+          }
+          if (hasWaiting(graphId)) {
+            // The delete itself may be one of them: then it is not gone yet.
+            tell('Earlier changes are still waiting to be sent, so the deletion cannot be undone yet.', 'failure', 'info')
             return false
           }
           try {
@@ -123,20 +138,19 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           } catch (error) {
             if (statusOf(error) === 409) {
               // An undo of ours that got no answer put it back, or someone else
-              // did: what the undo is for is done. A redo may delete it as it
-              // is now.
+              // did: what the undo is for is done.
               const ours = tries.mayBeDone
+              let touching: CausalRelationship[]
               try {
-                const now = await readEvent(event.id, scope)
-                if (!now) return goneSince('undo', event.description)
-                left = { event: now, links: (await linksAt(event.id, scope)).map((link) => link.id) }
+                if (!(await readEvent(event.id, scope))) return goneSince('undo', event.description)
+                touching = await linksAt(event.id, scope)
               } catch (unread) {
                 tell(`"${event.description}" is back, but it could not be read.`, 'failure', apiErrorType(unread instanceof ReadFailed ? unread.why : unread, 'network'))
                 return false
               }
               tries.reset()
               restoredEvents.set(event.id, clearState)
-              const lost = links.filter((link) => !left.links.includes(link.id)).length
+              const lost = links.filter((link) => !touching.some((other) => other.id === link.id)).length
               if (lost > 0) tell(`"${event.description}" is back, but without ${lost} of its causal links.`, 'state')
               else if (!ours) tell(`"${event.description}" is already back in the graph.`, 'state', 'info')
               return true
@@ -164,10 +178,10 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         redo: async () => {
           clearFailure()
           // Restored, then changed, linked or deleted somewhere else: that is
-          // not this entry's to delete. (Offline there is nothing to ask, and
-          // the delete is queued, as the first one would be.)
-          const online = isOnline()
-          if (online) {
+          // not this entry's to delete. (Offline there is nothing to ask, nor
+          // while a change to it waits to be sent: the delete is queued then,
+          // as the first one would be.)
+          if (isOnline() && !hasWaiting(graphId, `event:${event.id}`)) {
             let now: Event | null
             let touching: CausalRelationship[] = []
             try {
@@ -201,10 +215,14 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.
             clearState()
             restoredEvents.delete(event.id)
-            if (again.delivery !== 'sent') {
-              tell('You are offline; it will be deleted again when you reconnect.', 'failure', 'network')
-            }
-            return true
+            const write = queuedWrite(again)
+            if (!write) return true
+            tell(
+              isOnline() ? 'It will be deleted again once the changes before it are sent.' : 'You are offline; it will be deleted again when you reconnect.',
+              'failure',
+              'network'
+            )
+            return { queued: write }
           } catch (error) {
             if (statusOf(error) === 404) return goneSince('redo', event.description)
             if (!tries.keeps(error)) {
@@ -222,6 +240,6 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         },
       })
     },
-    [record, deleteEvent, restoreEvent]
+    [record, queued, deleteEvent, restoreEvent]
   )
 }

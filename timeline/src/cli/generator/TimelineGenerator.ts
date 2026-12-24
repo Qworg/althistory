@@ -1388,7 +1388,15 @@ export class TimelineGenerator {
     ];
     // A run cancelled while it waits for the graph stops there, not when its turn comes.
     const inTurn = <T>(write: () => Promise<T>): Promise<T> =>
-      withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+      withGraphWrite(
+        options.graphId,
+        async () => {
+          // Deleted while the run waited, or since its last write.
+          await container.graphService.requireGraph(options.graphId);
+          return write();
+        },
+        { signal: hooks.signal }
+      ).catch((error: unknown) => {
         run.checkpoint();
         throw error;
       });
