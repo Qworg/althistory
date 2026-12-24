@@ -1,7 +1,6 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { useSearchParams } from 'react-router'
+import { useId, useState, type ReactNode } from 'react'
 import { HistoricalDateInput } from './HistoricalDateInput'
-import { boundFromUrl, boundToUrl, readDateBound } from './filterUtils'
+import { readDateBound } from './filterUtils'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { compareInstants, worldBoundExamples } from '@althistory/calendar'
 
@@ -25,6 +24,8 @@ interface FilterPanelProps {
   availableActors: string[]
   availableTargets: string[]
   timeRange: { start: string; end: string }
+  /** How many events state no confidence, which the confidence filter lets through. */
+  unratedEvents?: { none: number; of: number; partial?: boolean }
   hideSearch?: boolean
   /**
    * Replaces the built-in search field (e.g. with a SearchInterface that has
@@ -53,119 +54,21 @@ const DEFAULT_FILTERS: FilterState = {
 /** Actors and targets listed before "Show all". */
 const LIST_PREVIEW = 8
 
-/** The query keys the panel writes (and the only ones it touches). */
-const FILTER_URL_KEYS = ['search', 'actors', 'targets', 'eventTypes', 'startDate', 'endDate', 'confidence'] as const
-
 export function FilterPanel({
   filters,
   onFiltersChange,
   availableActors = [],
   availableTargets = [],
+  unratedEvents,
   hideSearch = false,
   search,
   onClose,
   className = ''
 }: FilterPanelProps) {
   const [showAll, setShowAll] = useState({ actors: false, targets: false })
-  const [searchParams, setSearchParams] = useSearchParams()
   const dateHintId = useId()
+  const confidenceHintId = useId()
   const worldCalendar = useWorldCalendar()
-
-  // The URL -> filters sync below needs the *current* filters and callback, but
-  // must stay keyed on `searchParams` alone: listing them would make every filter
-  // change re-hydrate from the URL, which feeds straight back into
-  // onFiltersChange. Refs keep the effect reading fresh values without changing
-  // when it runs.
-  const filtersRef = useRef(filters)
-  const onFiltersChangeRef = useRef(onFiltersChange)
-  const calendarRef = useRef(worldCalendar)
-
-  useEffect(() => {
-    filtersRef.current = filters
-    onFiltersChangeRef.current = onFiltersChange
-    calendarRef.current = worldCalendar
-  }, [filters, onFiltersChange, worldCalendar])
-
-  // Sync filters with URL parameters
-  useEffect(() => {
-    const urlFilters: Partial<FilterState> = {}
-    
-    if (searchParams.get('search')) {
-      urlFilters.searchQuery = searchParams.get('search')!
-    }
-    
-    if (searchParams.get('actors')) {
-      urlFilters.actors = searchParams.get('actors')!.split(',')
-    }
-    
-    if (searchParams.get('targets')) {
-      urlFilters.targets = searchParams.get('targets')!.split(',')
-    }
-    
-    if (searchParams.get('eventTypes')) {
-      urlFilters.eventTypes = searchParams.get('eventTypes')!.split(',')
-    }
-    
-    // Either bound alone is a filter (an open-ended range).
-    if (searchParams.get('startDate') || searchParams.get('endDate')) {
-      // In a world a link holds instants; the panel writes them in the calendar shown.
-      urlFilters.dateRange = {
-        start: boundFromUrl(searchParams.get('startDate') ?? '', 'start', calendarRef.current),
-        end: boundFromUrl(searchParams.get('endDate') ?? '', 'end', calendarRef.current)
-      }
-    }
-    
-    if (searchParams.get('confidence')) {
-      urlFilters.confidenceThreshold = parseFloat(searchParams.get('confidence')!)
-    }
-    
-    if (Object.keys(urlFilters).length > 0) {
-      onFiltersChangeRef.current({ ...filtersRef.current, ...urlFilters })
-    }
-  }, [searchParams])
-
-  // Write the filters into the address. Only the panel's own keys: the rest
-  // of the query belongs to the view (`?actor=` on the actor view, `?event=`
-  // on the timeline), and replacing the whole query wiped them. Nothing is
-  // written when the address already says the same, so a navigation (which
-  // re-runs this) does not navigate again.
-  const searchParamsRef = useRef(searchParams)
-  useEffect(() => {
-    searchParamsRef.current = searchParams
-  }, [searchParams])
-  useEffect(() => {
-    const newParams = new URLSearchParams()
-    
-    if (filters.searchQuery) {
-      newParams.set('search', filters.searchQuery)
-    }
-    
-    if (filters.actors.length > 0) {
-      newParams.set('actors', filters.actors.join(','))
-    }
-    
-    if (filters.targets.length > 0) {
-      newParams.set('targets', filters.targets.join(','))
-    }
-    
-    if (filters.eventTypes.length > 0) {
-      newParams.set('eventTypes', filters.eventTypes.join(','))
-    }
-    
-    if (filters.dateRange?.start) newParams.set('startDate', boundToUrl(filters.dateRange.start, 'start', worldCalendar))
-    if (filters.dateRange?.end) newParams.set('endDate', boundToUrl(filters.dateRange.end, 'end', worldCalendar))
-    
-    if (filters.confidenceThreshold > 0) {
-      newParams.set('confidence', filters.confidenceThreshold.toString())
-    }
-    
-    const current = searchParamsRef.current
-    if (FILTER_URL_KEYS.every((key) => current.get(key) === newParams.get(key))) return
-    const next = new URLSearchParams(current)
-    for (const key of FILTER_URL_KEYS) next.delete(key)
-    newParams.forEach((value, key) => next.set(key, value))
-    setSearchParams(next, { replace: true })
-  }, [filters, setSearchParams, worldCalendar])
 
   const handleFilterChange = (key: keyof FilterState, value: unknown) => {
     onFiltersChange({
@@ -304,10 +207,10 @@ export function FilterPanel({
             <p id={dateHintId} className="mt-1.5 text-xs text-ink-muted">
               {examples ? (
                 <>
-                  A year, month or day in this world’s calendar: {examples.year}, {examples.month}, {examples.day}.
+                  A year, month or day in this world’s calendar: “{examples.year}”, “{examples.month}” or “{examples.day}”.
                 </>
               ) : (
-                <>A year, year-month or full date, year first: 1843, 1843-11, 1843-11-20. Add BCE for earlier years (44 BCE).</>
+                <>A year, year-month or full date, year first: 1843, 1843-11 or 1843-11-20. Add BCE for earlier years (44 BCE).</>
               )}{' '}
               Each bound covers the whole period it names.
             </p>
@@ -404,11 +307,15 @@ export function FilterPanel({
               value={filters.confidenceThreshold}
               onChange={(e) => handleFilterChange('confidenceThreshold', parseFloat(e.target.value))}
               className="w-full h-2 bg-subtle rounded-lg appearance-none cursor-pointer slider"
+              aria-describedby={confidenceHintId}
             />
             <div className="flex justify-between text-xs text-ink-muted mt-1 tabular-nums">
               <span>0.00</span>
               <span>1.00</span>
             </div>
+            <p id={confidenceHintId} className="mt-1 text-xs text-ink-muted">
+              Events that state no confidence always show{unratedEvents ? `: ${unratedEvents.none} of the ${unratedEvents.of}${unratedEvents.partial ? ' loaded' : ''} events` : ''}.
+            </p>
           </div>
 
           {/* Link strength: one "at least this strong" slider, in the words

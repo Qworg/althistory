@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { sessionDataPersistence } from '@/utils/persistence'
 
@@ -10,7 +10,9 @@ export function useStoreInitialization() {
   const loadPreferences = useGlobalStore(state => state.loadPreferences)
   const loadSessionData = useGlobalStore(state => state.loadSessionData)
 
-  useEffect(() => {
+  // A layout effect, so what was saved is in the store before any effect of
+  // the views runs: a link's filters are read over the saved ones, not under.
+  useLayoutEffect(() => {
     // Load persisted preferences and session data on app initialization
     loadPreferences()
     loadSessionData()
