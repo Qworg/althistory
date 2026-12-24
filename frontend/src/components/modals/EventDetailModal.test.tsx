@@ -365,6 +365,21 @@ describe('EventDetailModal', () => {
       })
     })
 
+    it('says what the key lacks when a save is refused, not "try again" (#178)', async () => {
+      const user = userEvent.setup()
+      const lacks = 'This browser’s key can’t change events (it needs write:events).'
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error(lacks), { status: 403, code: 'PERMISSION_DENIED' }))
+      render(<EventDetailModal {...defaultProps} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), 'New Event')
+      await user.type(screen.getByLabelText(/actor/i), 'New Actor')
+      await user.type(screen.getByLabelText(/target/i), 'New Target')
+      fireEvent.change(screen.getByLabelText(/^date/i), { target: { value: '2023-01-01T12:00' } })
+      await user.click(screen.getByRole('button', { name: /save/i }))
+      expect(await screen.findByText(lacks)).toBeInTheDocument()
+      expect(screen.queryByText(/try again/)).not.toBeInTheDocument()
+      expect(screen.getByLabelText(/description/i)).toHaveValue('New Event')
+    })
+
     it('shows a date refused for its causal links on the date field (#59)', async () => {
       const user = userEvent.setup()
       const refusal = Object.assign(

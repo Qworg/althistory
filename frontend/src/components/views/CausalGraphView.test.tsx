@@ -1,10 +1,11 @@
+import { APIError } from '@/services/api'
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, within, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
-import { useEvents, useCausalRelationships } from '@/hooks/useAPI'
+import { useEvents, useCausalRelationships, useDeleteEvent } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Event, CausalRelationship } from '@/types'
 import type { CausalGraphComponentProps } from '@/components/causal-graph'
@@ -261,6 +262,23 @@ describe('CausalGraphView', () => {
       expect(dialog).toHaveTextContent('Delete the link from “Event One” to “Event Two”?')
       expect(dialog).not.toHaveTextContent(/cannot be undone/i)
     })
+  })
+
+  it('says a refused delete was refused, not that the network failed (#178)', async () => {
+    useGlobalStore.setState({ errors: [] })
+    mockUseEvents.mockReturnValue({ data: sampleEvents, isLoading: false } as unknown as ReturnType<typeof useEvents>)
+    mockUseCausalRelationships.mockReturnValue({ data: sampleRelationships, isLoading: false } as unknown as ReturnType<typeof useCausalRelationships>)
+    const refusal = new APIError('This browser’s key can’t change events (it needs write:events).', 403, 'PERMISSION_DENIED')
+    vi.mocked(useDeleteEvent).mockReturnValue({ mutateAsync: vi.fn().mockRejectedValue(refusal), isPending: false } as unknown as ReturnType<typeof useDeleteEvent>)
+    renderWithClient(<CausalGraphView />)
+    fireEvent.click(screen.getByTestId('context-first-event'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Delete/ }))
+    })
+    const notice = useGlobalStore.getState().errors[0]!
+    expect(notice.message).toContain('it needs write:events')
+    expect(notice.type).not.toBe('network')
   })
 
   it('keeps the cue line to one line per input (Draw Link explains itself on its button)', () => {
