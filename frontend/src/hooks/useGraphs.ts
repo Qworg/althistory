@@ -15,7 +15,9 @@ import {
   type ApiAccessProblem,
 } from '@/services/api'
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
+import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
+import { graphKeys } from './graphKeys'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
   CreateGraphRequest,
@@ -25,18 +27,7 @@ import {
   GraphStatus
 } from '@/types'
 
-// Query keys
-export const graphKeys = {
-  all: ['graphs'] as const,
-  lists: () => [...graphKeys.all, 'list'] as const,
-  list: (filters: { status?: GraphStatus }) => [...graphKeys.lists(), filters] as const,
-  /** The server's active graph (GET /graphs/active). */
-  active: () => [...graphKeys.all, 'active'] as const,
-  details: () => [...graphKeys.all, 'detail'] as const,
-  detail: (id: string) => [...graphKeys.details(), id] as const,
-  versions: (id: string) => [...graphKeys.detail(id), 'versions'] as const,
-  branches: (id: string) => [...graphKeys.detail(id), 'branches'] as const,
-}
+export { graphKeys }
 
 /**
  * The graph this tab has open (`services/activeGraph.ts`). Every component
@@ -93,6 +84,9 @@ export function openGraphInTab(queryClient: QueryClient, graphId: string | null)
  *
  * Mount once, at the layout.
  */
+/** How often the server's active graph is asked for while a dialog is open. */
+const HELD_CHECK_MS = 15_000
+
 /** The server's active graph. Auth refusals are not retried: they won't change. */
 function useServerActiveGraph() {
   return useQuery({
@@ -131,6 +125,18 @@ export function useActiveGraphReconciler() {
   // The server has an active graph, but not one this key may read (a key
   // limited to some graphs): nothing to follow, and not a key problem.
   const activeOutsideScope = !isSuccess && isRefusal(error, ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE)
+  // While a dialog is open a switch waits: see services/dialogHold.ts. The
+  // server is asked now and then meanwhile, so the dialog can say so: a switch
+  // by the CLI, an agent or another browser reaches this tab no other way.
+  const held = useSyncExternalStore(subscribeDialogHold, isGraphSwitchHeld, isGraphSwitchHeld)
+  useEffect(() => {
+    if (!held) return
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') void queryClient.invalidateQueries({ queryKey: graphKeys.active() })
+    }, HELD_CHECK_MS)
+    return () => clearInterval(timer)
+  }, [held, queryClient])
+  useEffect(() => () => setWaitingSwitch(null), [])
 
   // When the server's answer cannot vouch for the tab's graph (the tab chose
   // it, or the server's graph is hidden from this key), ask after the graph
@@ -180,6 +186,11 @@ export function useActiveGraphReconciler() {
   // millisecond as the switch's own record of it has the same `dataUpdatedAt`.
   // (Structural sharing keeps the object when the answer is unchanged.)
   useEffect(() => {
+    // Whatever was waiting is judged again; it is recorded anew if it still waits.
+    const wait = (id: string | null, name: string | null) => setWaitingSwitch({ id, name })
+    const settled = () => {
+      if (getWaitingSwitch()) setWaitingSwitch(null)
+    }
     // The tab's own choice just ended (its graph went, or the key changed).
     if (wasOwnTabGraph.current && !ownTabGraph) ownEndedPending.current = true
     wasOwnTabGraph.current = ownTabGraph
@@ -193,6 +204,7 @@ export function useActiveGraphReconciler() {
     // the server activates ends this, and so do the graph going and a new key.
     if (isTabOwnChoice()) {
       ownEndedPending.current = false
+      settled()
       return
     }
     // This tab's graph, held in memory. Not localStorage: the tab that made a
@@ -206,6 +218,8 @@ export function useActiveGraphReconciler() {
       // to follow. A tab keeps a graph it can read; one whose graph is gone
       // closes it, and the graph menu offers the key's own graphs.
       if (activeOutsideScope && lost) {
+        if (held) return wait(null, null)
+        settled()
         openGraphInTab(queryClient, null)
         useGlobalStore.getState().addError({
           type: 'info',
@@ -214,9 +228,12 @@ export function useActiveGraphReconciler() {
       }
       return
     }
+    const serverId = serverActive?.id ?? null
+    // A tab with no graph has nothing a dialog could be holding on to.
+    if (serverId !== localId && localId !== null && held) return wait(serverId, serverActive?.name ?? null)
+    settled()
     const ownEnded = ownEndedPending.current
     ownEndedPending.current = false
-    const serverId = serverActive?.id ?? null
     if (serverId === localId) return
     if (serverActive) queryClient.setQueryData(graphKeys.detail(serverActive.id), serverActive)
     openGraphInTab(queryClient, serverId)
@@ -239,14 +256,17 @@ export function useActiveGraphReconciler() {
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dataUpdatedAt, serverActive, ownTabGraph, activeOutsideScope, lostGraphId])
+  }, [dataUpdatedAt, serverActive, ownTabGraph, activeOutsideScope, lostGraphId, held])
 
   return {
     /**
      * True once the server has answered and no graph is active on either side,
-     * or the server's is one this key may not read and the tab has none.
+     * or the server's is one this key may not read and the tab has none. Not
+     * while a dialog holds the tab on its graph: the view (and the form in it)
+     * would be replaced under the person.
      */
-    noActiveGraph: (isSuccess && !serverActive?.id && !ownTabGraph) || (activeOutsideScope && !tabGraphId),
+    noActiveGraph:
+      (isSuccess && !serverActive?.id && !ownTabGraph && !(held && tabGraphId)) || (activeOutsideScope && !tabGraphId),
     /** Set when the server refuses this browser; the view needs a key, not a graph. */
     accessProblem: blockingProblem(error, serverActive !== undefined),
     /** Whether the server has answered this browser: the app is in use, not opening. */
@@ -510,7 +530,7 @@ export function useSwitchGraph(options?: { quiet?: boolean }) {
  */
 export function useGraphManagement(options?: { quiet?: boolean }) {
   const activeGraphId = useActiveGraphId()
-  const { data: graphs, isLoading: isLoadingGraphs, error: graphsError } = useGraphs()
+  const { data: graphs, isLoading: isLoadingGraphs, error: graphsError, refetch: refetchGraphs, isFetching: isFetchingGraphs } = useGraphs()
   const { data: activeGraph, isLoading: isLoadingActive } = useActiveGraph()
   
   const createGraph = useCreateGraph()
@@ -560,6 +580,13 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     activeGraph,
     graphs: graphs?.graphs || [],
     totalGraphs: graphs?.total || 0,
+    /**
+     * The list could not be read (the request failed, or is held while
+     * offline): `graphs` is empty because it is unknown, not because there are none.
+     */
+    graphsUnavailable: graphs === undefined && !isLoadingGraphs,
+    reloadGraphs: refetchGraphs as () => unknown,
+    isReloadingGraphs: isFetchingGraphs,
     
     // Loading states
     isLoading: isLoadingGraphs || isLoadingActive,

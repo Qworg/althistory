@@ -57,6 +57,28 @@ describe('CausalEventInspector', () => {
     expect(screen.getByRole('button', { name: 'Edit the link from “an event not shown”' })).toBeInTheDocument()
   })
 
+  it('counts the links that lead beyond the neighbourhood drawn, and can draw them (#161)', () => {
+    const onShowBeyond = vi.fn()
+    const edge = event('edge', 'The edge of what is drawn')
+    renderWithProviders(
+      <CausalEventInspector
+        event={edge}
+        events={[edge]}
+        relationships={[]}
+        linksBeyond={2}
+        onShowBeyond={onShowBeyond}
+        onSelectEvent={vi.fn()}
+        onEdit={vi.fn()}
+        onEditLink={vi.fn()}
+        onDeleteLink={vi.fn()}
+      />
+    )
+    expect(screen.queryByText(/No recorded/)).toBeNull()
+    expect(screen.getByText(/2 of its links go to events not/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Show them' }))
+    expect(onShowBeyond).toHaveBeenCalledTimes(1)
+  })
+
   it('says there are none when the event has no links at all', () => {
     const lone = event('lone', 'A lone event')
     renderWithProviders(

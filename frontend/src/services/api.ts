@@ -11,6 +11,7 @@ import {
 } from './currentApiKey'
 import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
+import { serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
@@ -162,7 +163,8 @@ export interface IncrementalValidationResponse {
 }
 
 /**
- * The graph a read is for. A query keyed on a graph passes it, so the request
+ * The graph a request is for. A write names the graph its form was opened on,
+ * and a query keyed on a graph passes it, so the request
  * names that graph even if the tab has opened another by the time it is sent
  * (the interceptor would otherwise send the tab's graph, and the answer would
  * be cached under the wrong one).
@@ -174,6 +176,11 @@ export interface GraphScope {
 /** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
 function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, string> } {
     return scope?.graphId ? { headers: { 'X-Graph-Id': scope.graphId } } : {}
+}
+
+/** The same for a write: no config at all when it names no graph. */
+function writtenTo(scope: GraphScope | undefined): [] | [{ headers?: Record<string, string> }] {
+    return scope?.graphId ? [scopedTo(scope)] : []
 }
 
 const SUGGESTED_TYPES = ['direct', 'indirect', 'contributory'] as const
@@ -488,6 +495,8 @@ function handleAPIError(error: AxiosError): never {
     // A refused request says what was refused and when to retry, not the
     // server's bare "Rate limit exceeded: 60/minute".
     if (status === 429) message = rateLimitedMessage(error.config ?? {})
+    // "Internal server error" says neither what happened nor what to do.
+    if (status >= 500) message = serverErrorText(status, message)
     const code = payload?.error?.code || payload?.code
     // A refused key, or one without the permission: what is missing, not
     // "Missing required permissions: write:events".
@@ -513,9 +522,12 @@ function handleAPIError(error: AxiosError): never {
   }
 }
 
-/** The graph a copy is made from: this tab's, or (with none open) the server's active graph. */
-function copySource(): { sourceGraphId?: string } {
-  const graphId = getTabGraphId()
+/**
+ * The graph a copy is made from: the one its form was opened on, else this
+ * tab's, or (with none open) the server's active graph.
+ */
+function copySource(scope?: GraphScope): { sourceGraphId?: string } {
+  const graphId = scope?.graphId ?? getTabGraphId()
   return graphId ? { sourceGraphId: graphId } : {}
 }
 
@@ -721,27 +733,27 @@ class APIClient {
             }
         },
 
-        create: async (data: CreateEventRequest): Promise<Event> => {
+        create: async (data: CreateEventRequest, options?: GraphScope): Promise<Event> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.post('/events', data)
+                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.post('/events', data, ...writtenTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },
 
-        update: async (id: string, data: UpdateEventRequest): Promise<Event> => {
+        update: async (id: string, data: UpdateEventRequest, options?: GraphScope): Promise<Event> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.put(`/events/${id}`, data)
+                const response: AxiosResponse<{ success: boolean; data: Event }> = await this.client.put(`/events/${id}`, data, ...writtenTo(options))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },
 
-        delete: async (id: string): Promise<void> => {
+        delete: async (id: string, options?: GraphScope): Promise<void> => {
             try {
-                await this.client.delete(`/events/${id}`)
+                await this.client.delete(`/events/${id}`, ...writtenTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -812,27 +824,27 @@ class APIClient {
             }
         },
 
-        create: async (data: CreateArcRequest): Promise<Arc> => {
+        create: async (data: CreateArcRequest, options?: GraphScope): Promise<Arc> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.post('/arcs', data)
+                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.post('/arcs', data, ...writtenTo(options))
                 return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },
 
-        update: async (id: string, data: UpdateArcRequest): Promise<Arc> => {
+        update: async (id: string, data: UpdateArcRequest, options?: GraphScope): Promise<Arc> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.put(`/arcs/${id}`, data)
+                const response: AxiosResponse<{ success: boolean; data: Arc }> = await this.client.put(`/arcs/${id}`, data, ...writtenTo(options))
                 return arcFromServer(response.data.data)
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
         },
 
-        delete: async (id: string): Promise<void> => {
+        delete: async (id: string, options?: GraphScope): Promise<void> => {
             try {
-                await this.client.delete(`/arcs/${id}`)
+                await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -885,7 +897,7 @@ class APIClient {
             }
         },
 
-        createLink: async (causeId: string, effectId: string, relationshipData: CausalRelationshipData): Promise<CausalRelationship> => {
+        createLink: async (causeId: string, effectId: string, relationshipData: CausalRelationshipData, options?: GraphScope): Promise<CausalRelationship> => {
             try {
                 // Transform to backend format: POST /causal/link expects causeEventId, effectEventId, relationship
                 const data = {
@@ -898,7 +910,7 @@ class APIClient {
                         evidence: relationshipData.evidence
                     }
                 }
-                const response: AxiosResponse<{ success: boolean; data: CausalLinkResponseData }> = await this.client.post('/causal/link', data)
+                const response: AxiosResponse<{ success: boolean; data: CausalLinkResponseData }> = await this.client.post('/causal/link', data, ...writtenTo(options))
                 // Transform response back to frontend format
                 const now = new Date().toISOString()
                 const result: CausalRelationship = {
@@ -919,7 +931,7 @@ class APIClient {
             }
         },
 
-        updateLink: async (causeEventId: string, effectEventId: string, data: Partial<CausalRelationshipData>, linkId?: string): Promise<CausalRelationship> => {
+        updateLink: async (causeEventId: string, effectEventId: string, data: Partial<CausalRelationshipData>, linkId?: string, options?: GraphScope): Promise<CausalRelationship> => {
             try {
                 const requestData = {
                     causeEventId,
@@ -933,7 +945,7 @@ class APIClient {
                         evidence: data.evidence
                     }
                 }
-                const response: AxiosResponse<{ success: boolean; data: CausalLinkResponseData }> = await this.client.put('/causal/link', requestData)
+                const response: AxiosResponse<{ success: boolean; data: CausalLinkResponseData }> = await this.client.put('/causal/link', requestData, ...writtenTo(options))
                 // Transform response back to frontend format
                 const now = new Date().toISOString()
                 const result: CausalRelationship = {
@@ -953,12 +965,13 @@ class APIClient {
             }
         },
 
-        deleteLink: async (causeEventId: string, effectEventId: string, linkId?: string): Promise<void> => {
+        deleteLink: async (causeEventId: string, effectEventId: string, linkId?: string, options?: GraphScope): Promise<void> => {
             try {
                 await this.client.request({
                     method: 'DELETE',
                     url: '/causal/link',
-                    data: { causeEventId, effectEventId, ...(linkId ? { id: linkId } : {}) }
+                    data: { causeEventId, effectEventId, ...(linkId ? { id: linkId } : {}) },
+                    ...scopedTo(options)
                 })
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1156,10 +1169,10 @@ class APIClient {
     // graph, which another tab, the CLI or an agent may have changed, and which
     // a key limited to some graphs may not even read.
     graph = {
-        copyFull: async (targetName: string): Promise<CopyResult> => {
+        copyFull: async (targetName: string, scope?: GraphScope): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
-                    ...copySource(),
+                    ...copySource(scope),
                     targetName,
                     copyType: 'full'
                 })
@@ -1169,10 +1182,10 @@ class APIClient {
             }
         },
 
-        copyByTimeRange: async (timeRange: TimeRange, targetName: string): Promise<CopyResult> => {
+        copyByTimeRange: async (timeRange: TimeRange, targetName: string, scope?: GraphScope): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
-                    ...copySource(),
+                    ...copySource(scope),
                     targetName,
                     copyType: 'time_range',
                     timeRange: {
@@ -1186,10 +1199,10 @@ class APIClient {
             }
         },
 
-        copyByFilter: async (filter: EntityFilter, targetName: string): Promise<CopyResult> => {
+        copyByFilter: async (filter: EntityFilter, targetName: string, scope?: GraphScope): Promise<CopyResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: CopyResult }> = await this.client.post('/graphs/copy', {
-                    ...copySource(),
+                    ...copySource(scope),
                     targetName,
                     copyType: 'filtered',
                     // Only what was chosen: the server refuses a filter that names nothing.

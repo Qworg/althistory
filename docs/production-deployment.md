@@ -458,7 +458,11 @@ to prevent, and it will pass the startup check if you set the variable.
   otherwise. Its `checks` say which part failed: `database` (Neo4j answers, or
   the local store is loaded), `cache` (Redis answers; always true in local
   execution), `dataDirectory` (`LOCAL_DATA_DIR` is writable: graph metadata,
-  versions, jobs and keys live there in every mode) and `apiKeys` (the key
+  versions, jobs and keys live there in every mode), `graphIndex` (the list of
+  graphs, `graphs/index.json`, can be read: while it is damaged, or missing
+  beside the graphs it listed, no graph is listed, created, branched or deleted,
+  and the next start rebuilds it from the graphs on disk and keeps a damaged
+  file as `index.json.damaged-<time>`) and `apiKeys` (the key
   store loaded at start, its folder can still be read and written, and its
   key file, when there is one, can still be read: it is probed on every check,
   not only once. A key is written through a temporary file in that folder, so

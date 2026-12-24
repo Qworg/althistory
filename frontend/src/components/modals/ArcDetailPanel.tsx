@@ -1,17 +1,20 @@
-import { refusalMessage } from '@/services/keyRefusals'
-import React, { useState, useEffect, useRef, useMemo } from 'react'
+import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
 import { formatEventDate, formatHistoricalRange } from '@/utils/historicalTime'
-import { Portal } from '@/components/ui/Portal'
 import { DateField } from '@/components/ui/DateField'
 import { describedBy } from '@/utils/aria'
 import { readDateFieldValue } from '@/utils/dateField'
 import { useDateFieldText } from '@/hooks/useDateFieldText'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
+import { describeWriteFailure } from '@/services/failureText'
 import { ArcEditRefused } from './arcEditRefused'
 import { arcSpanContains, parentArcRefusal, possibleParentArcs } from '@/components/views/timelineInteractionUtils'
-import { useDialog } from './useDialog'
+import { PanelBase } from './ModalBase'
+import { useBoundGraphId } from './useBoundGraphId'
+import { useDiscardGuard } from './useDiscardGuard'
+import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export interface ArcDetailPanelProps {
@@ -45,7 +48,18 @@ export interface ArcDetailPanelProps {
    * timeline refuses; without it the panel checks `containedEvents` itself.
    */
   validateTimeRange?: (changed: { start?: Date; end?: Date }, parentArcId: string | null) => string | null
+  /** The graph the arc is in; left out, the one the tab had open as the panel opened. */
+  graphId?: string | null
   className?: string
+}
+
+/** What each field is called in the notice of a change made elsewhere. */
+const FIELD_NAMES: Partial<Record<keyof UpdateArcRequest, string>> = {
+  name: 'name',
+  description: 'description',
+  start_time: 'start',
+  end_time: 'end',
+  parent_arc_id: 'parent arc',
 }
 
 export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
@@ -60,13 +74,21 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   arcs = [],
   initialRange = null,
   validateTimeRange,
+  graphId,
   className = ''
 }) => {
+  const openedOn = useBoundGraphId(isOpen)
+  const boundGraphId = graphId ?? openedOn
   const isCreateMode = !arc
   const [formData, setFormData] = useState<UpdateArcRequest>({})
   // The form as it was filled from the arc: a save sends only what differs
   // from it, so it cannot write stale values over a change made meanwhile.
   const initialForm = useRef<UpdateArcRequest>({})
+  // The arc as the form last took it in, and every arc as it is now.
+  const known = useRef<Arc | null>(arc)
+  const arcsNow = useRef(arcs)
+  arcsNow.current = arcs
+  const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
   const [isLoading, setIsLoading] = useState(false)
   // Delete asks in the app's own dialog, over the panel (not window.confirm).
   const [confirmingDelete, setConfirmingDelete] = useState(false)
@@ -124,21 +146,73 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       setFormData(filled)
     } else {
       // Reset form for create mode, from the range given if there is one.
-      setFormData({
+      const filled: UpdateArcRequest = {
         name: '',
         description: '',
         start_time: initialRange ? toField(initialRange.start.toISOString(), 'start') : '',
         end_time: initialRange ? toField(initialRange.end.toISOString(), 'end') : '',
         level: 0,
         parent_arc_id: null
-      })
+      }
+      initialForm.current = filled
+      setFormData(filled)
     }
     setErrors({})
+    setElsewhere(NO_CHANGE_ELSEWHERE)
+    known.current = arc
   }, [arc, isOpen, toField, initialRange])
 
-  // Focus in and back to the opener, Tab kept inside, Escape closing only
-  // the topmost dialog. A side panel leaves the page scrollable.
-  const dialogRef = useDialog(isOpen, onClose, { lockScroll: false })
+  // The arc as it is now, while the panel is open: the caller's arcs follow
+  // the live feed. A field not touched takes the new value; an edited one is
+  // kept, and the notice says what a save would replace.
+  const formNow = useRef(formData)
+  useEffect(() => {
+    formNow.current = formData
+  }, [formData])
+  const liveArc = arc ? arcs.find((candidate) => candidate.id === arc.id) : undefined
+  const arcGone = arc !== null && arcs.length > 0 && !liveArc
+  const followArc = useCallback((now: Arc) => {
+    const before = known.current
+    if (!before || before === now || before.id !== now.id) return
+    // Dates are compared as stored: only one that changed is written anew.
+    const base = initialForm.current
+    const next: UpdateArcRequest = {
+      name: now.name,
+      description: now.description,
+      start_time: now.start_time === before.start_time ? base.start_time : toField(now.start_time, 'start'),
+      end_time: now.end_time === before.end_time ? base.end_time : toField(now.end_time, 'end'),
+      parent_arc_id: now.parent_arc_id,
+    }
+    const { form, followed, kept } = followChange(formNow.current, base, next)
+    known.current = now
+    initialForm.current = next
+    if (followed.length > 0) {
+      formNow.current = form
+      setFormData(form)
+    }
+    if (followed.length === 0 && kept.length === 0) return
+    const nameOfArc = (id: unknown) => arcsNow.current.find((candidate) => candidate.id === id)?.name ?? ''
+    setElsewhere((said) =>
+      withChange(
+        said,
+        followed.map((field) => FIELD_NAMES[field] ?? field),
+        kept.map((field) => ({
+          field: FIELD_NAMES[field] ?? field,
+          now: field === 'parent_arc_id' ? nameOfArc(next.parent_arc_id) : String(next[field] ?? ''),
+        }))
+      )
+    )
+  }, [toField])
+  useEffect(() => {
+    if (isOpen && liveArc) followArc(liveArc)
+  }, [isOpen, liveArc, followArc])
+  const change: ElsewhereChange = arcGone ? { ...elsewhere, deleted: true } : elsewhere
+
+  // Escape, × and Cancel ask before dropping what was typed.
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(
+    isOpen && changedFields(formData, initialForm.current).length > 0,
+    onClose
+  )
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string | null) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -160,7 +234,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const formSpan = (): { start: Date; end: Date } | null => {
     const changed = datesChanged()
     const edgeTime = (edge: 'start' | 'end'): Date | null => {
-      if (arc && !changed[edge]) return toInstant(arc[`${edge}_time`])
+      if (arc && !changed[edge]) return toInstant((liveArc ?? arc)[`${edge}_time`])
       const value = formData[`${edge}_time`]
       if (!value || !readDateFieldValue(value, { calendar: worldCalendar, edge }).ok) return null
       return toInstant(toIso(value, edge))
@@ -228,8 +302,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     // against the arc as it is now.
     const judged = !validateTimeRange || changed.start || changed.end
     if (formData.start_time && formData.end_time && readable && judged) {
-      const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant(arc.start_time)
-      const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant(arc.end_time)
+      const startTime = changed.start || !arc ? toInstant(toIso(formData.start_time, 'start')) : toInstant((liveArc ?? arc).start_time)
+      const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant((liveArc ?? arc).end_time)
 
       if ((changed.start && changed.end || !validateTimeRange) && compareInstants(startTime, endTime) >= 0) {
         newErrors.end_time = 'End time must be after start time'
@@ -303,19 +377,27 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       onClose()
     } catch (error) {
       // A refusal says why, where the range is edited; a retry would not help.
+      const reason = describeWriteFailure(error)
       setErrors(
         error instanceof ArcEditRefused
           ? { time_range: error.message }
-          : { general: refusalMessage(error) ?? `Failed to ${isCreateMode ? 'create' : 'save'} arc. Please try again.` }
+          : reason
+            ? { general: `The arc could not be ${isCreateMode ? 'created' : 'saved'}: ${reason} Your changes are still here.` }
+            : {}
       )
     } finally {
       setIsLoading(false)
     }
   }
 
-  const deleteMessage = childArcs.length > 0
-    ? `This arc has ${childArcs.length} child arcs. Deleting it keeps them: they move up a level, to this arc's parent. Its events stay, without the arc. Are you sure?`
-    : 'Are you sure you want to delete this arc?'
+  const eventsStay =
+    containedEvents.length > 0
+      ? `Its ${containedEvents.length} ${containedEvents.length === 1 ? 'event stays' : 'events stay'} on the timeline.`
+      : 'It holds no events.'
+  const deleteMessage =
+    childArcs.length > 0
+      ? `${eventsStay} Its ${childArcs.length} child ${childArcs.length === 1 ? 'arc moves' : 'arcs move'} up a level, to this arc's parent.`
+      : eventsStay
 
   const handleDelete = () => {
     if (onDelete) setConfirmingDelete(true)
@@ -330,7 +412,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       onClose()
     } catch (error) {
       setConfirmingDelete(false)
-      setErrors({ general: refusalMessage(error) ?? 'Failed to delete arc. Please try again.' })
+      const reason = describeWriteFailure(error)
+      setErrors(reason ? { general: `The arc could not be deleted: ${reason}` } : {})
     } finally {
       setIsLoading(false)
     }
@@ -341,35 +424,48 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const duration = arc ? formatDuration(toInstant(arc.start_time), toInstant(arc.end_time)) : null
 
   return (
-    <Portal>
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="arc-panel-title"
-        className={`fixed inset-y-0 right-0 w-96 max-w-full bg-card shadow-xl border-l border-line transform transition-transform duration-300 ease-in-out z-50 ${className}`}
-      >
-        <div className="flex flex-col h-full">
-          {/* Header */}
-          <div className="flex items-center justify-between p-4 border-b border-line">
-            <h2 id="arc-panel-title" className="font-display text-xl font-semibold text-ink">
-              {isCreateMode ? 'Create Arc' : 'Arc Details'}
-            </h2>
+    <>
+      <PanelBase
+        isOpen={isOpen}
+        onClose={requestClose}
+        title={isCreateMode ? 'Create Arc' : 'Arc Details'}
+        titleId="arc-panel-title"
+        busy={isLoading}
+        graphId={boundGraphId}
+        className={className}
+        footer={
+          <div className="flex flex-wrap items-center gap-2">
+            {!isCreateMode && onDelete && !change.deleted && (
+              <button
+                type="button"
+                onClick={handleDelete}
+                disabled={isLoading}
+                className="rounded-md border border-danger/40 bg-card px-4 py-2 text-sm font-medium text-danger hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Delete Arc
+              </button>
+            )}
             <button
               type="button"
-              onClick={onClose}
-              className="p-2 hover:bg-subtle rounded-md transition-colors"
-              aria-label="Close panel"
-              data-modal-close
+              onClick={requestClose}
+              disabled={isLoading}
+              className="ml-auto rounded-md border border-line bg-card px-4 py-2 text-sm font-medium text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isLoading || change.deleted}
+              className="rounded-md bg-baseline px-4 py-2 text-sm font-medium text-on-accent hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Arc' : 'Save Changes')}
             </button>
           </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        }
+      >
+          <div className="space-y-6">
+            <ChangedElsewhereNotice what="arc" change={change} />
             {/* General Error */}
             {errors.general && (
               <div className="bg-red-50 border border-red-200 rounded-md p-3" role="alert">
@@ -561,38 +657,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               </div>
             )}
           </div>
-
-          {/* Footer */}
-          <div className="border-t border-line p-4 space-y-3">
-            <div className="flex space-x-3">
-              <button
-                onClick={handleSave}
-                disabled={isLoading}
-                className="flex-1 bg-baseline text-on-accent px-4 py-2 rounded-md hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Arc' : 'Save Changes')}
-              </button>
-              <button
-                onClick={onClose}
-                disabled={isLoading}
-                className="px-4 py-2 border border-line rounded-md text-ink-secondary hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
-
-            {!isCreateMode && onDelete && (
-              <button
-                onClick={handleDelete}
-                disabled={isLoading}
-                className="w-full bg-danger text-on-accent px-4 py-2 rounded-md hover:bg-danger/90 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-              >
-                {isLoading ? 'Deleting...' : 'Delete Arc'}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      </PanelBase>
       <ConfirmDialog
         isOpen={confirmingDelete}
         title="Delete arc"
@@ -602,8 +667,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         onCancel={() => setConfirmingDelete(false)}
         isLoading={isLoading}
         loadingLabel="Deleting…"
+        graphId={boundGraphId}
       />
-    </Portal>
+      {discardDialog}
+    </>
   )
 }
 

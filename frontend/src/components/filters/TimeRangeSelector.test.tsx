@@ -35,7 +35,7 @@ describe('the time range picker', () => {
     expect(screen.getByLabelText(/Start Date/)).toHaveValue('1871-03-01T00:00')
   })
 
-  it('in a world, says when the end is before the start, sending nothing and leaving the text as typed', () => {
+  it('in a world, says when the end is before the start, sending no range and leaving the text as typed', () => {
     useWorldCalendarStore.getState().setCalendar(VAEL)
     const sent = vi.fn()
     render(<Held initial={null} sent={sent} />)
@@ -49,7 +49,9 @@ describe('the time range picker', () => {
 
     // Part-way through retyping the end's year.
     type(/End Date/, 'Thaw 12, 3 AR')
-    expect(sent).not.toHaveBeenCalled()
+    // Not the range typed before: the copy would be made from dates no longer shown.
+    expect(sent.mock.calls).toEqual([[null]])
+    sent.mockClear()
     expect(screen.getByRole('alert')).toHaveTextContent('The end is before the start.')
     expect(screen.getByLabelText(/Start Date/)).toHaveValue('Thaw 10, 312 AR')
     expect(screen.getByLabelText(/End Date/)).toHaveValue('Thaw 12, 3 AR')

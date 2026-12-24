@@ -41,6 +41,8 @@ function quote(text: string | undefined): string | null {
 
 const LEGACY_WRITE = /^(create|update|delete) (event|arc|relationship|pressure) (\S+)$/
 const LEGACY_ROLLBACK = /^Rollback to version (\d+)$/
+/** What the server writes for an import, one graph into another or over it. */
+const IMPORTED = /^Imported (\d+) events, (\d+) arcs, (\d+) relationships(?: \(deleted (\d+) entities\))?$/
 const LEGACY_MERGE = /^Merged from (.+)$/
 /**
  * Ids as the stores mint them: `local_…`, `event_…`, `graph_…`, a UUID. A
@@ -102,6 +104,30 @@ export function describeVersionChanges(changes: GraphVersion['changes'] | undefi
   return parts
 }
 
+/** "19 events, 4 arcs and 26 links", leaving out what there is none of. */
+function listCounts(events: number, arcs: number, links: number): string {
+  const parts = [
+    events > 0 ? plural(events, 'event', 'events') : null,
+    arcs > 0 ? plural(arcs, 'arc', 'arcs') : null,
+    links > 0 ? plural(links, 'link', 'links') : null,
+  ].filter((part) => part !== null)
+  if (parts.length === 0) return 'nothing'
+  return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`
+}
+
+/** An import in words; one that deleted what the file did not name replaced the graph. */
+function describeImport(match: RegExpExecArray, version: GraphVersionWithEntities | GraphVersion): string {
+  const [events, arcs, links, removed] = match.slice(1).map((n) => Number(n ?? 0)) as [number, number, number, number]
+  const taken = listCounts(events, arcs, links)
+  if (removed === 0) return `Imported ${taken} from a file`
+  const { eventsDeleted = 0, arcsDeleted = 0, relationshipsDeleted = 0 } = version.changes ?? {}
+  const gone =
+    eventsDeleted + arcsDeleted + relationshipsDeleted > 0
+      ? listCounts(eventsDeleted, arcsDeleted, relationshipsDeleted)
+      : plural(removed, 'item', 'items')
+  return `Replaced from a file: ${taken} in it; ${gone} removed`
+}
+
 /** A summary from the operation and counts, for a version with no usable text. */
 function describeFromCounts(version: GraphVersionWithEntities | GraphVersion, lookup: VersionNameLookup): string {
   // One entity changed: name it.
@@ -147,6 +173,9 @@ export function summarizeVersion(version: GraphVersionWithEntities | GraphVersio
 
   const rollback = LEGACY_ROLLBACK.exec(message)
   if (rollback) return `Restored version ${rollback[1]}`
+
+  const imported = IMPORTED.exec(message)
+  if (imported) return describeImport(imported, version)
 
   const merge = LEGACY_MERGE.exec(message)
   if (merge) return `Merged ${quote(merge[1]) ?? 'a branch'}`

@@ -1,4 +1,5 @@
 import { memo, useCallback, useState, type FormEvent } from 'react'
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useGraphManagement } from '@/hooks/useGraphs'
 import { useNewGraphAccess } from '@/hooks/useKeyAccess'
 
@@ -10,7 +11,18 @@ import { useNewGraphAccess } from '@/hooks/useKeyAccess'
  * view is replaced by the choice that unblocks it: open a graph, or start one.
  */
 export const NoActiveGraph = memo(function NoActiveGraph() {
-  const { graphs, switchGraph, createGraph, isLoadingGraphs, isCreating, isSwitching } = useGraphManagement()
+  const {
+    graphs,
+    switchGraph,
+    createGraph,
+    isLoadingGraphs,
+    isCreating,
+    isSwitching,
+    graphsUnavailable,
+    reloadGraphs,
+    isReloadingGraphs,
+    error: listError,
+  } = useGraphManagement()
   const [name, setName] = useState('')
   const making = useNewGraphAccess()
   const [error, setError] = useState<string | null>(null)
@@ -50,6 +62,15 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
 
       {isLoadingGraphs ? (
         <p className="mt-5 text-sm text-ink-muted">Loading graphs…</p>
+      ) : graphsUnavailable ? (
+        // No list here would say there are no graphs to open.
+        <LoadFailed
+          what="your graphs"
+          error={listError}
+          onRetry={() => reloadGraphs()}
+          isRetrying={isReloadingGraphs}
+          className="mt-5"
+        />
       ) : openable.length > 0 ? (
         <ul className="mt-5 divide-y divide-line rounded-md border border-line" aria-label="Graphs">
           {openable.map((graph) => (

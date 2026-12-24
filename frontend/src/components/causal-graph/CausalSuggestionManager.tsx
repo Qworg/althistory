@@ -1,5 +1,6 @@
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { DialogNotices } from '@/components/modals/DialogNotices'
 import { Portal } from '@/components/ui/Portal'
 import { useDialog } from '@/components/modals/useDialog'
 import { Event, CausalSuggestion } from '@/types'
@@ -380,6 +381,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                 <h3 className="font-display text-xl font-semibold text-ink mb-4">
                   Provide Feedback
                 </h3>
+                <DialogNotices className="mb-4" />
               
                 <div className="space-y-4">
                   {/* Rating */}

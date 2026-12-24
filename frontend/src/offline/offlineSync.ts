@@ -64,6 +64,7 @@ import {
   type MutationRequest,
   type QueuedMutation,
 } from './mutationQueue'
+import { applyMetadataPatch } from './metadataPatch'
 import {
   HttpMutationError,
   getHttpStatus,
@@ -148,14 +149,10 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
     }
     if (mutation.graphId !== null) headers['X-Graph-Id'] = mutation.graphId
 
-    const response = await fetch(`${baseURL}${mutation.url}`, {
-      method: mutation.method,
-      headers,
-      body: mutation.body === undefined ? undefined : JSON.stringify(mutation.body),
-      signal: requestSignal(),
-    })
+    const attempt = async (method: string, init: RequestInit): Promise<Response> => {
+      const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
+      if (response.ok) return response
 
-    if (!response.ok) {
       if (response.status === 401) {
         noticeReplayUnauthorized(token ?? '')
         // Recorded as the API client records it, so that neither offers this key again.
@@ -178,9 +175,21 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       }
       throw new HttpMutationError(
         response.status,
-        `${mutation.method} ${mutation.url} failed with status ${response.status}`,
+        `${method} ${mutation.url} failed with status ${response.status}`,
       )
     }
+
+    let body = mutation.body
+    if (mutation.metadataPatch) {
+      // What the target holds now, so a change made to its other keys since
+      // this was queued is kept. A read that fails is dealt with as the write
+      // failing would be: retried later, or reported.
+      const read = await attempt('GET', { cache: 'no-store' })
+      const { data } = (await read.json()) as { data?: { metadata?: unknown } }
+      if (!data) throw new Error(`GET ${mutation.url} returned nothing to change`)
+      body = { ...(body as object | undefined), metadata: applyMetadataPatch(data.metadata, mutation.metadataPatch) }
+    }
+    await attempt(mutation.method, { body: body === undefined ? undefined : JSON.stringify(body) })
   }
 }
 

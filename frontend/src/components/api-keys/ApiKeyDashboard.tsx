@@ -17,6 +17,7 @@
  * is `KeyCountSummary`.
  */
 
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import React, { useState, useCallback, useMemo } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -58,6 +59,7 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
     stats,
     isLoading,
     error,
+    reload,
     isCreating,
     isRevoking,
     isDeleting,
@@ -223,6 +225,7 @@ export const ApiKeyDashboard: React.FC<ApiKeyDashboardProps> = ({ isOpen, onClos
           graphs={graphs}
           isLoading={isLoading}
           error={error}
+          onRetry={() => reload()}
           onEdit={handleEdit}
           onRevoke={askToRevoke}
           onDelete={askToDelete}
@@ -287,6 +290,7 @@ interface KeyListProps {
   graphs: ReadonlyArray<{ id: string; name: string }>
   isLoading: boolean
   error: Error | null
+  onRetry: () => void
   onEdit: (id: string) => void
   onRevoke: (id: string) => void
   onDelete: (id: string) => void
@@ -299,6 +303,7 @@ const KeyList: React.FC<KeyListProps> = ({
   graphs,
   isLoading,
   error,
+  onRetry,
   onEdit,
   onRevoke,
   onDelete,
@@ -320,10 +325,7 @@ const KeyList: React.FC<KeyListProps> = ({
 
   if (error) {
     return (
-      <div className="text-center py-12">
-        <p className="text-danger">Failed to load API keys</p>
-        <p className="text-sm text-ink-muted mt-1">{error.message}</p>
-      </div>
+      <LoadFailed what="the API keys" error={error} onRetry={onRetry} />
     )
   }
 

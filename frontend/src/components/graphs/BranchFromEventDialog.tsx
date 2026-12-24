@@ -1,6 +1,8 @@
 import { nothingChanged } from '@/services/keyRefusals'
 import { useId, useState } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
+import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
 import { formatEventDate } from '@/utils/historicalTime'
 import type { Event, Graph } from '@/types'
@@ -67,6 +69,8 @@ export function BranchFromEventDialog({ event, isOpen, onClose }: BranchFromEven
 
 function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => void }) {
   const { data: activeGraph } = useActiveGraph()
+  // The graph the event is in: what is branched, whatever the tab opens meanwhile.
+  const boundGraphId = useBoundGraphId(true)
   const branchGraph = useBranchGraph()
   const switchGraph = useSwitchGraph()
 
@@ -94,7 +98,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
     setError(null)
     try {
       const branch = await branchGraph.mutateAsync({
-        id: activeGraph.id,
+        id: boundGraphId ?? activeGraph.id,
         data: {
           branchName: trimmedName,
           description: description.trim() || undefined,
@@ -105,6 +109,10 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
       setError(`${errorMessage(err)} ${nothingChanged(err)}`)
     }
   }
+
+  // The suggested name and description are not the person's typing.
+  const dirty = !created && (editedName !== null || editedDescription !== null)
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(dirty, onClose)
 
   const handleSwitch = () => {
     if (created) switchGraph.mutate(created.id)
@@ -127,7 +135,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
     </div>
   ) : (
     <div className="flex flex-wrap justify-end gap-3">
-      <button type="button" onClick={onClose} disabled={isPending} className={secondaryButton}>
+      <button type="button" onClick={requestClose} disabled={isPending} className={secondaryButton}>
         Cancel
       </button>
       <button
@@ -144,12 +152,14 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
   return (
     <ModalBase
       isOpen
-      onClose={onClose}
+      graphId={boundGraphId}
+      onClose={requestClose}
       title="Branch from this event"
       size="lg"
       footer={footer}
       busy={isPending}
     >
+      {discardDialog}
       {/* The point of divergence */}
       <section aria-label="Point of divergence" className="mb-4 rounded-md border border-line bg-subtle p-3">
         <div className="flex items-start gap-2">

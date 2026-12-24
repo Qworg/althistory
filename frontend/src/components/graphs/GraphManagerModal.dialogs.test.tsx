@@ -165,6 +165,48 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     expect(screen.getByLabelText('Graph name')).toHaveValue('Renamed')
   })
 
+  it('sends only the fields that were changed (#158)', async () => {
+    const updateGraph = vi.fn().mockResolvedValue(graphs[1])
+    vi.mocked(useGraphManagement).mockReturnValue(management({ updateGraph }))
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.type(screen.getByLabelText('Description'), '!')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(updateGraph).toHaveBeenCalledWith({ id: 'graph2', data: { description: 'What-if!' } })
+  })
+
+  it('asks before Escape drops an inline edit, and keeps it when told to (#180)', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.type(screen.getByLabelText('Graph name'), ' II')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Graph name')).toHaveValue('Alternative Branch II')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('asks before Escape drops a new graph with a world calendar (#180)', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    await user.click(screen.getByRole('button', { name: 'New Graph' }))
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    // Said on leaving a name never begun, the message moved the button being pressed.
+    expect(screen.queryByText('Name is required')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.getByText('Discard your changes?')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.getByLabelText('Calendar name')).toBeInTheDocument()
+  })
+
   it('closes the edit form only once the save has landed', async () => {
     let resolve: (value: Graph) => void = () => {}
     const updateGraph = vi.fn(() => new Promise<Graph>((r) => (resolve = r)))
@@ -174,6 +216,7 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     await user.click(screen.getByRole('button', { name: 'Open it' }))
     await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
     await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.type(screen.getByLabelText('Graph name'), ' II')
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(screen.getByLabelText('Graph name')).toBeInTheDocument()

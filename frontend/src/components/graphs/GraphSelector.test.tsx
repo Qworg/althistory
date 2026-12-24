@@ -89,6 +89,9 @@ const createMockGraphManagement = (
   activeGraph: mockGraphs[0],
   graphs: mockGraphs,
   totalGraphs: mockGraphs.length,
+  graphsUnavailable: false,
+  reloadGraphs: vi.fn(),
+  isReloadingGraphs: false,
   isLoading: false,
   isLoadingGraphs: false,
   isLoadingActive: false,
@@ -140,7 +143,17 @@ describe('GraphSelector', () => {
     it('should display version badge when graph is active', () => {
       render(<GraphSelector />)
       
-      expect(screen.getByText('v3')).toBeInTheDocument()
+      expect(screen.getByText('Version 3')).toBeInTheDocument()
+    })
+
+    it('shows version 0, the one a branch or an import starts at, and nothing while it is unknown', () => {
+      vi.mocked(useGraphHeadVersion).mockReturnValue(0)
+      const { unmount } = render(<GraphSelector />)
+      expect(screen.getByText('Version 0')).toBeInTheDocument()
+      unmount()
+      vi.mocked(useGraphHeadVersion).mockReturnValue(null)
+      render(<GraphSelector />)
+      expect(screen.queryByText(/^Version/)).not.toBeInTheDocument()
     })
 
     it('should invite selection when no graph is active', () => {
@@ -739,9 +752,24 @@ describe('GraphSelector', () => {
   })
 
   describe('Error Handling', () => {
-    it('should handle createGraph error gracefully', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      
+    it('says the graph list could not be loaded, with a retry, instead of no graphs (#161)', async () => {
+      const reloadGraphs = vi.fn()
+      vi.mocked(useGraphManagement).mockReturnValue(createMockGraphManagement({
+        activeGraph: undefined, graphs: [], totalGraphs: 0, graphsUnavailable: true, reloadGraphs,
+        error: Object.assign(new Error('Internal server error'), { status: 500 }),
+      }))
+      render(<GraphSelector />)
+      const button = screen.getByRole('button')
+      expect(button).toHaveTextContent('Graph list unavailable')
+      expect(button).not.toHaveTextContent('Select a graph')
+      await user.click(button)
+      expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load')
+      expect(screen.getByRole('alert')).toHaveTextContent('The server reported an error (500)')
+      await user.click(screen.getByRole('button', { name: 'Try again' }))
+      expect(reloadGraphs).toHaveBeenCalled()
+    })
+
+    it('says a failed create in a notice', async () => {
       vi.mocked(useGraphManagement).mockReturnValue(createMockGraphManagement({
         createGraph: vi.fn().mockRejectedValue(new Error('Network error'))
       }))
@@ -756,10 +784,8 @@ describe('GraphSelector', () => {
       await user.click(screen.getByRole('button', { name: 'Create' }))
       
       await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Failed to create graph:', expect.any(Error))
+        expect(useGlobalStore.getState().errors.map((e) => e.message).join()).toMatch(/Network error/)
       })
-      
-      consoleSpy.mockRestore()
     })
   })
 })

@@ -114,12 +114,17 @@ describe('ApiKeyDashboard', () => {
   })
 
   it('shows the error state when the keys cannot be loaded', async () => {
-    mockGetAll.mockRejectedValue(new Error('boom'))
+    mockGetAll.mockRejectedValue(Object.assign(new Error('boom'), { status: 500 }))
 
     renderDashboard()
 
-    expect(await screen.findByText('Failed to load API keys')).toBeInTheDocument()
-    expect(screen.getByText('boom')).toBeInTheDocument()
+    expect(await screen.findByText(/Couldn.t load the API keys/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('boom')
+    expect(screen.queryByText('No API keys yet')).not.toBeInTheDocument()
+
+    mockGetAll.mockResolvedValue({ keys: [], total: 0 })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('No API keys yet')).toBeInTheDocument()
   })
 
   it('creates a key and shows the secret only once', async () => {

@@ -191,7 +191,7 @@ Some behaviours were changed on purpose, and stay:
 
 - The API's refusal of prose dates.
 - Every date or date-time field in a graph without a world has a small
-  "Type a year before 1 CE or after 9999" button under the native input, since
+  "Type the date instead (1843, 44 BCE)" button under the native input, since
   a native picker cannot hold such a year.
 - The actor timeline draws its decade ticks only while they fit the width (more
   than about three times what the width holds, which is a span of about 240

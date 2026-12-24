@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { PanelBase } from '@/components/modals/ModalBase'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
 import {
   useGraphVersions,
@@ -303,10 +304,10 @@ describe('VersionHistoryPanel', () => {
     it('shows the Version-history head, never the graph\'s internal change counter', () => {
       render(<VersionHistoryPanel />)
 
-      // The header badge and the newest row both read v3; v7 (Graph.version)
+      // The header badge and the newest row both say 3; 7 (Graph.version)
       // appears nowhere.
-      expect(screen.getAllByText('v3')).toHaveLength(2)
-      expect(screen.queryByText('v7')).not.toBeInTheDocument()
+      expect(document.body.textContent?.match(/Version 3/g)).toHaveLength(2)
+      expect(document.body.textContent).not.toMatch(/Version 7/)
       expect(useGraphHeadVersion).toHaveBeenCalledWith('graph1', 7)
     })
 
@@ -314,8 +315,8 @@ describe('VersionHistoryPanel', () => {
       render(<VersionHistoryPanel hideHeader />)
 
       const current = screen.getByText(/Current version/)
-      expect(current).toHaveTextContent('Current version v3')
-      expect(current).not.toHaveTextContent('v7')
+      expect(current).toHaveTextContent('Current version 3')
+      expect(current).not.toHaveTextContent('7')
     })
 
     it('marks the head row as current, even when the change counter differs', () => {
@@ -332,7 +333,7 @@ describe('VersionHistoryPanel', () => {
 
       render(<VersionHistoryPanel hideHeader />)
 
-      expect(screen.getByText(/Current version/)).toHaveTextContent('Current version v3')
+      expect(screen.getByText(/Current version/)).toHaveTextContent('Current version 3')
     })
   })
 
@@ -386,7 +387,9 @@ describe('VersionHistoryPanel', () => {
 
       render(<VersionHistoryPanel />)
 
-      expect(screen.getByText('Failed to load version history')).toBeInTheDocument()
+      expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t load the version history.')
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+      expect(screen.queryByText('No version history available')).not.toBeInTheDocument()
     })
 
     it('should display empty message when no versions exist', () => {
@@ -410,8 +413,9 @@ describe('VersionHistoryPanel', () => {
     it('should display all versions in the mono face', () => {
       render(<VersionHistoryPanel />)
 
-      expect(screen.getByText('v2')).toHaveClass('font-mono-code')
-      expect(screen.getByText('v1')).toBeInTheDocument()
+      const rows = Array.from(document.querySelectorAll('li[data-version]'))
+      expect(rows.map((row) => /Version \d+/.exec(row.textContent ?? '')?.[0])).toEqual(['Version 3', 'Version 2', 'Version 1'])
+      expect(rows[1]!.querySelector('.font-mono-code')).toHaveTextContent('2')
     })
 
     it('should display version summaries that are already in words', () => {
@@ -572,6 +576,16 @@ describe('VersionHistoryPanel', () => {
       expect(screen.getByRole('status')).toHaveTextContent('Restored version 2. Saved as version 12, now the current version.')
     })
 
+    it('restores the graph the question was asked about, whatever the tab opens meanwhile (#156)', async () => {
+      const { rerender } = render(<VersionHistoryPanel />)
+      await user.click(screen.getByRole('button', { name: 'Restore version 2…' }))
+      vi.mocked(useActiveGraphId).mockReturnValue('graph-other')
+      rerender(<VersionHistoryPanel />)
+      expect(screen.getByRole('dialog')).toHaveTextContent('Restore “Main Timeline” to version 2?')
+      await user.click(screen.getByRole('button', { name: 'Restore version 2' }))
+      expect(mockRollbackMutation.mutateAsync).toHaveBeenCalledWith({ id: 'graph1', version: 2 })
+    })
+
     it('cancels without restoring', async () => {
       render(<VersionHistoryPanel />)
 
@@ -608,6 +622,23 @@ describe('VersionHistoryPanel', () => {
       expect(screen.getByRole('dialog', { name: 'Restore version 2?' })).toBeInTheDocument()
       consoleSpy.mockRestore()
     })
+  })
+
+  it('Escape in the name field cancels the name, not the panel around it (#180)', async () => {
+    const onClose = vi.fn()
+    render(
+      <PanelBase isOpen onClose={onClose} title="Versions">
+        <VersionHistoryPanel hideHeader />
+      </PanelBase>
+    )
+    await user.click(screen.getAllByRole('button', { name: /^Name/ })[0]!)
+    await user.type(screen.getByLabelText(/^Name version/), 'Before the strike{Escape}')
+    expect(screen.queryByLabelText(/^Name version/)).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+    // The keyboard is back where it was, not on the page.
+    expect(screen.getAllByRole('button', { name: /^Name/ })[0]).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 
   describe('Version Click Handler', () => {

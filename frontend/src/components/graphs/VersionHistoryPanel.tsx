@@ -11,7 +11,7 @@
 
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { nothingChanged, refusalMessage } from '@/services/keyRefusals'
-import { useState, useCallback, useMemo, memo, useId, type FormEvent } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
   useGraphVersions,
   useRollbackGraph,
@@ -22,6 +22,7 @@ import {
 } from '@/hooks/useGraphs'
 import { useEvents, useArcs, useCausalRelationships } from '@/hooks/useAPI'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { LoadFailed } from '@/components/ui/LoadFailed'
 import { GraphVersion } from '@/types'
 import { buildVersionNameLookup, describeVersionChanges, summarizeVersion } from './versionSummary'
 import { describeRestore, groupVersionSessions } from './versionSessions'
@@ -45,6 +46,13 @@ interface RestoreOutcome {
   savedAs: number | null
 }
 
+/** The version to restore and the graph it is a version of, kept from when the dialog opened. */
+interface RestoreTarget {
+  graphId: string
+  graphName: string | undefined
+  version: number
+}
+
 export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   className = '',
   maxVersions = 20,
@@ -53,7 +61,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 }: VersionHistoryPanelProps) {
   const [expandedState, setIsExpanded] = useState(true)
   const isExpanded = hideHeader || expandedState
-  const [restoreTarget, setRestoreTarget] = useState<number | null>(null)
+  const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RestoreOutcome | null>(null)
   const [query, setQuery] = useState('')
@@ -63,7 +71,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useActiveGraph()
-  const { data: versions, isLoading, error } = useGraphVersions(activeGraphId, maxVersions)
+  const { data: versions, isLoading, error, refetch, isFetching } = useGraphVersions(activeGraphId, maxVersions)
   const rollbackMutation = useRollbackGraph()
   const historyHead = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   // The list is newest first, so its first entry is the head too; it stands in
@@ -94,7 +102,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
     const list = versions ?? []
     if (!needle) return list
     return list.filter((v) =>
-      [`v${v.version}`, String(v.version), v.label ?? '', summaries.get(v.version) ?? '', ...describeVersionChanges(v.changes)]
+      [`version ${v.version}`, `v${v.version}`, v.label ?? '', summaries.get(v.version) ?? '', ...describeVersionChanges(v.changes)]
         .join(' ')
         .toLowerCase()
         .includes(needle)
@@ -102,7 +110,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   }, [versions, needle, summaries])
   const sessions = useMemo(() => groupVersionSessions(shown), [shown])
   const restorePreview = useMemo(
-    () => (restoreTarget === null ? [] : describeRestore(versions ?? [], restoreTarget)),
+    () => (restoreTarget === null ? [] : describeRestore(versions ?? [], restoreTarget.version)),
     [versions, restoreTarget]
   )
 
@@ -122,8 +130,8 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   const openRestore = useCallback((version: number) => {
     setRestoreError(null)
     setOutcome(null)
-    setRestoreTarget(version)
-  }, [])
+    if (activeGraphId) setRestoreTarget({ graphId: activeGraphId, graphName, version })
+  }, [activeGraphId, graphName])
 
   const closeRestore = useCallback(() => {
     if (rollbackMutation.isPending) return
@@ -132,11 +140,11 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   }, [rollbackMutation.isPending])
 
   const handleRestore = useCallback(async () => {
-    if (!activeGraphId || restoreTarget === null) return
-    const target = restoreTarget
+    if (restoreTarget === null) return
+    const target = restoreTarget.version
     setRestoreError(null)
     try {
-      const result = await rollbackMutation.mutateAsync({ id: activeGraphId, version: target })
+      const result = await rollbackMutation.mutateAsync({ id: restoreTarget.graphId, version: target })
       // The rollback route returns the version it saved the restore as.
       const savedAs = typeof result?.restoredAsVersion === 'number' ? result.restoredAsVersion : null
       setOutcome({ from: target, savedAs })
@@ -146,7 +154,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
       const reason = err instanceof Error && err.message.trim() ? err.message.trim() : 'The server did not say why.'
       setRestoreError(`${/[.!?]$/.test(reason) ? reason : `${reason}.`} ${nothingChanged(err)}`)
     }
-  }, [activeGraphId, restoreTarget, rollbackMutation])
+  }, [restoreTarget, rollbackMutation])
 
   const handleVersionClick = useCallback((version: GraphVersion) => {
     onVersionSelect?.(version)
@@ -166,8 +174,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
       {hideHeader ? (
         headVersion !== null && (
           <div className="px-4 py-2 border-b border-line text-xs text-ink-muted">
-            Current version{' '}
-            <span className="font-mono-code text-ink">v{headVersion}</span>
+            Current version <span className="font-mono-code text-ink">{headVersion}</span>
           </div>
         )
       ) : (
@@ -188,7 +195,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
         <div className="flex items-center gap-2">
           {headVersion !== null && (
             <span className="font-mono-code text-xs text-ink-secondary bg-card px-2 py-0.5 rounded">
-              v{headVersion}
+              Version {headVersion}
             </span>
           )}
           <svg
@@ -226,9 +233,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
               Loading history...
             </div>
           ) : error ? (
-            <div className="p-4 text-center text-red-700 dark:text-red-300">
-              Failed to load version history
-            </div>
+            <LoadFailed what="the version history" error={error} onRetry={() => void refetch()} isRetrying={isFetching} className="m-4" />
           ) : !versions || versions.length === 0 ? (
             <div className="p-4 text-center text-ink-muted text-sm">
               No version history available
@@ -242,7 +247,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Find a version: a name, an event, v12…"
+                  placeholder="Find a version: a name, an event, 12…"
                   className="w-full rounded-md border border-line bg-card px-3 py-1.5 text-sm text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
                 />
               </div>
@@ -297,8 +302,9 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 
       {restoreTarget !== null && (
         <RestoreVersionDialog
-          graphName={graphName}
-          target={restoreTarget}
+          graphId={restoreTarget.graphId}
+          graphName={restoreTarget.graphName}
+          target={restoreTarget.version}
           headVersion={headVersion}
           isRestoring={rollbackMutation.isPending}
           preview={restorePreview}
@@ -312,6 +318,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 })
 
 interface RestoreVersionDialogProps {
+  graphId: string
   graphName: string | undefined
   target: number
   headVersion: number | null
@@ -328,6 +335,7 @@ interface RestoreVersionDialogProps {
  * restore never rewrites history, it saves the old content as a new version.
  */
 function RestoreVersionDialog({
+  graphId,
   graphName,
   target,
   headVersion,
@@ -372,6 +380,7 @@ function RestoreVersionDialog({
   return (
     <ModalBase
       isOpen
+      graphId={graphId}
       onClose={onCancel}
       title={`Restore version ${target}?`}
       size="md"
@@ -392,7 +401,7 @@ function RestoreVersionDialog({
             ))}
           </ul>
         )}
-        <p>Nothing is deleted: you can restore any of these versions again later.</p>
+        <p>Earlier versions are kept, so you can switch back.</p>
         {error && (
           <p
             role="alert"
@@ -429,6 +438,16 @@ const VersionItem = memo(function VersionItem({
   const [draft, setDraft] = useState(version.label ?? '')
   const [nameError, setNameError] = useState<string | null>(null)
   const nameId = useId()
+  // The name field goes with the focus in it: it returns to the button that opened the field.
+  const nameButton = useRef<HTMLButtonElement>(null)
+  const wasNaming = useRef(false)
+  useEffect(() => {
+    if (wasNaming.current && !naming) {
+      const active = document.activeElement
+      if (!active || active === document.body) nameButton.current?.focus()
+    }
+    wasNaming.current = naming
+  }, [naming])
   const submitName = async (event: FormEvent) => {
     event.preventDefault()
     setNameError(null)
@@ -452,7 +471,7 @@ const VersionItem = memo(function VersionItem({
     >
       {/* Version Header */}
       <div className="flex items-center gap-2">
-        <span className="font-medium font-mono-code text-ink">v{version.version}</span>
+        <span className="font-medium text-ink">Version <span className="font-mono-code">{version.version}</span></span>
         {/* A filled pill (on-accent ink, 6.3:1 / 6.0:1): the selection tint on
             the selection-tinted row measured 4.4:1 light and 3.7:1 dark. */}
         {isCurrent && (
@@ -501,8 +520,11 @@ const VersionItem = memo(function VersionItem({
             maxLength={80}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            // Escape cancels the name, not the panel around it.
+            data-own-escape
             onKeyDown={(e) => {
-              if (e.key === 'Escape') {
+              if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
                 e.stopPropagation()
                 setNaming(false)
               }
@@ -523,6 +545,7 @@ const VersionItem = memo(function VersionItem({
       <div className="mt-2 flex flex-wrap items-center gap-2">
       {!naming && (
         <button
+          ref={nameButton}
           type="button"
           onClick={(e) => {
             e.stopPropagation()
