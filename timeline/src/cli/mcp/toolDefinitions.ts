@@ -111,7 +111,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'althistory_set_calendar',
     description:
-      "Give a graph an invented world's calendars, or remove them with clear. Either the simple fields (the Gregorian calendar with the world's year count and month names), or `calendar`: calendars of any shape (any months and lengths, festival days, leap rules, weeks, hours, eras; several at once). Positions on the timeline do not move; the calendars name them. It replaces the graph's whole calendar.",
+      "Give a graph an invented world's calendars, or remove them with clear. Either the simple fields (the Gregorian calendar with the world's year count and month names), or `calendar`: calendars of any shape (any months and lengths, festival days, leap rules, weeks, hours, eras; several at once). Positions on the timeline do not move; the calendars name them, so in a graph that has events the dates may read differently (see keepDates). It replaces the graph's whole calendar.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,6 +148,24 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         clear: {
           type: 'boolean',
           description: 'Remove the calendar, so years show as stored',
+          default: false,
+        },
+        dryRun: {
+          type: 'boolean',
+          description:
+            "Say how many of the graph's dates would read differently, with examples of each before and after (calendarChange), and change nothing",
+          default: false,
+        },
+        keepDates: {
+          type: 'string',
+          enum: ['moments', 'written'],
+          description:
+            "What to keep in a graph that has dates: 'moments' leaves events where they are on the timeline, so their dates may read differently (needs confirmDateChanges when any does); 'written' keeps the dates as they read and moves the events, and is refused with the reasons where the new calendar cannot",
+        },
+        confirmDateChanges: {
+          type: 'boolean',
+          description:
+            'That dates may read differently. Without it such a change is refused, with examples: show them to the author and ask first',
           default: false,
         },
       },

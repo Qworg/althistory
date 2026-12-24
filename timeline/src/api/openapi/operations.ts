@@ -213,10 +213,18 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'PUT /api/graphs/:id': {
-    summary: 'Rename a graph, change its description or calendar, or archive it.',
+    summary:
+      'Rename a graph, change its description or calendar, or archive it. A calendar that changes how dates read ' +
+      'needs `confirmDateChanges` or `keepDates: "written"`; `dryRun` answers what it would do (the `CalendarChange` ' +
+      'schema, in `calendarChange`). The change is one version, and rolling back to the one before restores the calendar.',
     request: 'GraphUpdate',
     response: 'Graph',
     auth: 'required',
+    responses: {
+      409:
+        'Nothing was changed: dates would read differently and that was not confirmed (code `CALENDAR_CHANGES_DATES`), ' +
+        'or they cannot be kept as written (`CALENDAR_DATES_NOT_KEPT`). The details are a `CalendarChange`.',
+    },
   },
   'DELETE /api/graphs/:id': {
     summary: 'Delete a graph. The deletion is soft: the graph keeps its data and is marked deleted.',

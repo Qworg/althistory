@@ -1,6 +1,8 @@
 import {
   HealthInfo,
   GraphSummaryDto,
+  CalendarChangeDto,
+  CalendarChangeOptions,
   EventDto,
   ArcDto,
   CausalRelationshipDto,
@@ -60,8 +62,16 @@ export interface IEngine {
   // Graph CRUD & Versioning
   listGraphs(): Promise<GraphSummaryDto[]>;
   createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto>;
-  /** Give a graph its own calendars (a set, or the earlier form), or remove them with `null`. */
-  setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto>;
+  /**
+   * Give a graph its own calendars (a set, or the earlier form), or remove
+   * them with `null`. Refused with `CALENDAR_CHANGES_DATES` when its dates
+   * would read differently and `options` does not say what to do about it.
+   */
+  setGraphCalendar(
+    id: string,
+    calendar: CalendarInput | null,
+    options?: CalendarChangeOptions
+  ): Promise<CalendarChangeDto>;
   getGraph(id: string): Promise<GraphSummaryDto>;
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;

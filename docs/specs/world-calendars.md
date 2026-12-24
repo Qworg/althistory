@@ -176,3 +176,20 @@ the instant beside them; the last moment of a day is written as that day. An
 import whose dates would read as another world's, or a document without
 calendars whose dates would go into a world, is allowed with a warning
 (`CALENDAR_MISMATCH`), in the preview and in the result.
+
+**Req 19. Another calendar.** Changing, giving or removing the calendars of a
+graph that has dates never re-dates it silently. The server counts the stored
+dates that would read differently and says so, with examples of each before
+and after; without the author's word it changes nothing. The author chooses
+what stays: the moments, whose dates then read differently, or the dates as
+written, whose moments then move. A written date is kept as the same year of
+the same era, the month of the same name, the day and the time; a month or a
+year stays one, of the calendar it was given in where the new set still has
+it; the last moment of a day stays its last. That is refused, with the
+reasons, when the new calendars have no such date, or when a cause would come
+after its effect, an arc would end before it starts, or an event or an arc
+would leave the arc it is in. Order within one calendar is kept by
+construction. Dates of a graph without a world are Gregorian, and are never
+kept as a world's, nor a world's as Gregorian. The change is one version, which
+records the calendars before and after it: restoring a version brings back the
+calendars it had.

@@ -584,6 +584,19 @@ describe('Graph routes (request-level)', () => {
           endTime: '1150-01-01T00:00:00Z',
           parentArcId: age.id,
         });
+
+        // The same choices over HTTP as in process (#177).
+        await expect(engine.setGraphCalendar(made.id, calendar)).rejects.toMatchObject({
+          code: 'CALENDAR_CHANGES_DATES',
+          details: { dates: 4, changed: 4 },
+        });
+        const dry = await engine.setGraphCalendar(made.id, calendar, { dryRun: true });
+        expect(dry).toMatchObject({ dryRun: true, calendarChange: { changed: 4, arcs: 2 } });
+        expect(dry.calendar).toBeUndefined();
+        expect((await engine.setGraphCalendar(made.id, calendar, { confirmDateChanges: true })).calendar).toEqual(
+          legacyCalendarSet(calendar)
+        );
+        await engine.setGraphCalendar(made.id, null, { confirmDateChanges: true });
         const decade = await engine.createArc(made.id, {
           name: 'Decade',
           startTime: '1100-01-01T00:00:00Z',

@@ -4,6 +4,7 @@
 
 import { assertSafeGraphId } from '../utils/GraphContextStore';
 import {
+  Graph,
   IGraph,
   CreateGraphRequest,
   UpdateGraphRequest,
@@ -22,11 +23,12 @@ import {
 import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
-import { ValidationError, NotFoundError, GraphBeingCopiedError } from '../utils/errors';
+import { ValidationError, NotFoundError, GraphBeingCopiedError, CalendarChangeError } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems } from './mergedEntityValidation';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { type WorldCalendarSet, calendarSetFromInput, toAxisTime } from '@althistory/calendar';
+import { type WorldCalendarSet, calendarSetFromInput, sameCalendarSet, toAxisTime } from '@althistory/calendar';
+import { type CalendarChangeReport, planCalendarChange } from './calendarChange';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
 
@@ -57,6 +59,11 @@ export interface GraphServiceConfig {
    */
   onHeadReplaced?: HeadReplacedHook;
   /**
+   * Called after a version that changed no entity (a new calendar): the live
+   * store already holds what it names, and can note that it holds it too.
+   */
+  onVersionOnly?(graphId: string, version: VersionRef): Promise<void>;
+  /**
    * Told when a graph is made, changed (name, description, status, calendar) or
    * deleted, for the live change feed. A failure is logged, never raised.
    */
@@ -76,6 +83,19 @@ function checkedCalendar(value: unknown): WorldCalendarSet {
     return calendarSetFromInput(value);
   } catch (err) {
     throw new ValidationError((err as Error).message, 'calendar', value);
+  }
+}
+
+/** What a request says of a calendar change besides the calendar, checked by type. */
+function checkCalendarOptions({ calendar, keepDates, confirmDateChanges }: UpdateGraphRequest): void {
+  if (keepDates !== undefined && keepDates !== 'moments' && keepDates !== 'written') {
+    throw new ValidationError('keepDates must be "moments" or "written"', 'keepDates', keepDates);
+  }
+  if (confirmDateChanges !== undefined && typeof confirmDateChanges !== 'boolean') {
+    throw new ValidationError('confirmDateChanges must be true or false', 'confirmDateChanges', confirmDateChanges);
+  }
+  if (calendar === undefined && (keepDates !== undefined || confirmDateChanges !== undefined)) {
+    throw new ValidationError('keepDates and confirmDateChanges are about a new calendar: give `calendar`', 'calendar');
   }
 }
 
@@ -126,6 +146,7 @@ export class GraphService {
   private readonly graphRepository: GraphRepository;
   private readonly dataDir: string;
   private readonly onHeadReplaced?: HeadReplacedHook;
+  private readonly onVersionOnly?: GraphServiceConfig['onVersionOnly'];
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly logger: ILogger;
 
@@ -133,6 +154,7 @@ export class GraphService {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
     this.dataDir = config.dataDir;
     this.onHeadReplaced = config.onHeadReplaced;
+    this.onVersionOnly = config.onVersionOnly;
     this.onGraphChanged = config.onGraphChanged;
     // Allow 10 expensive operations per minute
     this.logger = createLogger('GraphService');
@@ -275,16 +297,24 @@ export class GraphService {
     if (description !== undefined && typeof description !== 'string') {
       throw new ValidationError('Graph description must be a string', 'description', description);
     }
+    checkCalendarOptions(request);
     await this.usableGraph(id);
+    const calendar =
+      request.calendar === undefined || request.calendar === null
+        ? request.calendar
+        : checkedCalendar(request.calendar);
+    // The rest of the request is checked before the calendar's version is recorded.
+    if (calendar !== undefined) {
+      const problems = Graph.validate({ name: request.name ?? 'unchanged', description: request.description }).errors;
+      if (problems.length > 0) throw new ValidationError(`Graph validation failed: ${problems.join(', ')}`);
+      await this.changeCalendar(id, calendar, request);
+    }
     const graph = await asValidationError(() =>
       this.graphRepository.update(id, {
         name: request.name?.trim(),
         description: request.description?.trim(),
         status: request.status,
-        calendar:
-          request.calendar === undefined || request.calendar === null
-            ? request.calendar
-            : checkedCalendar(request.calendar),
+        calendar,
       })
     );
 
@@ -309,6 +339,87 @@ export class GraphService {
           : `Changed the graph “${graph.name}”`,
     });
     return graph.toJSON();
+  }
+
+  /**
+   * What `updateGraph` with this calendar would do to the graph's dates; nothing is changed.
+   */
+  async previewCalendarChange(id: string, request: UpdateGraphRequest): Promise<CalendarChangeReport> {
+    checkCalendarOptions(request);
+    if (request.calendar === undefined) {
+      throw new ValidationError('A dry run shows what a new calendar does: give `calendar`', 'dryRun', true);
+    }
+    const graph = await this.usableGraph(id);
+    const calendar = request.calendar === null ? null : checkedCalendar(request.calendar);
+    const { events, arcs, relationships } = await this.graphRepository.checkout(id);
+    return planCalendarChange({ events, arcs, relationships }, graph.calendar ?? null, calendar, id).report;
+  }
+
+  /**
+   * Change the calendars of a graph that has dates, as one version, so that
+   * restoring the version before brings back the calendars and the moments
+   * alike. Refused (409) when dates would read differently and that was not
+   * confirmed, or when dates to be kept as written cannot be (see
+   * `services/calendarChange.ts`). A graph without dates has nothing to
+   * record: its calendar is only set.
+   */
+  private async changeCalendar(id: string, after: WorldCalendarSet | null, request: UpdateGraphRequest): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      const before = (await this.usableGraph(id)).calendar ?? null;
+      if (sameCalendarSet(before, after)) return;
+      const latest = await this.graphRepository.getLatestVersion(id);
+      if (!latest) return;
+      // Moving some of the dates and not one that could not be read would break their order unseen.
+      const written = request.keepDates === 'written';
+      const data = await this.graphRepository.checkout(id, latest.version, { strict: written });
+      const { report, moves } = planCalendarChange(data, before, after, id);
+      if (report.dates === 0) return;
+
+      if (written && !report.writtenDates.possible) {
+        const { problems, problemCount } = report.writtenDates;
+        throw new CalendarChangeError(
+          'CALENDAR_DATES_NOT_KEPT',
+          `The new calendar cannot keep the dates as they are written: ${problems[0]!.message}` +
+            `${problemCount > 1 ? ` (and ${problemCount - 1} more)` : ''}. Nothing was changed.`,
+          report
+        );
+      }
+      if (!written && report.changed > 0 && request.confirmDateChanges !== true) {
+        const [first] = report.examples;
+        throw new CalendarChangeError(
+          'CALENDAR_CHANGES_DATES',
+          `The new calendar would write ${report.changed} of the graph's ${report.dates} dates differently ` +
+            `(“${first!.name}”: ${first!.before} would read ${first!.after}). Nothing was changed. ` +
+            'Send confirmDateChanges: true to keep the events where they are on the timeline, or keepDates: "written" to keep their dates.',
+          report
+        );
+      }
+
+      const name = after?.calendars.find((definition) => definition.id === after.primary)?.name;
+      const description =
+        (after ? `Changed the calendar to “${name}”` : 'Removed the calendar') +
+        (written && moves.length > 0 ? ', keeping the dates as written' : '');
+      let version: VersionRef;
+      try {
+        version = await this.graphRepository.commitChanges(
+          id,
+          { added: [], modified: written ? moves : [], deleted: [] },
+          'update',
+          description,
+          undefined,
+          undefined,
+          latest.version,
+          { calendarChange: { before, after } }
+        );
+      } catch (error) {
+        // Another write came first: what it left is judged afresh.
+        if (error instanceof StaleVersionError && attempt < MAX_MERGE_ATTEMPTS) continue;
+        throw error;
+      }
+      if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
+      else await this.onVersionOnly?.(id, version);
+      return;
+    }
   }
 
   /**
@@ -422,6 +533,16 @@ export class GraphService {
 
     const versionRef = await this.graphRepository.rollback(graphId, version, userId);
     await this.onHeadReplaced?.(graphId, 'rollback');
+    if (versionRef.calendarChange) {
+      const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
+      this.announce(graphId, {
+        kind: 'graph',
+        operation: 'update',
+        fields: ['calendar'],
+        name,
+        summary: `Changed the calendar of “${name}”`,
+      });
+    }
     return versionRef;
   }
 

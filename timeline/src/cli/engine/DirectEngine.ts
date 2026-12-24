@@ -6,6 +6,8 @@ import type { GenerationHooks } from '../generator/GenerationHooks';
 import {
   HealthInfo,
   GraphSummaryDto,
+  CalendarChangeDto,
+  CalendarChangeOptions,
   EventDto,
   ArcDto,
   CausalRelationshipDto,
@@ -303,9 +305,18 @@ export class DirectEngine implements IEngine {
     };
   }
 
-  async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
+  async setGraphCalendar(
+    id: string,
+    calendar: CalendarInput | null,
+    { dryRun, ...options }: CalendarChangeOptions = {}
+  ): Promise<CalendarChangeDto> {
     const container = await this.getInitializedContainer();
-    const updated = await container.graphService.updateGraph(id, { calendar });
+    if (dryRun) {
+      const calendarChange = await container.graphService.previewCalendarChange(id, { calendar, ...options });
+      const graph = await container.graphService.getGraph(id);
+      return { ...(await toGraphSummary(container, graph)), dryRun, calendarChange };
+    }
+    const updated = await container.graphService.updateGraph(id, { calendar, ...options });
     return toGraphSummary(container, updated);
   }
 

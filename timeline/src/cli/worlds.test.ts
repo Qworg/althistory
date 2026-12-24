@@ -1103,6 +1103,45 @@ describe('invented worlds', () => {
       expect(cleared.body.data.calendar).toBeUndefined();
     });
 
+    it('asks what to do with dates the new calendar writes differently (#177)', async () => {
+      const made = await cli(['graph', 'create', 'Dated', '--epoch-year', '1000', '--era-label', 'AR']);
+      const id = made.body.data.id as string;
+      created.push(id);
+      const event = await engine.createEvent(id, { description: 'The rising', timestamp: '312 AR' });
+      const set = (...flags: string[]) =>
+        cli(['graph', 'calendar', id, '--epoch-year', '1100', '--era-label', 'AR', ...flags]);
+
+      const refused = await set();
+      expect(refused.code).toBe(ExitCode.GENERAL_ERROR);
+      expect(refused.body.error).toMatchObject({ code: 'CALENDAR_CHANGES_DATES', details: { changed: 1, dates: 1 } });
+      expect(refused.body.error.message).toMatch(
+        /“The rising”: 312 AR would read 212 AR\)\. Nothing was changed\. Give --confirm-date-changes .* or --keep-written-dates/
+      );
+      expect((await set('--confirm-date-changes', '--keep-written-dates')).code).toBe(ExitCode.VALIDATION_FAILED);
+
+      const dry = await set('--dry-run');
+      expect(dry.code).toBe(ExitCode.SUCCESS);
+      expect(dry.body.data).toMatchObject({
+        dryRun: true,
+        calendar: legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' }),
+        calendarChange: {
+          examples: [{ before: '312 AR', after: '212 AR' }],
+          writtenDates: { possible: true, moved: 1 },
+        },
+      });
+
+      // The date kept: the event moves a hundred years on.
+      const kept = await set('--keep-written-dates');
+      expect(kept.body.data.calendar).toEqual(legacyCalendarSet({ epochYear: 1100, eraLabel: 'AR' }));
+      expect((await engine.getEvent(id, event.id)).timestamp).toBe('1411-01-01T00:00:00.000Z');
+      // The moment kept, through the tool an agent has.
+      await expect(callTool(server, 'althistory_set_calendar', { graphId: id, clear: true })).rejects.toThrow(
+        /312 AR would read 1411\)/
+      );
+      await callTool(server, 'althistory_set_calendar', { graphId: id, clear: true, confirmDateChanges: true });
+      expect((await engine.getEvent(id, event.id)).timestamp).toBe('1411-01-01T00:00:00.000Z');
+    });
+
     it('names the months from --month-names, and refuses the wrong count', async () => {
       const months = 'Thaw,Seedfall,Greening,Highsun,Brine,Harvest,Ember,Ashfall,Gale,Dimming,Frost,Deepwinter';
       const made = await cli(['graph', 'create', 'Months', '--epoch-year', '1000', '--month-names', months]);

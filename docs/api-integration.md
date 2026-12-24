@@ -392,6 +392,29 @@ states its own. Responses give each date's place on the
 timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
 the temporal and inference routes take those ISO instants.
 
+**Changing a graph's calendar** (`PUT /api/graphs/:id` with `calendar`, or
+`null` to remove it). A stored date is a moment, so another calendar writes
+the same moments as other dates. With `"dryRun": true` nothing is changed and
+the answer's `calendarChange` says how many of the graph's dates would read
+differently (`changed`, of `dates`), up to five `examples` (`before`,
+`after`), and whether the dates could be kept as written instead
+(`writtenDates`: `possible`, and the `problems` if not). Then choose:
+
+- `"confirmDateChanges": true` keeps the moments: events stay where they are
+  on the timeline and their dates read as the examples say;
+- `"keepDates": "written"` keeps the dates: events and arcs move to where the
+  new calendar puts them, a month or a year to its first moment. It is refused
+  when the new calendar lacks a date (a month of another name, an hour past
+  the day), or when a cause would come after its effect, an arc would end
+  before it starts, or an event or an arc would leave its arc.
+
+Without either, a change under which any date would read differently is a `409`
+(`CALENDAR_CHANGES_DATES`) with the same report in `error.details`; dates that
+cannot be kept are a `409` too (`CALENDAR_DATES_NOT_KEPT`). The change is one
+version of the graph (`calendarChange` in its version says the calendars
+before and after), and rolling back to a version from before it restores the
+calendar with the dates. A graph without dates takes any calendar at once.
+
 **A time range is spelled one way.** In a body it is an object with
 `startTime` and `endTime` (`start` and `end` are read as the same thing), as
 `timeRange` on `POST /api/inference/analyze-clusters` and `/detect-patterns`;

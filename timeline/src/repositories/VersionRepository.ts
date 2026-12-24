@@ -15,6 +15,7 @@ import * as path from 'path';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { NotFoundError } from '@/utils/errors';
 import {
+  CalendarChange,
   ContentObject,
   TreeObject,
   VersionRef,
@@ -77,6 +78,8 @@ export interface TreeSelection {
  * leaves the graph exactly as it was.
  */
 export interface CommitControl {
+  /** The change of the graph's calendars that the version is part of, recorded with it. */
+  calendarChange?: CalendarChange;
   /** Called as each change is written, before the version is recorded. */
   onProgress?(done: number, total: number): void;
   /**
@@ -582,6 +585,8 @@ export class VersionRepository {
       versionRef.mergeParent = mergeParent;
     }
 
+    if (control?.calendarChange) versionRef.calendarChange = control.calendarChange;
+
     // The last point at which a timed-out request can still be refused (the
     // objects and tree written above are content-addressed and unreferenced
     // until the ref lands). From here the version is recorded as a unit: a
@@ -784,7 +789,12 @@ export class VersionRepository {
   /**
    * Rollback to a specific version
    */
-  async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
+  async rollback(
+    graphId: string,
+    targetVersion: number,
+    userId?: string,
+    control?: CommitControl
+  ): Promise<VersionRef> {
     const targetVersionRef = await this.getVersionRef(graphId, targetVersion);
     if (!targetVersionRef) {
       throw new NotFoundError(`Version ${targetVersion} not found`, 'Version', String(targetVersion));
@@ -807,7 +817,10 @@ export class VersionRepository {
       'rollback',
       // Read in Version history; the app speaks of restoring, not rolling back.
       `Restored version ${targetVersion}`,
-      userId
+      userId,
+      undefined,
+      undefined,
+      control
     );
   }
 

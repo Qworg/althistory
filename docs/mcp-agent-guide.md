@@ -349,6 +349,7 @@ Puts the graph back as it was at an earlier version, as a new version. Destructi
 Give a graph a world calendar, change it, or remove it.
 - `graphId` *(required)*
 - `epochYear`, `eraLabel`, `calendarName`, `monthNames`; or `calendar` (a calendar set of any shape); or `clear` set to `true` to remove it. The fields given replace the whole calendar, so a field left out is removed.
+- In a graph that has events, a calendar that makes any date read differently is refused with how many and examples. `dryRun` asks for the same without trying. Then `confirmDateChanges` set to `true` leaves the events where they are on the timeline, and `keepDates` set to `"written"` keeps their dates and moves them (refused, with the reasons, where the new calendar has no such date or an order would break). Show the author the examples and ask which. A rollback to the version before restores the calendar too.
 
 #### `althistory_create_arc`
 An age, era, reign or campaign that holds events.

@@ -202,6 +202,19 @@ a double quote, or a control character; an era label cannot contain a digit.
 flags, and all three take `--calendar-file` instead. `graph calendar`
 replaces the whole calendar, so give everything you want to keep.
 
+A stored date is a moment on the timeline, so another calendar writes the same
+moments as other dates. When any date of the graph would read differently,
+`graph calendar` changes nothing and exits `1` with the code
+`CALENDAR_CHANGES_DATES`, how many dates and up to five of them in `details`.
+Say which to keep: `--confirm-date-changes` leaves every event where it is on
+the timeline, and `--keep-written-dates` moves the events so that their dates
+read as before. The second is refused (`CALENDAR_DATES_NOT_KEPT`, with the
+reasons) when the new calendar lacks one of the dates, or when a cause would
+come after its effect, an arc would end before it starts, or an event or an
+arc would leave the arc it is in. `--dry-run` shows both (`calendarChange` in
+the result). Either change is one version, and `graph rollback` to the one
+before restores the calendar and the dates.
+
 `generate timeline --world <text>` chronicles an invented world from its
 founding instead of turning real history at a point of divergence: give
 `--world`, or `--premise` and `--divergence-point`, never both. The graph gets

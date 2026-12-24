@@ -4,6 +4,7 @@
 
 import type { SimulationDomain } from '@/services/SimulationService';
 import type { WorldCalendarSet } from '@althistory/calendar';
+import type { CalendarChangeReport } from '@/services/calendarChange';
 import type { DroppedRows } from '@/services/ingestion/types';
 
 export type OutputFormat = 'json' | 'ndjson' | 'markdown' | 'plain';
@@ -61,6 +62,19 @@ export interface GraphSummaryDto {
   /** The world's own calendars, when the graph has them (see `@althistory/calendar`). */
   calendar?: WorldCalendarSet;
 }
+
+/** What to do with the dates of a graph given another calendar (docs/specs/world-calendars.md, Req 19). */
+export interface CalendarChangeOptions {
+  /** Say which dates would read differently, and change nothing. */
+  dryRun?: boolean;
+  /** Keep the dates as written, moving the events, rather than the moments. */
+  keepDates?: 'moments' | 'written';
+  /** That dates may read differently; without it such a change is refused. */
+  confirmDateChanges?: boolean;
+}
+
+/** A graph given a calendar; or, of a dry run, the graph as it is and what the calendar would do. */
+export type CalendarChangeDto = GraphSummaryDto & { dryRun?: true; calendarChange?: CalendarChangeReport };
 
 export interface VersionDto {
   /** As `graph rollback` takes it: "v3". */

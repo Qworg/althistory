@@ -154,6 +154,26 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/**
+ * A change of a graph's calendar that needs the caller to choose (#177):
+ * `CALENDAR_CHANGES_DATES`, dates would read differently and that was not
+ * confirmed; or `CALENDAR_DATES_NOT_KEPT`, the dates were to be kept as
+ * written and the new calendar cannot. Nothing was changed. `report` is what
+ * a dry run answers (`CalendarChangeReport`).
+ */
+export class CalendarChangeError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    public readonly code: 'CALENDAR_CHANGES_DATES' | 'CALENDAR_DATES_NOT_KEPT',
+    message: string,
+    public readonly report: object
+  ) {
+    super(message);
+  }
+}
+
 /** Entity ids by kind, as a simulation error reports them. */
 export interface SimulationEntityIds {
   events: string[];
@@ -547,6 +567,8 @@ export class ErrorHandler {
       details.resourceId = error.resourceId;
     } else if (error instanceof GraphBeingCopiedError) {
       details.graphId = error.graphId;
+    } else if (error instanceof CalendarChangeError) {
+      Object.assign(details, error.report);
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;
     } else if (error instanceof SimulationRecordError) {

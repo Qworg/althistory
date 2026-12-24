@@ -656,7 +656,22 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
   try {
     const service = req.container.graphService;
 
-    const request: UpdateGraphRequest = req.body;
+    const { dryRun, ...request }: UpdateGraphRequest & { dryRun?: unknown } = req.body;
+    if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+      throw new ValidationError('dryRun must be true or false', 'dryRun', dryRun);
+    }
+    if (dryRun) {
+      const calendarChange = await service.previewCalendarChange(req.params.id, request);
+      res.json({
+        success: true,
+        data: await withHeadVersion(req.container, await service.getGraph(req.params.id)),
+        dryRun: true,
+        calendarChange,
+        message: 'Nothing was changed: this is what the new calendar would do',
+        requestId: req.requestId,
+      });
+      return;
+    }
     const graph = await service.updateGraph(req.params.id, request);
 
     res.json({

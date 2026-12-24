@@ -306,7 +306,76 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         nullable: true,
         oneOf: [{ $ref: '#/components/schemas/WorldCalendarSet' }, { $ref: '#/components/schemas/SimpleCalendar' }],
       },
+      dryRun: {
+        type: 'boolean',
+        description:
+          'With `calendar`: answer what it would do to the dates (`calendarChange`, beside the unchanged graph in `data`) and change nothing.',
+      },
+      keepDates: {
+        type: 'string',
+        enum: ['moments', 'written'],
+        default: 'moments',
+        description:
+          'With `calendar`: `moments` keeps every event where it is on the timeline, so its date may read differently; `written` keeps the dates as they read, moving the events and arcs, and is refused where that is not possible.',
+      },
+      confirmDateChanges: {
+        type: 'boolean',
+        description:
+          'With `calendar`: that dates may read differently. Without it a change that keeps the moments is refused (409) when any date would.',
+      },
     },
+  },
+  CalendarChange: {
+    type: 'object',
+    description: "What a new calendar does to a graph's dates.",
+    properties: {
+      dates: { type: 'integer', description: 'The dates the graph has: one of an event, two of an arc.' },
+      changed: { type: 'integer', description: 'How many would read differently, the moments kept.' },
+      events: { type: 'integer', description: 'The events they belong to.' },
+      arcs: { type: 'integer', description: 'The arcs they belong to.' },
+      examples: {
+        type: 'array',
+        maxItems: 5,
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['event', 'arc'] },
+            id: { type: 'string' },
+            name: { type: 'string', description: "An event's description, an arc's name." },
+            field: { type: 'string', enum: ['timestamp', 'start_time', 'end_time'] },
+            before: { type: 'string', description: 'The date as it reads now.' },
+            after: { type: 'string', description: 'The date as the new calendar writes the same moment.' },
+          },
+          required: ['type', 'id', 'name', 'field', 'before', 'after'],
+        },
+      },
+      writtenDates: {
+        type: 'object',
+        description: 'The other choice, `keepDates: "written"`.',
+        properties: {
+          possible: { type: 'boolean' },
+          moved: { type: 'integer', description: 'How many dates would move on the timeline.' },
+          problemCount: { type: 'integer' },
+          problems: {
+            type: 'array',
+            maxItems: 5,
+            description:
+              'Why it is not possible: a date the new calendar lacks, a cause that would come after its effect, an arc that would end before it starts, an event or an arc that would leave its arc.',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string', enum: ['event', 'arc', 'link'] },
+                id: { type: 'string' },
+                message: { type: 'string' },
+              },
+              required: ['type', 'id', 'message'],
+            },
+          },
+        },
+        required: ['possible', 'moved', 'problemCount', 'problems'],
+      },
+    },
+    required: ['dates', 'changed', 'events', 'arcs', 'examples', 'writtenDates'],
   },
   BranchGraphRequest: {
     type: 'object',
@@ -403,6 +472,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       label: { type: 'string', description: 'A name the author gave this version.' },
       timestamp: { type: 'string', format: 'date-time' },
       userId: { type: 'string' },
+      calendarChange: {
+        type: 'object',
+        description: "Set when the version changed the graph's calendars; null for none.",
+        properties: {
+          before: { type: 'object', nullable: true },
+          after: { type: 'object', nullable: true },
+        },
+      },
     },
     required: ['version', 'operation', 'timestamp'],
   },

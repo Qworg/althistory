@@ -32,6 +32,19 @@ function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T &
   if (typeof cmdOpts.calendarFile !== 'string') return cmdOpts;
   return { ...cmdOpts, calendar: readUserFileSync(cmdOpts.calendarFile) };
 }
+
+/** The refusal of a calendar that changes dates, with the flags that answer it in place of the API's fields. */
+function withCalendarFlags(error: unknown): unknown {
+  const refused = asCLIError(error);
+  if (refused.code !== 'CALENDAR_CHANGES_DATES') return error;
+  return new CLIError(
+    refused.message.replace(/ Send confirmDateChanges.*$/s, '') +
+      ' Give --confirm-date-changes to keep the events where they are on the timeline, or --keep-written-dates to keep their dates; --dry-run shows what each does.',
+    refused.exitCode,
+    refused.code,
+    refused.details
+  );
+}
 import { formatSuccessJson } from './formatters/jsonFormatter';
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
 
@@ -328,7 +341,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   graphCmd
     .command('calendar <id>')
     .description(
-      "Give a graph an invented world's calendar, which relabels its years (and, with --month-names, its months) when they are shown (the stored dates do not change), or remove it. It replaces the whole calendar, so give every flag to keep"
+      "Give a graph an invented world's calendar, or remove it. It replaces the whole calendar, so give every flag to keep. Where the graph's dates would read differently it asks for --confirm-date-changes or --keep-written-dates; --dry-run shows them"
     )
     .option('--epoch-year <year>', "The stored year that is the world's year 1 (e.g. 1000)")
     .option('--era-label <label>', 'Written after a world year, as in "312 AR"; without one a year reads "Year 312"')
@@ -342,6 +355,15 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags"
     )
     .option('--clear', 'Remove the calendar, so years show as stored')
+    .option('--dry-run', 'Show how many dates would read differently, with examples, and change nothing')
+    .option(
+      '--confirm-date-changes',
+      'Keep every event where it is on the timeline, though its date reads differently in the new calendar'
+    )
+    .option(
+      '--keep-written-dates',
+      'Keep the dates as they are written, moving the events to where the new calendar puts them'
+    )
     .action(
       async (
         id: string,
@@ -352,6 +374,9 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           monthNames?: string;
           calendarFile?: string;
           clear?: boolean;
+          dryRun?: boolean;
+          confirmDateChanges?: boolean;
+          keepWrittenDates?: boolean;
         }
       ) => {
         const opts = program.opts<GlobalCLIOptions>();
@@ -368,7 +393,18 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
             );
           }
           const engine = await ctx.getEngine();
-          const graph = await engine.setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null));
+          if (cmdOpts.confirmDateChanges && cmdOpts.keepWrittenDates) {
+            throw new ValidationErrorCLI('Give either --confirm-date-changes or --keep-written-dates, not both');
+          }
+          const graph = await engine
+            .setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null), {
+              ...(cmdOpts.dryRun ? { dryRun: true } : {}),
+              ...(cmdOpts.keepWrittenDates ? { keepDates: 'written' as const } : {}),
+              ...(cmdOpts.confirmDateChanges ? { confirmDateChanges: true } : {}),
+            })
+            .catch((error) => {
+              throw withCalendarFlags(error);
+            });
           const output = formatOutput(graph, getFormat(opts), engine.mode, {
             durationMs: Date.now() - start,
             graphId: graph.id,

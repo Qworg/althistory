@@ -222,7 +222,11 @@ export class McpServer {
               'Give calendar (calendars of any shape), or epochYear (with eraLabel, calendarName and monthNames if wanted), or clear: true'
             );
           }
-          toolOutput = await this.engine.setGraphCalendar(String(args.graphId), calendar ?? null);
+          toolOutput = await this.engine.setGraphCalendar(String(args.graphId), calendar ?? null, {
+            ...(args.dryRun === true ? { dryRun: true } : {}),
+            ...(args.keepDates === undefined ? {} : { keepDates: args.keepDates as 'moments' | 'written' }),
+            ...(args.confirmDateChanges === true ? { confirmDateChanges: true } : {}),
+          });
           break;
         }
 
