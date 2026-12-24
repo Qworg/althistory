@@ -4,7 +4,7 @@ import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
 import * as warb from '../test/worldArbitraries'
 import type { WorldCalendarSet } from './definition'
-import { calendarIn, compileCalendar, dateAt, daysBeforeYear, formatWorldFields, gregorianDefinition, gregorianTicks, meanUnitMs, positionOf, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
+import { calendarIn, compileCalendar, dateAt, daysBeforeYear, formatWorldFields, gregorianDefinition, gregorianTicks, meanUnitMs, positionOf, splitPosition, worldAxisDays, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
 
 /** A domain as a timeline shows one: milliseconds to tens of thousands of years wide. */
 const domain = fc
@@ -158,6 +158,22 @@ describe('a filter bound in a world calendar (Req 15)', () => {
         // A tick crowds no other: no gap is under half the set's widest, which a restart at each second would make.
         const gaps = ticks.slice(1).map((tick, index) => Number(tick.position - ticks[index]!.position))
         if (gaps.length > 1) expect(Math.min(...gaps) * 2, JSON.stringify(gaps)).toBeGreaterThanOrEqual(Math.max(...gaps))
+      }),
+      arb.runs(300)
+    )
+  })
+
+  it("names an axis's days wherever a tick is not a day's own", () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: -1e9, max: 1e9 }), fc.integer({ min: 1, max: 3e8 }), fc.integer({ min: 2, max: 12 }), (set, from, width, max) => {
+        const calendar = calendarIn(set)
+        const [lo, hi] = [BigInt(from), BigInt(from + width)]
+        const ticks = worldTicks(calendar, [lo, hi], max).map((tick) => tick.position)
+        const day = (at: bigint) => formatWorldFields(calendar, dateAt(calendar, at), 'day')
+        const startsItsDay = (at: bigint) => splitPosition(calendar, at - 1n).axisDay !== splitPosition(calendar, at).axisDay
+        const caption = worldAxisDays(calendar, [lo, hi], ticks)
+        if (ticks.length > 0 && ticks.every(startsItsDay)) expect(caption).toBeNull()
+        else expect(caption).toBe(day(lo) === day(hi) ? day(lo) : `${day(lo)} – ${day(hi)}`)
       }),
       arb.runs(300)
     )

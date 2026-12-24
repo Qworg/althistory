@@ -209,6 +209,13 @@ describe('Help & reference', () => {
       expect(within(panel).getByText(/No terms match/)).toBeInTheDocument()
     })
 
+    it('has one entry for each term', () => {
+      for (const key of ['id', 'term'] as const) {
+        const all = GLOSSARY.map((entry) => entry[key])
+        expect(all.filter((each, at) => all.indexOf(each) !== at)).toEqual([])
+      }
+    })
+
     it('covers the core domain vocabulary', () => {
       const terms = GLOSSARY.map((entry) => entry.term)
       for (const term of [

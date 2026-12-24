@@ -17,6 +17,8 @@ import { historicalYear, formatEventDate } from '@/utils/historicalTime'
 import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
+import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { EditStatusBar } from './EditStatusBar'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 
 export interface ActorPerspectiveViewProps {
@@ -62,6 +64,8 @@ function partialNote(loaded: number, total: number, entry: 'listed' | 'loading' 
 }
 
 export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewProps) {
+  // The toolbar creates events and arcs over this view too.
+  const editHistory = useGraphEditHistory()
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
   const arcsQuery = useArcs()
   const { data: fetchedEvents = [], isLoading: eventsLoading } = eventsQuery
@@ -436,6 +440,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
   return (
     <div className={`space-y-6 ${className}`}>
+      <EditStatusBar history={editHistory} />
+
       {/* Header with actor selection */}
       <div className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
         <div className="flex flex-wrap justify-between items-start gap-4 mb-6">

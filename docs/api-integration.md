@@ -304,9 +304,9 @@ what there is, and names the rest in `unreadable`.
 | `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
 | `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), take back a deletion (`POST /api/events/:id/restore`: the same id, with its links), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
-| `write:arcs` | Create, update and delete arcs. |
+| `write:arcs` | Create, update and delete arcs, and take back a deletion (`POST /api/arcs/:id/restore`: the same id, with its events and child arcs). |
 | `read:relationships` | Read causal links and suggestions. |
-| `write:relationships` | Create, update and delete causal links; `POST /api/inference/simulate` also writes them. |
+| `write:relationships` | Create, update and delete causal links, and take back a deletion (`POST /api/causal/link/:id/restore`: the same id); `POST /api/inference/simulate` also writes them. |
 | `read:graphs`, `write:graphs` | Read, and create/update/delete/restore, graphs. |
 | `export` | Export a graph. |
 | `import` | Import a document into a graph. |
@@ -889,7 +889,7 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |

@@ -2,6 +2,7 @@ import { ArrowLeftIcon, ArrowRightIcon } from '@heroicons/react/24/outline'
 import type { Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
 import { LoadFailed } from '@/components/ui/LoadFailed'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { CausalNeighbour } from './eventInspectorUtils'
 
 export interface EventCausesEffectsProps {
@@ -19,6 +20,8 @@ export interface EventCausesEffectsProps {
    */
   hiddenCauses?: number
   hiddenEffects?: number
+  /** Offers "Add cause" and "Add effect" beside the lists (Req 5.1). */
+  onAdd?: (direction: 'cause' | 'effect') => void
   /** Bring one of those events into view; the line then offers it. */
   onShowHidden?: (direction: 'cause' | 'effect') => void
   /**
@@ -46,6 +49,7 @@ function NeighbourList({
   empty,
   direction,
   onSelectEvent,
+  onAdd,
   hidden = 0,
   onShowHidden,
 }: {
@@ -54,10 +58,12 @@ function NeighbourList({
   empty: string
   direction: 'cause' | 'effect'
   onSelectEvent: (event: Event) => void
+  onAdd?: (direction: 'cause' | 'effect') => void
   hidden?: number
   onShowHidden?: (direction: 'cause' | 'effect') => void
 }) {
   const Icon = direction === 'cause' ? ArrowLeftIcon : ArrowRightIcon
+  const linking = useKeyAccess('write:relationships')
   return (
     <div>
       <h4 className="flex items-center gap-1.5 text-base font-semibold text-ink">
@@ -108,6 +114,16 @@ function NeighbourList({
           )}
         </p>
       )}
+      {onAdd && (
+        <button
+          type="button"
+          onClick={() => onAdd(direction)}
+          {...gated(linking)}
+          className="mt-1.5 rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+        >
+          {direction === 'cause' ? 'Add cause' : 'Add effect'}
+        </button>
+      )}
     </div>
   )
 }
@@ -125,6 +141,7 @@ export function EventCausesEffects({
   layout = 'columns',
   hiddenCauses = 0,
   hiddenEffects = 0,
+  onAdd,
   onShowHidden,
   linksBeyond = 0,
   onShowBeyond,
@@ -152,6 +169,7 @@ export function EventCausesEffects({
         direction="cause"
         onSelectEvent={onSelectEvent}
         hidden={hiddenCauses}
+        onAdd={onAdd}
         onShowHidden={onShowHidden}
       />
       <NeighbourList
@@ -161,6 +179,7 @@ export function EventCausesEffects({
         direction="effect"
         onSelectEvent={onSelectEvent}
         hidden={hiddenEffects}
+        onAdd={onAdd}
         onShowHidden={onShowHidden}
       />
       {linksBeyond > 0 && (

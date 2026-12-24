@@ -6,6 +6,7 @@ import type {
 } from '@/types'
 import { type AxisTime, type WorldCalendarSet, formatDateBound, isSignedShortYear, readDateBound, toAxisTime, toInstant, type DateBoundEdge } from '@althistory/calendar'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
+import { eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import type { FilterState as PanelFilterState } from './FilterPanel'
 
 export type { PanelFilterState }
@@ -17,7 +18,8 @@ export type { PanelFilterState }
  * whole graph (services/eventFilter, #106), and the views then apply all of
  * the filters here to what the server answered: the rest (event types, arc
  * levels, link weight and confidence) have no query parameter, and only
- * narrow what is loaded.
+ * narrow what is loaded. An event that states no confidence passes the
+ * confidence filter: nobody rated it low.
  */
 
 /** Inclusive timestamp for a bound of a date range. Missing/invalid bounds are
@@ -61,6 +63,8 @@ export function filterEvents(events: Event[], filters: FilterState): Event[] {
     if (filters.actors.length > 0 && !filters.actors.includes(event.actor)) return false
     if (filters.targets.length > 0 && !filters.targets.includes(event.target)) return false
     if (!withinRange(event.timestamp, filters)) return false
+    const confidence = eventConfidence(event)
+    if (confidence !== null && confidence < filters.confidenceThreshold) return false
     // `eventTypes` has no backing field on `Event`, so it cannot narrow events.
     return true
   })
@@ -174,6 +178,52 @@ export function boundFromUrl(value: string, edge: DateBoundEdge, calendar: Calen
   if (!calendar || value === '') return value
   const read = readDateBound(value, edge, calendar)
   return read.ok ? read.text : value
+}
+
+// ── The filters in the address ────────────────────────────────────────────
+
+/** The query keys the filters are written under (and the only ones they touch). */
+export const FILTER_URL_KEYS = ['search', 'actors', 'targets', 'eventTypes', 'startDate', 'endDate', 'confidence'] as const
+
+/** Names as one value: separated by commas, a comma inside a name escaped ("Smith\\, Kline"). */
+const joinNames = (names: string[]) => names.map((name) => name.replace(/[\\,]/g, '\\$&')).join(',')
+const splitNames = (value: string | null): string[] =>
+  (value?.match(/(?:\\.|[^\\,])+/g) ?? []).map((name) => name.replace(/\\(.)/g, '$1'))
+
+/** The filters as the address holds them: only the keys that say something. */
+export function filtersToUrl(filters: FilterState, calendar: CalendarArg = getActiveCalendar()): URLSearchParams {
+  const params = new URLSearchParams()
+  const shown = toPanelFilters(filters, calendar)
+  if (shown.searchQuery) params.set('search', shown.searchQuery)
+  if (shown.actors.length > 0) params.set('actors', joinNames(shown.actors))
+  if (shown.targets.length > 0) params.set('targets', joinNames(shown.targets))
+  if (shown.eventTypes.length > 0) params.set('eventTypes', joinNames(shown.eventTypes))
+  if (shown.dateRange?.start) params.set('startDate', boundToUrl(shown.dateRange.start, 'start', calendar))
+  if (shown.dateRange?.end) params.set('endDate', boundToUrl(shown.dateRange.end, 'end', calendar))
+  if (shown.confidenceThreshold > 0) params.set('confidence', shown.confidenceThreshold.toString())
+  return params
+}
+
+/**
+ * The filters an address asks for: what it names, and nothing for the keys it
+ * leaves out, so a link shows what its sender saw. What a link cannot carry
+ * (arc levels, link weights) stays as `current` has it.
+ */
+export function filtersFromUrl(params: URLSearchParams, current: FilterState, calendar: CalendarArg = getActiveCalendar()): FilterState {
+  const start = boundFromUrl(params.get('startDate') ?? '', 'start', calendar)
+  const end = boundFromUrl(params.get('endDate') ?? '', 'end', calendar)
+  const range = { start: fromInputDate(start, 'start', calendar), end: fromInputDate(end, 'end', calendar) }
+  const confidence = Number(params.get('confidence') ?? 0)
+  return {
+    ...current,
+    searchQuery: params.get('search') ?? '',
+    actors: splitNames(params.get('actors')),
+    targets: splitNames(params.get('targets')),
+    eventTypes: splitNames(params.get('eventTypes')),
+    // Either bound alone is a filter (an open-ended range); neither readable is none.
+    dateRange: boundTimestamp(range.start) === null && boundTimestamp(range.end) === null ? null : range,
+    confidenceThreshold: confidence > 0 && confidence <= 1 ? confidence : 0,
+  }
 }
 
 /**

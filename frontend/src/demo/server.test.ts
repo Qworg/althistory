@@ -201,6 +201,29 @@ describe('demo server', () => {
     expect(world.branchPoint).toBe(20)
   })
 
+  it('restores a deleted arc with what it held, and a deleted link, under their own ids', async () => {
+    const { respond } = await load()
+    type Row = { id: string; metadata?: Record<string, unknown> }
+    const read = async (path: string) => (await respond(request('get', path))).data.data as Row[]
+    const byId = (rows: Row[]) => [...rows].sort((a, b) => (a.id < b.id ? -1 : 1))
+    const before = { arcs: byId(await read('/arcs')), events: byId(await read('/events')) }
+    const id = before.events.find((e) => e.metadata?.arcId)!.metadata!.arcId as string
+    await expect(respond(request('post', `/arcs/${id}/restore`, {}))).rejects.toMatchObject({ response: { status: 409 } })
+    await respond(request('delete', `/arcs/${id}`))
+    const restored = await respond(request('post', `/arcs/${id}/restore`, {}))
+    expect(restored.status).toBe(201)
+    expect(restored.data.data).toMatchObject({ arc: { id }, leftEvents: [], leftChildArcs: [] })
+    expect({ arcs: byId(await read('/arcs')), events: byId(await read('/events')) }).toEqual(before)
+    await expect(respond(request('post', '/arcs/never_there/restore', {}))).rejects.toMatchObject({ response: { status: 404 } })
+
+    const links = (await read('/causal/relationships')) as Array<Row & { cause_event_id: string; effect_event_id: string }>
+    const link = links[0]!
+    await respond(request('delete', '/causal/link', { causeEventId: link.cause_event_id, effectEventId: link.effect_event_id, id: link.id }))
+    expect((await respond(request('post', `/causal/link/${link.id}/restore`, {}))).status).toBe(201)
+    expect(byId(await read('/causal/relationships'))).toEqual(byId(links))
+    await expect(respond(request('post', `/causal/link/${link.id}/restore`, {}))).rejects.toMatchObject({ response: { status: 409 } })
+  })
+
   it('restores a deleted event under its own id, with the links it can still have', async () => {
     const { respond } = await load()
     const links = async () => (await respond(request('get', '/causal/relationships'))).data.data as Array<{ id: string; cause_event_id: string; effect_event_id: string }>

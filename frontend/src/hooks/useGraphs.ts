@@ -351,6 +351,11 @@ export function useGraphBranches(id: string | null | undefined) {
   })
 }
 
+/** A write whose dialog just closes says that it was saved. */
+function sayDone(message: string): void {
+  useGlobalStore.getState().addError({ type: 'info', message, passing: true })
+}
+
 /**
  * Hook to create a new graph
  */
@@ -364,6 +369,7 @@ export function useCreateGraph() {
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
       // Add to cache
       queryClient.setQueryData(graphKeys.detail(newGraph.id), newGraph)
+      sayDone(`Created the graph “${newGraph.name}”.`)
     },
   })
 }
@@ -377,8 +383,9 @@ export function useUpdateGraph() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateGraphRequest }) => 
       apiClient.graphs.update(id, data),
-    onSuccess: (updatedGraph) => {
+    onSuccess: (updatedGraph, { data }) => {
       queryClient.setQueryData(graphKeys.detail(updatedGraph.id), updatedGraph)
+      if (data.calendar !== undefined) sayDone(`${data.calendar ? 'Saved' : 'Removed'} the calendar of “${updatedGraph.name}”.`)
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
     },
   })
