@@ -899,6 +899,11 @@ export interface ApiKey {
   lastUsedAt?: string
   expiresAt?: string
   isActive: boolean
+  revokedAt?: string
+  /** The id of the key that made this one; absent on older keys. */
+  createdBy?: string
+  /** The server's own key (ADMIN_API_KEY), which no rate limit applies to. */
+  rateLimitExempt?: boolean
   metadata?: Record<string, unknown>
 }
 
@@ -917,6 +922,7 @@ export interface CreateApiKeyResponse {
   name: string
   permissions: Permission[]
   rateLimit: RateLimitConfig
+  allowedGraphs?: string[] | '*'
   createdAt: string
 }
 
@@ -925,6 +931,9 @@ export interface UpdateApiKeyRequest {
   permissions?: Permission[]
   rateLimit?: Partial<RateLimitConfig>
   allowedGraphs?: string[] | '*'
+  /** A new expiry (ISO 8601, with its zone), or null for none. */
+  expiresAt?: string | null
+  /** `false` revokes the key, for good. */
   isActive?: boolean
 }
 

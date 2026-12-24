@@ -12,8 +12,11 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
+import { OPEN_TOOLBAR_TOOL_EVENT, toolbarAccess, type ToolbarTool } from './toolbarTools'
+import { sayWhyNot, useReadOnlyKey } from '@/hooks/useKeyAccess'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { KeyStatusBadge } from '@/components/api-keys/KeyStatusBadge'
 import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
-import { OPEN_TOOLBAR_TOOL_EVENT, type ToolbarTool } from './toolbarTools'
 import { useCreateArc } from '@/hooks/useAPI'
 import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
@@ -69,6 +72,8 @@ interface ToolbarAction {
   icon: React.ReactNode
   onClick: () => void
   disabled?: boolean
+  /** Disabled because this browser's key may not: `tooltip` says why, and so does pressing it. */
+  withheld?: boolean
   tooltip?: string
   shortcut?: string
   /** A toggle's state: rendered as aria-pressed with the selected styling. */
@@ -120,6 +125,9 @@ const GRAPH_TOOL_ACTION_IDS = new Set(['branch-divergence'])
  * extraction (Ingest) first, as the usual way in, then an export file.
  */
 const BRING_IN_ACTION_IDS = ['ingest-data', 'import-data'] as const
+
+/** The toolbar action each dialog opened from elsewhere belongs to. */
+const TOOL_ACTION_IDS: Record<ToolbarTool, string> = { 'create-event': 'create-event', ingest: 'ingest-data', import: 'import-data' }
 
 /** Shown only when they would do something (their shortcuts still apply). */
 const CONDITIONAL_ACTION_IDS = new Set(['clear-selection', 'clear-filters'])
@@ -516,16 +524,19 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     }
   }, [viewMode, getTimelineActions, getActorPerspectiveActions])
 
+  // What this browser's key may not do is not offered, and says why.
+  const keyInfo = useBrowserKeyStore((state) => state.info)
+  const readOnlyKey = useReadOnlyKey()
   const requireGraph = useCallback(
     (actions: ToolbarAction[]): ToolbarAction[] =>
-      activeGraphId
-        ? actions
-        : actions.map(action =>
-            NEEDS_GRAPH_ACTION_IDS.has(action.id)
-              ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
-              : action
-          ),
-    [activeGraphId]
+      actions.map(action => {
+        const access = toolbarAccess(keyInfo, action.id, Boolean(activeGraphId))
+        if (!access.allowed) return { ...action, disabled: true, withheld: true, tooltip: access.reason }
+        return !activeGraphId && NEEDS_GRAPH_ACTION_IDS.has(action.id)
+          ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
+          : action
+      }),
+    [activeGraphId, keyInfo]
   )
 
   const viewSpecificActions = requireGraph(getViewSpecificActions()).filter(action => !action.hidden)
@@ -563,13 +574,15 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   React.useEffect(() => {
     const handleOpenTool = (event: Event) => {
       const tool = (event as CustomEvent<ToolbarTool>).detail
+      const access = toolbarAccess(useBrowserKeyStore.getState().info, TOOL_ACTION_IDS[tool], Boolean(activeGraphId))
+      if (!access.allowed) return sayWhyNot(access)
       if (tool === 'create-event') setShowCreateEventModal(true)
       else if (tool === 'ingest') setShowIngestionWizard(true)
       else if (tool === 'import') setShowImportWizard(true)
     }
     window.addEventListener(OPEN_TOOLBAR_TOOL_EVENT, handleOpenTool)
     return () => window.removeEventListener(OPEN_TOOLBAR_TOOL_EVENT, handleOpenTool)
-  }, [])
+  }, [activeGraphId])
 
   // Handle keyboard shortcuts
   React.useEffect(() => {
@@ -627,9 +640,11 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     return null
   }
 
+
   const streamingBadge = (
     <StreamingStatusBadge
       status={DEMO_MODE ? 'disconnected' : streamStatus}
+      readOnly={readOnlyKey}
       error={liveDetail}
       revokedReason={liveRevokedReason}
       // The in-browser demo has no server to hear from.
@@ -650,8 +665,9 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
       <button
         key={action.id}
         type="button"
-        onClick={action.onClick}
-        disabled={action.disabled}
+        onClick={action.withheld ? () => sayWhyNot({ allowed: false, reason: action.tooltip }) : action.onClick}
+        disabled={action.disabled && !action.withheld}
+        aria-disabled={action.withheld || undefined}
         aria-pressed={action.pressed}
         className={`
           inline-flex items-center rounded-md text-xs sm:text-sm font-medium
@@ -688,6 +704,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           {viewSpecificActions.map(renderButton)}
           {viewSpecificActions.length > 0 && divider}
           {viewStateActions.map(renderButton)}
+          <KeyStatusBadge className="ml-auto" />
         </div>
       ) : (
         <div className={`flex flex-wrap items-center gap-x-2 gap-y-1.5 ${className}`} role="toolbar" aria-label="View toolbar">
@@ -721,6 +738,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           </div>
 
           {divider}
+          <KeyStatusBadge />
           {streamingBadge}
         </div>
       )}
@@ -737,7 +755,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
                 id: action.id,
                 label: action.label,
                 icon: action.icon,
-                description: withoutShortcut(action.tooltip),
+                description: action.disabled ? action.tooltip : withoutShortcut(action.tooltip),
+                disabled: action.disabled,
                 onClick: action.onClick
               }))
             },
@@ -747,7 +766,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
                 id: action.id,
                 label: action.label,
                 icon: action.icon,
-                description: withoutShortcut(action.tooltip),
+                description: action.disabled ? action.tooltip : withoutShortcut(action.tooltip),
+                disabled: action.disabled,
                 onClick: action.onClick
               }))
             },
@@ -1144,6 +1164,7 @@ function GraphMenu({
               aria-disabled={action.disabled || undefined}
               title={action.tooltip}
               onClick={() => {
+                if (action.withheld) sayWhyNot({ allowed: false, reason: action.tooltip })
                 if (action.disabled) return
                 closeMenu(true)
                 action.onClick()

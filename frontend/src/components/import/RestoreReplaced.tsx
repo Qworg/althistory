@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useRollbackGraph } from '@/hooks/useGraphs'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 
 /**
  * Takes back a "Replace graph" import: restores the version the graph was at
@@ -7,6 +8,7 @@ import { useRollbackGraph } from '@/hooks/useGraphs'
  */
 export function RestoreReplaced({ graphId, version }: { graphId: string; version: number }) {
   const rollback = useRollbackGraph()
+  const changing = useKeyAccess('write:graphs')
   const [savedAs, setSavedAs] = useState<number | null | undefined>(undefined)
   const [failure, setFailure] = useState<string | null>(null)
   // Version 0 is a graph's first, which holds all a branch or an import began
@@ -37,6 +39,7 @@ export function RestoreReplaced({ graphId, version }: { graphId: string; version
             type="button"
             onClick={() => void restore()}
             disabled={rollback.isPending}
+            {...gated(changing)}
             className="mt-2 rounded-md border border-line bg-card px-3 py-1.5 text-sm font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected disabled:cursor-not-allowed disabled:opacity-50"
           >
             {rollback.isPending ? 'Restoring…' : `Restore version ${version}`}

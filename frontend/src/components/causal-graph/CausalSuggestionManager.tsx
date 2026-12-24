@@ -1,3 +1,4 @@
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { DialogNotices } from '@/components/modals/DialogNotices'
 import { Portal } from '@/components/ui/Portal'
@@ -63,6 +64,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
   recentlyRejected = null,
   onUndoReject
 }) => {
+  const linking = useKeyAccess('write:relationships')
   const [selectedSuggestion, setSelectedSuggestion] = useState<SuggestionWithState | null>(null)
   const [showFeedbackModal, setShowFeedbackModal] = useState(false)
   const [feedbackForm, setFeedbackForm] = useState<SuggestionFeedback>(createInitialFeedback())
@@ -249,6 +251,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                     <button
                       onClick={() => acceptSuggestion(suggestion)}
                       disabled={suggestion.isProcessing}
+                      {...gated(linking)}
                       className="px-3 py-1 bg-success text-on-accent text-sm rounded-md hover:bg-success/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
                       {suggestion.isProcessing ? 'Creating...' : 'Accept'}
@@ -256,6 +259,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                     <button
                       onClick={() => onSuggestionReject?.(suggestion)}
                       disabled={suggestion.isProcessing}
+                      {...gated(linking)}
                       className="px-3 py-1 bg-danger text-on-accent text-sm rounded-md hover:bg-danger/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                     >
                       Reject

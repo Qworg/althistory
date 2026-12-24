@@ -28,6 +28,12 @@
  * with capped exponential backoff instead of waiting for another
  * offline->online transition. Nothing runs when the device is offline.
  *
+ * Refused to the key (403)
+ * ------------------------
+ * The write stays queued with its graph's later writes until this browser uses
+ * another key, or the person tries again or discards them (`HeldPrompt.tsx`).
+ * Other graphs' writes go on being sent.
+ *
  * Which writes are covered
  * ------------------------
  * Event, arc, and causal-link create/update/delete through the mutation hooks
@@ -47,6 +53,14 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { getTabGraphId } from '@/services/activeGraph'
+import {
+  announceBrowserKey,
+  currentApiKey,
+  isCurrentKeyRefused,
+  noteKeyRefused,
+  onBrowserKeyEvent,
+} from '@/services/currentApiKey'
+import { keyRefusalText } from '@/services/keyRefusals'
 import { API_BASE_URL } from '@/services/apiBaseUrl'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
@@ -64,9 +78,11 @@ import {
   type QueuedMutation,
 } from './mutationQueue'
 import { applyMetadataPatch } from './metadataPatch'
+import { countOfChanges, describeChange, describeChanges } from './queuedChange'
 import {
   HttpMutationError,
   getHttpStatus,
+  mayBeSameGraph,
   replayMutationQueue,
   type MutationSender,
   type RejectedMutation,
@@ -94,6 +110,9 @@ async function graphIsDeleted(response: Response): Promise<boolean> {
     return false
   }
 }
+
+/** Why a write is held whose graph this browser's key may not open. */
+const HELD_ELSEWHERE = 'This browser’s key is limited to other graphs.'
 
 /** Marks a 404 whose cause is that the write's graph no longer exists. */
 const GRAPH_GONE_PREFIX = 'graph-gone:'
@@ -136,14 +155,11 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       [CLIENT_ID_HEADER]: CLIENT_ID,
     }
     // The same credential the API client sends (see `services/api.ts`).
-    let token: string | null | undefined
-    try {
-      token =
-        localStorage.getItem('api_key') ||
-        localStorage.getItem('auth_token') ||
-        (import.meta.env?.VITE_API_KEY as string | undefined)
-    } catch {
-      token = (import.meta.env?.VITE_API_KEY as string | undefined) ?? null
+    const token = currentApiKey()
+    if (token && isCurrentKeyRefused()) {
+      // Not offered to the server again and again; the write waits for another key.
+      noticeReplayUnauthorized(token)
+      throw new HttpMutationError(401, `${mutation.method} ${mutation.url} was not sent: the server refused this key`)
     }
     if (token) {
       headers.Authorization = `Bearer ${token}`
@@ -155,7 +171,21 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
       if (response.ok) return response
 
-      if (response.status === 401) noticeReplayUnauthorized(token ?? '')
+      if (response.status === 401) {
+        noticeReplayUnauthorized(token ?? '')
+        // Recorded as the API client records it, so that neither offers this key again.
+        if (token && (await refusalOf(response)).code === 'KEY_INVALID') noteKeyRefused(token)
+      }
+      if (response.status === 403) {
+        const { code, message } = await refusalOf(response)
+        // The answer is about a key this browser no longer uses: ask with the new one.
+        if (token !== currentApiKey()) throw new HttpMutationError(401, `${method} ${mutation.url} was refused to an earlier key`)
+        // The key may have been narrowed: ask again what it may do, as the API client does.
+        if (token && code === 'PERMISSION_DENIED') announceBrowserKey('denied')
+        // "This one" would be read as the open graph, which may be another.
+        const reason = code === 'GRAPH_ACCESS_DENIED' ? HELD_ELSEWHERE : keyRefusalText(403, code, message)
+        throw new HttpMutationError(403, `${method} ${mutation.url} failed with status 403`, reason ?? undefined)
+      }
       if (response.status === 404 && mutation.graphId) {
         // A 404 can be the item or the graph. Ask which, so the notice does not
         // blame the wrong one.
@@ -271,7 +301,7 @@ export async function submitMutation<T>(
   // Ordering: never send over the top of queued work, and never send while a
   // replay pass is walking the queue. Not in the demo, which never replays: a
   // queue an earlier version left there would hold every write behind it.
-  if (!DEMO_MODE && (getQueueSize() > 0 || replayInFlight !== null)) return queueWrite()
+  if (!DEMO_MODE && (replayInFlight !== null || waitsBehindQueue(graphId))) return queueWrite()
 
   try {
     return { delivery: 'sent', value: await options.send(input) }
@@ -311,18 +341,28 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string): void {
+function addNotification(message: string, type: 'network' | 'request' = 'network'): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type: 'network', message })
+  addError({ type, message })
 }
 
 function notifyQueuedWrite(isOffline: boolean): void {
   addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE)
 }
 
+/** The error code and message in a refused answer's body, where it has them. */
+async function refusalOf(response: Response): Promise<{ code?: string; message?: string }> {
+  const body: unknown = await response.clone().json().catch(() => null)
+  const { code, message } = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error ?? {}
+  return {
+    ...(typeof code === 'string' ? { code } : {}),
+    ...(typeof message === 'string' ? { message } : {}),
+  }
+}
+
 const REPLAY_UNAUTHORIZED_MESSAGE =
-  'Saved changes could not be sent: the server refused the API key (HTTP 401). They stay on this device and are retried; set a valid API key to send them.'
+  'Saved changes could not be sent: the server refused the API key (HTTP 401). They stay on this device; use another key in Settings, under This browser’s key, to send them.'
 
 // One 401 notice per credential per session: a retry that fails the same way
 // after the person dismissed it must not bring it back every minute.
@@ -331,7 +371,7 @@ const unauthorizedNoticedFor = new Set<string>()
 function noticeReplayUnauthorized(key: string): void {
   if (unauthorizedNoticedFor.has(key)) return
   unauthorizedNoticedFor.add(key)
-  addNotification(REPLAY_UNAUTHORIZED_MESSAGE)
+  addNotification(REPLAY_UNAUTHORIZED_MESSAGE, 'request')
 }
 
 /** Forget which credentials were announced (tests). */
@@ -340,30 +380,88 @@ export function resetReplayNotices(): void {
 }
 
 function formatRejection(rejected: RejectedMutation): string {
-  const { mutation } = rejected
+  const change = describeChange(rejected.mutation)
   if (rejected.status === 404 && rejected.message.startsWith(GRAPH_GONE_PREFIX)) {
-    return `A queued change (${mutation.method} ${mutation.url}) was not synced: the graph it was made in no longer exists. It was removed from the queue.`
-  }
-  if (rejected.status === 403) {
-    return `A queued change (${mutation.method} ${mutation.url}) was refused: the API key lacks permission to write (HTTP 403). It was not synced and has been removed from the queue.`
+    return `A queued change was not synced: ${change}. The graph it was made in no longer exists. It was removed from the queue.`
   }
   if (rejected.skippedDependent) {
-    return `Skipped a queued ${mutation.method} ${mutation.url}: an earlier change to the same item was rejected.`
+    return `Skipped a queued change: ${change}. An earlier change to the same item was rejected.`
   }
   const status = rejected.status !== null ? ` (HTTP ${rejected.status})` : ''
-  return `A queued change (${mutation.method} ${mutation.url}) was rejected by the server${status} and was not synced.`
+  return `A queued change was rejected by the server${status} and was not synced: ${change}.`
 }
 
 // ---------------------------------------------------------------------------
 // Replay
 // ---------------------------------------------------------------------------
 
-/** Mirror the queue's size, and how much of it predates graph recording, into the store. */
+/**
+ * The graphs whose queued writes the server refused to this browser's key (403),
+ * with why. For that key only: another may be allowed them. In memory, so a
+ * reload asks the server once more.
+ */
+const holds: { key: string | null; graphs: Map<string | null | undefined, string> } = { key: null, graphs: new Map() }
+
+function heldGraphs(): Map<string | null | undefined, string> {
+  const key = currentApiKey()
+  if (holds.key !== key) {
+    holds.key = key
+    holds.graphs.clear()
+  }
+  return holds.graphs
+}
+
+const isHeld = (mutation: QueuedMutation): boolean =>
+  !isUnscoped(mutation) && [...heldGraphs().keys()].some((graphId) => mayBeSameGraph(graphId, mutation.graphId))
+
+/** Whether a write to `graphId` has to wait its turn: queued work is ahead of it that is not held for another graph's sake. */
+function waitsBehindQueue(graphId: string | null): boolean {
+  return getQueuedMutations().some((mutation) => !isHeld(mutation) || mayBeSameGraph(mutation.graphId, graphId))
+}
+
+/** Whether a pass has anything to send: writes neither held nor behind one with no known graph. */
+function hasSendable(): boolean {
+  const queue = getQueuedMutations()
+  const decision = queue.findIndex(isUnscoped)
+  return (decision === -1 ? queue : queue.slice(0, decision)).some((mutation) => !isHeld(mutation))
+}
+
+/** Ask again for the held writes: the key changed, or the person says it may send them now. */
+export function retryHeldMutations(): void {
+  heldGraphs().clear()
+  retryAttempt = 0
+  cancelScheduledReplay()
+  syncQueueCounts()
+  if (isOnline() && getQueueSize() > 0) void replayQueuedMutations(activeSyncOptions ?? {})
+}
+
+/** The person gave up the held writes. One notice names them. */
+export function discardHeldMutations(): number {
+  const held = getQueuedMutations().filter(isHeld)
+  for (const mutation of held) removeMutation(mutation.id)
+  heldGraphs().clear()
+  syncQueueCounts()
+  if (held.length > 0) {
+    useGlobalStore.getState().addError({
+      type: 'info',
+      message: `Discarded ${countOfChanges(held.length)} saved on this device: ${describeChanges(held)}.`,
+    })
+  }
+  return held.length
+}
+
+/** Mirror the queue's size, how much of it predates graph recording and how much is held, into the store. */
 function syncQueueCounts(): void {
   const queue = getQueuedMutations()
   const state = useGlobalStore.getState()
   state.setPendingMutationCount(queue.length)
   state.setUnscopedMutationCount(queue.filter(isUnscoped).length)
+  const count = queue.filter(isHeld).length
+  const reason = [...new Set(heldGraphs().values())].join(' ')
+  const before = state.heldMutations
+  if (count === 0 ? before !== null : before?.count !== count || before.reason !== reason) {
+    state.setHeldMutations(count === 0 ? null : { count, reason })
+  }
 }
 
 /**
@@ -502,8 +600,14 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     // A write queued before the graph was recorded waits for the person's
     // choice (send to the open graph, or discard), not for a retry.
     holdWhen: isUnscoped,
+    heldGraphs: [...heldGraphs().keys()],
+    onHeld: ({ graphId }, error) => {
+      const reason = error instanceof HttpMutationError ? error.reason : undefined
+      heldGraphs().set(graphId, reason ?? 'The server did not allow this browser’s key to make them.')
+    },
     onRejected: (rejected) => {
-      addNotification(formatRejection(rejected))
+      // The server answered: refused, not a failed connection.
+      addNotification(formatRejection(rejected), rejected.status === null ? 'network' : 'request')
     },
     onStorageError: (error) => {
       // The write was sent but is still on disk, so it may be sent again.
@@ -531,8 +635,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     if (result.replayed.length > 0) refreshAfterReplay(options.queryClient ?? activeSyncOptions?.queryClient)
     if (activeSyncOptions === null) return
     // Held writes wait for a decision; a pass or a retry would change nothing.
-    if (result.held) return
-    if (!isOnline() || result.remaining === 0) {
+    if (!isOnline() || !hasSendable()) {
       retryAttempt = 0
       return
     }
@@ -582,6 +685,12 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
     }
   })
 
+  // Another key may send what this one may not, and a refused one that works
+  // again what has waited for it.
+  const unsubscribeKey = onBrowserKeyEvent((event) => {
+    if (event === 'changed' || event === 'accepted') retryHeldMutations()
+  })
+
   // Pick up anything left from a previous session if we are already online.
   if (isOnline() && getQueueSize() > 0) {
     void replayQueuedMutations(options)
@@ -592,5 +701,7 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
     cancelScheduledReplay()
     unsubscribeQueue()
     unsubscribeConnectivity()
+    unsubscribeKey()
+    heldGraphs().clear()
   }
 }

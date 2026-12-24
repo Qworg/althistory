@@ -834,6 +834,30 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
 }
 
 /**
+ * Refuse a key limited to certain graphs a request that makes a new graph:
+ * a new graph is not among the key's graphs and is never added to them, so the
+ * key could not open, change or delete what it had made. `makes` says whether
+ * this request does (always, when left out).
+ */
+export function authorizeNewGraph(makes: (req: AuthenticatedRequest) => boolean = () => true): RequestHandler {
+  return (req, res, next) => {
+    const apiKey = (req as AuthenticatedRequest).apiKey;
+    if (!apiKey || apiKey.allowedGraphs === '*' || !makes(req as AuthenticatedRequest)) {
+      next();
+      return;
+    }
+    sendError(
+      req,
+      res,
+      403,
+      'NEW_GRAPH_OUTSIDE_KEY_SCOPE',
+      'This API key is limited to certain graphs, so it could not open a new one. ' +
+        'Use a key that may open every graph.'
+    );
+  };
+}
+
+/**
  * Rate limiting middleware - enforces rate limits for authenticated requests
  */
 export function rateLimit(customConfig?: Partial<RateLimitConfig>) {

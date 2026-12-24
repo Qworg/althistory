@@ -34,6 +34,7 @@ import {
   asyncHandler,
   authenticate,
   authorizeGraphAccess,
+  authorizeNewGraph,
   rateLimit,
   requireAuth,
   requireGraphId,
@@ -82,6 +83,9 @@ function authorizeGeneration(kind: GenerationKind): RequestHandler {
     );
   };
 }
+
+/** Whether a run makes its graph: a dry run only shows what it would write. */
+const keepsResult = (req: AuthenticatedRequest): boolean => bodyOf(req).dryRun !== true;
 
 const authenticated: RequestHandler[] = [authenticate as RequestHandler, requireAuth as RequestHandler];
 const startRate = rateLimit() as RequestHandler;
@@ -177,6 +181,7 @@ generateRoutes.post(
   ...authenticated,
   authorizeGeneration('timeline'),
   startRate,
+  authorizeNewGraph(keepsResult),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const body = bodyOf(req);
     const style = readString(body, 'style', 20);
@@ -218,6 +223,7 @@ generateRoutes.post(
   ...authenticated,
   authorizeGeneration('branch'),
   startRate,
+  authorizeNewGraph(keepsResult),
   resolveGraphContext() as RequestHandler,
   authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
