@@ -349,9 +349,8 @@ Clients that must not depend on the active graph should always send
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
-that is omitted (or `mode` is `create-new`), which a key restricted to some
-graphs may not do. Such a key also gets `403` for a `targetGraphId` (or, on
-`validate-incremental`, a `graphId`) outside them, and
+that is omitted, or when `mode` is `create-new` (which a key restricted to some graphs may not do). Such a key
+also gets `403` for a `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
 
 **What an import's `mode` does.** Left out, it is `merge` when `targetGraphId` is

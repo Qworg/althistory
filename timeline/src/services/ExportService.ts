@@ -11,7 +11,14 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
-import { type ExportAdjustments, type GraphProblem, type SettledGraph, missingGraphs, settleGraph } from './exportable';
+import {
+  type ExportAdjustments,
+  type GraphProblem,
+  type SettledGraph,
+  type SettleOptions,
+  missingGraphs,
+  settleGraph,
+} from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
 import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
@@ -431,13 +438,13 @@ export class ExportService {
     data: ResolvedGraphData,
     graphId: string,
     calendar: WorldCalendarSet | undefined,
-    when?: (date: Date) => string
+    said: Pick<SettleOptions, 'when' | 'everyFault'> = {}
   ): Promise<SettledGraph> {
     return settleGraph(scoped, {
+      ...said,
       graphId,
       arcs: data.arcs,
       calendar,
-      when,
       missingGraphs: await missingGraphs(scoped, graphId, (id) => this.graphIsThere(id)),
     });
   }
@@ -1005,10 +1012,15 @@ export class ExportService {
    * What an export of some contents of a graph would have to change or leave
    * out, without reading or writing the graph: a merge asks before it commits.
    * Said to the person merging, so its dates are as the graph shows them.
+   * `everyFault` finds what a record's first fault hides, too.
    */
-  async problemsOf(graph: Pick<IGraph, 'id' | 'calendar'>, data: ResolvedGraphData): Promise<GraphProblem[]> {
+  async problemsOf(
+    graph: Pick<IGraph, 'id' | 'calendar'>,
+    data: ResolvedGraphData,
+    everyFault = false
+  ): Promise<GraphProblem[]> {
     const when = (date: Date): string => formatHistoricalTimestamp(date, 'en-US', graph.calendar ?? null);
-    return (await this.settle(data, data, graph.id, graph.calendar, when)).problems;
+    return (await this.settle(data, data, graph.id, graph.calendar, { when, everyFault })).problems;
   }
 
   private convertToExportFormat(data: ResolvedGraphData): ExportData {

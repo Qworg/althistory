@@ -776,8 +776,10 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
   const targetGraphAccess = createGraphAccessMiddleware(config, 'targetGraphId');
   const graphAccess = createGraphAccessMiddleware(config, 'graphId');
-  // `create-new`, the mode taken when none is given, makes a graph.
-  const newGraphAccess = authorizeNewGraph(({ body }) => (body?.mode ?? 'create-new') === 'create-new');
+  // `create-new` makes a graph, and is the mode taken when neither a mode nor a target is given.
+  const newGraphAccess = authorizeNewGraph(
+    ({ body }) => (body?.mode ?? defaultMode(body?.targetGraphId)) === 'create-new'
+  );
   const queryTargetAccess = createGraphAccessMiddleware(config, 'targetGraphId', 'query');
   // A graph a copy is still filling takes no import until the copy completes (#47).
   const notBeingCopied =
