@@ -245,6 +245,25 @@ export class GraphBusyError extends AppError {
 }
 
 /**
+ * A write gives a date as an instant (ISO 8601) that was read with calendars
+ * the graph no longer has (#177): in the calendars it has now, the instant may
+ * be another date than the person meant. Nothing was saved.
+ */
+export class CalendarChangedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+  readonly code = 'CALENDAR_CHANGED';
+  readonly passThrough = true;
+
+  constructor(public readonly graphId: string) {
+    super(
+      "The graph's calendar has changed since this date was read, so it could now name another day. " +
+        'Nothing was saved. Check the date and try again.'
+    );
+  }
+}
+
+/**
  * A cloud graph's live data is being rebuilt from its version head, and the
  * last attempt in this process failed (#87): it may be half cleared, so it is
  * not served until a rebuild succeeds. Each request after a short wait tries
@@ -601,6 +620,8 @@ export class ErrorHandler {
       details.notVersioned = error.notVersioned;
     } else if (error instanceof GraphRepairFailedError) {
       details.code = error.code;
+      details.graphId = error.graphId;
+    } else if (error instanceof CalendarChangedError) {
       details.graphId = error.graphId;
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;

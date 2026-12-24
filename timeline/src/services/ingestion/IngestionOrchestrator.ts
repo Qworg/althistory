@@ -535,7 +535,7 @@ export class IngestionOrchestrator {
      * them: the reviewer's dates are read and checked with these, not the
      * ones (if any) the job was extracted with. Left out, the job's.
      */
-    target?: { calendar?: WorldCalendarSet },
+    target?: { calendar?: WorldCalendarSet; /** The graph's `calendarMark` when they were read. */ readAt?: number },
     /** Makes the graph to write into, once the approval has passed every check. */
     newGraph?: NewTargetGraph
   ): Promise<ImportResult> {
@@ -613,7 +613,9 @@ export class IngestionOrchestrator {
           });
         };
         // One turn on the graph, so what it is said to repeat is what the import found there.
-        result = await (graphId ? withGraphWrite(graphId, run) : run());
+        result = await (graphId
+          ? withGraphWrite(graphId, run, { datesReadAt: created ? undefined : target?.readAt })
+          : run());
         if (result.success && repeated > 0) {
           result.warnings = [
             ...(result.warnings ?? []),

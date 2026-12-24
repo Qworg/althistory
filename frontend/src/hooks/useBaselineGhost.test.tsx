@@ -110,7 +110,7 @@ describe('useBaselineGhost', () => {
     })
 
     it('takes the divergence from the branch\'s own changes, not from what the baseline gained since', async () => {
-      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue(shared)
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared })
       const { result } = renderHook(() => useBaselineGhost([...shared, declaration]), { wrapper })
 
       await waitFor(() => expect(result.current.pointOfDivergence).not.toBeNull())

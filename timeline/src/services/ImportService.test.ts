@@ -2662,6 +2662,13 @@ describe('ImportService', () => {
         conflictResolution: 'skip',
       });
       expect(warned(quiet)).toEqual([]);
+      // A document without dates has none that could be of another calendar.
+      const vael = await repository.create({ name: 'Vael', calendar: VAEL as never });
+      const into = { mode: 'merge' as const, graphId: vael.id, conflictResolution: 'skip' as const };
+      expect(warned(await importService.preview(withDates([]), into))).toEqual([]);
+      const other = { ...into, graphId: plain.id };
+      expect(warned(await importService.preview(withDates([], VAEL), other))).toEqual([]);
+      expect(warned(await importService.executeImport(withDates([], VAEL), other))).toEqual([]);
     });
 
     it("reads a document going into an existing graph with that graph's calendars", async () => {

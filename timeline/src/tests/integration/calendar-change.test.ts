@@ -11,11 +11,16 @@ import express, { Express } from 'express';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { type WorldCalendarSet, formatHistoricalEnd, formatHistoricalTimestamp } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  calendarStamp,
+  formatHistoricalEnd,
+  formatHistoricalTimestamp,
+} from '@althistory/calendar';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
-import { errorHandler, injectContainer } from '@/api/middleware';
+import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
 
 const world = (months: string[], change: object = {}, dayLength = 108_000): WorldCalendarSet => ({
   version: 2,
@@ -334,14 +339,249 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     const { graphId } = await history();
     const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
     await change(graphId, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
-    const repository = container.graphRepository as unknown as { refreshMetadata(id: string): Promise<void> };
+    const repository = container.graphRepository as unknown as {
+      refreshMetadata(id: string, ...rest: unknown[]): Promise<void>;
+    };
     const refresh = repository.refreshMetadata.bind(repository);
-    vi.spyOn(repository, 'refreshMetadata').mockImplementationOnce(async (id) => {
+    vi.spyOn(repository, 'refreshMetadata').mockImplementationOnce(async (id, ...rest) => {
       await container.graphRepository.commitChanges(id, { added: [], modified: [], deleted: [] }, 'update', 'Another');
-      return refresh(id);
+      return refresh(id, ...rest);
     });
     await container.graphRepository.rollback(graphId, version);
     expect((await state(graphId)).calendar?.dayLength).toBe(VAEL.dayLength);
+  });
+
+  /** Start `change`, and send the others once it reads the graph, or rebuilds the live store: they wait their turn behind it. */
+  async function during<T>(
+    change: () => PromiseLike<unknown>,
+    others: () => Array<PromiseLike<T>>,
+    step: 'reads' | 'rebuilds' = 'reads'
+  ): Promise<T[]> {
+    const repository =
+      step === 'reads'
+        ? (container.graphService as unknown as { graphRepository: Container['graphRepository'] }).graphRepository
+        : container.graphRepository;
+    const checkout = repository.checkout.bind(repository);
+    let begin!: () => void;
+    const begun = new Promise<void>((resolve) => (begin = resolve));
+    const spy = vi.spyOn(repository, 'checkout').mockImplementationOnce(async (...args) => {
+      begin();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return checkout(...args);
+    });
+    try {
+      const changing = Promise.resolve(change());
+      // Sent from here, not from within the change: what it calls is part of its turn.
+      await begun;
+      const sent = others().map((other) => Promise.resolve(other));
+      await changing;
+      return await Promise.all(sent);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it.each(['reads', 'rebuilds'] as const)(
+    'refuses an edit whose date was read before a change it waited for, and applies the rest after it (M1, sent while it %s)',
+    async (step) => {
+      const { graphId, rise, flood, census } = await history();
+      const before = await state(graphId);
+      const put = (id: string, body: object) => call('put', `/api/events/${id}`, graphId, body);
+      const [instant, batch, written, words] = await during(
+        () => change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200),
+        () => [
+          put(rise, { timestamp: '1312-01-05T00:00:00.000Z' }),
+          call('post', '/api/batch/transaction', graphId, {
+            operations: [{ type: 'update_event', data: { id: rise, timestamp: '1312-01-05T00:00:00.000Z' } }],
+          }),
+          put(flood, { timestamp: 'Thaw 5, 312 AR' }),
+          put(census, { description: 'A long census' }),
+        ],
+        step
+      );
+      for (const refused of [instant!, batch!]) {
+        expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+        expect(refused.body.error).toMatchObject({ code: 'CALENDAR_CHANGED', details: { graphId } });
+      }
+      expect([written!.status, words!.status]).toEqual([200, 200]);
+      // Each date as it was, but the one written anew, which is read in the new calendar.
+      expect((await state(graphId)).dates).toEqual({
+        'The waters rise': before.dates['The waters rise'],
+        'The low city floods': 'Thaw 5, 312 AR',
+        'A long census': before.dates['A census'],
+      });
+      // Read after the change, it is a date like any other.
+      const { moments } = await state(graphId);
+      await put(rise, { timestamp: moments['The waters rise'] }).expect(200);
+    }
+  );
+
+  it('refuses a date read with other calendars than the graph has, when the client says so (M1)', async () => {
+    const { graphId, rise } = await history();
+    const { moments } = await state(graphId);
+    const timestamp = moments['The waters rise'];
+    const put = (stamp: string, body: object) =>
+      call('put', `/api/events/${rise}`, graphId, body).set('X-Graph-Calendar', stamp);
+    await put(calendarStamp(VAEL), { timestamp }).expect(200);
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    const after = await state(graphId);
+    expect((await put(calendarStamp(VAEL), { timestamp }).expect(409)).body.error.code).toBe('CALENDAR_CHANGED');
+    await put('gregorian', { timestamp }).expect(409);
+    // What gives no instant says nothing that the calendars could change.
+    await put(calendarStamp(VAEL), { actor: 'C' }).expect(200);
+    await put(calendarStamp(VAEL), { timestamp: 'Lowtide 4, 312 AR, 13:50' }).expect(200);
+    expect(await state(graphId)).toEqual(after);
+  });
+
+  it('leaves the calendar of the last of two writes that follow each other (M2)', async () => {
+    const { graphId } = await history();
+    const before = await state(graphId);
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    const [back] = await during(
+      () => change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200),
+      () => [call('post', `/api/graphs/${graphId}/rollback/${version}`, graphId, {})]
+    );
+    expect(back!.status).toBe(200);
+    expect(await state(graphId)).toEqual(before);
+
+    const longer = world(MONTHS, {}, 129_600);
+    const [second] = await during(
+      () => change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200),
+      () => [change(graphId, { calendar: longer, keepDates: 'written' })]
+    );
+    expect(second!.status).toBe(200);
+    const after = await state(graphId);
+    expect(after.calendar?.dayLength).toBe(129_600);
+    expect(after.dates).toEqual(before.dates);
+  });
+
+  it('keeps a new name given while the calendar changes (M2)', async () => {
+    const { graphId } = await history();
+    await during(
+      () => change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200),
+      () => [change(graphId, { name: 'Vael renamed' }).expect(200)]
+    );
+    const graph = await container.graphService.getGraph(graphId);
+    expect([graph.name, graph.calendar?.dayLength]).toEqual(['Vael renamed', 86_400]);
+  });
+
+  it('reads and exports an old version in the calendars it had (M4)', async () => {
+    const { graphId, flood } = await history();
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    const reads = ({ calendar, events }: { calendar: WorldCalendarSet; events: Array<Record<string, string>> }) =>
+      formatHistoricalTimestamp(events.find((event) => event.id === flood)!.timestamp!, 'en-US', calendar);
+    for (const [at, dayLength] of [
+      [version, VAEL.dayLength],
+      [version + 1, 86_400],
+      [undefined, 86_400],
+    ] as const) {
+      const query = at === undefined ? '' : `?version=${at}`;
+      const { data } = (await call('get', `/api/graphs/${graphId}/data${query}`, graphId).expect(200)).body;
+      expect(data.calendar.dayLength).toBe(dayLength);
+      expect(reads(data)).toBe('Thaw 4, 312 AR');
+      const exported = await container.exportService.exportGraph({
+        graphId,
+        scope: 'full',
+        includeProvenance: false,
+        embedReferences: false,
+        ...(at === undefined ? {} : { version: at }),
+      });
+      const { metadata, data: contents } = exported.export as unknown as {
+        metadata: { calendar: WorldCalendarSet };
+        data: { events: Array<Record<string, string>> };
+      };
+      expect(metadata.calendar.dayLength).toBe(dayLength);
+      expect(reads({ calendar: metadata.calendar, events: contents.events })).toBe('Thaw 4, 312 AR');
+    }
+    const plain = await history(null);
+    const { data } = (await call('get', `/api/graphs/${plain.graphId}/data`, plain.graphId).expect(200)).body;
+    expect(data.calendar).toBeNull();
+  });
+
+  it('offers only what would be done in a refusal (L5), and clips long names (L4)', async () => {
+    const message = async (graphId: string, calendar: WorldCalendarSet | null) =>
+      (await change(graphId, { calendar }).expect(409)).body.error.message as string;
+    const { graphId, rise } = await history();
+    expect(await message(graphId, SHORT_DAYS)).toContain('or keepDates: "written" to keep their dates.');
+    const lacking = await message(graphId, world(['Lowtide', 'Greywater', 'Melt', 'Seedtide']));
+    expect(lacking).not.toContain('keepDates');
+    expect(lacking).toContain('has no month "Thaw"');
+    // The same day written another way: nothing to choose.
+    const relabelled = world(MONTHS, { notation: { date: '{day} {month} {year}' } });
+    const same = await change(graphId, { calendar: relabelled, dryRun: true }).expect(200);
+    expect(same.body.calendarChange.changed).toBeGreaterThan(0);
+    expect(same.body.calendarChange.writtenDates).toMatchObject({ possible: true, moved: 0 });
+    const only = await message(graphId, relabelled);
+    expect(only).toContain('They stay the same dates');
+    expect(only).not.toContain('keepDates');
+    await call('put', `/api/events/${rise}`, graphId, { description: `The waters ${'rise '.repeat(60)}` }).expect(200);
+    const long = await message(graphId, null);
+    expect(long).toMatch(/The waters rise [a-z ]+\.\.\.”/);
+    expect(long.length).toBeLessThan(500);
+  });
+
+  it('names the dates of an ordinary history, and one known by its year, in what it refuses (L2, L6)', async () => {
+    const reason = async (sent: PromiseLike<{ status: number; body: unknown }>) => {
+      const { status, body } = await sent;
+      expect(status).toBeGreaterThanOrEqual(400);
+      const text = (body as { error: { message: string } }).error.message;
+      // No instant as the machine keeps it, and no id.
+      expect(text).not.toMatch(/\dT\d\d:|(event|arc)_\d/);
+      return text;
+    };
+    const plain = await history(null);
+    const put = (graphId: string, url: string, body: object) => call('put', url, graphId, body);
+    expect(await reason(put(plain.graphId, `/api/events/${plain.rise}`, { timestamp: '1312-03-05' }))).toMatch(
+      /The waters rise.* at 1312-03-05 cannot occur after effect event .*The low city floods.* at 1312-03-04/
+    );
+    expect(await reason(put(plain.graphId, `/api/arcs/${plain.age}`, { end_time: '1312-02-01' }))).toContain(
+      '1312-02-01'
+    );
+
+    const { graphId, flood, rise } = await history();
+    // "300 AR" was refused as its first moment, a day the person did not write.
+    const early = await reason(put(graphId, `/api/events/${flood}`, { timestamp: '300 AR' }));
+    expect(early).toMatch(/at 300 AR$/);
+    await call('put', `/api/events/${rise}`, graphId, { description: `The waters ${'rise '.repeat(60)}` }).expect(200);
+    const long = await reason(put(graphId, `/api/events/${flood}`, { timestamp: '300 AR' }));
+    expect(long).toContain('...');
+    expect(long.length).toBeLessThan(600);
+  });
+
+  it('is refused in time, with nothing written, when it takes longer than its own budget (M5)', async () => {
+    const { graphId } = await history();
+    const slow = express();
+    slow.use(express.json(), requestTimeout(100) as never, injectContainer);
+    slow.use('/api', apiRouter);
+    slow.use(errorHandler);
+    const before = [await state(graphId), await versions(graphId)];
+    const repository = (container.graphService as unknown as { graphRepository: Container['graphRepository'] })
+      .graphRepository;
+    const checkout = repository.checkout.bind(repository);
+    const spy = vi.spyOn(repository, 'checkout').mockImplementation(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return checkout(...args);
+    });
+    const send = () =>
+      request(slow)
+        .put(`/api/graphs/${graphId}`)
+        .set('X-API-Key', key)
+        .send({ calendar: SHORT_DAYS, keepDates: 'written' });
+    try {
+      process.env.CALENDAR_TIMEOUT_MS = '200';
+      const late = await send();
+      expect(late.status).toBe(408);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect([await state(graphId), await versions(graphId)]).toEqual(before);
+      // Longer than most requests may take, and within what a change of calendar may.
+      process.env.CALENDAR_TIMEOUT_MS = '20000';
+      expect((await send()).status).toBe(200);
+    } finally {
+      delete process.env.CALENDAR_TIMEOUT_MS;
+      spy.mockRestore();
+    }
+    expect((await state(graphId)).calendar?.dayLength).toBe(SHORT_DAYS.dayLength);
   });
 
   it('refuses options that are not what they should be', async () => {

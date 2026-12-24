@@ -2,7 +2,8 @@ import { Arc, Event, CausalRelationship, GraphCalendar } from '@/types'
 import { differencesOf, fieldValue, type MergeRecord } from '@/components/branch/mergeFields'
 import { formatEventDate } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
-import { compareInstants, sameCalendarSet, toInstant } from '@althistory/calendar'
+import { type WorldCalendarSet, compareInstants, sameCalendarSet, toInstant } from '@althistory/calendar'
+import { isSameDate } from '@/utils/sameDates'
 
 /**
  * The world calendars of the two graphs compared. Each is the graph's own
@@ -12,6 +13,19 @@ import { compareInstants, sameCalendarSet, toInstant } from '@althistory/calenda
 export interface ComparisonCalendars {
   readonly baseline?: GraphCalendar | null
   readonly counterfactual?: GraphCalendar | null
+  /**
+   * The sets as the graphs store them, for telling whether a date differs, when
+   * those above are what the viewer picked to see dates in.
+   */
+  readonly stored?: { readonly baseline: WorldCalendarSet | null; readonly counterfactual: WorldCalendarSet | null }
+}
+
+/** The calendars each side's dates are in, to compare them by. */
+function datedIn(calendars: ComparisonCalendars = {}): { a: WorldCalendarSet | null; b: WorldCalendarSet | null } {
+  return {
+    a: calendars.stored ? calendars.stored.baseline : comparisonCalendar('baseline', calendars),
+    b: calendars.stored ? calendars.stored.counterfactual : comparisonCalendar('counterfactual', calendars),
+  }
 }
 
 /**
@@ -112,10 +126,17 @@ export interface ArcComparisonItem {
   readonly changes?: FieldChange[]
 }
 
-/** Every field two copies of a record differ on, in the order they are shown. */
-function changesBetween(base: object, cf: object): FieldChange[] {
+const DATES: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'end_time'])
+
+/**
+ * Every field two copies of a record differ on, in the order they are shown.
+ * A date that each graph's calendar writes the same is no difference.
+ */
+function changesBetween(base: object, cf: object, calendars?: ComparisonCalendars): FieldChange[] {
   const [a, b] = [base as MergeRecord, cf as MergeRecord]
-  return differencesOf(a, b).map(({ id }) => ({
+  const differ = ({ id }: { id: string }): boolean =>
+    !DATES.has(id) || !isSameDate(id as 'timestamp' | 'start_time' | 'end_time', base as Event | Arc, cf as Event | Arc, datedIn(calendars))
+  return differencesOf(a, b).filter(differ).map(({ id }) => ({
     field: id,
     baselineValue: fieldValue(a, id),
     counterfactualValue: fieldValue(b, id),
@@ -125,7 +146,7 @@ function changesBetween(base: object, cf: object): FieldChange[] {
 /** What an event says happened. The rest (its arc, its confidence, any notes) is detail. */
 const HAPPENING: ReadonlySet<string> = new Set(['description', 'actor', 'target', 'timestamp'])
 
-function getEventChanges(base: Event, cf: Event): FieldChange[] {
+function getEventChanges(base: Event, cf: Event, calendars?: ComparisonCalendars): FieldChange[] {
   // Most events are the same in both, so the fields are read apart only when something differs.
   const same =
     base.description === cf.description &&
@@ -133,7 +154,7 @@ function getEventChanges(base: Event, cf: Event): FieldChange[] {
     base.target === cf.target &&
     compareInstants(toInstant(base.timestamp), toInstant(cf.timestamp)) === 0 &&
     JSON.stringify(base.metadata ?? {}) === JSON.stringify(cf.metadata ?? {})
-  return same ? [] : changesBetween(base, cf)
+  return same ? [] : changesBetween(base, cf, calendars)
 }
 
 /** Whether an event is there in both, telling of the same thing at the same time, whatever its details. */
@@ -209,7 +230,7 @@ export function findPointOfDivergence(
 export function analyzeEventDivergence(
   baselineEvents: readonly Event[],
   counterfactualEvents: readonly Event[],
-  /** Each graph's world calendar, for the dates written into the descriptions. */
+  /** Each graph's world calendar: a date it writes the same is no change, and the descriptions write dates in it. */
   calendars?: ComparisonCalendars
 ): { items: EventComparisonItem[]; metrics: DivergenceMetrics } {
   const baselineMap = new Map<string, Event>()
@@ -240,7 +261,7 @@ export function analyzeEventDivergence(
       })
     } else {
       // Event exists in both: check for attribute modifications
-      const changes = getEventChanges(baseEvent, cfEvent)
+      const changes = getEventChanges(baseEvent, cfEvent, calendars)
       if (changes.length > 0) {
         modifiedCount++
         items.push({
@@ -389,7 +410,9 @@ export function analyzeRelationshipDivergence(
 /** Compare the arcs of the two graphs. */
 export function analyzeArcDivergence(
   baselineArcs: readonly Arc[],
-  counterfactualArcs: readonly Arc[]
+  counterfactualArcs: readonly Arc[],
+  /** Each graph's world calendar: a date it writes the same is no change. */
+  calendars?: ComparisonCalendars
 ): ArcComparisonItem[] {
   const baseline = new Map(baselineArcs.map(arc => [arc.id, arc]))
   const branch = new Set(counterfactualArcs.map(arc => arc.id))
@@ -397,7 +420,7 @@ export function analyzeArcDivergence(
     ...counterfactualArcs.map((arc): ArcComparisonItem => {
       const was = baseline.get(arc.id)
       if (!was) return { id: arc.id, counterfactualArc: arc, status: 'added' }
-      const changes = changesBetween(was, arc)
+      const changes = changesBetween(was, arc, calendars)
       return changes.length > 0
         ? { id: arc.id, baselineArc: was, counterfactualArc: arc, status: 'modified', changes }
         : { id: arc.id, baselineArc: was, counterfactualArc: arc, status: 'shared' }

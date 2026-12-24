@@ -56,6 +56,24 @@ const GRAPH_HEADER_PARAMETER = {
     'a graph that does not exist is a 404, and one a copy is still filling is a 409.',
 };
 
+/** The header that says what calendars a write's dates were read with. */
+const CALENDAR_HEADER_PARAMETER = {
+  name: 'X-Graph-Calendar',
+  in: 'header',
+  required: false,
+  schema: { type: 'string' },
+  description:
+    'For a body that gives a date as ISO 8601: the stamp of the calendars it was read with (`calendarStamp` of ' +
+    '`@althistory/calendar`; `gregorian` for a graph without a world). When the graph has others now, the write is ' +
+    'refused (409 `CALENDAR_CHANGED`) rather than landing on another date.',
+};
+
+/** What a write that gives a date answers when the graph's calendars are not those it was read with. */
+const CALENDAR_CHANGED_RESPONSE =
+  "`CALENDAR_CHANGED`: the graph's calendars changed while the write waited its turn, or are not the ones " +
+  '`X-Graph-Calendar` names, and the body gives a date as ISO 8601. Nothing was saved. Otherwise, the operation ' +
+  'conflicts with the current state.';
+
 /**
  * The error responses a route can answer with.
  *
@@ -65,7 +83,7 @@ const GRAPH_HEADER_PARAMETER = {
 const ERROR_RESPONSES: Record<string, string> = {
   400: 'The request was malformed or failed validation.',
   404: 'The graph, entity or job does not exist.',
-  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
+  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a change of calendar or a rollback `CALENDAR_TIMEOUT_MS`, 60 seconds). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
 };
@@ -501,6 +519,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       arcs: { type: 'array', items: { type: 'object' } },
       relationships: { type: 'array', items: { type: 'object' } },
       pressures: { type: 'array', items: { type: 'object' } },
+      calendar: {
+        ...WORLD_CALENDAR_SET_SCHEMA,
+        nullable: true,
+        description: 'The world calendars the graph had at that version, which its dates are in; null for none.',
+      },
     },
   },
   MergeRequest: {
@@ -2454,6 +2477,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
     if (spec.graphScoped) {
       parameters.push(GRAPH_HEADER_PARAMETER);
     }
+    if (spec.givesDates) parameters.push(CALENDAR_HEADER_PARAMETER);
     if (spec.graphScoped && spec.headers?.some((header) => header.name.toLowerCase() === 'x-graph-id')) {
       throw new Error(`${key} declares X-Graph-Id twice: as graphScoped and in its headers`);
     }
@@ -2495,6 +2519,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         ...((spec.graphScoped && route.method.toLowerCase() !== 'get') || spec.waitsForGraph
           ? { 503: errorResponse(GRAPH_BUSY_RESPONSE) }
           : {}),
+        ...(spec.givesDates ? { 409: errorResponse(CALENDAR_CHANGED_RESPONSE) } : {}),
         ...Object.fromEntries(
           Object.entries(spec.responses ?? {}).map(([code, description]) => [code, { description }])
         ),

@@ -59,7 +59,8 @@ function fits(a: Placed, b: Placed, { charPx, gapPx }: LabelFit): boolean {
  * neighbour gives way rather than coarsen the stride). `mustKeep` ticks (a label that alone names the date, beside
  * bare times of day) are always kept, and the stride is counted from the
  * first of them; a stride tick that would crowd one gives way. Two ticks are
- * kept whenever two fit.
+ * kept whenever two fit. A label that says only how far into a second it is
+ * ("+200ms") means the second named before it, so it goes when that one does.
  */
 export function thinTickLabels<T extends Placed>(ticks: readonly T[], fit: LabelFit, mustKeep: (tick: T) => boolean = () => false): T[] {
   if (ticks.length <= 1) return [...ticks]
@@ -68,6 +69,12 @@ export function thinTickLabels<T extends Placed>(ticks: readonly T[], fit: Label
   const must = new Set(ticks.flatMap((tick, index) => (mustKeep(tick) ? [index] : [])))
   const origin = must.size > 0 ? Math.min(...must) : 0
   const last = ticks.length - 1
+  /** The tick each label is read with: itself, or for "+200ms" the last before it that names a time. */
+  const readWith = ticks.map((_, index) => index)
+  ticks.forEach((tick, index) => {
+    if (tick.label.startsWith('+') && index > 0) readWith[index] = readWith[index - 1]!
+  })
+  const readable = (indices: readonly number[]) => indices.filter((index) => indices.includes(readWith[index]!))
   for (let stride = 1; stride <= ticks.length; stride++) {
     const chosen = new Set(must)
     for (let index = origin % stride; index <= last; index += stride) chosen.add(index)
@@ -84,6 +91,8 @@ export function thinTickLabels<T extends Placed>(ticks: readonly T[], fit: Label
     })
     // Two ticks whenever two fit: the last, beside a lone first.
     if (kept.length === 1 && kept[0] !== last && fits(ticks[kept[0]!]!, ticks[last]!, fit)) kept.push(last)
+    kept = readable(kept)
+    if (kept.length === 0) continue
     const candidate = kept.map((index) => ticks[index]!)
     if (allFit(candidate)) return candidate
     // An end label anchored inward reaches further in than a centred one:
@@ -91,7 +100,7 @@ export function thinTickLabels<T extends Placed>(ticks: readonly T[], fit: Label
     const droppable = (index: number | undefined) => index !== undefined && !must.has(index)
     for (const [dropFirst, dropLast] of [[false, true], [true, false], [true, true]] as const) {
       if ((dropFirst && !droppable(kept[0])) || (dropLast && !droppable(kept[kept.length - 1]))) continue
-      const trimmed = candidate.slice(dropFirst ? 1 : 0, dropLast ? -1 : undefined)
+      const trimmed = readable(kept.slice(dropFirst ? 1 : 0, dropLast ? -1 : undefined)).map((index) => ticks[index]!)
       if (trimmed.length >= 2 && allFit(trimmed)) return trimmed
     }
   }

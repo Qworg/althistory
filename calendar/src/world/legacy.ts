@@ -143,18 +143,41 @@ function canonicalText(set: WorldCalendarSet | null): string {
   })
 }
 
+/** A calendar set as {@link sameCalendarSet} compares it: whatever form it is stored in, one text for one meaning. */
+function comparedText(value: unknown): string | undefined {
+  // A set is compared as it is (checking it again is the costly part); the earlier form, as the set it stands for.
+  if (!isCalendarSet(value)) return canonicalText(storedCalendarSet(value))
+  try {
+    return canonicalText(trimCalendarSet(value as WorldCalendarSet))
+  } catch {
+    return canonicalText(value as WorldCalendarSet)
+  }
+}
+
 /** Two calendars (in either stored form, or none) that say the same of every position. */
 export function sameCalendarSet(a: unknown, b: unknown): boolean {
-  // A set is compared as it is (checking it again is the costly part); the earlier form, as the set it stands for.
-  const asSet = (value: unknown) => {
-    if (!isCalendarSet(value)) return storedCalendarSet(value)
-    try {
-      return trimCalendarSet(value as WorldCalendarSet)
-    } catch {
-      return value as WorldCalendarSet
-    }
+  return comparedText(a) === comparedText(b)
+}
+
+/**
+ * A short name for what a graph's calendars say (`gregorian` for none), the
+ * same for two that {@link sameCalendarSet} takes for one. A client sends it
+ * with a date it read as a person wrote it, so that the server can tell
+ * whether the graph still has the calendars the date was read with.
+ */
+export function calendarStamp(calendars: unknown): string {
+  const text = comparedText(calendars)
+  if (text === undefined || text === 'null') return 'gregorian'
+  // cyrb53: 53 bits are plenty to tell a graph's calendars from its earlier ones.
+  let [low, high] = [0xdeadbeef, 0x41c6ce57]
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    low = Math.imul(low ^ code, 2654435761)
+    high = Math.imul(high ^ code, 1597334677)
   }
-  return canonicalText(asSet(a)) === canonicalText(asSet(b))
+  low = Math.imul(low ^ (low >>> 16), 2246822507) ^ Math.imul(high ^ (high >>> 13), 3266489909)
+  high = Math.imul(high ^ (high >>> 16), 2246822507) ^ Math.imul(low ^ (low >>> 13), 3266489909)
+  return (4294967296 * (2097151 & high) + (low >>> 0)).toString(36)
 }
 
 /**

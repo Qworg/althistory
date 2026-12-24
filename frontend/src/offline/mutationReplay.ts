@@ -23,6 +23,9 @@
  *    `onHeld` is told; waiting will not change it, so it is not retried. Writes
  *    to other graphs do not depend on it and still replay, so that work done
  *    with a key for one graph is not stuck behind work it may not send.
+ *    So is a 409 `CALENDAR_CHANGED`: the graph has other calendars than the
+ *    write's dates were read with, and the person says what the dates should
+ *    be (`CalendarHeldPrompt.tsx`).
  * 4. Same-entity ordering. If a queued write carries an `entityKey` and a
  *    permanent rejection removes it, later queued writes with the same
  *    `entityKey` are presumed to depend on the rejected one (e.g. a create
@@ -69,6 +72,8 @@ export class HttpMutationError extends Error {
     message: string,
     /** Why, in words for the person, where the sender knows it. */
     public readonly reason?: string,
+    /** What the write waits for, where it stays queued until a person has decided. */
+    public readonly heldFor?: 'key' | 'calendar',
   ) {
     super(message)
     this.name = 'HttpMutationError'
@@ -149,9 +154,9 @@ export interface ReplayOptions {
    * it never marks its `entityKey` as failed.
    */
   holdWhen?: (mutation: QueuedMutation) => boolean
-  /** Graphs whose writes are held already: the server refused them to this key. */
+  /** Graphs whose writes are held already: they wait for another key, or a decision. */
   heldGraphs?: readonly WriteGraph[]
-  /** The server refused this write to the key (403); it and its graph's later writes stay queued. */
+  /** The server refused this write to the key (403), or its dates (`heldFor`); it and its graph's later writes stay queued. */
   onHeld?: (mutation: QueuedMutation, error: unknown) => void
   /** Connectivity check between writes. Defaults to always-online. */
   isOnline?: () => boolean
@@ -261,7 +266,7 @@ async function executeReplayPass(
       const status = getHttpStatus(error)
       const message = error instanceof Error ? error.message : String(error)
 
-      if (status === 403) {
+      if (status === 403 || (error instanceof HttpMutationError && error.heldFor)) {
         held = true
         heldGraphs.push(mutation.graphId)
         options.onHeld?.(mutation, error)

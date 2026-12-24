@@ -53,6 +53,7 @@ and cloud mode (Neo4j and Redis).
 | `LOG_LEVEL` | `info` | API, CLI | `debug`, `info`, `warn` or `error`. |
 | `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`) and of a database query; a request over it is answered 408. At least 100. |
 | `GRAPH_WRITE_WAIT_MS` | `5000` | API, stream | How long a write waits for another write to the same graph (an import, a merge, a long batch) before it is answered 503 `GRAPH_BUSY` with a `Retry-After`. The wait does not use up `QUERY_TIMEOUT_MS`. The app gives a request up after 10 seconds, so keep the two together below that. At least 100. |
+| `CALENDAR_TIMEOUT_MS` | `60000` | API | Time budget of a change of a graph's calendar, of its dry run and of a rollback, which read every date of the graph and may move them all. One over it is answered 408 and has saved nothing. At least 100; one shorter than `QUERY_TIMEOUT_MS` changes nothing. |
 | `INGEST_TIMEOUT_MS` | `300000` | API | Time budget of an `/api/ingest` request. |
 | `MAX_QUERY_RESULTS` | `10000` | API | Most rows a temporal query returns. At least 1. |
 | `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. At least 1000. |

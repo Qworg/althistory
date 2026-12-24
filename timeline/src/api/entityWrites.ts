@@ -5,13 +5,33 @@
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { ValidationError } from '@/utils/errors';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { PlacementReaders } from '@/services/entityRules';
 import { requireGraphId } from './middleware';
-import { requestCalendar } from './worldDates';
+import { assertCalendarAsRead, givesInstants, requestCalendar } from './worldDates';
 
 type Handler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
+
+/**
+ * A request's write as the only one on its graph (`withGraphWrite`). Where its
+ * body gives instants, it is refused if the graph's calendars are not those
+ * they were read with: changed while it waited its turn, or since the client
+ * read the graph (`X-Graph-Calendar`).
+ */
+export async function dateSafeWrite<T>(req: Request, write: () => Promise<T>): Promise<T> {
+  const graphId = requireGraphId(req);
+  if (!givesInstants(req.body)) return withGraphWrite(graphId, write);
+  const datesReadAt = calendarMark(graphId);
+  return withGraphWrite(
+    graphId,
+    async () => {
+      await assertCalendarAsRead(req);
+      return write();
+    },
+    { datesReadAt }
+  );
+}
 
 /**
  * A handler run as the only write on the request's graph, from its first read
@@ -21,7 +41,7 @@ export function graphWrite(handler: Handler): RequestHandler {
   return (req, res, next) => {
     void (async () => {
       try {
-        await withGraphWrite(requireGraphId(req), () => handler(req, res, next));
+        await dateSafeWrite(req, () => handler(req, res, next));
       } catch (error) {
         next(error);
       }

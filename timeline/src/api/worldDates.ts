@@ -23,6 +23,7 @@ import {
   type WorldCalendarSet,
   type AxisTime,
   calendarIn,
+  calendarStamp,
   compareInstants,
   instantOfAxisTime,
   isoOfAxisTime,
@@ -36,7 +37,7 @@ import {
   worldPeriod,
 } from '@althistory/calendar';
 import type { Request } from 'express';
-import { ValidationError } from '../utils/errors';
+import { CalendarChangedError, ValidationError } from '../utils/errors';
 import { rangeBound } from '../utils/rangeBound';
 
 /**
@@ -52,6 +53,37 @@ export async function requestCalendar(req: Request): Promise<WorldCalendarSet | 
   } catch {
     return undefined;
   }
+}
+
+/** The header with which a client says what calendars it read a body's dates with (`calendarStamp`). */
+export const CALENDAR_HEADER = 'X-Graph-Calendar';
+
+const DATE_FIELDS = new Set(['timestamp', 'start_time', 'end_time']);
+
+/**
+ * Whether a write's body, or an entity in it, gives a date as an instant
+ * (ISO 8601): one its sender may have read from a date of the graph's
+ * calendars. A date in the world's own notation is read here, in the
+ * calendars the graph has when the write's turn comes.
+ */
+export function givesInstants(body: unknown): boolean {
+  if (typeof body !== 'object' || body === null) return false;
+  if (Array.isArray(body)) return body.some(givesInstants);
+  return Object.entries(body).some(([key, value]: [string, unknown]) =>
+    DATE_FIELDS.has(key)
+      ? typeof value === 'string' && parseIsoInstant(value.trim()) !== null
+      : key !== 'metadata' && givesInstants(value)
+  );
+}
+
+/**
+ * Refuse a write whose sender read its dates with calendars the graph does not
+ * have now: a tab that has not heard of a change, an edit kept while offline.
+ * A sender that does not say is taken at its word. Asked within the write's turn.
+ */
+export async function assertCalendarAsRead(req: Request): Promise<void> {
+  const stamp = req.get(CALENDAR_HEADER);
+  if (stamp && stamp !== calendarStamp(await requestCalendar(req))) throw new CalendarChangedError(String(req.graphId));
 }
 
 export interface RequestTime {

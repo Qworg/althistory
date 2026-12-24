@@ -25,6 +25,7 @@
 import * as path from 'path';
 import { Router, Request, RequestHandler, Response, NextFunction } from 'express';
 import { getContainer } from '@/container';
+import { calendarMark } from '@/utils/graphWriteLock';
 import {
   AuthenticatedRequest,
   authenticate,
@@ -619,8 +620,9 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         // The reviewer's dates are read with the target graph's calendars; a
         // graph that cannot be read leaves them to the job's (the import then
         // reports the graph itself).
+        const readAt = calendarMark(resolvedGraphId);
         target = await graphCalendar(resolvedGraphId).then(
-          (calendar) => ({ calendar: storedCalendarSet(calendar) ?? undefined }),
+          (calendar) => ({ calendar: storedCalendarSet(calendar) ?? undefined, readAt }),
           () => undefined
         );
       }

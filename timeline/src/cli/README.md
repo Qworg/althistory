@@ -254,7 +254,8 @@ read as before. The second is refused (`CALENDAR_DATES_NOT_KEPT`, with the
 reasons) when the new calendar lacks one of the dates, or when a cause would
 come after its effect, an arc would end before it starts, or an event or an
 arc would leave the arc it is in. `--dry-run` shows both (`calendarChange` in
-the result). Either change is one version, and `graph rollback` to the one
+the result). A refusal offers the second only where it is possible and moves
+something. Either change is one version, and `graph rollback` to the one
 before restores the calendar and the dates.
 
 `generate timeline --world <text>` chronicles an invented world from its

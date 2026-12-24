@@ -106,7 +106,7 @@ describe('re-dating an event keeps its causal links in order (#59)', () => {
 
     const late = await put(graphId, p1, { timestamp: '1700-01-01' }).expect(400);
     expect(late.body.error.message).toMatch(
-      /^Causal paradox detected: cause event "[^"]+" at 1700-01-01T00:00:00\.000Z cannot occur after effect event/
+      /^Causal paradox detected: cause event "[^"]+" at 1700-01-01 cannot occur after effect event/
     );
     expect(late.body.error.details).toMatchObject({ causeId: p1, effectId: p2 });
     await put(graphId, p2, { timestamp: '1599-06-01' }).expect(400);

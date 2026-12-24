@@ -66,6 +66,7 @@ import {
   planWarnings,
 } from './importPlan';
 import { momentText } from './ArcHierarchyService';
+import { shortName } from '@/utils/shortName';
 
 // ============================================================================
 // Constants
@@ -1757,9 +1758,10 @@ export class ImportService {
    */
   validateTemporalConstraints(data: AlthistoryExport, calendar?: WorldCalendarSet): ImportError[] {
     const errors: ImportError[] = [];
-    // In a world, an event by what happened and its dates as the world writes them (Req 18).
-    const when = (text: string | undefined): string =>
-      calendar && text ? momentText(calendar)(toInstant(text)) : String(text);
+    // An event by what happened, and dates as the graph writes them (Req 18).
+    const named = momentText(calendar);
+    const when = (text: string | undefined, metadata?: unknown): string =>
+      named(text ? toInstant(text) : undefined, metadata);
     const exportData = data.data;
 
     // Build arc map with parsed dates
@@ -1804,7 +1806,7 @@ export class ImportService {
             const arc = arcMap.get(arcId);
             errors.push({
               path: `$.data.events[${index}]`,
-              message: `Event "${(calendar && event.description) || event.id}" (${when(event.timestamp)}) is outside arc "${arc?.name || arcId}" boundaries (${when(arc?.start_time)} to ${when(arc?.end_time)})`,
+              message: `Event "${shortName(event.description || event.id)}" (${when(event.timestamp, event.metadata)}) is outside arc "${shortName(arc?.name || arcId)}" boundaries (${when(arc?.start_time)} to ${when(arc?.end_time)})`,
               code: 'TEMPORAL_VIOLATION',
             });
           }
@@ -1840,7 +1842,7 @@ export class ImportService {
           if (compareInstants(childStart, parentStart) < 0 || compareInstants(childEnd, parentEnd) > 0) {
             errors.push({
               path: `$.data.arcs[${index}]`,
-              message: `Arc "${arc.name}" extends outside parent arc "${parent.name}" boundaries`,
+              message: `Arc "${shortName(arc.name)}" (${when(arc.start_time)} to ${when(arc.end_time)}) extends outside parent arc "${shortName(parent.name)}" boundaries (${when(parent.start_time)} to ${when(parent.end_time)})`,
               code: 'TEMPORAL_VIOLATION',
             });
           }
@@ -2078,7 +2080,9 @@ export class ImportService {
     const otherKindErrors = target ? this.otherKindIdErrors(document, state, options.mode) : [];
     if (otherKindErrors.length > 0) return { ok: false, errors: otherKindErrors, conflicts: [] };
 
-    const conflicts = target ? this.conflictsWith(document, state, options.mode) : [];
+    // Dates are named, here and in what the judgement says, in the graph's world calendars (a new graph's: the document's).
+    const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
+    const conflicts = target ? this.conflictsWith(document, state, options.mode, calendar) : [];
     if (options.conflictResolution === 'manual') {
       // FIX #10: every error-level conflict needs a choice.
       const unresolved = conflicts.filter((c) => c.severity === 'error' && !options.manualResolutions?.[c.id]);
@@ -2108,8 +2112,6 @@ export class ImportService {
         throw new Error(`Import conflicts: ${key} has two conflicts; each entity must have one at most`);
       settled.set(key, choice);
     }
-    // Its dates are named, in what the judgement says, in the graph's world calendars (a new graph's: the document's).
-    const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
     const plan = planImport({
       document,
       graph: state,
@@ -2222,11 +2224,26 @@ export class ImportService {
       this.logger.warn('Could not load graph for conflict detection', { graphId: targetGraphId, error });
       return [];
     }
-    return this.conflictsWith(importData, graphData, mode);
+    return this.conflictsWith(
+      importData,
+      graphData,
+      mode,
+      await this.targetCalendar(importData, { graphId: targetGraphId, mode })
+    );
   }
 
   /** The conflicts of a document with a graph already read (see `detectConflicts`). */
-  private conflictsWith(importData: AlthistoryExport, graphData: ImportGraphState, mode: ImportMode): ImportConflict[] {
+  private conflictsWith(
+    importData: AlthistoryExport,
+    graphData: ImportGraphState,
+    mode: ImportMode,
+    calendar?: WorldCalendarSet
+  ): ImportConflict[] {
+    const when = momentText(calendar);
+    const arcText = (raw: unknown, id: string, start: Date, end: Date): string => {
+      const name = (raw as { name?: unknown } | undefined)?.name;
+      return `arc "${shortName(typeof name === 'string' && name.trim() ? name : id)}" (${when(start)} to ${when(end)})`;
+    };
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
 
@@ -2429,7 +2446,7 @@ export class ImportService {
               existingEntity: existingArc.raw,
               incomingEntity: event as unknown as Record<string, unknown>,
               suggestedResolution: 'skip',
-              message: `Temporal violation: event "${event.id}" timestamp falls outside assigned arc "${arcId}" boundaries`,
+              message: `Temporal violation: event "${shortName(event.description || event.id)}" (${when(eventTime, event.metadata)}) falls outside its ${arcText(existingArc.raw, arcId, existingArc.startTime, existingArc.endTime)}`,
             });
             break;
           }
@@ -2476,7 +2493,8 @@ export class ImportService {
           ...(parentId && incomingArcs.has(parentId) ? [incomingArcs.get(parentId)!] : []),
           ...(held ? [{ start: held.startTime, end: held.endTime }] : []),
         ];
-        if (parentId && parentSpans.some((span) => outside(incoming, span))) {
+        const crossed = parentSpans.find((span) => outside(incoming, span));
+        if (parentId && crossed) {
           addConflict({
             id: `conflict-temporal-arc-${arcId}`,
             type: 'temporal-violation',
@@ -2486,7 +2504,7 @@ export class ImportService {
             existingEntity: existingArcsMap.get(parentId)?.raw,
             incomingEntity: incoming.raw as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Temporal violation: arc "${arcId}" lies outside its parent arc "${parentId}"`,
+            message: `Temporal violation: ${arcText(incoming.raw, arcId, incoming.start, incoming.end)} lies outside its parent ${arcText(incomingArcs.get(parentId)?.raw ?? held?.raw, parentId, crossed.start, crossed.end)}`,
           });
           return;
         }
@@ -2503,7 +2521,7 @@ export class ImportService {
               existingEntity: existingArc.raw,
               incomingEntity: incoming.raw as unknown as Record<string, unknown>,
               suggestedResolution: 'skip',
-              message: `Temporal violation: arc "${arcId}" no longer contains its existing child arc "${existingId}"`,
+              message: `Temporal violation: ${arcText(incoming.raw, arcId, incoming.start, incoming.end)} no longer contains its existing child ${arcText(existingArc.raw, existingId, existingArc.startTime, existingArc.endTime)}`,
             });
             break;
           }
@@ -3460,14 +3478,21 @@ function readImportedDates(data: AlthistoryExport, calendar: WorldCalendarSet | 
 /**
  * What is said of a document whose calendars are not those of the graph it
  * goes into (the `CALENDAR_MISMATCH` warning), or null when nothing is: they
- * are the same, neither has any, or a document without calendars writes every
- * date in the graph's own notation.
+ * are the same, neither has any, the document has no dates, or it has no
+ * calendars and writes every date in the graph's own notation.
  */
 function calendarMismatch(
   own: WorldCalendarSet | null,
   target: WorldCalendarSet | null,
   data: { events?: unknown; arcs?: unknown }
 ): string | null {
+  const records = (value: unknown): Array<Record<string, unknown>> =>
+    (Array.isArray(value) ? value : []).filter((entity) => typeof entity === 'object' && entity !== null);
+  const dates = [
+    ...records(data.events).map((event) => event.timestamp),
+    ...records(data.arcs).flatMap((arc) => [arc.start_time, arc.end_time]),
+  ].filter((value): value is string => typeof value === 'string');
+  if (dates.length === 0) return null;
   if (own) {
     if (sameCalendarSet(own, target)) return null;
     return target
@@ -3475,13 +3500,7 @@ function calendarMismatch(
       : "The document's dates are in its own world calendars, and the target graph has none: they will be shown as Gregorian dates. Import into a new graph to keep the calendars.";
   }
   if (!target) return null;
-  const records = (value: unknown): Array<Record<string, unknown>> =>
-    (Array.isArray(value) ? value : []).filter((entity) => typeof entity === 'object' && entity !== null);
-  const inNotation = (value: unknown): boolean => typeof value !== 'string' || parseWorldText(target, value).ok;
-  const allWritten =
-    records(data.events).every((event) => inNotation(event.timestamp)) &&
-    records(data.arcs).every((arc) => inNotation(arc.start_time) && inNotation(arc.end_time));
-  if (allWritten) return null;
+  if (dates.every((date) => parseWorldText(target, date).ok)) return null;
   const name = target.calendars.find((calendar) => calendar.id === target.primary)?.name;
   return `The document has no world calendar, so its dates are Gregorian, and the target graph keeps ${name ? `“${name}”` : 'world calendars'}: they will be shown as dates of that world. Import into a new graph to keep them as they are.`;
 }

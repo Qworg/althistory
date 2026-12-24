@@ -1,7 +1,7 @@
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import type { GraphScopedRepositories } from '@/container';
 import {
   CausalParadoxError,
@@ -52,11 +52,20 @@ import { initializeContainer, cleanupContainer, getContainer, Container } from '
 import { CLIError, ExitCode, NotFoundErrorCLI, ValidationErrorCLI } from '../utils/exitCodes';
 import { overTextLimits, SEARCH_TEXT_LIMIT } from '@/utils/inputLimits';
 
+/** For a write given these dates: where they are instants (ISO 8601), the graph's calendars must stay those they were read with. */
+function instantsRead(graphId: string, ...dates: Array<string | undefined>): { datesReadAt?: number } {
+  return dates.some((date) => date !== undefined && parseIsoInstant(date.trim()))
+    ? { datesReadAt: calendarMark(graphId) }
+    : {};
+}
+
 /** The graph an ingest writes into: the one `-g` named, or a new one it makes once the text is read and checked. */
 interface IngestTarget {
   graphId?: string;
   graphName?: string;
   fallbackName: string;
+  /** The graph's `calendarMark` when the text's dates were read with its calendars. */
+  datesReadAt?: number;
 }
 
 /** A link type the app does not know is refused, not stored as something else. */
@@ -118,6 +127,7 @@ import {
   addInstantMs,
   calendarIn,
   calendarSetInstructions,
+  parseIsoInstant,
   compareInstants,
   type WorldCalendarSet,
   toInstant,
@@ -451,7 +461,7 @@ export class DirectEngine implements IEngine {
   }
 
   async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {
-    return withGraphWrite(graphId, () => this.createEventNow(graphId, data));
+    return withGraphWrite(graphId, () => this.createEventNow(graphId, data), instantsRead(graphId, data.timestamp));
   }
 
   private async createEventNow(
@@ -570,7 +580,11 @@ export class DirectEngine implements IEngine {
   async updateEvent(
     ...[graphId, eventId, data]: Parameters<IEngine['updateEvent']>
   ): ReturnType<IEngine['updateEvent']> {
-    return withGraphWrite(graphId, () => this.updateEventNow(graphId, eventId, data));
+    return withGraphWrite(
+      graphId,
+      () => this.updateEventNow(graphId, eventId, data),
+      instantsRead(graphId, data.timestamp)
+    );
   }
 
   private async updateEventNow(
@@ -593,7 +607,11 @@ export class DirectEngine implements IEngine {
         updatePayload.metadata = withNewDatePrecision(existing.metadata, read);
         // A new date must not put a cause after its effect, as the API refuses (#59).
         try {
-          await scoped.causalService.assertRetimingKeepsCausalOrder(existing, updatePayload.timestamp);
+          await scoped.causalService.assertRetimingKeepsCausalOrder(
+            existing,
+            updatePayload.timestamp,
+            updatePayload.metadata
+          );
         } catch (error) {
           if (error instanceof CausalParadoxError) throw new ValidationErrorCLI(error.message);
           throw error;
@@ -649,7 +667,11 @@ export class DirectEngine implements IEngine {
   }
 
   async createArc(...[graphId, data]: Parameters<IEngine['createArc']>): ReturnType<IEngine['createArc']> {
-    return withGraphWrite(graphId, () => this.createArcNow(graphId, data));
+    return withGraphWrite(
+      graphId,
+      () => this.createArcNow(graphId, data),
+      instantsRead(graphId, data.startTime, data.endTime)
+    );
   }
 
   private async createArcNow(
@@ -706,7 +728,11 @@ export class DirectEngine implements IEngine {
   }
 
   async updateArc(...[graphId, arcId, data]: Parameters<IEngine['updateArc']>): ReturnType<IEngine['updateArc']> {
-    return withGraphWrite(graphId, () => this.updateArcNow(graphId, arcId, data));
+    return withGraphWrite(
+      graphId,
+      () => this.updateArcNow(graphId, arcId, data),
+      instantsRead(graphId, data.startTime, data.endTime)
+    );
   }
 
   private async updateArcNow(
@@ -995,7 +1021,9 @@ export class DirectEngine implements IEngine {
     }
   ): Promise<IngestResultDto> {
     const persist = () => deferLiveStoreSaves(() => this.persistExtractedEntitiesNow(target, extracted, options));
-    return target.graphId && !options.dryRun ? withGraphWrite(target.graphId, persist) : persist();
+    return target.graphId && !options.dryRun
+      ? withGraphWrite(target.graphId, persist, { datesReadAt: target.datesReadAt })
+      : persist();
   }
 
   private async persistExtractedEntitiesNow(
@@ -1399,6 +1427,7 @@ export class DirectEngine implements IEngine {
     if (graphId) await this.requireGraph(graphId);
     // The graph is made (without -g) only once the text has been read and checked.
     const target: IngestTarget = { graphId, graphName: options.graphName, fallbackName: 'Ingested Text History' };
+    if (graphId) target.datesReadAt = calendarMark(graphId);
     const llmClient =
       options.mode !== 'pattern'
         ? createLLMClient({ provider: options.provider, model: options.model, temperature: options.temperature })

@@ -38,14 +38,17 @@ function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T &
 function withCalendarFlags(error: unknown): unknown {
   const refused = asCLIError(error);
   if (refused.code !== 'CALENDAR_CHANGES_DATES') return error;
+  const report = refused.details as CalendarChangeReport | undefined;
+  if (!report?.writtenDates) return error;
   return new CLIError(
-    refused.message.replace(/ Send confirmDateChanges.*$/s, '') +
-      ' Give --confirm-date-changes to keep the events where they are on the timeline, or --keep-written-dates to keep their dates; --dry-run shows what each does.',
+    refused.message.replace(/(?<=Nothing was changed\.).*$/s, '') +
+      ` ${howToAnswer(report, 'Give --confirm-date-changes', '--keep-written-dates')} --dry-run shows what would change.`,
     refused.exitCode,
     refused.code,
     refused.details
   );
 }
+import { type CalendarChangeReport, howToAnswer } from '../services/calendarChange';
 import { formatSuccessJson } from './formatters/jsonFormatter';
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
 

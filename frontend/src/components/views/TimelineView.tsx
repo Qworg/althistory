@@ -1219,7 +1219,7 @@ export function TimelineView() {
             drag, an undo or a redo is announced, not only drawn. */}
         {editHistory.lastMessage && (
           <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary">
-            <span role="status" aria-live="polite" className="min-w-0 flex-1">
+            <span role="status" aria-live="polite" className="min-w-0 basis-full [overflow-wrap:anywhere] sm:flex-1 sm:basis-0">
               {editHistory.lastMessage.charAt(0).toUpperCase() + editHistory.lastMessage.slice(1)}
             </span>
             <div className="flex items-center gap-1.5">

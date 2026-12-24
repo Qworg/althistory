@@ -3,6 +3,7 @@
  */
 
 import { type WorldCalendarSet, compareAxisTime, toAxisTime, toInstant } from '@althistory/calendar';
+import { dateSafeWrite } from '../entityWrites';
 import { newDateMetadata, readRequestTime, requestCalendar } from '../worldDates';
 import { ValidationError } from '@/utils/errors';
 import { Router, Request, Response, RequestHandler } from 'express';
@@ -35,7 +36,6 @@ import {
   type PlanStep,
 } from '@/services/ArcHierarchyService';
 import { currentSignal } from '@/utils/requestBudget';
-import { withGraphWrite } from '@/utils/graphWriteLock';
 import {
   type PlacementProblem,
   arcsOf,
@@ -461,7 +461,7 @@ function batchHandler(handler: (req: AuthenticatedRequest, res: Response) => Pro
     res.json = hold;
     try {
       // The only write on its graph from its first check to its last save.
-      await withGraphWrite(requireGraphId(req), () => deferLiveStoreSaves(() => handler(req, res)));
+      await dateSafeWrite(req, () => deferLiveStoreSaves(() => handler(req, res)));
     } finally {
       // Still ours, unless the 408 went out and silenced the response.
       if (res.json === hold) res.json = send;
@@ -1186,7 +1186,11 @@ batchRoutes.post(
             // of order. A cause and its effect that both move later go effect
             // first. (Link creation checks its own step.)
             if (current && typeof dated.timestamp === 'string') {
-              await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
+              await causalService.assertRetimingKeepsCausalOrder(
+                current,
+                toInstant(dated.timestamp),
+                dated.metadata as Record<string, unknown> | undefined
+              );
             }
             undo.keepEvent(stored);
             const updatedEvent = await eventRepository.update(eventId, dated);

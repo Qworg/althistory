@@ -38,6 +38,7 @@
  *   lock. Writes are not lost by that, but they can be applied twice.
  */
 
+import type { WorldCalendarSet } from '@althistory/calendar'
 import type { MetadataPatch } from './metadataPatch'
 
 export type QueuedMutationMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE'
@@ -70,6 +71,14 @@ export interface MutationRequest {
    * never sent (see `createHttpMutationSender`).
    */
   graphId?: string | null
+  /**
+   * The graph's world calendars as the write's dates were read with them
+   * (`null`: none), sent as their stamp (`X-Graph-Calendar`) so that the server
+   * refuses the write when the graph has others by then. Kept whole: the dates
+   * can then be moved to the new calendars (`queuedDates.ts`). Left out of a
+   * write that gives no date, and of one queued before this was recorded.
+   */
+  calendar?: WorldCalendarSet | null
   /** The name of the event or arc the write is about, to tell a person which it is. Never sent. */
   label?: string
 }
@@ -347,6 +356,7 @@ export function enqueueMutation(input: EnqueueMutationInput): QueuedMutation {
   if (input.metadataPatch !== undefined) mutation.metadataPatch = input.metadataPatch
   if (input.entityKey !== undefined) mutation.entityKey = input.entityKey
   if (input.graphId !== undefined) mutation.graphId = input.graphId
+  if (input.calendar !== undefined) mutation.calendar = input.calendar
   if (input.label !== undefined) mutation.label = input.label
 
   setEntry(storage, mutation)
@@ -408,6 +418,14 @@ export function stampUnscopedMutations(graphId: string): number {
   }
   if (stamped > 0) notify(readMutationQueue())
   return stamped
+}
+
+/** Put changed writes in the place of the queued ones they are, by id. One sent or discarded meanwhile stays gone. */
+export function replaceMutations(changed: readonly QueuedMutation[]): void {
+  const storage = requireStorage('enqueue')
+  const queued = new Set(readMutationQueue().map(({ id }) => id))
+  for (const mutation of changed) if (queued.has(mutation.id)) setEntry(storage, mutation)
+  notify(readMutationQueue())
 }
 
 export function getQueuedMutations(): QueuedMutation[] {

@@ -56,6 +56,11 @@ export interface OperationSpec {
   status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
   graphScoped?: boolean;
+  /**
+   * Whether its body gives dates that may have been read with the graph's
+   * calendars: it takes `X-Graph-Calendar`, and may answer 409 `CALENDAR_CHANGED`.
+   */
+  givesDates?: boolean;
   /** Whether it writes a graph named in the path or the body, and so may answer `503 GRAPH_BUSY` as a scoped write does. */
   waitsForGraph?: boolean;
   /**
@@ -233,6 +238,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     request: 'GraphUpdate',
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       409:
         'Nothing was changed: dates would read differently and that was not confirmed (code `CALENDAR_CHANGES_DATES`), ' +
@@ -322,7 +328,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/data': {
-    summary: 'The contents of a graph at its head, or at one of its versions.',
+    summary:
+      'The contents of a graph at its head, or at one of its versions, with the world calendars it had then: a later ' +
+      'change of calendar may have moved its dates.',
     response: 'GraphData',
     auth: 'required',
     query: [
@@ -391,6 +399,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/events': {
+    givesDates: true,
     summary: 'Create an event.',
     request: 'EventRequest',
     requestRequired: true,
@@ -406,6 +415,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'PUT /api/events/:id': {
+    givesDates: true,
     summary: 'Change an event. Only the fields that are given are changed.',
     request: 'EventUpdate',
     response: 'Event',
@@ -481,6 +491,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     ],
   },
   'POST /api/arcs': {
+    givesDates: true,
     summary:
       'Create an arc. A parent named in `metadata.parentArcId` or `parent_arc_id` must be an arc of the graph, ' +
       "a child sits one level below it, and it lies within the parent's time span; an arc with no parent is " +
@@ -499,6 +510,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'PUT /api/arcs/:id': {
+    givesDates: true,
     summary:
       'Change an arc. Only the fields that are given are changed. Changing its level or parent moves its ' +
       "subtree with it (every descendant stays its parent's level + 1). `400` for a parent that is the arc " +
@@ -1376,6 +1388,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
 
   // --- batch ---------------------------------------------------------------
   'POST /api/batch/events': {
+    givesDates: true,
     summary: 'Create many events at once, recorded as one version of the graph.',
     request: 'BatchEventsRequest',
     requestRequired: true,
@@ -1386,6 +1399,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/arcs': {
+    givesDates: true,
     summary:
       "Create many arcs at once, recorded as one version of the graph. The arcs' parents and levels are judged " +
       'once, against the state the whole batch ends in (a child may come before its parent); `400` if that is ' +
@@ -1409,6 +1423,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/transaction': {
+    givesDates: true,
     summary:
       'Apply many changes at once. A step that does not apply (an id that is not there) is a failed step, ' +
       'like one that throws. With `atomic` (the default) a failed step ends the transaction with a `400` and ' +

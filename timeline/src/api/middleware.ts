@@ -460,7 +460,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
     // behind the request stops (a write is refused or rolled back) and a 408
     // means nothing was saved. `res.locals.signal` is the same signal for a
     // route that wants it; the stores read it from the request's async context.
-    const budget = new RequestBudget(
+    const budget: RequestBudget = new RequestBudget(
       budgetMs,
       () => {
         if (res.headersSent) return;
@@ -470,7 +470,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
           request: {
             method: req.method,
             path: req.path,
-            timeout: budgetMs,
+            timeout: budget.limitMs,
           },
           level: 'warn',
           type: 'request_timeout',
@@ -478,7 +478,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
 
         console.warn('Request timeout:', JSON.stringify(timeoutLog, null, 2));
 
-        sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
+        sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budget.limitMs });
         // Whatever still runs for this request (a rate limiter that was waiting,
         // a route that does not check the signal) must not write to the response
         // that has gone.
@@ -487,7 +487,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
       () => res.headersSent,
       (budgets) => {
         console.warn(
-          `Request still running after ${budgets} budgets of ${budgetMs} ms: it had begun to commit, so it is not answered 408`,
+          `Request still running after ${budgets} budgets of ${budget.limitMs} ms: it had begun to commit, so it is not answered 408`,
           JSON.stringify({ requestId, method: req.method, path: req.path })
         );
       }

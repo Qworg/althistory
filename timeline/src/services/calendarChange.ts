@@ -26,6 +26,7 @@ import type { EntityChanges, ResolvedGraphData } from '@/repositories/VersionRep
 import { newlyInvertedLinks } from '@/utils/causalOrder';
 import { arcsOf } from './entityRules';
 import { parentOf } from './importPlan';
+import { shortName } from '@/utils/shortName';
 
 /**
  * What a change of calendar keeps: the `moments`, so that dates read
@@ -71,6 +72,31 @@ export interface CalendarChangeReport {
     /** Up to five of the reasons it is not possible. */
     problems: WrittenDateProblem[];
   };
+}
+
+/**
+ * Whether keeping the dates as written is a choice: it can be done, and moves
+ * something. Where nothing would move, the two choices are one: the dates are
+ * the same dates, only written another way.
+ */
+export const canKeepWritten = ({ writtenDates }: CalendarChangeReport): boolean =>
+  writtenDates.possible && writtenDates.moved > 0;
+
+/**
+ * How a refused change can be made after all: `confirm` and `written` are what
+ * the reader gives for each choice (a field, a flag). A choice that would be
+ * refused, or is none, is not offered.
+ */
+export function howToAnswer(report: CalendarChangeReport, confirm: string, written: string): string {
+  if (canKeepWritten(report))
+    return `${confirm} to keep the events where they are on the timeline, or ${written} to keep their dates.`;
+  if (report.writtenDates.possible)
+    return `They stay the same dates, only written in another way, and no event moves. ${confirm} to go on.`;
+  const [problem] = report.writtenDates.problems;
+  return (
+    `${confirm} to keep the events where they are on the timeline.` +
+    (problem ? ` The dates cannot be kept as they are written: ${problem.message.replace(/\.$/, '')}.` : '')
+  );
 }
 
 export interface CalendarChangePlan {
@@ -182,7 +208,7 @@ function keepWritten(
       problems.push({
         type: date.type,
         id: date.id,
-        message: `“${date.name}” (${shownMoment(date, before)}): ${to.reason}`,
+        message: `“${shortName(date.name)}” (${shownMoment(date, before)}): ${to.reason}`,
       });
   }
   // Said first, and alone: what follows is judged on dates that all exist.
@@ -210,7 +236,7 @@ function keepWritten(
     problems.push({
       type: 'link',
       id: link.id,
-      message: `“${now.get(cause)!.name}” (${reads(cause)}) would come after its effect “${now.get(effect)!.name}” (${reads(effect)})`,
+      message: `“${shortName(now.get(cause)!.name)}” (${reads(cause)}) would come after its effect “${shortName(now.get(effect)!.name)}” (${reads(effect)})`,
     });
   }
 
@@ -222,7 +248,7 @@ function keepWritten(
   const spanText = (id: string) => `${reads(arcKey(id, 'start_time'))} to ${reads(arcKey(id, 'end_time'))}`;
   const outside = (inner: [AxisTime, AxisTime] | undefined, outer: [AxisTime, AxisTime] | undefined): boolean =>
     inner !== undefined && outer !== undefined && (inner[0] < outer[0] || inner[1] > outer[1]);
-  const named = (id: string) => now.get(arcKey(id, 'start_time'))?.name ?? id;
+  const named = (id: string) => shortName(now.get(arcKey(id, 'start_time'))?.name ?? id);
   for (const [id, arc] of Object.entries(arcs)) {
     const moved = span(id, is);
     const stood = span(id, was);
@@ -252,7 +278,7 @@ function keepWritten(
       problems.push({
         type: 'event',
         id,
-        message: `“${now.get(key)!.name}” (${reads(key)}) would lie outside its arc “${named(arc)}” (${spanText(arc)})`,
+        message: `“${shortName(now.get(key)!.name)}” (${reads(key)}) would lie outside its arc “${named(arc)}” (${spanText(arc)})`,
       });
     }
   }

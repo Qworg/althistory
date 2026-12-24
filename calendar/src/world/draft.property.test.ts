@@ -13,6 +13,7 @@ import {
   readWorldDraft,
   calendarSetIssues,
   calendarSetShapeIssues,
+  calendarStamp,
   sameCalendarSet,
   storedCalendarSet,
   worldDraftErrors,
@@ -118,6 +119,7 @@ describe('telling two calendar sets apart', () => {
           value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).reverse()) : value
         ))
         expect(sameCalendarSet(set, reordered)).toBe(true)
+        expect(calendarStamp(reordered)).toBe(calendarStamp(set))
       }),
       arb.runs(300)
     )
@@ -126,6 +128,7 @@ describe('telling two calendar sets apart', () => {
         // An earlier-form calendar a set can hold reads as that set; one it
         // cannot, as what of it a set can hold.
         const set = legacyCalendarSet(calendar)
+        expect(calendarStamp(calendar) === calendarStamp(set)).toBe(sameCalendarSet(calendar, set))
         if (calendarSetIssues(set).length === 0) expect(sameCalendarSet(calendar, set)).toBe(true)
         // One it cannot write unambiguously is still shown (stored data is
         // never hidden); new input in that form is refused.
@@ -141,6 +144,11 @@ describe('telling two calendar sets apart', () => {
         const differ = formatInWorld(a, position, 'day', a.primary) !== formatInWorld(b, position, 'day', b.primary)
         if (differ) expect(sameCalendarSet(a, b)).toBe(false)
         expect(sameCalendarSet(a, null)).toBe(false)
+        expect(calendarStamp(a) === calendarStamp(b)).toBe(sameCalendarSet(a, b))
+        // Sent as a header.
+        expect(calendarStamp(a)).toMatch(/^[0-9a-z]+$/)
+        expect([calendarStamp(null), calendarStamp(undefined)]).toEqual(['gregorian', 'gregorian'])
+        expect(calendarStamp(a)).not.toBe('gregorian')
       }),
       arb.runs(500)
     )

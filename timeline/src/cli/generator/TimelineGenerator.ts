@@ -9,7 +9,7 @@
  */
 
 import { arcSpan, distanceOutside } from '@/services/entityRules';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -1245,6 +1245,7 @@ export class TimelineGenerator {
   ): Promise<GenerationResultDto> {
     const run = new GenerationRun(hooks);
     run.report('planning', 'Reading the graph');
+    const datesReadAt = calendarMark(options.graphId);
     const scoped = await container.graphScopedRepositories(options.graphId);
     const existingEvents = await scoped.eventRepository.findAll();
     const graph = await container.graphRepository.findById(options.graphId).catch(() => null);
@@ -1388,7 +1389,7 @@ export class TimelineGenerator {
     ];
     // A run cancelled while it waits for the graph stops there, not when its turn comes.
     const inTurn = <T>(write: () => Promise<T>): Promise<T> =>
-      withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+      withGraphWrite(options.graphId, write, { signal: hooks.signal, datesReadAt }).catch((error: unknown) => {
         run.checkpoint();
         throw error;
       });

@@ -4,12 +4,15 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { apiClient } from '@/services/api'
+import { apiClient, APIError } from '@/services/api'
 import type { CalendarChangeReport, Graph } from '@/types'
 import { graphKeys } from '@/hooks/graphKeys'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { useGlobalStore } from '@/stores/globalStore'
+import { keyInfo, READS } from '@/test/browserKey'
 import { GraphManagerModal } from './GraphManagerModal'
 
 const vael = {
@@ -54,6 +57,7 @@ async function editCalendar() {
 describe('a calendar that changes dates', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    useGlobalStore.setState({ errors: [] })
     vi.spyOn(apiClient.graphs, 'getAll').mockResolvedValue({ graphs: [vael], total: 1 } as never)
     vi.spyOn(apiClient.graphs, 'getActive').mockResolvedValue(vael)
     vi.spyOn(apiClient.graphs, 'getById').mockResolvedValue(vael)
@@ -123,5 +127,67 @@ describe('a calendar that changes dates', () => {
     await editCalendar()
     await waitFor(() => expect(apiClient.graphs.update).toHaveBeenCalledWith('vael', { calendar: null }))
     expect(screen.queryByRole('dialog', { name: 'This calendar changes dates' })).not.toBeInTheDocument()
+  })
+
+  const DIALOG = { name: 'This calendar changes dates' }
+  const save = async (user: Awaited<ReturnType<typeof editCalendar>>['user']) =>
+    user.click(within(await screen.findByRole('dialog', DIALOG)).getByRole('button', { name: 'Save' }))
+
+  it('has one choice, and says so, where the dates are only written another way', async () => {
+    vi.mocked(apiClient.graphs.previewCalendar).mockResolvedValue({
+      ...report,
+      writtenDates: { possible: true, moved: 0, problemCount: 0, problems: [] },
+    })
+    const { user } = await editCalendar()
+    const dialog = await screen.findByRole('dialog', { name: 'This calendar writes dates in another way' })
+    expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument()
+    expect(dialog).toHaveTextContent('They stay the same dates, and no event moves on the timeline.')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(apiClient.graphs.update).toHaveBeenCalledWith('vael', { calendar: null, confirmDateChanges: true }))
+  })
+
+  it('stays until the change is saved, and says that it is still working', async () => {
+    let done!: (graph: Graph) => void
+    vi.mocked(apiClient.graphs.update).mockReturnValue(new Promise((resolve) => (done = resolve)))
+    const { user } = await editCalendar()
+    await save(user)
+    const dialog = screen.getByRole('dialog', DIALOG)
+    expect(within(dialog).getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Keep editing' })).toBeDisabled()
+    await waitFor(() => expect(within(dialog).getByText(/Still working/)).toBeInTheDocument(), { timeout: 5000 })
+    act(() => done(vael))
+    await waitFor(() => expect(screen.queryByRole('dialog', DIALOG)).not.toBeInTheDocument())
+    expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument()
+  }, 10_000)
+
+  it('looks at the graph when no answer came: the change may have been made', async () => {
+    vi.mocked(apiClient.graphs.update).mockRejectedValue(new APIError('The server did not answer in time.', 0, 'TIMEOUT'))
+    const { user } = await editCalendar()
+    const changed = { ...vael, calendar: undefined } as unknown as Graph
+    vi.mocked(apiClient.graphs.getById).mockResolvedValue(changed)
+    await save(user)
+    await waitFor(() => expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument())
+    expect(useGlobalStore.getState().errors).toEqual([])
+  })
+
+  it('says that it is not known when the graph does not have it yet', async () => {
+    vi.mocked(apiClient.graphs.update).mockRejectedValue(new APIError('Bad gateway', 504))
+    const { user } = await editCalendar()
+    await save(user)
+    await waitFor(() => expect(useGlobalStore.getState().errors.map(({ message }) => message)).toEqual([
+      expect.stringContaining('it is not known yet whether the calendar was changed'),
+    ]), { timeout: 12_000 })
+    expect(screen.getByLabelText('Graph name')).toBeInTheDocument()
+  }, 20_000)
+
+  it('does not save for a key that may not change graphs', async () => {
+    const { user } = await editCalendar()
+    const dialog = await screen.findByRole('dialog', DIALOG)
+    act(() => useBrowserKeyStore.setState({ info: keyInfo(READS) }))
+    const button = within(dialog).getByRole('button', { name: 'Save' })
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    await user.click(button)
+    expect(apiClient.graphs.update).not.toHaveBeenCalled()
+    act(() => useBrowserKeyStore.setState({ info: null }))
   })
 })

@@ -35,6 +35,59 @@ describe('VersionRepository durability', () => {
     await fs.promises.rm(dir, { recursive: true, force: true });
   });
 
+  describe('a commit of many entities (#177, M5)', () => {
+    const many = Array.from({ length: 200 }, (_, n) => ({
+      type: 'event' as const,
+      id: `e${n}`,
+      data: { id: `e${n}`, description: `Event ${n}` },
+    }));
+    const commit = (onProgress?: (done: number, total: number) => void) =>
+      repository.commit(
+        'g1',
+        { added: many, modified: [], deleted: [] },
+        'create',
+        'Many',
+        undefined,
+        undefined,
+        undefined,
+        {
+          onProgress,
+        }
+      );
+
+    it('writes several objects at once, each under its own id, and counts every one', async () => {
+      let [writing, most] = [0, 0];
+      const store = repository.storeObject.bind(repository);
+      vi.spyOn(repository, 'storeObject').mockImplementation(async (...args) => {
+        most = Math.max(most, ++writing);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        try {
+          return await store(...args);
+        } finally {
+          writing--;
+        }
+      });
+      const seen: number[] = [];
+      const made = await commit((done) => seen.push(done));
+      expect(most).toBeGreaterThan(8);
+      expect(most).toBeLessThanOrEqual(32);
+      expect(seen).toEqual(many.map((_, n) => n));
+      const { events } = await repository.checkout('g1', made.version);
+      expect(Object.keys(events)).toHaveLength(200);
+      for (const { id, data } of many) expect(events[id]).toMatchObject(data);
+    });
+
+    it('stops at the first that fails, with none still being written, and makes no version', async () => {
+      const store = vi.spyOn(repository, 'storeObject');
+      const cancelled = commit((done) => {
+        if (done === 40) throw new Error('cancelled');
+      });
+      await expect(cancelled).rejects.toThrow('cancelled');
+      expect(store.mock.calls.length).toBeLessThan(80);
+      expect(await repository.getHeadIds('g1', 'event')).toEqual([]);
+    });
+  });
+
   describe('the head (#57)', () => {
     it('builds on the latest version when current.json is torn, never on an empty tree', async () => {
       for (let i = 0; i < 5; i++) await addEvent(`e${i}`);

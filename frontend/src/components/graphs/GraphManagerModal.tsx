@@ -72,7 +72,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   // The edit form's "World calendar" section, reset to the graph being edited.
   const calendarDraft = useCalendarDraft()
   const resetCalendar = calendarDraft.reset
-  const { ask: askAboutDates, dialog: calendarQuestion } = useCalendarQuestion()
+  const { saveAsked, isChecking: isCheckingDates, dialog: calendarQuestion } = useCalendarQuestion()
 
   const {
     activeGraphId,
@@ -160,11 +160,11 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       }
       // A calendar that changes how dates read is asked about first. Save is
       // not disabled meanwhile: the question gives the focus back to it.
-      const keep = await askAboutDates(editingGraph, calendar.calendar)
-      if (!keep) return
-      setIsSavingEdit(true)
-      if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data: { ...data, ...keep } })
-      setEditingGraph(null)
+      const saved = await saveAsked(editingGraph, calendar.calendar, async (choice) => {
+        setIsSavingEdit(true)
+        if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data: { ...data, ...choice } })
+      })
+      if (saved) setEditingGraph(null)
     } catch (error) {
       // The form stays open with the edits in it, to try again.
       reportApiError(`Couldn't save "${editingGraph.name}"`, error)
@@ -172,7 +172,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       savingEditRef.current = false
       setIsSavingEdit(false)
     }
-  }, [editingGraph, editedFrom, updateGraph, calendarDraft, askAboutDates])
+  }, [editingGraph, editedFrom, updateGraph, calendarDraft, saveAsked])
 
   const handleDeleteGraph = useCallback(async () => {
     if (!selectedGraph) return
@@ -285,6 +285,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
                 onEdit={handleEditGraph}
                 onSaveEdit={handleSaveEdit}
                 isSavingEdit={isSavingEdit}
+                isCheckingDates={isCheckingDates}
                 onCancelEdit={() => leavingEdit(() => setEditingGraph(null))}
                 onEditChange={setEditingGraph}
                 calendarDraft={calendarDraft}
@@ -458,6 +459,8 @@ interface GraphsTabProps {
   onSaveEdit: () => void
   /** The edit is being saved: Save is held until the server answers. */
   isSavingEdit?: boolean
+  /** What its calendar would do to the graph's dates is being found out. */
+  isCheckingDates?: boolean
   onCancelEdit: () => void
   onEditChange: (graph: Graph) => void
   /** The edit form's world calendar section. */
@@ -477,6 +480,7 @@ const GraphsTab = memo(function GraphsTab({
   onEdit,
   onSaveEdit,
   isSavingEdit = false,
+  isCheckingDates = false,
   onCancelEdit,
   onEditChange,
   calendarDraft,
@@ -578,9 +582,10 @@ const GraphsTab = memo(function GraphsTab({
                     type="button"
                     onClick={onSaveEdit}
                     disabled={isSavingEdit}
+                    {...gated(changing)}
                     className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
                   >
-                    {isSavingEdit ? 'Saving…' : 'Save'}
+                    {isSavingEdit ? 'Saving…' : isCheckingDates ? 'Checking dates…' : 'Save'}
                   </button>
                   <button
                     type="button"

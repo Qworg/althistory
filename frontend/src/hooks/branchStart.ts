@@ -11,6 +11,17 @@
 import type { UseQueryOptions } from '@tanstack/react-query'
 import { apiClient, type APIError } from '@/services/api'
 import type { Event, Graph } from '@/types'
+import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar'
+
+/** Events, and the world calendars their dates are in (undefined when that is not known). */
+export interface DatedEvents {
+  readonly events: readonly Event[]
+  readonly calendar?: WorldCalendarSet | null
+}
+
+/** A graph's calendars as they are now; undefined while the graph is not read. */
+export const calendarsOf = (graph: Pick<Graph, 'calendar'> | null | undefined): WorldCalendarSet | null | undefined =>
+  graph ? storedCalendarSet(graph.calendar) : undefined
 
 /** A version does not change, so it is fetched once; it is not under `'events'`, which every write refreshes. */
 export const branchStartKey = (parentId: string, branchPoint: number) => ['branch-start', parentId, branchPoint] as const
@@ -18,7 +29,7 @@ export const branchStartKey = (parentId: string, branchPoint: number) => ['branc
 export function branchStartQuery(
   parentId: string,
   branchPoint: number
-): UseQueryOptions<Event[], APIError, Event[], ReturnType<typeof branchStartKey>> {
+): UseQueryOptions<DatedEvents, APIError, DatedEvents, ReturnType<typeof branchStartKey>> {
   return {
     queryKey: branchStartKey(parentId, branchPoint),
     queryFn: () => apiClient.graphs.getEventsAt(parentId, branchPoint),
@@ -37,12 +48,14 @@ export function branchPointOf(branch: Pick<Graph, 'branchPoint'> | null | undefi
  * The events to measure the branch against: the parent at the branch point
  * once read; the parent now when no branch point was recorded or it cannot be
  * read (a branch made before versions, an older server); null while waiting.
+ * Their dates are in the calendars the parent had then, not those it has now.
  */
 export function divergenceBase(
   branchPoint: number | null,
-  start: { data?: Event[]; isError: boolean },
-  parentNow: readonly Event[] | undefined
-): readonly Event[] | null {
+  start: { data?: DatedEvents; isError: boolean },
+  parentNow: DatedEvents | undefined
+): DatedEvents | null {
   if (branchPoint === null || start.isError) return parentNow ?? null
-  return start.data ?? null
+  // An older server does not say: the parent's calendars now.
+  return start.data ? { calendar: parentNow?.calendar, ...start.data } : null
 }

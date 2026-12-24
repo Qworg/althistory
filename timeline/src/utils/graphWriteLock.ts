@@ -25,13 +25,17 @@
  * has saved something already (a simulation past its first step): "nothing was
  * saved" would be false, and stopping would leave its work half done.
  *
+ * A change of the graph's calendars is a write like any other, and moves what
+ * its dates mean: a write that read a date into an instant before its turn
+ * says when (`datesReadAt`), and is refused if the calendars changed since.
+ *
  * The lock is per process, as the version store's own is; the
  * deployment is one replica (`CLOUD_SINGLE_REPLICA_STATE`).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig } from './config';
-import { GraphBusyError } from './errors';
+import { CalendarChangedError, GraphBusyError } from './errors';
 import { type RequestBudget, checkpoint, currentBudget } from './requestBudget';
 
 /** A turn on one graph; `active` until the write that holds it ends. */
@@ -49,6 +53,19 @@ const tails = new Map<string, Promise<void>>();
 /** For a test that plays a server killed in the middle of a write: the turns it held end with its process. */
 export function forgetGraphWrites(): void {
   tails.clear();
+}
+
+/** How many times each graph's calendars have changed in this process. */
+const calendarChanges = new Map<string, number>();
+
+/** Where a graph's calendars stand, to tell later whether they changed (`GraphWriteOptions.datesReadAt`). */
+export function calendarMark(graphId: string): number {
+  return calendarChanges.get(graphId) ?? 0;
+}
+
+/** The graph's calendars have changed: what was read with the old ones is refused from here on. */
+export function noteCalendarChange(graphId: string): void {
+  calendarChanges.set(graphId, calendarMark(graphId) + 1);
 }
 
 function holds(graphId: string): boolean {
@@ -70,6 +87,12 @@ export interface GraphWriteOptions {
   maxWaitMs?: number;
   /** Aborted to give up the wait (a job that was cancelled): rejects with its reason. A turn that has begun is not ended by it. */
   signal?: AbortSignal;
+  /**
+   * The `calendarMark` of the graph when the dates `fn` writes were read.
+   * Where its calendars have changed by the time the turn comes, the write is
+   * refused (`CalendarChangedError`) rather than landing on another date.
+   */
+  datesReadAt?: number;
 }
 
 /** Wait for the writes before this one, within the limits a caller that is waited on has. */
@@ -120,7 +143,14 @@ export async function withGraphWrite<T>(
   fn: () => Promise<T>,
   options: GraphWriteOptions = {}
 ): Promise<T> {
-  if (holds(graphId)) return fn();
+  const refuseOldDates = (): void => {
+    const { datesReadAt } = options;
+    if (datesReadAt !== undefined && datesReadAt !== calendarMark(graphId)) throw new CalendarChangedError(graphId);
+  };
+  if (holds(graphId)) {
+    refuseOldDates();
+    return fn();
+  }
   const previous = tails.get(graphId);
   let release!: () => void;
   const tail = new Promise<void>((resolve) => (release = resolve));
@@ -146,6 +176,7 @@ export async function withGraphWrite<T>(
   }
   try {
     checkpoint();
+    refuseOldDates();
     return await held.run(turn, fn);
   } finally {
     end();

@@ -2,7 +2,8 @@ import { rethrowCancellation } from '@/utils/requestBudget';
 import { Session, Integer } from 'neo4j-driver';
 import { Arc, CreateArcRequest, UpdateArcRequest } from '../models/Arc';
 import { type WorldCalendarSet, compareInstants } from '@althistory/calendar';
-import { formatWorldMoment } from '../utils/historicalDate';
+import { namedMoment } from '../utils/historicalDate';
+import { shortName } from '../utils/shortName';
 import { ValidationError, buildModel } from '../utils/errors';
 import { TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
@@ -870,7 +871,7 @@ export class ArcRepository {
       ) {
         const span = await this.spanText();
         throw new ValidationError(
-          `Temporal boundary violation: Arc "${arc.name}" (${span(arc)}) must lie within its parent "${parent.name}" (${span(parent)})`,
+          `Temporal boundary violation: Arc "${shortName(arc.name)}" (${span(arc)}) must lie within its parent "${shortName(parent.name)}" (${span(parent)})`,
           'start_time'
         );
       }
@@ -888,7 +889,7 @@ export class ArcRepository {
         ) {
           const span = await this.spanText();
           throw new ValidationError(
-            `Temporal boundary violation: Arc "${arc.name}" would no longer contain its child "${child.name}" (${span(child)})`,
+            `Temporal boundary violation: Arc "${shortName(arc.name)}" would no longer contain its child "${shortName(child.name)}" (${span(child)})`,
             'start_time'
           );
         }
@@ -896,10 +897,10 @@ export class ArcRepository {
     }
   }
 
-  /** How a refusal writes an arc's span: in the graph's world calendar when it has one, else in ISO 8601. */
+  /** How a refusal writes an arc's span: in the graph's world calendar when it has one, else as it is typed. */
   private async spanText(): Promise<(arc: Arc) => string> {
     const calendar = await this.calendarOf?.();
-    const when = (at: Date): string => (calendar ? formatWorldMoment(at, calendar) : at.toISOString());
+    const when = (at: Date): string => namedMoment(at, calendar);
     return (arc) => `${when(arc.start_time)} to ${when(arc.end_time)}`;
   }
 

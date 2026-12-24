@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { memo, useRef, type ReactNode } from 'react'
 import { useWorldCalendarSync } from './useWorldCalendar'
 import { graphKeys } from './useGraphs'
+import { useEditHistory } from './useEditHistory'
+import { announceCalendarOutdated } from '@/services/graphCalendar'
 import { apiClient } from '@/services/api'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary'
@@ -71,6 +73,35 @@ describe('useWorldCalendarSync', () => {
 
     act(() => switchTo(null))
     await waitFor(() => expect(activeCalendar()).toBeNull())
+  })
+
+  it('forgets the edits made before the open graph got another calendar, and says so', async () => {
+    localStorage.setItem('active_graph_id', 'vael')
+    renderHook(() => useWorldCalendarSync(), { wrapper })
+    await waitFor(() => expect(activeCalendar()).toEqual(AR))
+    const { result } = renderHook(() => useEditHistory({ resetKey: 'vael', keepAs: 'timeline' }))
+    const undo = vi.fn(async () => true)
+    act(() => result.current.record({ description: 'Moved “Hastings”', undo, redo: undo }))
+    expect(result.current.canUndo).toBe(true)
+
+    // The same calendar read again is no change.
+    act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', { ...AR })))
+    expect(result.current.canUndo).toBe(true)
+
+    act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', { ...AR, dayLength: 100_000 })))
+    await waitFor(() => expect(result.current.canUndo).toBe(false))
+    expect(result.current.lastMessage).toMatch(/^This graph has a new calendar.*open Versions/)
+    await act(() => result.current.undo())
+    expect(undo).not.toHaveBeenCalled()
+  })
+
+  it('reads the graph again when the server says its calendars are others', async () => {
+    localStorage.setItem('active_graph_id', 'vael')
+    renderHook(() => useWorldCalendarSync(), { wrapper })
+    await waitFor(() => expect(activeCalendar()).toEqual(AR))
+    getById.mockResolvedValue(graph('vael', { ...AR, dayLength: 100_000 }))
+    act(() => announceCalendarOutdated('vael'))
+    await waitFor(() => expect(activeCalendar()?.dayLength).toBe(100_000))
   })
 
   it('follows an edit to the open graph (the update writes the detail query)', async () => {

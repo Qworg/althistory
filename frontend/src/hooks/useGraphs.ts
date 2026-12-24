@@ -6,20 +6,24 @@
 
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { sameCalendarSet } from '@althistory/calendar'
 import {
   apiClient,
+  APIError,
   apiAccessProblem,
   isRefusal,
   ACTIVATION_NEEDS_ALL_GRAPHS,
   ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE,
   type ApiAccessProblem,
 } from '@/services/api'
+import { outcomeUnknown } from '@/services/failureText'
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
+  Graph,
   CreateGraphRequest,
   UpdateGraphRequest,
   BranchGraphRequest,
@@ -365,6 +369,22 @@ export function useCreateGraph() {
   })
 }
 
+/** How long to wait before each look at whether a calendar was changed. */
+const CALENDAR_LOOKS_MS = [0, 2_000, 5_000]
+
+const CALENDAR_OUTCOME_UNKNOWN =
+  'The server didn’t answer, so it is not known yet whether the calendar was changed. It may still be working on it: look at the graph again in a minute before you save again.'
+
+/** The graph, once it has `calendar`; null when it does not after a few looks, or cannot be read. */
+async function graphWithCalendar(id: string, calendar: UpdateGraphRequest['calendar']): Promise<Graph | null> {
+  for (const wait of CALENDAR_LOOKS_MS) {
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
+    const graph = await apiClient.graphs.getById(id).catch(() => null)
+    if (graph && sameCalendarSet(graph.calendar ?? null, calendar ?? null)) return graph
+  }
+  return null
+}
+
 /**
  * Hook to update a graph
  */
@@ -372,8 +392,17 @@ export function useUpdateGraph() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateGraphRequest }) => 
-      apiClient.graphs.update(id, data),
+    mutationFn: async ({ id, data }: { id: string; data: UpdateGraphRequest }) => {
+      try {
+        return await apiClient.graphs.update(id, data)
+      } catch (error) {
+        if (data.calendar === undefined || !outcomeUnknown(error)) throw error
+        // No answer to a change that takes a while on a large graph: see whether it was made.
+        const changed = await graphWithCalendar(id, data.calendar)
+        if (changed) return changed
+        throw new APIError(CALENDAR_OUTCOME_UNKNOWN, 0, 'OUTCOME_UNKNOWN')
+      }
+    },
     onSuccess: (updatedGraph, { data }) => {
       queryClient.setQueryData(graphKeys.detail(updatedGraph.id), updatedGraph)
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })

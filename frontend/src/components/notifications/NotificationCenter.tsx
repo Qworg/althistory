@@ -1,5 +1,6 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { ErrorState } from '@/types'
+import { CalendarHeldPrompt } from '@/offline/CalendarHeldPrompt'
 import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
@@ -97,6 +98,7 @@ export function NotificationCenter() {
     >
       <UnscopedPrompt />
       <HeldPrompt />
+      <CalendarHeldPrompt />
       <OfflineIndicator />
 
       {loadingOperations.size > 0 && (

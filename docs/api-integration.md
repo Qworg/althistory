@@ -488,6 +488,21 @@ version of the graph (`calendarChange` in its version says the calendars
 before and after), and rolling back to a version from before it restores the
 calendar with the dates. A graph without dates takes any calendar at once.
 
+The change holds the graph from the first date it reads to the last it writes,
+so edits sent meanwhile wait their turn (see `GRAPH_BUSY` below). An edit that
+waited is made in the graph's new calendars: a date in the world's notation is
+read with them, but one given as an instant (ISO 8601) was read off the old
+ones, so it is refused with `409` `CALENDAR_CHANGED`. Read the graph again and
+send the date it has now. A client that keeps dates longer than a request (a
+form left open, a queue) can have the same check made: send `X-Graph-Calendar`
+with the write, the `calendarStamp` of the calendars it read the dates with
+([`calendar/`](../calendar/README.md); `gregorian` for a graph without any).
+The header is optional, and says nothing about a write that gives no instant.
+
+An older version keeps the calendars it had: `GET /api/graphs/:id/data?version=`
+answers its `calendar` beside its contents, and an export of a version names its
+dates with that version's.
+
 **A time range is spelled one way.** In a body it is an object with
 `startTime` and `endTime` (`start` and `end` are read as the same thing), as
 `timeRange` on `POST /api/inference/analyze-clusters` and `/detect-patterns`;
@@ -852,6 +867,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `CALENDAR_CHANGED` | `409` | A date in the request was read with other world calendars than the graph has now. Nothing was saved; read the graph again ([above](#dates)). |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
@@ -873,8 +889,8 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event that is not deleted, a date read with calendars the graph no longer has, or an import already running for that graph (or an idempotency key reused). |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion has its own, longer one, and a change of calendar and a rollback have `CALENDAR_TIMEOUT_MS`, 60 s). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |

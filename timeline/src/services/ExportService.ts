@@ -339,6 +339,7 @@ export class ExportService {
     const versionRef = await this.resolveVersionRef(options);
 
     const isFiltered = options.scope === 'filtered' && options.filters !== undefined;
+    const calendar = await this.calendarOf(graph, versionRef);
 
     let data: ResolvedGraphData;
     let scoped: ResolvedGraphData;
@@ -354,7 +355,7 @@ export class ExportService {
         await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
         options
       );
-      scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
+      scoped = isFiltered ? this.applyFilters(data, options.filters!, calendar) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
@@ -373,7 +374,7 @@ export class ExportService {
     }
 
     // Convert to export format, as an import takes it back
-    const settled = await this.settle(scoped, data, options.graphId, graph.calendar);
+    const settled = await this.settle(scoped, data, options.graphId, calendar);
     scoped = settled.data;
     const exportData = this.convertToExportFormat(scoped);
 
@@ -400,7 +401,7 @@ export class ExportService {
         checksum: '', // Will be calculated
         filters: options.scope === 'filtered' ? options.filters : undefined,
         ...(settled.adjustments ? { adjustments: settled.adjustments } : {}),
-        ...(graph.calendar ? { calendar: graph.calendar } : {}),
+        ...(calendar ? { calendar } : {}),
       },
       data: exportData,
     };
@@ -494,14 +495,16 @@ export class ExportService {
 
     // A pinned version that does not exist is a 404, not a 500 from the
     // version store's own throw.
-    if (options.version !== undefined) {
-      await this.resolveVersionRef(options);
-    }
+    const versionRef = options.version !== undefined ? await this.resolveVersionRef(options) : null;
+    const calendarHere = async (): Promise<WorldCalendarSet | undefined> => {
+      const graph = await this.graphRepository.findById(options.graphId);
+      return graph ? this.calendarOf(graph, versionRef) : undefined;
+    };
 
     const data = await this.graphRepository.checkout(options.graphId, options.version);
     const scoped =
       options.scope === 'filtered' && options.filters
-        ? this.applyFilters(data, options.filters, (await this.graphRepository.findById(options.graphId))?.calendar)
+        ? this.applyFilters(data, options.filters, await calendarHere())
         : data;
 
     return (
@@ -548,16 +551,17 @@ export class ExportService {
     }
 
     const versionRef = await this.resolveVersionRef(options);
+    const calendar = await this.calendarOf(graph, versionRef);
     const data = this.withoutStamps(
       await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
       options
     );
 
     const { data: scoped, adjustments } = await this.settle(
-      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
+      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, calendar) : data,
       data,
       options.graphId,
-      graph.calendar
+      calendar
     );
 
     if (adjustments) hooks.onAdjusted?.(adjustments.counts);
@@ -588,7 +592,7 @@ export class ExportService {
       checksum,
       filters: options.scope === 'filtered' ? options.filters : undefined,
       ...(adjustments ? { adjustments } : {}),
-      ...(graph.calendar ? { calendar: graph.calendar } : {}),
+      ...(calendar ? { calendar } : {}),
     };
 
     const provenance = options.includeProvenance ? await this.getProvenance(options.graphId) : undefined;
@@ -999,6 +1003,18 @@ export class ExportService {
       return stripped;
     };
     return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
+  }
+
+  /**
+   * The calendars the exported version's dates are in: those the graph had at
+   * it. A later change of calendar may have moved every date of the graph.
+   */
+  private async calendarOf(
+    graph: Pick<IGraph, 'id' | 'calendar'>,
+    version: { version: number } | null | undefined
+  ): Promise<WorldCalendarSet | undefined> {
+    if (!version) return graph.calendar;
+    return (await this.graphRepository.calendarAt(graph.id, version.version)) ?? undefined;
   }
 
   /**

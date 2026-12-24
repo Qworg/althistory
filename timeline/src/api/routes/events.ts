@@ -400,7 +400,7 @@ eventRoutes.put(
       // A new date must not put a cause after its effect, as a new link may not (#59).
       if (newTimestamp && updates.timestamp) {
         const { causalService } = await req.container.graphScopedRepositories(requireGraphId(req));
-        await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp);
+        await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp, updates.metadata);
       }
 
       // Nothing it holds would change: no write, and no version that says one was made.

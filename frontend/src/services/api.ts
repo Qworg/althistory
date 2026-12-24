@@ -11,11 +11,19 @@ import {
 } from './currentApiKey'
 import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
-import { serverErrorText } from './failureText'
+import { outOfTimeText, serverErrorText } from './failureText'
+import {
+  CALENDAR_CHANGED,
+  CALENDAR_HEADER,
+  announceCalendarOutdated,
+  calendarsReadFor,
+  mayWriteDates,
+  stampOf,
+} from './graphCalendar'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
-import { compareInstants, toInstant } from '@althistory/calendar'
+import { type WorldCalendarSet, compareInstants, storedCalendarSet, toInstant } from '@althistory/calendar'
 import type { ServerEventFilter } from './eventFilter'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 import { API_BASE_URL } from './apiBaseUrl'
@@ -126,6 +134,8 @@ interface APIErrorPayload {
     message?: string
     code?: string
     details?: unknown
+    /** On a 408: the budget the request ran out of, in milliseconds. */
+    timeout?: number
   }
 }
 
@@ -463,6 +473,13 @@ function sentKey(config: { headers?: unknown } | undefined): string | null {
 /** Client-side budget for a synchronous extraction; see `ingest` below. */
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
 
+/**
+ * How long a change of a graph's calendar, or its dry run, is waited for: past
+ * the server's own budget (`CALENDAR_TIMEOUT_MS`, a minute by default), which
+ * answers that nothing was changed; giving up before it would leave that open.
+ */
+const WHOLE_GRAPH_WRITE_TIMEOUT_MS = 600_000
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -495,6 +512,7 @@ function handleAPIError(error: AxiosError): never {
     // A refused request says what was refused and when to retry, not the
     // server's bare "Rate limit exceeded: 60/minute".
     if (status === 429) message = rateLimitedMessage(error.config ?? {})
+    if (status === 408) message = outOfTimeText(payload?.error?.timeout)
     // "Internal server error" says neither what happened nor what to do.
     if (status >= 500) message = serverErrorText(status, message)
     const code = payload?.error?.code || payload?.code
@@ -513,6 +531,9 @@ function handleAPIError(error: AxiosError): never {
       )
     }
     throw new APIError(message, status, code, details)
+  } else if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    // The client stopped waiting; the server may well be working on it.
+    throw new APIError('The server did not answer in time.', 0, 'TIMEOUT')
   } else if (error.request) {
     // Network error
     throw new APIError('Network error - please check your connection', 0, 'NETWORK_ERROR')
@@ -568,6 +589,13 @@ class APIClient {
                     const graphId = getTabGraphId()
                     if (graphId) config.headers['X-Graph-Id'] = graphId
                 }
+                // The calendars this tab read the write's dates with, so that
+                // it is not saved as another date in a graph whose calendars
+                // changed since.
+                if (mayWriteDates(config.method, config.url) && !config.headers[CALENDAR_HEADER]) {
+                    const read = calendarsReadFor(config.headers['X-Graph-Id'] as string | undefined)
+                    if (read !== undefined) config.headers[CALENDAR_HEADER] = stampOf(read)
+                }
                 return config
             },
             (error) => Promise.reject(error)
@@ -594,6 +622,10 @@ class APIClient {
                 const key = sentKey(error.config)
                 if (key && error.response?.status === 401 && answered === 'KEY_INVALID') noteKeyRefused(key)
                 if (key && error.response?.status === 403 && answered === 'PERMISSION_DENIED') announceBrowserKey('denied')
+
+                // This tab has the graph's old calendars: read the graph again.
+                const written = (error.config?.headers as Record<string, unknown> | undefined)?.['X-Graph-Id']
+                if (answered === CALENDAR_CHANGED && typeof written === 'string') announceCalendarOutdated(written)
 
                 // A refused request is told to the person, wherever it came from.
                 noticeRateLimited(error.response, error.config)
@@ -1340,7 +1372,7 @@ class APIClient {
 
         update: async (id: string, data: UpdateGraphRequest): Promise<Graph> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.put(`/graphs/${id}`, data)
+                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.put(`/graphs/${id}`, data, data.calendar === undefined ? {} : { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1351,7 +1383,7 @@ class APIClient {
         previewCalendar: async (id: string, calendar: UpdateGraphRequest['calendar']): Promise<CalendarChangeReport> => {
             try {
                 const response: AxiosResponse<{ calendarChange: CalendarChangeReport }> =
-                    await this.client.put(`/graphs/${id}`, { calendar, dryRun: true })
+                    await this.client.put(`/graphs/${id}`, { calendar, dryRun: true }, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 return response.data.calendarChange
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1452,13 +1484,19 @@ class APIClient {
          * A graph's events as they stood at one of its versions (`GET
          * /graphs/:id/data?version=`): a branch's parent at its branch point
          * is the history the branch started from. A version's events carry no
-         * created/updated times; they read as empty.
+         * created/updated times; they read as empty. With them, the world
+         * calendars their dates are in: the graph's at that version, which it
+         * may have changed since (undefined from an older server).
          */
-        getEventsAt: async (id: string, version: number): Promise<Event[]> => {
+        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; calendar?: WorldCalendarSet | null }> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> } }> =
+                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>>; calendar?: unknown } }> =
                     await this.client.get(`/graphs/${id}/data`, { params: { version } })
-                return response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event }))
+                const { events, calendar } = response.data.data
+                return {
+                    events: events.map((event) => ({ created_at: '', updated_at: '', ...event })),
+                    ...(calendar === undefined ? {} : { calendar: storedCalendarSet(calendar) })
+                }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

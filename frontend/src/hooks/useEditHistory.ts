@@ -44,8 +44,8 @@ interface HistoryState {
   key: unknown
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
-  /** The latest edit, undo or redo; written out when it is shown. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | null
+  /** The latest edit, undo or redo, written out when it is shown; or why there is none left. */
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | { text: string } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
   /** The mounted components showing this history, re-rendered when it changes. */
@@ -62,6 +62,7 @@ function describe(entry: EditHistoryEntry): string {
 
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
+  if ('text' in message) return message.text
   const text = describe(message.entry)
   return message.step ? `${message.step}: ${text}` : text
 }
@@ -75,6 +76,26 @@ function historyFor(name: string | undefined, key: unknown): HistoryState {
   return fresh
 }
 
+/** Empty a history, and say why in the line that tells of the latest edit. */
+function forget(history: HistoryState, because?: string): void {
+  history.past = []
+  history.future = []
+  history.message = because ? { text: because } : null
+}
+
+/**
+ * Forget what can be undone in the kept histories of `key` (a graph), and say
+ * why: something changed under those edits that makes writing their old values
+ * back wrong. A history with nothing in it has nothing to say.
+ */
+export function clearEditHistories(key: unknown, because: string): void {
+  for (const history of kept.values()) {
+    if (!Object.is(history.key, key) || history.past.length + history.future.length === 0) continue
+    forget(history, because)
+    for (const view of history.views) view()
+  }
+}
+
 export interface EditHistory {
   record: (entry: EditHistoryEntry) => void
   undo: () => Promise<void>
@@ -86,7 +107,8 @@ export interface EditHistory {
   redoAccess: KeyAccess
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
-  clear: () => void
+  /** Forget everything, and say why when given a line. */
+  clear: (because?: string) => void
 }
 
 /**
@@ -128,10 +150,8 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback(() => {
-    history.current.past = []
-    history.current.future = []
-    history.current.message = null
+  const clear = useCallback((because?: string) => {
+    forget(history.current, because)
     rerender()
   }, [rerender])
 
@@ -164,7 +184,8 @@ export function useEditHistory({
     }
     held.busy = true
     try {
-      if (await (from === 'past' ? entry.undo() : entry.redo())) {
+      // Forgotten meanwhile: there is nothing to move, and the reason stays.
+      if ((await (from === 'past' ? entry.undo() : entry.redo())) && held[from].includes(entry)) {
         const to = from === 'past' ? 'future' : 'past'
         held[from] = held[from].slice(0, -1)
         held[to] = [...held[to], entry]

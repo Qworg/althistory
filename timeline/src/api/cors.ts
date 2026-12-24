@@ -35,6 +35,7 @@ export const CORS_ALLOWED_HEADERS = [
   'Authorization',
   'X-API-Key',
   'X-Graph-Id',
+  'X-Graph-Calendar',
   'Idempotency-Key',
   'X-Request-ID',
   'X-Correlation-Id',

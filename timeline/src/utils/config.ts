@@ -112,6 +112,11 @@ export interface AppConfig {
      * query budget.
      */
     ingestTimeoutMs?: number;
+    /**
+     * Request budget for a change of a graph's calendar and its dry run, which
+     * read every date of the graph and may move them all.
+     */
+    calendarTimeoutMs?: number;
     maxQueryResults: number;
     cacheExpirationMs: number;
   };
@@ -219,6 +224,7 @@ export function loadConfig(): AppConfig {
         queryTimeoutMs: parseInt(process.env.QUERY_TIMEOUT_MS || '2000', 10),
         graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
         ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
+        calendarTimeoutMs: parseInt(process.env.CALENDAR_TIMEOUT_MS || '60000', 10),
         maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
         cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
       },
@@ -442,6 +448,11 @@ function validateConfig(config: AppConfig): void {
   // Validate performance settings
   if (config.performance.queryTimeoutMs < 100) {
     throw new ConfigurationError('Query timeout must be at least 100ms', 'QUERY_TIMEOUT_MS');
+  }
+
+  const calendarMs = config.performance.calendarTimeoutMs;
+  if (calendarMs !== undefined && !(calendarMs >= 100)) {
+    throw new ConfigurationError('Calendar timeout must be at least 100ms', 'CALENDAR_TIMEOUT_MS');
   }
 
   const waitMs = config.performance.graphWriteWaitMs;

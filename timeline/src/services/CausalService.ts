@@ -1,3 +1,5 @@
+import { namedMoment } from '@/utils/historicalDate';
+import { shortName } from '@/utils/shortName';
 import { rethrowCancellation } from '@/utils/requestBudget';
 import { randomUUID } from 'crypto';
 import { Event } from '@/models';
@@ -37,13 +39,7 @@ import {
   whereClause,
 } from '@/repositories/graphScope';
 import { int } from 'neo4j-driver';
-import {
-  type WorldCalendarSet,
-  dateCalendarOf,
-  datePrecisionOf,
-  formatHistoricalDateAt,
-  toAxisTime,
-} from '@althistory/calendar';
+import { type WorldCalendarSet, toAxisTime } from '@althistory/calendar';
 import {
   type CausalGraphPart,
   causalNeighbourhood,
@@ -267,7 +263,7 @@ const SELF_LINK = 'An event cannot be causally related to itself';
 /** The refusal of a link that would close a loop of links among events at one moment. */
 function cycleError(cause: Event, effect: Event): CausalParadoxError {
   return new CausalParadoxError(
-    `Causal cycle detected: "${effect.description}" already leads to "${cause.description}", so "${cause.description}" cannot also be its cause`,
+    `Causal cycle detected: "${shortName(effect.description)}" already leads to "${shortName(cause.description)}", so "${shortName(cause.description)}" cannot also be its cause`,
     cause.id,
     effect.id,
     cause.timestamp,
@@ -1414,8 +1410,16 @@ export class CausalService {
    * refusing every move of its events would also refuse the move that
    * repairs it.
    */
-  async assertRetimingKeepsCausalOrder(event: Event, newTimestamp: Date): Promise<void> {
-    await this.assertRedatingKeepsCausalOrder(new Map([[event.id, newTimestamp]]));
+  async assertRetimingKeepsCausalOrder(
+    event: Event,
+    newTimestamp: Date,
+    /** The event's metadata with its new date, for how the refusal writes it ("300 AR"). */
+    newMetadata?: Record<string, unknown>
+  ): Promise<void> {
+    await this.assertRedatingKeepsCausalOrder(
+      new Map([[event.id, newTimestamp]]),
+      new Map(newMetadata ? [[event.id, newMetadata]] : [])
+    );
   }
 
   /**
@@ -1425,13 +1429,16 @@ export class CausalService {
    * event at a time, against the graph as it stands (a batch included, step
    * by step); the importers judge a document's dates together.
    */
-  async assertRedatingKeepsCausalOrder(newTimes: ReadonlyMap<string, Date>): Promise<void> {
+  async assertRedatingKeepsCausalOrder(
+    newTimes: ReadonlyMap<string, Date>,
+    newMetadata: ReadonlyMap<string, Record<string, unknown>> = new Map()
+  ): Promise<void> {
     const [first] = await this.findRedatingInversions(newTimes);
     if (first) {
       // Named by what happened; one whose date does not move keeps its precision.
       const named = async (id: string, timestamp: Date): Promise<OrderedEvent> => {
         const { description, metadata } = await this.storedNaming(id);
-        return { id, timestamp, description, ...(newTimes.has(id) ? {} : { metadata }) };
+        return { id, timestamp, description, metadata: newTimes.has(id) ? newMetadata.get(id) : metadata };
       };
       const cause = await named(first.cause_event_id, first.causeTime);
       const effect = await named(first.effect_event_id, first.effectTime);
@@ -1572,12 +1579,12 @@ export class CausalService {
   private preventTemporalParadox(
     cause: Pick<Event, 'id' | 'timestamp'> & { description?: string },
     effect: Pick<Event, 'id' | 'timestamp'> & { description?: string },
-    /** Each one's date as the graph names it ({@link momentsOf}); ISO 8601 when not given. */
+    /** Each one's date as the graph names it ({@link momentsOf}); as it is typed when not given. */
     at?: { cause: string; effect: string }
   ): void {
     if (isTemporalInversion(cause.timestamp, effect.timestamp)) {
       throw new CausalParadoxError(
-        `Causal paradox detected: cause event "${cause.description ?? cause.id}" at ${at?.cause ?? cause.timestamp.toISOString()} cannot occur after effect event "${effect.description ?? effect.id}" at ${at?.effect ?? effect.timestamp.toISOString()}`,
+        `Causal paradox detected: cause event "${shortName(cause.description ?? cause.id)}" at ${at?.cause ?? namedMoment(cause.timestamp)} cannot occur after effect event "${shortName(effect.description ?? effect.id)}" at ${at?.effect ?? namedMoment(effect.timestamp)}`,
         cause.id,
         effect.id,
         cause.timestamp,
@@ -1589,8 +1596,8 @@ export class CausalService {
   /**
    * The dates of a cause after its effect as the refusal names them: in a graph
    * with world calendars, in the world's notation (docs/specs/world-calendars.md,
-   * Req 18). Undefined for a pair in order (nothing is refused, so the graph is
-   * not read) and for a graph without them.
+   * Req 18), a month or a year as one. Undefined for a pair in order: nothing is
+   * refused, so the graph is not read.
    */
   private async momentsOf(
     cause: OrderedEvent,
@@ -1598,10 +1605,10 @@ export class CausalService {
   ): Promise<{ cause: string; effect: string } | undefined> {
     if (!isTemporalInversion(cause.timestamp, effect.timestamp)) return undefined;
     const calendar = await this.calendarOf?.();
-    if (!calendar) return undefined;
-    const when = ({ timestamp, metadata }: OrderedEvent): string =>
-      formatHistoricalDateAt(timestamp, datePrecisionOf(metadata), 'en-US', calendar, dateCalendarOf(metadata));
-    return { cause: when(cause), effect: when(effect) };
+    return {
+      cause: namedMoment(cause.timestamp, calendar, cause.metadata),
+      effect: namedMoment(effect.timestamp, calendar, effect.metadata),
+    };
   }
 
   /** What a refusal names a stored event by: its description, and its metadata (the precision of its date). */

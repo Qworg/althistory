@@ -24,6 +24,7 @@ export function OfflineIndicator() {
   const syncInProgress = useGlobalStore((state) => state.syncInProgress)
   const unscoped = useGlobalStore((state) => state.unscopedMutationCount)
   const held = useGlobalStore((state) => state.heldMutations?.count ?? 0)
+  const dated = useGlobalStore((state) => state.datedMutations.reduce((sum, { count }) => sum + count, 0))
 
   if (isOnline && pendingMutationCount === 0) return null
 
@@ -35,10 +36,10 @@ export function OfflineIndicator() {
       pendingMutationCount === 0
         ? 'Offline — not connected'
         : `Offline — ${pendingMutationCount} ${changes} saved on this device, not yet sent`
-  } else if (unscoped > 0 && !syncInProgress) {
+  } else if (unscoped + dated > 0 && !syncInProgress) {
     // Waiting for a person, not for the network: the prompt in the notification
     // stack asks what to do with them.
-    message = `${unscoped} ${unscoped === 1 ? 'change needs' : 'changes need'} a decision before sending`
+    message = `${unscoped + dated} ${unscoped + dated === 1 ? 'change needs' : 'changes need'} a decision before sending`
   } else if (held > 0 && !syncInProgress) {
     // So do those this key may not send (`HeldPrompt`).
     message = `${held} ${held === 1 ? 'change waits' : 'changes wait'} for another key`

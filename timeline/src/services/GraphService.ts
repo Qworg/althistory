@@ -47,8 +47,10 @@ import {
   storedCalendarSet,
   toAxisTime,
 } from '@althistory/calendar';
-import { type CalendarChangeReport, planCalendarChange } from './calendarChange';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
+import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
+import { checkpoint } from '@/utils/requestBudget';
+import { shortName } from '@/utils/shortName';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
 
@@ -480,20 +482,29 @@ export class GraphService {
       request.calendar === undefined || request.calendar === null
         ? request.calendar
         : checkedCalendar(request.calendar);
-    // The rest of the request is checked before the calendar's version is recorded.
-    if (calendar !== undefined) {
+    const update = (rest: { calendar?: WorldCalendarSet | null } = {}) =>
+      asValidationError(() =>
+        this.graphRepository.update(id, {
+          name: request.name?.trim(),
+          description: request.description?.trim(),
+          status: request.status,
+          ...rest,
+        })
+      );
+    let graph: Graph | null;
+    if (calendar === undefined) graph = await update();
+    else {
+      // The rest of the request is checked before the calendar's version is recorded.
       const problems = Graph.validate({ name: request.name ?? 'unchanged', description: request.description }).errors;
       if (problems.length > 0) throw new ValidationError(`Graph validation failed: ${problems.join(', ')}`);
-      await this.changeCalendar(id, calendar, request);
+      // The only write on the graph from the dates it reads to the live store
+      // it leaves: no edit is judged against, or undone by, half of a change.
+      graph = await withGraphWrite(id, async () => {
+        const recorded = await this.changeCalendar(id, calendar, request);
+        // The version's own write set the calendar; setting it once more could undo a later one.
+        return update(recorded ? {} : { calendar });
+      });
     }
-    const graph = await asValidationError(() =>
-      this.graphRepository.update(id, {
-        name: request.name?.trim(),
-        description: request.description?.trim(),
-        status: request.status,
-        calendar,
-      })
-    );
 
     if (!graph) {
       throw new NotFoundError('Graph not found', 'Graph', id);
@@ -537,15 +548,22 @@ export class GraphService {
    * restoring the version before brings back the calendars and the moments
    * alike. Refused (409) when dates would read differently and that was not
    * confirmed, or when dates to be kept as written cannot be (see
-   * `services/calendarChange.ts`). A graph without a history has nothing to
-   * record: its calendar is only set.
+   * `services/calendarChange.ts`). Whether a version was recorded, and the
+   * calendar set with it: a graph without a history has nothing to record.
    */
-  private async changeCalendar(id: string, after: WorldCalendarSet | null, request: UpdateGraphRequest): Promise<void> {
+  private async changeCalendar(
+    id: string,
+    after: WorldCalendarSet | null,
+    request: UpdateGraphRequest
+  ): Promise<boolean> {
     for (let attempt = 1; ; attempt++) {
       const before = (await this.usableGraph(id)).calendar ?? null;
-      if (sameCalendarSet(before, after)) return;
+      if (sameCalendarSet(before, after)) return false;
       const latest = await this.graphRepository.getLatestVersion(id);
-      if (!latest) return;
+      if (!latest) {
+        noteCalendarChange(id);
+        return false;
+      }
       // Moving some of the dates and not one that could not be read would break their order unseen.
       const written = request.keepDates === 'written';
       const data = await this.graphRepository.checkout(id, latest.version, { strict: written });
@@ -565,12 +583,14 @@ export class GraphService {
         throw new CalendarChangeError(
           'CALENDAR_CHANGES_DATES',
           `The new calendar would write ${report.changed} of the graph's ${report.dates} dates differently ` +
-            `(“${first!.name}”: ${first!.before} would read ${first!.after}). Nothing was changed. ` +
-            'Send confirmDateChanges: true to keep the events where they are on the timeline, or keepDates: "written" to keep their dates.',
+            `(“${shortName(first!.name)}”: ${first!.before} would read ${first!.after}). Nothing was changed. ` +
+            howToAnswer(report, 'Send confirmDateChanges: true', 'keepDates: "written"'),
           report
         );
       }
 
+      // Out of time while it was worked out: nothing has been written.
+      checkpoint();
       const name = after?.calendars.find((definition) => definition.id === after.primary)?.name;
       const description =
         (after ? `Changed the calendar to “${name}”` : 'Removed the calendar') +
@@ -592,9 +612,14 @@ export class GraphService {
         if (error instanceof StaleVersionError && attempt < MAX_MERGE_ATTEMPTS) continue;
         throw error;
       }
-      if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
-      else await this.onVersionOnly?.(id, version);
-      return;
+      try {
+        if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
+        else await this.onVersionOnly?.(id, version);
+      } finally {
+        // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
+        noteCalendarChange(id);
+      }
+      return true;
     }
   }
 
@@ -712,7 +737,11 @@ export class GraphService {
     }
 
     const versionRef = await this.graphRepository.rollback(graphId, version, userId);
-    await this.onHeadReplaced?.(graphId, 'rollback');
+    try {
+      await this.onHeadReplaced?.(graphId, 'rollback');
+    } finally {
+      if (versionRef.calendarChange) noteCalendarChange(graphId);
+    }
     if (versionRef.calendarChange) {
       const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
       this.announce(graphId, {
@@ -1079,6 +1108,23 @@ export class GraphService {
   }
 
   /**
+   * {@link getGraphData} with the calendars its dates are in: the ones the
+   * graph had at that version, since a later change of calendar may have moved
+   * every date of the graph.
+   */
+  async getDatedGraphData(
+    graphId: string,
+    version?: number
+  ): Promise<{ data: ResolvedGraphData; calendar: WorldCalendarSet | null }> {
+    const graph = await this.usableGraph(graphId);
+    const at = version ?? (await this.graphRepository.getLatestVersion(graphId))?.version;
+    if (at === undefined)
+      return { data: await this.graphRepository.checkout(graphId), calendar: graph.calendar ?? null };
+    const data = await this.graphRepository.checkout(graphId, at);
+    return { data, calendar: await this.graphRepository.calendarAt(graphId, at) };
+  }
+
+  /**
    * Commit changes to a graph
    */
   async commitChanges(
@@ -1286,8 +1332,8 @@ export class GraphService {
         // The rule lives in `@/utils/causalOrder`, which every other path
         // uses too, so a graph the importer accepts cannot be refused here.
         if (causeTime !== null && effectTime !== null && isTemporalInversion(causeTime, effectTime)) {
-          const causeDesc = (cause.description || cause.id || causeId) as string;
-          const effectDesc = (effect.description || effect.id || effectId) as string;
+          const causeDesc = shortName(String(cause.description || cause.id || causeId));
+          const effectDesc = shortName(String(effect.description || effect.id || effectId));
           anomalies.push({
             type: 'temporal_inversion',
             message: `Temporal paradox: cause "${causeDesc}" occurs after effect "${effectDesc}"`,

@@ -11,8 +11,11 @@
 import {
   type DatePrecision,
   type WorldCalendarSet,
+  dateCalendarOf,
+  datePrecisionOf,
   formatDateEntry,
   formatHistoricalDate as formatInLocale,
+  formatHistoricalDateAt,
   formatHistoricalTimestamp,
   readDateEntry,
   toAxisTime,
@@ -50,6 +53,25 @@ export function formatWorldMoment(value: Date, calendar: WorldCalendarSet): stri
   if (at === null) return 'an unknown date';
   const endsDay = (at + 1n) % BigInt(calendar.dayLength * 1000) === 0n;
   return endsDay ? formatInLocale(value, 'en-US', calendar) : formatHistoricalTimestamp(value, 'en-US', calendar);
+}
+
+/**
+ * A moment as a message names it, in words its reader may type back: with
+ * world calendars, as {@link formatWorldMoment}; without, as it was typed
+ * (`formatTypedDate`: "1900-01-01", not "1900-01-01T00:00:00.000Z"), the last
+ * moment of a day as that day. `metadata` is its event's, which says whether
+ * only a month or a year is known ("300 AR", not "Lowtide 1, 300 AR").
+ */
+export function namedMoment(value: Date, calendar?: WorldCalendarSet | null, metadata?: unknown): string {
+  const known = typeof metadata === 'object' && metadata !== null ? (metadata as Record<string, unknown>) : undefined;
+  const precision = datePrecisionOf(known) ?? 'day';
+  if (calendar) {
+    return precision === 'day'
+      ? formatWorldMoment(value, calendar)
+      : formatHistoricalDateAt(value, precision, 'en-US', calendar, dateCalendarOf(known));
+  }
+  const at = toAxisTime(value);
+  return formatTypedDate(value, precision, at !== null && (at + 1n) % 86_400_000n === 0n ? 'end' : 'start');
 }
 
 /**

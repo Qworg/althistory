@@ -21,7 +21,11 @@ const moment: fc.Arbitrary<ShownMoment> = fc.oneof(
   fc.record({ at, end: fc.constant(true) })
 )
 
-/** A set, and one that writes every date the same way at other moments: another day length and epoch, longer months. */
+/**
+ * A set, and one that writes every date the same way at other moments: another
+ * day length and epoch, longer months. Two sets to make and check for each,
+ * several milliseconds a run whatever the seed: hence fewer runs below.
+ */
 const pair = fc
   .tuple(warb.calendarSet, warb.dayLength, fc.integer({ min: -5000, max: 5000 }), fc.nat(5))
   .map(([from, dayLength, shift, longer]): [WorldCalendarSet, WorldCalendarSet] => [
@@ -69,7 +73,7 @@ describe('a calendar replaced by another (Req 19)', () => {
         const calendar = calendarIn(from)
         if ((shown.precision ?? 'day') === 'day' && !shown.end) expect(positionOf(calendar, dateAt(calendar, back.at))).toBe(positionOf(calendar, dateAt(calendar, shown.at)))
       }),
-      arb.runs(1500)
+      arb.runs(500)
     )
   })
 
@@ -81,7 +85,7 @@ describe('a calendar replaced by another (Req 19)', () => {
         fc.pre(a.ok && b.ok)
         if (a.ok && b.ok) expect(a.at).toBeLessThanOrEqual(b.at)
       }),
-      arb.runs(1500)
+      arb.runs(500)
     )
   })
 
@@ -95,7 +99,7 @@ describe('a calendar replaced by another (Req 19)', () => {
         fc.pre(moved.ok)
         if (moved.ok) expect(splitPosition(calendarIn(to), moved.at).msInDay).toBe(calendarIn(to).dayMs - 1)
       }),
-      arb.runs(1000)
+      arb.runs(400)
     )
   })
 })

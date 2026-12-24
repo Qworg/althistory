@@ -342,11 +342,19 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   const activeCalendar = useWorldCalendar()
   const viewOf = useViewOfCalendars()
   const calendars = useMemo<ComparisonCalendars>(() => {
-    const of = (id: string) => {
+    const stored = (id: string) => {
       const graph = graphList.find(g => g.id === id)
-      return graph ? viewOf(storedCalendarSet(graph.calendar)) : activeCalendar
+      return graph ? storedCalendarSet(graph.calendar) : undefined
     }
-    return { baseline: of(baselineGraphId), counterfactual: of(counterfactualGraphId) }
+    const sides = { baseline: stored(baselineGraphId), counterfactual: stored(counterfactualGraphId) }
+    const shown = (set: ReturnType<typeof stored>) => (set === undefined ? activeCalendar : viewOf(set))
+    return {
+      baseline: shown(sides.baseline),
+      counterfactual: shown(sides.counterfactual),
+      ...(sides.baseline !== undefined && sides.counterfactual !== undefined
+        ? { stored: { baseline: sides.baseline, counterfactual: sides.counterfactual } }
+        : {}),
+    }
   }, [graphList, baselineGraphId, counterfactualGraphId, activeCalendar, viewOf])
   const calendarsDiffer = !sameCalendarSet(calendars.baseline, calendars.counterfactual)
   /** The calendar for a date from one side, or one both share (see comparisonCalendar). */
@@ -365,8 +373,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   }, [baselineData.relationships, counterfactualData.relationships])
 
   const arcDiff = useMemo(
-    () => analyzeArcDivergence(baselineData.arcs, counterfactualData.arcs),
-    [baselineData.arcs, counterfactualData.arcs]
+    () => analyzeArcDivergence(baselineData.arcs, counterfactualData.arcs, calendars),
+    [baselineData.arcs, counterfactualData.arcs, calendars]
   )
 
   const { items: eventDiffItems, metrics } = divergenceAnalysis

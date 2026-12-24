@@ -1128,6 +1128,12 @@ describe('invented worlds', () => {
       );
       expect((await set('--confirm-date-changes', '--keep-written-dates')).code).toBe(ExitCode.VALIDATION_FAILED);
 
+      // A calendar that cannot write the date: keeping it is not offered.
+      const lacking = await cli(['graph', 'calendar', id, '--epoch-year', '1100', '--era-label', 'YR']);
+      expect(lacking.body.error.details.writtenDates.possible).toBe(false);
+      expect(lacking.body.error.message).toContain('--confirm-date-changes');
+      expect(lacking.body.error.message).not.toContain('--keep-written-dates');
+
       const dry = await set('--dry-run');
       expect(dry.code).toBe(ExitCode.SUCCESS);
       expect(dry.body.data).toMatchObject({

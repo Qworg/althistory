@@ -57,7 +57,7 @@ describe('useBranchDivergences (#111)', () => {
       },
     } as unknown as ReturnType<typeof useGraphs>)
     vi.mocked(apiClient.events.getAll).mockResolvedValue([...shared, declaration])
-    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue(shared)
+    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared })
   })
 
   it('dates a branch from its own changes, measured against the open graph at its branch point', async () => {
