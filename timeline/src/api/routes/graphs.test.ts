@@ -1969,9 +1969,9 @@ describe('Graph routes (request-level)', () => {
       try {
         const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, ownKey);
         const info = await engine.getGraph(graph.id);
-        expect(info.currentVersion).toBe(String(newest));
+        expect(info.currentVersion).toBe(`v${newest}`);
         // An update, a create and a branch say it too.
-        expect((await engine.setGraphCalendar(graph.id, null)).currentVersion).toBe(String(newest));
+        expect((await engine.setGraphCalendar(graph.id, null)).currentVersion).toBe(`v${newest}`);
         const read = async (id: string) => (await engine.getGraph(id)).currentVersion;
         const created = await engine.createGraph('Numbered from the start');
         expect(created.currentVersion).toBe(await read(created.id));
