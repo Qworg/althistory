@@ -352,7 +352,15 @@ export function EventDetailModal({
   const baseEvent = useRef<Event | null>(event)
   // The copy `baseEvent` was made from: that one has the edits queued offline laid over it.
   const readEvent = useRef<Event | null>(event)
-  const { opened, reread, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId)
+  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
+  const [editsLost, setEditsLost] = useState(false)
+  const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId, () => {
+    if (!readEvent.current) return
+    const base = baseForm.current
+    baseEvent.current = withEdits(readEvent.current)
+    baseForm.current = formOf(baseEvent.current, fieldCalendar.current)
+    if (changedFields(base, baseForm.current).length > 0) setEditsLost(true)
+  })
   const fieldCalendar = useRef(worldCalendar)
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
 
@@ -414,6 +422,7 @@ export function EventDetailModal({
     formNow.current = filled
     setFormData(filled)
     setElsewhere(NO_CHANGE_ELSEWHERE)
+    setEditsLost(false)
     setErrors({})
     setShowDeleteConfirm(false)
   }, [eventId, isOpen, initialTimestamp, opened])
@@ -644,7 +653,7 @@ export function EventDetailModal({
       {event && hasQueryClient && boundGraphId && (
         <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} />
       )}
-      <QueuedEditNotice what="event" waiting={editsWaiting} />
+      <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost && dirtyFields.length > 0} />
       <ChangedElsewhereNotice what="event" change={elsewhere} />
       {/* noValidate: the browser's own "Please fill out this field."
           bubbles are replaced by the messages under each field. */}

@@ -105,7 +105,7 @@ describe('ArcDetailPanel', () => {
         expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/not sent yet/)
 
         // Sent, and the arc read again: nothing changed elsewhere.
-        act(() => removeMutation(queued.id))
+        act(() => removeMutation(queued.id, { sent: true }))
         expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument()
         expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
         rerender(panel({ ...arc, name: 'Renamed offline' }))
@@ -114,6 +114,30 @@ describe('ArcDetailPanel', () => {
         await user.type(screen.getByDisplayValue('As stored'), '!')
         await user.click(screen.getByRole('button', { name: 'Save Changes' }))
         await waitFor(() => expect(onSave).toHaveBeenCalledWith({ description: 'As stored!' }))
+      } finally {
+        clearMutationQueue()
+      }
+    })
+
+    it('keeps the values of an edit made offline that was refused, unsaved, so that Save sends them', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ id: 'arc-off', name: 'Stored', start_time: '1840-01-01T00:00:00.000Z', end_time: '1870-01-01T00:00:00.000Z' })
+      // The start as a drag leaves it: finer than the field shows.
+      const body = { name: 'Renamed offline', start_time: '1841-02-03T04:05:06.789Z' }
+      const queued = enqueueMutation({ method: 'PUT', url: '/arcs/arc-off', body, entityKey: 'arc:arc-off', graphId: 'g1' })
+      try {
+        const panel = (now: typeof arc) => (
+          <ArcDetailPanel {...defaultProps} arc={arc} arcs={[now]} isOpen graphId="g1" onSave={onSave} />
+        )
+        const { rerender } = render(panel(arc))
+        act(() => removeMutation(queued.id))
+        rerender(panel({ ...arc }))
+        expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
+        expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
+        expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+        await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+        await waitFor(() => expect(onSave).toHaveBeenCalledWith(body))
       } finally {
         clearMutationQueue()
       }

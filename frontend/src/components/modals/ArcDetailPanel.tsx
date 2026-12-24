@@ -94,7 +94,6 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   // over it), the copy that was made from, and every arc as it is now.
   const known = useRef<Arc | null>(arc)
   const readArc = useRef<Arc | null>(arc)
-  const { opened, reread, waiting: editsWaiting } = useQueuedEdits('arc', boundGraphId)
   const arcsNow = useRef(arcs)
   arcsNow.current = arcs
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
@@ -107,6 +106,26 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const worldCalendar = dates.calendar
   const toField = dates.fill
   const toIso = dates.toIso
+  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
+  const [editsLost, setEditsLost] = useState(false)
+  const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('arc', boundGraphId, () => {
+    const before = known.current
+    if (!readArc.current || !before) return
+    const now = withEdits(readArc.current)
+    const base = initialForm.current
+    initialForm.current = {
+      name: now.name,
+      description: now.description,
+      start_time: toField(now.start_time, 'start'),
+      end_time: toField(now.end_time, 'end'),
+      parent_arc_id: now.parent_arc_id,
+    }
+    // The fields still show the dates of the edit: written again, so that a save sends them to the second.
+    toField(before.start_time, 'start')
+    toField(before.end_time, 'end')
+    known.current = now
+    if (changedFields(base, initialForm.current).length > 0) setEditsLost(true)
+  })
 
   // The dates as they are now, for the switch below (read, not set, in an effect).
   const dateTexts = useRef({ start: formData.start_time || '', end: formData.end_time || '' })
@@ -169,6 +188,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
     setErrors({})
     setElsewhere(NO_CHANGE_ELSEWHERE)
+    setEditsLost(false)
     known.current = shown
     readArc.current = arc
   }, [arc, isOpen, toField, initialRange, opened])
@@ -222,10 +242,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const change: ElsewhereChange = arcGone ? { ...elsewhere, deleted: true } : elsewhere
 
   // Escape, × and Cancel ask before dropping what was typed.
-  const { requestClose, dialog: discardDialog } = useDiscardGuard(
-    isOpen && changedFields(formData, initialForm.current).length > 0,
-    onClose
-  )
+  const edited = isOpen && changedFields(formData, initialForm.current).length > 0
+  const { requestClose, dialog: discardDialog } = useDiscardGuard(edited, onClose)
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string | null) => {
     setFormData(prev => ({ ...prev, [field]: value }))
@@ -479,7 +497,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         }
       >
           <div className="space-y-6">
-            <QueuedEditNotice what="arc" waiting={editsWaiting} />
+            <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost && edited} />
             <ChangedElsewhereNotice what="arc" change={change} />
             {/* General Error */}
             {errors.general && (
