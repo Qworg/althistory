@@ -285,7 +285,9 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   graphCmd
     .command('versions <id>')
     .description("List a graph's versions, newest first")
-    .addOption(numberArgument('--limit <limit>', 'Most versions to list', { min: 1, max: 1000 }).default('50'))
+    .addOption(
+      numberArgument('--limit <limit>', 'Most versions to list', { min: 1, max: 1000, integer: true }).default('50')
+    )
     .action(async (id: string, cmdOpts: { limit: string }) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
@@ -1753,6 +1755,12 @@ function silenceUsageErrors(command: Command): void {
 
 // When executed directly as entrypoint
 if (require.main === module || process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('althistory')) {
+  // A reader that has gone (`| head`) is not an error: what is left is dropped.
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE') throw error;
+    });
+  }
   runCLI().then((code) => {
     // A pipe takes stdout in pieces, and exiting drops what is still queued
     // (output was cut at 64 KB): each stream is drained first.

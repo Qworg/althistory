@@ -104,6 +104,9 @@ describe('the first review of the CLI fixes', () => {
     server = await new Promise<http.Server>((resolve) => {
       const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
     });
+    // The tests that spawn a CLI block this process past the default, and the
+    // next request would find its kept-alive socket reset.
+    server.keepAliveTimeout = 120_000;
     url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     direct = new DirectEngine();
     remote = new RemoteEngine(url, adminKey);
@@ -317,6 +320,62 @@ describe('the first review of the CLI fixes', () => {
     expect(JSON.stringify(MCP_TOOLS)).not.toContain('docs/specs');
   });
 
+  describe('the second review', () => {
+    it('refuses graphName with mode "create-new", and makes no graph', async () => {
+      const job = (await remote.ingestText(undefined, TEXT, { mode: 'pattern' })).pendingReview!.jobId;
+      const res = await fetch(`${url}/api/ingest/jobs/${job}/approve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': adminKey },
+        body: JSON.stringify({ graphName: 'Twice', mode: 'create-new' }),
+      });
+      expect(res.status).toBe(400);
+      expect(await names()).not.toContain('Twice');
+    });
+
+    it('answers a second approval as a refusal, with the reason', async () => {
+      const job = (await remote.ingestText(undefined, TEXT, { mode: 'pattern' })).pendingReview!.jobId;
+      await remote.approveIngestion(job, { graphName: 'Once' });
+      await expect(remote.approveIngestion(job, { graphName: 'Again' })).rejects.toMatchObject({
+        exitCode: ExitCode.VALIDATION_FAILED,
+        message: expect.stringContaining('not awaiting review'),
+      });
+    });
+
+    it('takes a fragment through the app as it does directly', async () => {
+      const event = (id: string, year: number) => ({
+        id,
+        description: id,
+        actor: 'A',
+        target: 'B',
+        timestamp: `${year}-01-01T00:00:00.000Z`,
+      });
+      const link = { cause_event_id: 'f1', effect_event_id: 'f2', weight: 1, evidence: 'why' };
+      const fragment = JSON.stringify({
+        data: {
+          events: [event('f1', 1900), event('f2', 1901)],
+          causalRelationships: [{ ...link, relationship_type: 'direct', confidence: 1, reasoning: 'why' }],
+        },
+      });
+      for (const engine of [direct, remote] as IEngine[]) {
+        const made = await engine.importGraph(fragment);
+        expect(made.imported).toMatchObject({ events: 2, relationships: 1 });
+        // Again into the same graph: the link without an id is the one it holds.
+        await engine.importGraph(fragment, { graphId: made.graphId, strategy: 'overwrite' });
+        expect(await direct.listCausalLinks(made.graphId)).toHaveLength(1);
+      }
+    });
+
+    it('says nothing when the reader of its output has gone', () => {
+      const run = spawnSync(
+        'sh',
+        ['-c', 'node_modules/.bin/ts-node -r tsconfig-paths/register src/cli/index.ts schema | head -c 10'],
+        { encoding: 'utf8', env: { ...process.env, TS_NODE_TRANSPILE_ONLY: 'true' } }
+      );
+      expect(run.stdout).toHaveLength(10);
+      expect(run.stderr).not.toContain('EPIPE');
+    }, 60_000);
+  });
+
   // Last: a CLI run shuts down the container the in-process app shares.
   it('takes an arc out of its parent with --no-parent', async () => {
     const graphId = (await direct.createGraph('No parent')).id;
@@ -338,5 +397,10 @@ describe('the first review of the CLI fixes', () => {
     const graphId = (await direct.createGraph('Limits')).id;
     expect((await cli(['graph', 'versions', graphId, '--limit', '1e300', '--direct'])).code).toBe(2);
     expect((await cli(['ingest', 'wikidata', '--limit', '1e300', '--direct'])).code).toBe(2);
+  });
+
+  it('takes a whole number of versions only', async () => {
+    const graphId = (await direct.createGraph('Whole')).id;
+    expect((await cli(['graph', 'versions', graphId, '--limit', '2.5', '--direct'])).code).toBe(2);
   });
 });

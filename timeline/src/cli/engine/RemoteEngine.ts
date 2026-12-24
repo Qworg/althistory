@@ -1,4 +1,5 @@
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
+import { randomUUID } from 'crypto';
 import axios, { AxiosInstance } from 'axios';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import {
@@ -1191,6 +1192,13 @@ export class RemoteEngine implements IEngine {
           ExitCode.GENERAL_ERROR
         );
       }
+      // A job already imported, or being approved: a refusal, with the daemon's reason. (A graph
+      // being copied keeps the code and exit code both modes give it.)
+      const body = axios.isAxiosError(err) ? (err.response?.data as unknown) : undefined;
+      const failure = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+      if (axios.isAxiosError(err) && err.response?.status === 409 && failure?.code !== 'GRAPH_BEING_COPIED') {
+        throw new ValidationErrorCLI(`Cannot approve ingestion job ${jobId}: ${readString(failure?.message)}`);
+      }
       return this.handleError(err, `approving ingestion job ${jobId}`);
     }
   }
@@ -1807,6 +1815,47 @@ export class RemoteEngine implements IEngine {
     }
   }
 
+  /**
+   * A fragment (no `version`: a `data` section to merge, say) as the whole
+   * document the daemon takes, filled in as direct mode reads one.
+   */
+  private async wholeDocument(document: unknown, graphId: string | undefined): Promise<unknown> {
+    if (!isRecord(document) || document.version !== undefined) return document;
+    const data = document.data ?? document;
+    const metadata = document.metadata ?? {};
+    // Left as written for the daemon to refuse.
+    if (!isRecord(data) || !isRecord(metadata)) return document;
+    const links = data.causalRelationships;
+    let filled: unknown = links;
+    if (Array.isArray(links) && links.some((link) => isRecord(link) && !link.id)) {
+      // A link without an id is the graph's link between the same two events, if it has one.
+      const held = new Map<string, string>();
+      for (const link of graphId ? await this.listCausalLinks(graphId) : []) {
+        held.set(JSON.stringify([link.causeId, link.effectId]), link.id);
+      }
+      filled = (links as unknown[]).map((link) => {
+        if (!isRecord(link) || link.id) return link;
+        const pair = JSON.stringify([link.cause_event_id, link.effect_event_id]);
+        const id = held.get(pair);
+        held.delete(pair);
+        return { ...link, id: id ?? randomUUID() };
+      });
+    }
+    return {
+      ...(document.provenance !== undefined ? { provenance: document.provenance } : {}),
+      version: '1.1',
+      metadata: {
+        graphId: 'fragment',
+        graphName: 'Imported Timeline',
+        exportedAt: new Date().toISOString(),
+        graphVersion: 0,
+        ...metadata,
+      },
+      // A section a fragment leaves out holds nothing.
+      data: { events: [], arcs: [], ...data, causalRelationships: filled ?? [] },
+    };
+  }
+
   async importGraph(
     contentOrPath: string,
     options?: { strategy?: 'skip' | 'overwrite' | 'rename'; graphId?: string }
@@ -1821,6 +1870,7 @@ export class RemoteEngine implements IEngine {
       throw new ValidationErrorCLI('Import content must be valid JSON');
     }
     checkImportShape(document);
+    document = await this.wholeDocument(document, options?.graphId);
     try {
       const res = await this.client.post(
         '/api/import',

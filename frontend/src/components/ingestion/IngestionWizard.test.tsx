@@ -450,9 +450,8 @@ describe('IngestionWizard', () => {
     await extractFromText(user)
 
     // Untick every event but keep the arc checked, so the approve button is
-    // enabled while `approvedEventIds` will be empty. The backend maps an empty
-    // array to "unspecified" and falls back to each event's stored `selected`
-    // flag, so the request must also carry `selected: false` for both events.
+    // enabled while `approvedEventIds` will be empty, which the backend reads as
+    // no events. The request also carries `selected: false` for both events.
     // evt-2 starts unticked (below the preselect threshold); untick evt-1.
     await user.click(screen.getByLabelText('Select event evt-1'))
 

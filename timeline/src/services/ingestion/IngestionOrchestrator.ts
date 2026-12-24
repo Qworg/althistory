@@ -379,7 +379,11 @@ export class IngestionOrchestrator {
         if (created) await newGraph!.remove(created);
         throw error;
       }
-      if (created && !result.success) await newGraph!.remove(created);
+      if (created && !result.success) {
+        // As for a thrown error: nothing is left, and the review can be approved again.
+        await newGraph!.remove(created);
+        return result;
+      }
 
       job.importResult = result;
       job.status = result.success ? 'imported' : 'failed';

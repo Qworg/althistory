@@ -547,6 +547,10 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
             graphName
           );
         }
+        if (approve.mode === 'create-new') {
+          // The import would make a second graph beside the empty one.
+          throw new ValidationError('graphName makes the new graph: leave mode "create-new" out', 'mode', approve.mode);
+        }
         newGraph = { create: () => graphs.create(graphName), remove: (graphId) => graphs.remove(graphId) };
         target = { calendar: undefined };
       } else {

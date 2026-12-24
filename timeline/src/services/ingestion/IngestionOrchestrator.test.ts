@@ -245,6 +245,7 @@ describe('IngestionOrchestrator.approve', () => {
       });
       await run.catch(() => undefined);
       expect(removed).toEqual(['made']);
+      expect(orchestrator.getJob(preview.jobId)?.status).toBe('review');
     }
   });
 
