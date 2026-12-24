@@ -41,7 +41,7 @@ import { DataSource } from '../ExportService';
 import { HttpClient, JsonValue, parseJsonBody, wikimediaUserAgent } from './http';
 import { newTempId } from './ids';
 import { NotFoundError, UpstreamServiceError, ValidationError } from '../../utils/errors';
-import { extractDates, findDates, splitSentences } from './text-patterns';
+import { type FoundDates, datesReader, splitSentences } from './text-patterns';
 import { ExtractedEvent, ExtractionContext, ExtractionResult, Extractor, WikipediaExtractionInput } from './types';
 import { INCOMPLETE_CONFIDENCE, patternParties } from './TextExtractor';
 import { decodeHtmlEntities } from './WebDocumentExtractor';
@@ -49,6 +49,15 @@ import { decodeHtmlEntities } from './WebDocumentExtractor';
 const MAX_LINK_DEPTH = 3;
 const DEFAULT_MAX_PAGES = 5;
 const HARD_PAGE_LIMIT = 50;
+/** An article with more wikitext than this is refused: the longest real ones are well under 1 MB. */
+export const MAX_WIKITEXT_LENGTH = 2_000_000;
+/**
+ * Templates and links nested deeper than this are dropped whole. Real articles
+ * stay in single figures, and rendering every level re-reads all inside it.
+ */
+const MAX_NESTING = 20;
+/** The most infoboxes read from one article. */
+const MAX_INFOBOXES = 20;
 
 /** MediaWiki namespace 0 is the article (main) namespace. */
 const MAIN_NAMESPACE = 0;
@@ -194,7 +203,14 @@ export function parseWikipediaUrl(rawUrl: string): WikipediaTarget {
   }
 
   const host = parsed.hostname.toLowerCase();
-  const isWikipedia = host === 'wikipedia.org' || host.endsWith('.wikipedia.org');
+  if (host === 'wikipedia.org' || host === 'www.wikipedia.org') {
+    throw new ValidationError(
+      'Use the address of an article in one language, such as https://en.wikipedia.org/wiki/Title',
+      'url',
+      rawUrl
+    );
+  }
+  const isWikipedia = host.endsWith('.wikipedia.org');
   if (!isWikipedia) {
     throw new ValidationError(`Not a Wikipedia URL: ${parsed.hostname}`, 'url', rawUrl);
   }
@@ -281,13 +297,42 @@ function readStringOrStar(value: JsonValue | undefined): string {
   return '';
 }
 
-/** Comments, references and blocks that are not prose. */
+/**
+ * Comments, references and blocks that are not prose. One pass: each closing
+ * tag is looked for once, so a page of unclosed ones costs no more.
+ */
 function stripBlocks(value: string): string {
-  return value
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
-    .replace(/<ref[^>]*\/>/gi, '')
-    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
-    .replace(/<(gallery|math|timeline|score|syntaxhighlight)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const opener = /<!--|<(ref|gallery|math|timeline|score|syntaxhighlight)(?![a-z])/gi;
+  const unclosed = new Set<string>();
+  let kept = '';
+  let from = 0;
+  let tagEnd = -1;
+  let match: RegExpExecArray | null;
+  const cut = (start: number, end: number): void => {
+    kept += value.slice(from, start);
+    from = end;
+    opener.lastIndex = end;
+  };
+  while ((match = opener.exec(value)) !== null) {
+    const tag = match[1]?.toLowerCase();
+    if (!tag) {
+      const end = value.indexOf('-->', match.index + 4);
+      cut(match.index, end === -1 ? value.length : end + 3);
+      continue;
+    }
+    if (tagEnd < match.index) tagEnd = value.indexOf('>', match.index);
+    if (tagEnd === -1) break;
+    if (value[tagEnd - 1] === '/') {
+      cut(match.index, tagEnd + 1);
+      continue;
+    }
+    if (unclosed.has(tag)) continue;
+    const closer = new RegExp(`</${tag}\\s*>`, 'gi');
+    closer.lastIndex = tagEnd + 1;
+    if (closer.exec(value)) cut(match.index, closer.lastIndex);
+    else unclosed.add(tag);
+  }
+  return kept + value.slice(from);
 }
 
 /**
@@ -295,35 +340,42 @@ function stripBlocks(value: string): string {
  * matched by brackets: an image caption holds links of its own.
  */
 function renderLinks(value: string): string {
-  const stack: string[] = [''];
-  const tokens = value.split(/(\[\[|\]\])/);
-  for (const token of tokens) {
-    if (token === '[[') stack.push('');
+  const stack: string[][] = [[]];
+  for (const token of value.split(/(\[\[|\]\])/)) {
+    if (token === '[[') stack.push([]);
     else if (token === ']]' && stack.length > 1) {
-      const body = stack.pop()!;
+      const parts = stack.pop()!;
+      if (stack.length > MAX_NESTING) continue;
+      const body = parts.join('');
       const hidden = /^\s*(?:file|image|category)\s*:/i.test(body);
       const bar = body.lastIndexOf('|');
-      stack[stack.length - 1] += hidden ? '' : bar >= 0 ? body.slice(bar + 1) : body;
-    } else if (token !== ']]') stack[stack.length - 1] += token;
+      if (!hidden) stack[stack.length - 1]!.push(bar >= 0 ? body.slice(bar + 1) : body);
+    } else if (token !== ']]') stack[stack.length - 1]!.push(token);
   }
-  return stack.join(' ');
+  return stack.map((parts) => parts.join('')).join(' ');
 }
 
 /** The inline markup left once templates and links are gone. */
 function stripInline(value: string): string {
-  return decodeHtmlEntities(
-    value
-      // `<br>` is a line break between text, so it becomes a separator rather
-      // than joining the two sides together.
-      .replace(/<br\s*\/?>/gi, ' ')
-      .replace(/'{2,}/g, '')
-      .replace(/<\/?[a-z][^<>]*>/gi, '')
-      .replace(/\[(?:https?:)?\/\/[^\s\]]+\s*([^\]]*)\]/g, '$1')
-      .replace(/__[A-Z]+__/g, '')
-  )
-    .replace(/\{\{|\}\}|\[\[|\]\]/g, '')
-    .replace(/\(\s*[;,]?\s*\)/g, '')
-    .replace(/[^\S\n]+/g, ' ');
+  return (
+    decodeHtmlEntities(
+      value
+        // `<br>` is a line break between text, so it becomes a separator rather
+        // than joining the two sides together.
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/'{2,}/g, '')
+        .replace(/<\/?[a-z][^<>]*>/gi, '')
+        // [https://... label]: each part stops at the next bracket, so an
+        // unclosed link is read once.
+        .replace(/\[(?:https?:)?\/\/[^\s[\]]*(?:[^\S\n]([^[\]\n]*))?\]/g, '$1')
+        .replace(/__[A-Z]+__/g, '')
+    )
+      .replace(/\{\{|\}\}|\[\[|\]\]/g, '')
+      .replace(/[^\S\n]+/g, ' ')
+      // Empty brackets left by what was removed, after spaces are single ones.
+      .replace(/\( ?(?:[;,] ?)?\)/g, '')
+      .replace(/ {2,}/g, ' ')
+  );
 }
 
 /**
@@ -341,7 +393,22 @@ export function cleanWikiText(value: string): string {
 
 /** Sections that list sources and links, not history. */
 const BACK_MATTER =
-  /^==\s*(?:see also|references|notes|footnotes|citations|bibliography|sources|works cited|external links|further reading|explanatory notes)\s*==\s*$/im;
+  /^==[ \t]*(?:see also|references|notes|footnotes|citations|bibliography|sources|works cited|external links|further reading|explanatory notes)[ \t]*==[ \t]*$/im;
+
+/** The text without its tables. A table that is never closed is kept. */
+function stripTables(text: string): string {
+  // One buffer per open table, the text outside them first.
+  const stack: string[][] = [[]];
+  for (const line of text.split('\n')) {
+    const start = line.trimStart();
+    if (/^[:*#;]*[ \t]*\{\|/.test(start)) stack.push([line]);
+    else if (start.startsWith('|}') && stack.length > 1) {
+      stack.pop();
+      stack[stack.length - 1]!.push(start.slice(2));
+    } else stack[stack.length - 1]!.push(line);
+  }
+  return stack.map((lines) => lines.join('\n')).join('\n');
+}
 
 /**
  * An article (or a section of it) as plain prose: one paragraph per line of the
@@ -351,51 +418,38 @@ export function wikiProse(wikitext: string): string {
   let text = stripBlocks(wikitext);
   const back = BACK_MATTER.exec(text);
   if (back) text = text.slice(0, back.index);
-  text = renderWikiTemplates(text, 'prose');
-  // Tables, innermost first.
-  const table = /\{\|(?:(?!\{\|)[\s\S])*?\n\s*\|\}/g;
-  while (table.test(text)) text = text.replace(table, '');
+  text = stripTables(renderWikiTemplates(text, 'prose'));
   return stripInline(renderLinks(text))
     .split('\n')
     .map((line) => line.replace(/^[*#;:]+\s*/, '').trim())
-    .filter((line) => line.length > 0 && !/^(?:=+.*=+|[|!{].*|-{4,})$/.test(line))
+    .filter(
+      (line) =>
+        line.length > 0 &&
+        !(line.length > 1 && line.startsWith('=') && line.endsWith('=')) &&
+        !/^(?:[|!{]|-{4})/.test(line)
+    )
     .join('\n\n');
 }
 
 /**
- * Index just past the `}}` matching the `{{` at `start`, or -1 when the
- * template is never closed. Brace counting is what makes nested templates
- * (`{{a|{{b}}}}`) survive instead of being truncated at the first `}}`.
+ * Every `{{name ...}}` template, matching nested braces, in one pass (a
+ * template inside one already found comes with it). One that is never closed
+ * is not returned.
  */
-function matchTemplateEnd(text: string, start: number): number {
-  let depth = 0;
-  let index = start;
-  while (index < text.length) {
-    if (text.startsWith('{{', index)) {
-      depth += 1;
-      index += 2;
-    } else if (text.startsWith('}}', index)) {
-      depth -= 1;
-      index += 2;
-      if (depth === 0) return index;
-    } else {
-      index += 1;
+export function extractTemplates(text: string, name: string): string[] {
+  const marker = new RegExp(`^\\{\\{\\s{0,20}${name}\\b`, 'i');
+  const opens: number[] = [];
+  const found: Array<{ start: number; end: number }> = [];
+  for (const token of text.matchAll(/\{\{|\}\}/g)) {
+    if (token[0] === '{{') opens.push(token.index);
+    else {
+      const start = opens.pop();
+      if (start === undefined || !marker.test(text.slice(start, start + name.length + 22))) continue;
+      while (found.length > 0 && found[found.length - 1]!.start > start) found.pop();
+      found.push({ start, end: token.index + 2 });
     }
   }
-  return -1;
-}
-
-/** Find every `{{name ...}}` template, matching nested braces. */
-export function extractTemplates(text: string, name: string): string[] {
-  const results: string[] = [];
-  const marker = new RegExp(`\\{\\{\\s*${name}\\b`, 'gi');
-  let match: RegExpExecArray | null;
-  while ((match = marker.exec(text)) !== null) {
-    const end = matchTemplateEnd(text, match.index);
-    if (end === -1) continue;
-    results.push(text.slice(match.index, end));
-  }
-  return results;
+  return found.map(({ start, end }) => text.slice(start, end));
 }
 
 /**
@@ -463,7 +517,11 @@ function renderTemplate(invocation: string, mode: TemplateRenderMode): string {
   if (fixed !== undefined) return fixed;
   // {{convert|5|km}} -> "5 km"; {{lang-fr|Bastille}} and {{lang|fr|Bastille}} -> the text.
   if (name === 'convert') return positional.slice(0, 2).join(' ');
-  if (name === 'frac') return positional.join('/');
+  // {{frac|1|2}} -> "1/2"; {{frac|21|1|2}} -> "21 1/2"; {{frac|3}} -> "1/3".
+  if (name === 'frac') {
+    if (positional.length >= 3) return `${positional[0]} ${positional[1]}/${positional[2]}`;
+    return positional.length === 1 ? `1/${positional[0]}` : positional.join('/');
+  }
   if (name === 'lang' || name.startsWith('lang-')) return positional[positional.length - 1] ?? '';
   if (name === 'ill' || name === 'interlanguage link' || name === 'abbr') return positional[0] ?? '';
 
@@ -493,8 +551,9 @@ export function renderWikiTemplates(text: string, mode: TemplateRenderMode): str
   for (const token of text.split(/(\{\{|\}\})/)) {
     if (token === '{{') stack.push([]);
     else if (token === '}}' && stack.length > 1) {
-      const body = stack.pop()!.join('');
-      stack[stack.length - 1]!.push(renderTemplate(`{{${body}}}`, mode));
+      const parts = stack.pop()!;
+      if (stack.length > MAX_NESTING) continue;
+      stack[stack.length - 1]!.push(renderTemplate(`{{${parts.join('')}}}`, mode));
     } else if (token !== '}}') stack[stack.length - 1]!.push(token);
   }
   return stack.map((parts, depth) => (depth === 0 ? '' : '{{') + parts.join('')).join('');
@@ -572,6 +631,10 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     const allEvents: ExtractedEvent[] = [];
     const sources: DataSource[] = [];
     const seen = new Set<string>();
+    const impossible = new Map<string, { date: string; sentence: string }>();
+    const report = (date: string, sentence: string): void => {
+      if (impossible.size < 20) impossible.set(`${date}\u0000${sentence}`, { date, sentence: sentence.slice(0, 500) });
+    };
     let pagesFetched = 0;
 
     while (queue.length > 0 && pagesFetched < maxPages) {
@@ -581,14 +644,29 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
       if (visited.has(key)) continue;
       visited.add(key);
 
-      const page = await this.fetchPage(target.host, current.title);
+      let page: WikipediaPage;
+      try {
+        page = await this.fetchPage(target.host, current.title);
+      } catch (error) {
+        // A link to a page nobody has written yet is normal: skip it.
+        if (current.depth > 0 && (error instanceof NotFoundError || error instanceof ValidationError)) continue;
+        throw error;
+      }
+      if (page.wikitext.length > MAX_WIKITEXT_LENGTH) {
+        if (current.depth > 0) continue;
+        throw new ValidationError(
+          `The article "${page.title}" is too large to read (over ${MAX_WIKITEXT_LENGTH / 1_000_000} MB of wikitext)`,
+          'url',
+          input.url
+        );
+      }
       pagesFetched += 1;
 
       const articleUrl = `https://${target.host}/wiki/${encodeURIComponent(page.title.replace(/ /g, '_'))}`;
       const pageEvents =
         current.depth === 0
-          ? this.extractFromArticle(page, articleUrl, context)
-          : this.extractFromProse(page, articleUrl, context);
+          ? this.extractFromArticle(page, articleUrl, context, report)
+          : this.extractFromProse(page, articleUrl, context, report);
 
       for (const event of pageEvents) {
         const dedupe = `${event.description}\u0000${event.timestamp}`;
@@ -621,6 +699,7 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
       relationships: [],
       sources,
       overallConfidence: averageConfidence(allEvents),
+      ...(impossible.size > 0 ? { impossibleDates: [...impossible.values()] } : {}),
     };
   }
 
@@ -641,47 +720,56 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     return links.filter((link) => filter.test(link));
   }
 
-  private extractFromArticle(page: WikipediaPage, articleUrl: string, context?: ExtractionContext): ExtractedEvent[] {
-    const events = this.extractFromInfoboxes(page, articleUrl);
-    events.push(...this.extractFromHistorySections(page, articleUrl, context));
-    events.push(...this.extractFromProse(page, articleUrl, context));
+  private extractFromArticle(
+    page: WikipediaPage,
+    articleUrl: string,
+    context: ExtractionContext | undefined,
+    report: Report
+  ): ExtractedEvent[] {
+    const events = this.extractFromInfoboxes(page, articleUrl, report);
+    events.push(...this.extractFromHistorySections(page, articleUrl, context, report));
+    events.push(...this.extractFromProse(page, articleUrl, context, report));
     return events;
   }
 
   private extractFromHistorySections(
     page: WikipediaPage,
     articleUrl: string,
-    context?: ExtractionContext
+    context: ExtractionContext | undefined,
+    report: Report
   ): ExtractedEvent[] {
     const prose = extractHistorySections(page.wikitext)
       .map((section) => wikiProse(section.body))
       .join('\n\n');
-    return this.sentenceEvents(prose, page, articleUrl, context, 0.05);
+    return this.sentenceEvents(prose, page, articleUrl, context, 0.05, report);
   }
 
-  private extractFromInfoboxes(page: WikipediaPage, articleUrl: string): ExtractedEvent[] {
+  private extractFromInfoboxes(page: WikipediaPage, articleUrl: string, report: Report): ExtractedEvent[] {
     const extractedAt = this.now().toISOString();
     const events: ExtractedEvent[] = [];
+    const read = datesReader(page.wikitext);
 
-    for (const template of extractTemplates(stripBlocks(page.wikitext), 'Infobox')) {
+    for (const template of extractTemplates(stripBlocks(page.wikitext), 'Infobox').slice(0, MAX_INFOBOXES)) {
       const fields = parseTemplateFields(template);
       // `location` is the field name the military-conflict infobox uses today;
       // `place` is the older/common one. `birth_place`/`death_place` are not
       // used: they name somewhere else than the dated event (e.g. a death
-      // place on a birth row), so a row falls back to the article title instead.
+      // place on a birth row), so such a row has no target.
       const placeField = fields.place ?? fields.location ?? '';
-      const place = placeField ? cleanWikiText(renderWikiTemplates(placeField, 'infobox')) : '';
+      const place = placeField ? cleanWikiText(renderWikiTemplates(placeField, 'infobox')).slice(0, 200) : '';
 
       for (const [field, rawValue] of Object.entries(fields)) {
         if (!INFOBOX_DATE_FIELDS.has(field)) continue;
-        const value = cleanWikiText(renderWikiTemplates(rawValue, 'infobox'));
-        const dates = extractDates(value);
-        if (dates.length === 0) continue;
-        const date = dates[0];
-        // A birth, death or founding is the article's subject's own. An
-        // event's date with no place or conflict has nothing to aim at.
+        const value = cleanWikiText(renderWikiTemplates(rawValue, 'infobox')).slice(0, 500);
+        const found = read(value);
+        for (const date of found.impossible) report(date, `${page.title}, ${fieldLabel(field)}: ${value}`);
+        const [date] = found.dates;
+        if (!date) continue;
+        // A birth, death or founding happens to the article's subject, and
+        // names nobody else: its target is left empty.
         const ownLife = !/^(?:date|event_date|date_event|start_date|end_date)$/.test(field);
-        const target = place || cleanWikiText(fields.conflict ?? '') || (ownLife ? page.title : '');
+        const target = ownLife ? '' : place || cleanWikiText(fields.conflict ?? '').slice(0, 200);
+        const sure = target.length > 0 && !date.eraAssumed && target.toLowerCase() !== page.title.toLowerCase();
 
         events.push({
           tempId: newTempId('wiki'),
@@ -690,9 +778,10 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
           target,
           timestamp: date.iso,
           datePrecision: date.precision,
-          confidence: target ? 0.85 : INCOMPLETE_CONFIDENCE,
+          ...(date.eraAssumed ? { eraAssumed: date.eraAssumed } : {}),
+          confidence: sure ? 0.85 : INCOMPLETE_CONFIDENCE,
           source: { type: 'wikipedia', url: articleUrl, articleTitle: page.title, extractedAt },
-          selected: target.length > 0,
+          selected: sure,
           edited: false,
         });
       }
@@ -701,8 +790,13 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     return events;
   }
 
-  private extractFromProse(page: WikipediaPage, articleUrl: string, context?: ExtractionContext): ExtractedEvent[] {
-    return this.sentenceEvents(wikiProse(page.wikitext), page, articleUrl, context, 0);
+  private extractFromProse(
+    page: WikipediaPage,
+    articleUrl: string,
+    context: ExtractionContext | undefined,
+    report: Report
+  ): ExtractedEvent[] {
+    return this.sentenceEvents(wikiProse(page.wikitext), page, articleUrl, context, 0, report);
   }
 
   private sentenceEvents(
@@ -710,19 +804,26 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
     page: WikipediaPage,
     articleUrl: string,
     context: ExtractionContext | undefined,
-    bonus: number
+    bonus: number,
+    report: Report
   ): ExtractedEvent[] {
     const extractedAt = this.now().toISOString();
     const events: ExtractedEvent[] = [];
+    const read: (sentence: string) => FoundDates = datesReader(page.wikitext);
 
     for (const sentence of splitSentences(prose)) {
-      const [date] = findDates(sentence).dates;
+      const found = read(sentence);
+      for (const date of found.impossible) report(date, sentence);
+      const [date] = found.dates;
       if (!date) continue;
 
       // The article's title is not the actor of its sentences: an actor or
       // target the sentence does not plainly name is left empty.
       const parties = patternParties(sentence, date.precision, context?.defaultActors?.[0]);
-      const complete = parties.actor.length > 0 && parties.target.length > 0;
+      const sure = parties.sure && !date.eraAssumed;
+      const confidence = sure
+        ? Math.min(0.95, Number((parties.confidence + bonus).toFixed(2)))
+        : Math.min(INCOMPLETE_CONFIDENCE, parties.confidence);
 
       events.push({
         tempId: newTempId('wiki'),
@@ -731,9 +832,10 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
         target: parties.target,
         timestamp: date.iso,
         datePrecision: date.precision,
-        confidence: complete ? Math.min(0.95, Number((parties.confidence + bonus).toFixed(2))) : parties.confidence,
+        ...(date.eraAssumed ? { eraAssumed: date.eraAssumed } : {}),
+        confidence,
         source: { type: 'wikipedia', url: articleUrl, articleTitle: page.title, extractedAt },
-        selected: complete,
+        selected: sure,
         edited: false,
       });
     }
@@ -742,30 +844,30 @@ export class WikipediaExtractor implements Extractor<WikipediaExtractionInput> {
   }
 }
 
+type Report = (date: string, sentence: string) => void;
+
 const HISTORY_HEADING_PATTERN = /\b(?:history|timeline|chronology|background|events|overview)\b/i;
 
 export function extractHistorySections(wikitext: string): Array<{ heading: string; body: string }> {
-  const headingRegex = /^(={2,3})\s*(.+?)\s*\1\s*$/gm;
-  const matches: Array<{ heading: string; index: number; endOfHeading: number }> = [];
-  let match: RegExpExecArray | null;
-
-  while ((match = headingRegex.exec(wikitext)) !== null) {
-    matches.push({
-      heading: match[2].trim(),
-      index: match.index,
-      endOfHeading: match.index + match[0].length,
-    });
+  const headings: Array<{ heading: string; index: number; endOfHeading: number }> = [];
+  let index = 0;
+  for (const line of wikitext.split('\n')) {
+    const trimmed = line.trimEnd();
+    const marks = trimmed.startsWith('===') ? '===' : trimmed.startsWith('==') ? '==' : '';
+    if (marks && trimmed.length > marks.length * 2 && trimmed.endsWith(marks)) {
+      const heading = trimmed.slice(marks.length, -marks.length).trim();
+      headings.push({ heading, index, endOfHeading: index + line.length });
+    }
+    index += line.length + 1;
   }
 
   const sections: Array<{ heading: string; body: string }> = [];
-  for (let i = 0; i < matches.length; i++) {
-    const current = matches[i];
+  for (let i = 0; i < headings.length; i++) {
+    const current = headings[i]!;
     if (!HISTORY_HEADING_PATTERN.test(current.heading)) continue;
-    const nextStart = i + 1 < matches.length ? matches[i + 1].index : wikitext.length;
+    const nextStart = i + 1 < headings.length ? headings[i + 1]!.index : wikitext.length;
     const body = wikitext.slice(current.endOfHeading, nextStart).trim();
-    if (body.length > 0) {
-      sections.push({ heading: current.heading, body });
-    }
+    if (body.length > 0) sections.push({ heading: current.heading, body });
   }
   return sections;
 }

@@ -26,7 +26,7 @@ import {
 } from '../types';
 import { clusterEventsIntoArcs } from './arcClustering';
 import { ExtractedArc, ExtractedEvent } from '@/services/ingestion/types';
-import { findDates } from '@/services/ingestion/text-patterns';
+import { findDates, firstBareYear } from '@/services/ingestion/text-patterns';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import {
   type WorldCalendarSet,
@@ -243,8 +243,8 @@ function divergenceTime(divergencePoint: string, premise: string): AxisTime | nu
   for (const text of [divergencePoint, premise]) {
     const [date] = findDates(text).dates;
     if (date) return parseAxis(date.iso);
-    const year = /\b(1\d{3}|20\d{2})\b/.exec(text);
-    if (year) return parseAxis(`${year[1]}-01-01T00:00:00Z`);
+    const year = firstBareYear(text);
+    if (year) return parseAxis(`${year}-01-01T00:00:00Z`);
   }
   return null;
 }

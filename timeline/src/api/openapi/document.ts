@@ -1209,6 +1209,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       targetGraphId: { type: 'string' },
       mode: { type: 'string', enum: ['merge', 'replace', 'create-new'] },
       conflictResolution: { type: 'string', enum: ['skip', 'overwrite', 'rename'] },
+      confirmReimport: {
+        type: 'boolean',
+        description:
+          'Approve a job whose earlier import was cut off by a restart (`interrupted`) and may already be in the graph.',
+      },
     },
   },
   Suggestions: {

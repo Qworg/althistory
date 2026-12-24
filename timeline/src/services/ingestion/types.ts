@@ -37,6 +37,8 @@ export interface ExtractedEvent {
   datePrecision?: 'day' | 'month' | 'year';
   /** The world calendar a month or year was given in ("Flooding 312 TC" is the Tide-count's). */
   dateCalendar?: string;
+  /** The year was written with no BC or AD and under four digits: the era it was read with. */
+  eraAssumed?: 'BC' | 'AD';
   confidence: number;
   source: ExtractionSource;
   /** Whether the reviewer has selected this entity for import. */

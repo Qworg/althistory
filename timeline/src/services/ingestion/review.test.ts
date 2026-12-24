@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { ImportExecutor, FileIngestionJobStore, IngestionOrchestrator } from './IngestionOrchestrator';
+import { ImportExecutor, FileIngestionJobStore, IngestionJob, IngestionOrchestrator } from './IngestionOrchestrator';
 import { TextExtractor } from './TextExtractor';
 import type { Extractor, WikidataExtractionInput, WikipediaExtractionInput } from './types';
 
@@ -14,7 +14,7 @@ const unused = { sourceType: 'wikipedia' as const, extract: vi.fn() };
 function setUp(file?: string, held: Array<{ description: string; timestamp: string }> = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-'));
   dirs.push(dir);
-  const jobs = file ?? path.join(dir, 'ingestion-jobs.json');
+  const jobs = file ?? path.join(dir, 'ingestion-jobs');
   const executeImport = vi.fn(async () => ({ success: true, warnings: [] }) as never);
   const orchestrator = new IngestionOrchestrator({
     extractors: {
@@ -66,5 +66,109 @@ describe('approving a review', () => {
     await second.orchestrator.approve(jobId, {}, 'key-a');
     expect(second.executeImport).toHaveBeenCalledOnce();
     expect(setUp(first.jobs).orchestrator.getJob(jobId, 'key-a')?.status).toBe('imported');
+  });
+});
+
+describe('a review is imported once', () => {
+  it('refuses a second approval while the first is writing', async () => {
+    const { orchestrator, executeImport } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    const [first, second] = await Promise.allSettled([
+      orchestrator.approve(jobId, {}),
+      orchestrator.approve(jobId, {}),
+    ]);
+    expect(first.status).toBe('fulfilled');
+    expect(second).toMatchObject({ status: 'rejected', reason: { message: expect.stringContaining('already being') } });
+    expect(executeImport).toHaveBeenCalledOnce();
+  });
+
+  it('asks for confirmation after a restart cut an import off', async () => {
+    const first = setUp();
+    const { jobId } = await first.orchestrator.ingest(request);
+    // The server "stops" while the import is under way.
+    first.executeImport.mockImplementation(() => new Promise(() => undefined));
+    void first.orchestrator.approve(jobId, {});
+    const second = setUp(first.jobs);
+    expect(second.orchestrator.getJob(jobId)).toMatchObject({ status: 'review', interrupted: true });
+    await expect(second.orchestrator.approve(jobId, {})).rejects.toThrow(/may already have been imported/);
+    expect(second.executeImport).not.toHaveBeenCalled();
+    await second.orchestrator.approve(jobId, { confirmReimport: true });
+    expect(second.executeImport).toHaveBeenCalledOnce();
+    expect(second.orchestrator.getJob(jobId)?.status).toBe('imported');
+  });
+
+  it('keeps the review when the import throws', async () => {
+    const { orchestrator, executeImport } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    executeImport.mockRejectedValueOnce(new Error('disk full'));
+    await expect(orchestrator.approve(jobId, {})).rejects.toThrow('disk full');
+    expect(orchestrator.getJob(jobId)?.status).toBe('review');
+  });
+});
+
+describe('saved reviews are bounded', () => {
+  const job = (id: string, updatedAt: string, description = 'x'): IngestionJob => ({
+    id,
+    source: 'text',
+    status: 'review',
+    createdAt: updatedAt,
+    updatedAt,
+    validationIssues: [],
+    extraction: {
+      events: [],
+      arcs: [],
+      relationships: [],
+      sources: [{ id: description, type: 'text-extraction', accessedAt: updatedAt, confidence: 1, entityIds: [] }],
+      overallConfidence: 0,
+    },
+  });
+  const directory = (): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-'));
+    dirs.push(dir);
+    return dir;
+  };
+  const NOW = '2026-01-01T00:00:00.000Z';
+
+  it('drops a week-old job when it is read or another is written, not only at startup', () => {
+    const dir = directory();
+    let now = new Date(NOW);
+    const store = new FileIngestionJobStore(dir, 200, () => now);
+    store.set(job('a', NOW));
+    store.set(job('b', NOW));
+    now = new Date('2026-01-09T00:00:00.000Z');
+    expect(store.get('a')).toBeUndefined();
+    store.set(job('c', now.toISOString()));
+    expect(fs.readdirSync(dir)).toEqual(['c.json']);
+  });
+
+  it('writes one file per job, and keeps under its byte cap', () => {
+    const dir = directory();
+    const store = new FileIngestionJobStore(dir, 200, () => new Date(NOW), 3000);
+    store.set(job('a', NOW, 'a'.repeat(1000)));
+    const written = fs.statSync(path.join(dir, 'a.json')).mtimeMs;
+    store.set(job('b', NOW, 'b'.repeat(1000)));
+    expect(fs.statSync(path.join(dir, 'a.json')).mtimeMs).toBe(written);
+    store.set(job('c', NOW, 'c'.repeat(1000)));
+    expect(fs.readdirSync(dir).sort()).toEqual(['b.json', 'c.json']);
+    expect(store.get('a')).toBeUndefined();
+  });
+
+  it.each(['[null]', '[{}]', 'null', '{}', '{"id":"bad","status":"review"}', 'not json', ''])(
+    'starts whatever a file holds (%j), and sets it aside',
+    (contents) => {
+      const dir = directory();
+      fs.writeFileSync(path.join(dir, 'bad.json'), contents);
+      new FileIngestionJobStore(dir, 200, () => new Date(NOW)).set(job('good', NOW));
+      expect(new FileIngestionJobStore(dir, 200, () => new Date(NOW)).get('good')).toBeDefined();
+      expect(fs.readFileSync(path.join(dir, 'bad.json.bad'), 'utf8')).toBe(contents);
+    }
+  );
+
+  it('forgets the text once it is imported', async () => {
+    const { orchestrator, jobs } = setUp();
+    const { jobId } = await orchestrator.ingest(request);
+    await orchestrator.approve(jobId, {});
+    expect(orchestrator.getJob(jobId)?.extraction.events).toEqual([]);
+    expect(fs.readFileSync(path.join(jobs, `${jobId}.json`), 'utf8')).not.toContain('William');
   });
 });

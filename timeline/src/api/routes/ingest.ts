@@ -264,6 +264,7 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
         ? conflictResolution
         : undefined,
     userId: typeof body.userId === 'string' ? body.userId : undefined,
+    confirmReimport: body.confirmReimport === true,
   };
 }
 
@@ -273,7 +274,7 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
  * the error handler as "500 Internal server error", which reads as a bug here
  * rather than "Wikipedia asked us to slow down".
  */
-async function withUpstreamErrors<T>(service: string, run: () => Promise<T>): Promise<T> {
+async function withUpstreamErrors<T>(service: string, run: () => Promise<T>, sentQuery = false): Promise<T> {
   try {
     return await run();
   } catch (error) {
@@ -283,7 +284,8 @@ async function withUpstreamErrors<T>(service: string, run: () => Promise<T>): Pr
       throw new UpstreamServiceError(`${service} could not be reached`, 502, service, 0, undefined, error);
     }
     if (!(error instanceof HttpRequestError)) throw error;
-    if (error.status === 400) {
+    // Only a query the caller wrote can be the caller's fault; one this server built falls through to 502.
+    if (error.status === 400 && sentQuery) {
       throw new ValidationError(`${service} could not read the request (HTTP 400): check the query`, 'customQuery');
     }
     if (error.status === 404) {
@@ -342,7 +344,7 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         text: new TextExtractor({ llmClient }),
       },
       importExecutor: importService,
-      jobStore: new FileIngestionJobStore(path.join(config.dataDir, 'ingestion-jobs.json')),
+      jobStore: new FileIngestionJobStore(path.join(config.dataDir, 'ingestion-jobs')),
       existingEvents: async (graphId) => {
         const { eventRepository } = await getContainer().graphScopedRepositories(graphId);
         return eventRepository.findAll();
@@ -444,8 +446,10 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         limit: typeof body.limit === 'number' ? body.limit : undefined,
       };
       const context = await contextFor(req, body.context);
-      const preview = await withUpstreamErrors('Wikidata', () =>
-        orchestrator.ingest({ source: 'wikidata', wikidata: input }, context, ownerKeyId(req))
+      const preview = await withUpstreamErrors(
+        'Wikidata',
+        () => orchestrator.ingest({ source: 'wikidata', wikidata: input }, context, ownerKeyId(req)),
+        input.customQuery !== undefined
       );
       res.status(200).json(preview);
     })

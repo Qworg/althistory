@@ -45,3 +45,24 @@ describe('suggested links', () => {
     expect(service.suggestRelationships(events, { minConfidence: 0, exclude: () => true })).toEqual([]);
   });
 });
+
+describe('pressure keyword forms', () => {
+  it.each([
+    ['economic', 'bankers traders'],
+    ['economic', 'bankruptcy taxpayers'],
+    ['economic', 'marketplace industrialisation'],
+    ['economic', 'industrialization bankrupt'],
+    ['social', 'protesters reformers'],
+    ['social', 'protestors reformation'],
+    ['social', 'civilians socialist'],
+    ['political', 'governmental lawmakers'],
+    ['political', 'parliamentary congressional'],
+    ['political', 'presidential lawmaker'],
+  ])('%s: %s', (type, words) => {
+    const [pressure] = service.analyzeEventClusters([
+      event('a', `The ${words} arrive`, 'Aaa', 'Bbb'),
+      event('b', `More ${words} arrive`, 'Ccc', 'Ddd', 2),
+    ]);
+    expect(pressure?.pressure_type).toBe(type);
+  });
+});

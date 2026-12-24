@@ -72,7 +72,9 @@ export type ExtractedEdit = Partial<ExtractedEvent> & Partial<ExtractedArc>;
 export interface IngestionJob {
   id: string;
   source: ExtractionResultSource;
-  status: 'extracting' | 'review' | 'imported' | 'failed';
+  status: 'extracting' | 'review' | 'importing' | 'imported' | 'failed';
+  /** The server stopped while this review was being imported: it may be in the graph already. */
+  interrupted?: boolean;
   progress?: number;
   createdAt: string;
   updatedAt: string;
@@ -96,95 +98,183 @@ export interface IngestionJobStore {
   delete(id: string): boolean;
 }
 
-/** Bounded in-memory store. Evicted oldest-first once `maxJobs` is reached. */
+/** A review is dropped a week after it last changed. */
+const JOB_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+/** The most the saved reviews take on disk; the oldest go first. */
+const MAX_SAVED_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Bounded in-memory store. Evicted oldest-first once `maxJobs` is reached, and
+ * a job past its week is gone at the next read or write.
+ */
 export class InMemoryIngestionJobStore implements IngestionJobStore {
   private readonly jobs = new Map<string, IngestionJob>();
 
-  constructor(private readonly maxJobs: number = 200) {}
+  constructor(
+    private readonly maxJobs: number = 200,
+    protected readonly now: () => Date = () => new Date()
+  ) {}
 
   set(job: IngestionJob): void {
+    this.expire();
     this.jobs.delete(job.id);
     this.jobs.set(job.id, job);
     while (this.jobs.size > this.maxJobs) {
       const oldest = this.jobs.keys().next().value;
       if (oldest === undefined) break;
-      this.jobs.delete(oldest);
+      this.delete(oldest);
     }
   }
 
   get(id: string): IngestionJob | undefined {
-    return this.jobs.get(id);
+    const job = this.jobs.get(id);
+    if (job && this.isExpired(job)) {
+      this.delete(id);
+      return undefined;
+    }
+    return job;
   }
 
   delete(id: string): boolean {
     return this.jobs.delete(id);
   }
+
+  protected ids(): string[] {
+    return [...this.jobs.keys()];
+  }
+
+  protected isExpired(job: IngestionJob): boolean {
+    // One being imported is in use, however old.
+    return job.status !== 'importing' && this.now().getTime() - Date.parse(job.updatedAt) > JOB_LIFETIME_MS;
+  }
+
+  private expire(): void {
+    for (const job of [...this.jobs.values()]) if (this.isExpired(job)) this.delete(job.id);
+  }
 }
 
 /**
- * The in-memory store, kept in a file, so a review survives a restart. A job
- * older than a week is dropped. The file holds pasted text, so it lives in the
- * data directory with the graphs.
+ * The in-memory store, kept as one file per job, so a review survives a
+ * restart. The files hold pasted text, so they live in the data directory with
+ * the graphs. A file that cannot be read is set aside as `<name>.bad` and never
+ * stops the server.
  */
 export class FileIngestionJobStore extends InMemoryIngestionJobStore {
-  private readonly all = new Map<string, IngestionJob>();
+  private readonly sizes = new Map<string, number>();
 
   constructor(
-    private readonly file: string,
+    private readonly directory: string,
     maxJobs: number = 200,
-    now: () => Date = () => new Date()
+    now: () => Date = () => new Date(),
+    private readonly maxBytes: number = MAX_SAVED_BYTES
   ) {
-    super(maxJobs);
-    for (const job of readJobs(file)) {
-      // An extraction cut off by the restart is never finished.
-      const stale = now().getTime() - Date.parse(job.updatedAt) > JOB_LIFETIME_MS;
-      if (stale || job.status === 'extracting') continue;
-      super.set(job);
-      this.all.set(job.id, job);
-    }
+    super(maxJobs, now);
+    this.load();
   }
 
   override set(job: IngestionJob): void {
     super.set(job);
-    this.all.delete(job.id);
-    this.all.set(job.id, job);
-    for (const id of this.all.keys()) if (!super.get(id)) this.all.delete(id);
-    this.save();
+    this.save(job);
+    let total = [...this.sizes.values()].reduce((sum, size) => sum + size, 0);
+    for (const id of this.ids()) {
+      if (total <= this.maxBytes) break;
+      if (id === job.id) continue;
+      total -= this.sizes.get(id) ?? 0;
+      this.delete(id);
+    }
   }
 
   override delete(id: string): boolean {
-    this.all.delete(id);
-    const deleted = super.delete(id);
-    if (deleted) this.save();
-    return deleted;
+    if (this.sizes.delete(id)) this.attempt('removed', () => fs.rmSync(this.fileOf(id), { force: true }));
+    return super.delete(id);
+  }
+
+  private fileOf(id: string): string {
+    return path.join(this.directory, `${id}.json`);
+  }
+
+  private load(): void {
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(this.directory);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logger.warn('Saved ingestion reviews could not be read', { directory: this.directory });
+      }
+    }
+    const found: Array<{ job: IngestionJob; size: number }> = [];
+    for (const name of names) {
+      const file = path.join(this.directory, name);
+      if (name.endsWith('.tmp')) this.attempt('removed', () => fs.rmSync(file, { force: true }));
+      if (!name.endsWith('.json')) continue;
+      const read = readJob(file, name.slice(0, -'.json'.length));
+      if (!read) {
+        logger.warn('A saved ingestion review could not be read; it is kept aside', { file: `${file}.bad` });
+        this.attempt('set aside', () => fs.renameSync(file, `${file}.bad`));
+      } else {
+        found.push(read);
+      }
+    }
+    found.sort((a, b) => a.job.updatedAt.localeCompare(b.job.updatedAt));
+    for (const { job, size } of found) {
+      this.sizes.set(job.id, size);
+      // An extraction cut off by the restart is never finished.
+      if (job.status === 'extracting' || this.isExpired(job)) {
+        this.delete(job.id);
+        continue;
+      }
+      // An import cut off by it may have written: only a confirmed approval runs it again.
+      super.set(job.status === 'importing' ? { ...job, status: 'review', interrupted: true } : job);
+    }
   }
 
   /** Whole or not at all. A write that fails leaves the job in memory, as before. */
-  private save(): void {
+  private save(job: IngestionJob): void {
+    if (!SAFE_JOB_ID.test(job.id)) return;
+    this.attempt('saved', () => {
+      const text = JSON.stringify(job);
+      fs.mkdirSync(this.directory, { recursive: true });
+      const temporary = `${this.fileOf(job.id)}.${process.pid}.tmp`;
+      fs.writeFileSync(temporary, text, { mode: 0o600 });
+      fs.renameSync(temporary, this.fileOf(job.id));
+      this.sizes.set(job.id, Buffer.byteLength(text));
+    });
+  }
+
+  private attempt(done: string, run: () => void): void {
     try {
-      fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      const temporary = `${this.file}.${process.pid}.tmp`;
-      fs.writeFileSync(temporary, JSON.stringify([...this.all.values()]), { mode: 0o600 });
-      fs.renameSync(temporary, this.file);
+      run();
     } catch (error) {
-      logger.warn('Ingestion reviews could not be saved; they will not survive a restart', {
+      logger.warn(`An ingestion review could not be ${done}`, {
         error: error instanceof Error ? error.message : String(error),
       });
     }
   }
 }
 
-const JOB_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
+const SAFE_JOB_ID = /^[A-Za-z0-9_-]+$/;
 
-function readJobs(file: string): IngestionJob[] {
+const JOB_STATUSES: ReadonlySet<unknown> = new Set(['extracting', 'review', 'importing', 'imported', 'failed']);
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** The job a file holds, or null when it is not one. */
+function readJob(file: string, id: string): { job: IngestionJob; size: number } | null {
   try {
-    const stored: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return Array.isArray(stored) ? (stored as IngestionJob[]) : [];
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.warn('Saved ingestion reviews could not be read', { file });
+    const text = fs.readFileSync(file, 'utf8');
+    const job: unknown = JSON.parse(text);
+    if (!isObject(job) || job.id !== id || !SAFE_JOB_ID.test(id) || !JOB_STATUSES.has(job.status)) return null;
+    if (typeof job.updatedAt !== 'string' || !parseIsoInstant(job.updatedAt)) return null;
+    const { extraction } = job;
+    if (!isObject(extraction) || !Array.isArray(job.validationIssues) || !Array.isArray(extraction.sources))
+      return null;
+    for (const list of [extraction.events, extraction.arcs, extraction.relationships]) {
+      if (!Array.isArray(list) || !list.every((item) => isObject(item) && typeof item.tempId === 'string')) return null;
     }
-    return [];
+    return { job: job as unknown as IngestionJob, size: Buffer.byteLength(text) };
+  } catch {
+    return null;
   }
 }
 
@@ -229,6 +319,8 @@ export interface ApproveIngestionRequest {
   mode?: ImportMode;
   conflictResolution?: ConflictResolution;
   userId?: string;
+  /** Import a review again although an earlier import of it may have written. */
+  confirmReimport?: boolean;
 }
 
 export interface IngestionOrchestratorDeps {
@@ -253,11 +345,13 @@ export class IngestionOrchestrator {
   private readonly now: () => Date;
   private readonly idFactory: () => string;
   private initPromise: Promise<void> | null = null;
+  /** Reviews being imported now. */
+  private readonly approving = new Set<string>();
 
   constructor(deps: IngestionOrchestratorDeps) {
     this.extractors = deps.extractors;
     this.importExecutor = deps.importExecutor;
-    this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore();
+    this.jobStore = deps.jobStore ?? new InMemoryIngestionJobStore(200, deps.now);
     this.existingEvents = deps.existingEvents;
     this.now = deps.now ?? (() => new Date());
     this.idFactory = deps.idFactory ?? (() => newTempId('ingest'));
@@ -359,6 +453,9 @@ export class IngestionOrchestrator {
   /** False for an unknown job, or one owned by a different API key. */
   deleteJob(jobId: string, ownerKeyId?: string): boolean {
     if (!this.getJob(jobId, ownerKeyId)) return false;
+    if (this.approving.has(jobId)) {
+      throw new IngestionJobStateError(`Ingestion job ${jobId} is being imported and cannot be discarded now`);
+    }
     return this.jobStore.delete(jobId);
   }
 
@@ -381,8 +478,18 @@ export class IngestionOrchestrator {
     target?: { calendar?: WorldCalendarSet }
   ): Promise<ImportResult> {
     const job = this.requireJob(jobId, ownerKeyId);
+    // A second approval while the first is still writing would import twice.
+    if (this.approving.has(job.id)) {
+      throw new IngestionJobStateError(`Ingestion job ${job.id} is already being approved`);
+    }
     if (job.status !== 'review') {
       throw new IngestionJobStateError(`Ingestion job ${job.id} is not awaiting review (status: ${job.status})`);
+    }
+    if (job.interrupted && !request.confirmReimport) {
+      throw new IngestionJobStateError(
+        `Ingestion job ${job.id} may already have been imported: the server stopped during its import. ` +
+          'Check the graph, then approve again with "confirmReimport": true.'
+      );
     }
     const unknown = unknownIds(job.extraction, request);
     if (unknown.length > 0) {
@@ -413,35 +520,55 @@ export class IngestionOrchestrator {
       now: this.now,
     });
 
-    await this.ensureInitialized();
-    // Read before the import, which would otherwise match itself.
-    const repeated = await this.countRepeats(selected, request.targetGraphId);
-    const result = await this.importExecutor.executeImport(exportData, {
-      graphId: request.targetGraphId,
-      mode: request.mode ?? 'merge',
-      conflictResolution: request.conflictResolution ?? 'skip',
-      userId: request.userId,
-    });
-    if (result.success && repeated > 0) {
-      result.warnings = [
-        ...(result.warnings ?? []),
-        {
-          path: 'data.events',
-          code: 'ALREADY_IN_GRAPH',
-          message:
-            repeated === 1
-              ? '1 imported event repeats one already in the graph (same description and date)'
-              : `${repeated} imported events repeat ones already in the graph (same description and date)`,
-        },
-      ];
-    }
+    // Saved before anything is awaited, so a restart knows an import had begun.
+    this.approving.add(job.id);
+    this.record(job, 'importing');
+    try {
+      await this.ensureInitialized();
+      // Read before the import, which would otherwise match itself.
+      const repeated = await this.countRepeats(selected, request.targetGraphId);
+      const result = await this.importExecutor.executeImport(exportData, {
+        graphId: request.targetGraphId,
+        mode: request.mode ?? 'merge',
+        conflictResolution: request.conflictResolution ?? 'skip',
+        userId: request.userId,
+      });
+      if (result.success && repeated > 0) {
+        result.warnings = [
+          ...(result.warnings ?? []),
+          {
+            path: 'data.events',
+            code: 'ALREADY_IN_GRAPH',
+            message:
+              repeated === 1
+                ? '1 imported event repeats one already in the graph (same description and date)'
+                : `${repeated} imported events repeat ones already in the graph (same description and date)`,
+          },
+        ];
+      }
 
-    job.importResult = result;
-    job.status = result.success ? 'imported' : 'failed';
+      job.importResult = result;
+      // What was imported is in the graph now; the text need not be kept.
+      if (result.success) {
+        job.extraction = { events: [], arcs: [], relationships: [], sources: [], overallConfidence: 0 };
+        job.validationIssues = [];
+      }
+      delete job.interrupted;
+      this.record(job, result.success ? 'imported' : 'failed');
+
+      return result;
+    } catch (error) {
+      this.record(job, 'review');
+      throw error;
+    } finally {
+      this.approving.delete(job.id);
+    }
+  }
+
+  private record(job: IngestionJob, status: IngestionJob['status']): void {
+    job.status = status;
     job.updatedAt = this.now().toISOString();
     this.jobStore.set(job);
-
-    return result;
   }
 
   /** How many chosen events the graph already holds, by description and date. A graph that cannot be read has none. */

@@ -1275,6 +1275,19 @@ export class InferenceService {
           'stock',
           'bank',
           'banking',
+          'banker',
+          'bankrupt',
+          'bankruptcy',
+          'bankruptcies',
+          'trader',
+          'taxpayer',
+          'marketplace',
+          'industrialise',
+          'industrialised',
+          'industrialisation',
+          'industrialize',
+          'industrialized',
+          'industrialization',
           'unemployment',
           'industrial',
           'industry',
@@ -1292,6 +1305,12 @@ export class InferenceService {
           'demonstration',
           'uprising',
           'reform',
+          'reformer',
+          'reformation',
+          'protester',
+          'protestor',
+          'civilian',
+          'socialist',
         ];
       case 'political':
         return [
@@ -1306,6 +1325,11 @@ export class InferenceService {
           'minister',
           'president',
           'legislation',
+          'governmental',
+          'lawmaker',
+          'parliamentary',
+          'congressional',
+          'presidential',
         ];
       case 'environmental':
         return [

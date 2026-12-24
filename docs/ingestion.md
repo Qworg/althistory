@@ -63,14 +63,32 @@ result.
 ### What the patterns read
 
 Dates written in full or as a month or a year, with `BC`, `BCE`, `AD`, `CE`,
-years below 1000 and ordinals (`3rd of March 1871`), and decades. A date that
-does not exist (`31 February 1900`) produces no event: it is listed in
-`extraction.impossibleDates`, never moved to a date that does exist. An actor
-or a target is read only when the sentence plainly names it, and is left empty
-otherwise (the article's title is not the actor of its sentences).
-`context.defaultActors` fills in only where no actor was read. The confidence
-says how sure the reader is of the date, actor and target; a row with one of
-them missing scores at most 0.5 and is not selected.
+years below 1000, ordinals (`3rd of March 1871`) and decades. A range is one
+date, at its start (`218-201 BC`, `between 1914 and 1918`, `July 1-3, 1863`,
+`6 April - 29 May 1453`, `March-April 1917`), and its words stay in the
+description. A leading date is removed from a description only when a comma
+follows it. A date that does not exist (`31 February 1900`) produces no event:
+it is listed in `extraction.impossibleDates`, never moved to a date that does
+exist. A sentence with no date read goes to `skippedSentences`: a missing date
+is better than a wrong one.
+
+A number is read as a year cautiously. One of one to three digits needs an
+era, or a time word before it (`in 451`), and never a counted noun, a
+thousands group or a unit after it. Without an era it is read as AD and the row
+carries `eraAssumed`; in a text that counts BC it is BC only when the last date
+before it was BC and it follows within 50 years, and otherwise it is no date.
+Such a row never starts selected.
+
+An actor or a target is read only when the sentence plainly names it, and is
+left empty otherwise (the article's title is not the actor of its sentences).
+`context.defaultActors` fills in only where no actor was read. A row starts
+selected only when the target comes straight after the verb (or the actor after
+"by") and the two are not one party under two names. The confidence says how
+sure the reader is of the date, actor and target; any other row scores at most
+0.5.
+
+Pasted text over 500,000 characters and articles over 2 MB of wikitext are
+refused, and a sentence over 2,000 characters is not read.
 
 ### Prose about an invented world
 
@@ -228,9 +246,13 @@ Unlike the CLI, the API does **not** write on extraction. It answers with an
 }
 ```
 
-Jobs are kept in `ingestion-jobs.json` in the data directory, so a review
-survives a restart of the server; they are dropped after a week, and an
-extraction that was still running when the server stopped is lost.
+Jobs are kept as one file each in `ingestion-jobs/` in the data directory, so a
+review survives a restart of the server. They are dropped a week after they last
+changed, at most 200 (or 50 MB) are held, and once a review is imported its text
+and rows are dropped. An extraction that was still running when the server
+stopped is lost. If the server stopped during an import, the job comes back with
+`"interrupted": true`: it may already be in the graph, and approving it again
+needs `"confirmReimport": true`.
 
 In the approval, `approvedEventIds` (and the arc and relationship lists) says
 what to import: a list that is present is the choice, even when empty, and an

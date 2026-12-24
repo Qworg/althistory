@@ -38,6 +38,7 @@ import { newTempId } from './ids';
 import {
   DateMatch,
   DatePrecision,
+  datesReader,
   findDates,
   findWorldDates,
   guessParties,
@@ -45,6 +46,7 @@ import {
   stripLeadingDate,
   shapedConfidence,
 } from './text-patterns';
+import { ValidationError } from '../../utils/errors';
 import {
   ExtractedEvent,
   ExtractedRelationship,
@@ -64,6 +66,8 @@ const LLM_SOURCE_TYPE = 'llm-generated';
 
 /** The most a row with an empty actor or target scores: below the review's preselection. */
 export const INCOMPLETE_CONFIDENCE = 0.5;
+/** Pasted text longer than this is refused: read it in parts. */
+export const MAX_TEXT_LENGTH = 500_000;
 /** What an undated row scores: there is nothing to import until someone dates it. */
 export const UNDATED_CONFIDENCE = 0.2;
 
@@ -76,19 +80,24 @@ export function patternConfidence(precision: DatePrecision, hasActor: boolean, h
   return Math.min(0.95, confidence);
 }
 
-/** A pattern row's actor, target and score, from its sentence and date. */
+/**
+ * A pattern row's actor, target and score, from its sentence and date. A row is
+ * `sure` only when the sentence's shape is plain (see `guessParties`); any
+ * other scores below the review's preselection.
+ */
 export function patternParties(
   sentence: string,
   precision: DatePrecision,
   defaultActor?: string
-): { actor: string; target: string; confidence: number } {
+): { actor: string; target: string; confidence: number; sure: boolean } {
   const parties = guessParties(sentence);
   // The default is for a sentence that names no actor, never over the one it names.
   const actor = parties.actor || defaultActor || '';
   const target = parties.target === actor ? '' : parties.target;
   const base = patternConfidence(precision, actor.length > 0, target.length > 0);
   const confidence = shapedConfidence(base - (parties.turned ? 0.1 : 0), sentence, target);
-  return { actor, target, confidence };
+  const sure = parties.sure && actor.length > 0 && target.length > 0;
+  return { actor, target, confidence: sure ? confidence : Math.min(INCOMPLETE_CONFIDENCE, confidence), sure };
 }
 
 /** "from September 1793 to July 1794" is one span, not two events: its start is kept. */
@@ -208,6 +217,12 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
   }
 
   private extractWithPatterns(text: string, context?: ExtractionContext): ExtractionResult {
+    if (text.length > MAX_TEXT_LENGTH) {
+      throw new ValidationError(
+        `The text is too long to read at once (over ${MAX_TEXT_LENGTH.toLocaleString('en-US')} characters). Paste it in parts.`,
+        'text'
+      );
+    }
     const extractedAt = this.now().toISOString();
     const events: ExtractedEvent[] = [];
     const seen = new Set<string>();
@@ -224,7 +239,8 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
       if (seen.has(key)) return;
       seen.add(key);
       const parties = patternParties(sentence, date?.precision ?? 'year', defaultActor);
-      const complete = parties.actor.length > 0 && parties.target.length > 0;
+      // An era nobody wrote is for the reviewer to confirm.
+      const assumed = date?.eraAssumed;
       events.push({
         tempId: newTempId('text'),
         description,
@@ -232,13 +248,19 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
         target: parties.target,
         timestamp: date?.iso ?? '',
         datePrecision: date?.precision,
-        confidence: date ? parties.confidence : UNDATED_CONFIDENCE,
+        confidence: !date
+          ? UNDATED_CONFIDENCE
+          : assumed
+            ? Math.min(INCOMPLETE_CONFIDENCE, parties.confidence)
+            : parties.confidence,
+        ...(assumed ? { eraAssumed: assumed } : {}),
         source: { type: 'text', extractedAt },
-        selected: complete && date !== null,
+        selected: parties.sure && date !== null && !assumed,
         edited: false,
       });
     };
 
+    const read = datesReader(text);
     for (const sentence of splitSentences(text)) {
       // In a world, "1312" is no date of its (Req 16): only its own notation is
       // read, and a sentence without one goes to the review undated.
@@ -247,21 +269,22 @@ export class TextExtractor implements Extractor<TextExtractionInput> {
         add(date ? stripLeadingDate(sentence, date.raw) : sentence, sentence, date ?? null);
         continue;
       }
-      const found = findDates(sentence);
+      const found = read(sentence);
       for (const date of found.impossible) {
         if (impossibleDates.length < 20) impossibleDates.push({ date, sentence });
       }
       const dates = withoutRangeEnds(sentence, found.dates);
       if (dates.length === 0) {
         skippedSentences += 1;
-        if (skippedSentenceTexts.length < 20) skippedSentenceTexts.push(sentence);
+        if (skippedSentenceTexts.length < 20) skippedSentenceTexts.push(sentence.slice(0, 500));
         continue;
       }
       for (const part of datedParts(sentence, dates)) {
         // One date: drop it from the head of the description (the event
         // carries it). A range keeps it, or "to July 1794" would be left.
         const only = found.dates.length === 1 || part.text !== sentence;
-        add(only ? stripLeadingDate(part.text, part.date.raw) : part.text, part.text, part.date);
+        // A range stays in the words: its end is nowhere else.
+        add(only && !part.date.range ? stripLeadingDate(part.text, part.date.raw) : part.text, part.text, part.date);
       }
     }
 

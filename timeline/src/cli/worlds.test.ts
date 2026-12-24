@@ -969,7 +969,7 @@ describe('invented worlds', () => {
       // The world's own notation is read; the Gregorian date is not a date of this world.
       expect(result.eventsCreated).toBe(1);
       expect((await engine.listEvents(graph.id)).map((event) => event.description)).toEqual([
-        'The Salt Council met in Vael.',
+        'In 1312 AR the Salt Council met in Vael.',
       ]);
       expect(result.unread).toMatchObject({ sentences: 1, reason: expect.stringContaining("world's notation") });
     });
