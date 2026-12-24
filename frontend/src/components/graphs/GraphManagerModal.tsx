@@ -21,6 +21,7 @@ import { reportApiError } from '@/services/rateLimitNotice'
 import { branchLabel } from './graphTree'
 import { WorldCalendarFields } from './WorldCalendarFields'
 import { type AxisTime, toAxisTime } from '@althistory/calendar'
+import { useCalendarQuestion } from './useCalendarQuestion'
 import { useCalendarDraft, type CalendarDraftState } from './useCalendarDraft'
 
 interface GraphManagerModalProps {
@@ -70,6 +71,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   // The edit form's "World calendar" section, reset to the graph being edited.
   const calendarDraft = useCalendarDraft()
   const resetCalendar = calendarDraft.reset
+  const { ask: askAboutDates, dialog: calendarQuestion } = useCalendarQuestion()
 
   const {
     activeGraphId,
@@ -156,7 +158,10 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         // A calendar to set, null to remove it; left out when unchanged.
         ...(calendar.calendar !== undefined ? { calendar: calendar.calendar } : {}),
       }
-      if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data })
+      // A calendar that changes how dates read is asked about first.
+      const keep = await askAboutDates(editingGraph, calendar.calendar)
+      if (!keep) return
+      if (Object.keys(data).length > 0) await updateGraph({ id: editingGraph.id, data: { ...data, ...keep } })
       setEditingGraph(null)
     } catch (error) {
       // The form stays open with the edits in it, to try again.
@@ -165,7 +170,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       savingEditRef.current = false
       setIsSavingEdit(false)
     }
-  }, [editingGraph, editedFrom, updateGraph, calendarDraft])
+  }, [editingGraph, editedFrom, updateGraph, calendarDraft, askAboutDates])
 
   const handleDeleteGraph = useCallback(async () => {
     if (!selectedGraph) return
@@ -400,6 +405,8 @@ export const GraphManagerModal = memo(function GraphManagerModal({
           onCancel={() => setLeaveEdit(null)}
         />
       )}
+
+      {calendarQuestion}
 
       {/* Delete Confirmation Dialog */}
       <ConfirmDialog

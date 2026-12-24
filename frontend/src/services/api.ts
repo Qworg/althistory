@@ -66,6 +66,7 @@ import {
   GraphVersion,
   CreateGraphRequest,
   UpdateGraphRequest,
+  CalendarChangeReport,
   BranchGraphRequest,
   MergeGraphRequest,
   ExportJob,
@@ -1256,6 +1257,17 @@ class APIClient {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.put(`/graphs/${id}`, data)
                 return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** What a calendar (or `null`, none) would do to the graph's dates. Changes nothing. */
+        previewCalendar: async (id: string, calendar: UpdateGraphRequest['calendar']): Promise<CalendarChangeReport> => {
+            try {
+                const response: AxiosResponse<{ calendarChange: CalendarChangeReport }> =
+                    await this.client.put(`/graphs/${id}`, { calendar, dryRun: true })
+                return response.data.calendarChange
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

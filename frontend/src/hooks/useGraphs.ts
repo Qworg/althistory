@@ -362,9 +362,14 @@ export function useUpdateGraph() {
   return useMutation({
     mutationFn: ({ id, data }: { id: string; data: UpdateGraphRequest }) => 
       apiClient.graphs.update(id, data),
-    onSuccess: (updatedGraph) => {
+    onSuccess: (updatedGraph, { data }) => {
       queryClient.setQueryData(graphKeys.detail(updatedGraph.id), updatedGraph)
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
+      if (data.calendar !== undefined) {
+        // A version of its own; and with the dates kept as written, the events moved.
+        queryClient.invalidateQueries({ queryKey: graphKeys.versions(updatedGraph.id) })
+        refreshGraphContent(queryClient)
+      }
     },
   })
 }
@@ -465,6 +470,8 @@ export function useRollbackGraph() {
     onSuccess: (updatedGraph, { id }) => {
       queryClient.setQueryData(graphKeys.detail(id), updatedGraph)
       queryClient.invalidateQueries({ queryKey: graphKeys.versions(id) })
+      // The graph's calendar may be another one, which the graph manager edits from its list.
+      queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
       // The graph's contents changed, and so did the pressures inferred from them.
       refreshGraphContent(queryClient)
     },
