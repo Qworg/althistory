@@ -2,7 +2,7 @@
  * API key management routes
  */
 
-import { Router, Response, RequestHandler } from 'express';
+import { Router, Response, NextFunction, RequestHandler } from 'express';
 import { AuthenticatedRequest, authenticate, requireAuth, authorize, rateLimit, asyncHandler } from '../middleware';
 import { ApiKey, CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError, readKeyExpiry } from '@/models/ApiKey';
 import { createLogger } from '@/utils/logger';
@@ -47,6 +47,53 @@ const noSuchGraphs = (ids: string[]): string =>
   `allowedGraphs names ${ids.length === 1 ? 'a graph that does' : 'graphs that do'} not exist: ${ids.join(', ')}`;
 
 /**
+ * Whether the calling key may open every graph in `allowedGraphs`: a key
+ * limited to certain graphs, even an admin one, manages only the keys that
+ * reach no further than it does. It could otherwise lift its own limit, or
+ * make a key without one.
+ */
+function withinCallersGraphs(req: AuthenticatedRequest, allowedGraphs: unknown): boolean {
+  const caller = req.apiKey;
+  if (!caller) return false;
+  if (caller.allowedGraphs === '*') return true;
+  return Array.isArray(allowedGraphs) && allowedGraphs.every((id) => caller.canAccessGraph(id));
+}
+
+/** 403: `allowedGraphs` in a request goes beyond the calling key's own. */
+const refuseWiderGraphs = (req: AuthenticatedRequest, res: Response) =>
+  sendError(
+    req,
+    res,
+    403,
+    'KEY_SCOPE_EXCEEDED',
+    'Your API key is limited to certain graphs. Give this key allowedGraphs, naming only graphs your key may open.'
+  );
+
+/**
+ * Hold a key limited to certain graphs to the keys within them, on every route
+ * about one key: a key that reaches further is neither shown nor changed. A
+ * key that does not exist is a 404.
+ */
+const authorizeKeyInScope: RequestHandler = asyncHandler(
+  async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (req.apiKey?.allowedGraphs === '*') return next();
+    const { id } = req.params;
+    const target = await req.container.authService.getApiKey(id);
+    if (!target) return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
+    if (!withinCallersGraphs(req, target.allowedGraphs)) {
+      return sendError(
+        req,
+        res,
+        403,
+        'KEY_SCOPE_EXCEEDED',
+        'That API key may open graphs yours may not, so yours cannot see or change it'
+      );
+    }
+    next();
+  }
+);
+
+/**
  * List all API keys with pagination
  * GET /api/keys
  * Query params:
@@ -72,7 +119,10 @@ keyRoutes.get(
       const pageSize = Math.min(Math.max(1, requestedPageSize), MAX_PAGE_SIZE);
 
       // Get all keys (filtered by activeOnly)
-      const allKeys = await authService.listApiKeys({ activeOnly });
+      // Only the keys within the caller's own graphs, for a key limited to some.
+      const allKeys = (await authService.listApiKeys({ activeOnly })).filter((key) =>
+        withinCallersGraphs(req, key.allowedGraphs)
+      );
       const total = allKeys.length;
 
       // Calculate pagination
@@ -138,6 +188,7 @@ keyRoutes.get(
   requireAuth as RequestHandler,
   authorize('admin') as RequestHandler,
   rateLimit() as RequestHandler,
+  authorizeKeyInScope,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
@@ -195,8 +246,18 @@ keyRoutes.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
-      const stats = await authService.getApiKeyStats();
-      res.json(stats);
+      if (req.apiKey?.allowedGraphs === '*') {
+        res.json(await authService.getApiKeyStats());
+        return;
+      }
+      // The same counts, over the keys the caller may see.
+      const keys = (await authService.listApiKeys()).filter((key) => withinCallersGraphs(req, key.allowedGraphs));
+      res.json({
+        total: keys.length,
+        active: keys.filter((key) => key.isValid()).length,
+        inactive: keys.filter((key) => !key.isActive).length,
+        expired: keys.filter((key) => key.isExpired()).length,
+      });
     } catch (error) {
       logger.error('Error getting stats', error);
       sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get API key statistics');
@@ -244,6 +305,9 @@ keyRoutes.post(
         expiresAt: storedExpiry(body.expiresAt) ?? undefined,
       };
 
+      // Before looking the graphs up: which others exist is not this key's to learn.
+      if (!withinCallersGraphs(req, request.allowedGraphs)) return refuseWiderGraphs(req, res);
+
       const missing = await unknownGraphs(req, request.allowedGraphs);
       if (missing.length > 0) return sendError(req, res, 400, 'VALIDATION_ERROR', noSuchGraphs(missing));
 
@@ -271,6 +335,7 @@ keyRoutes.get(
   requireAuth as RequestHandler,
   authorize('admin') as RequestHandler,
   rateLimit() as RequestHandler,
+  authorizeKeyInScope,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
@@ -302,6 +367,7 @@ keyRoutes.put(
   requireAuth as RequestHandler,
   authorize('admin') as RequestHandler,
   rateLimit() as RequestHandler,
+  authorizeKeyInScope,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
@@ -324,6 +390,9 @@ keyRoutes.put(
       // Deactivating is revoking, by another route: the same rules.
       if (updates.isActive === false && req.apiKey?.id === id) {
         return sendError(req, res, 400, 'VALIDATION_ERROR', 'Cannot revoke your own API key');
+      }
+      if (updates.allowedGraphs !== undefined && !withinCallersGraphs(req, updates.allowedGraphs)) {
+        return refuseWiderGraphs(req, res);
       }
       if (Array.isArray(updates.allowedGraphs)) {
         const before = await authService.getApiKey(id);
@@ -380,6 +449,7 @@ keyRoutes.post(
   requireAuth as RequestHandler,
   authorize('admin') as RequestHandler,
   rateLimit() as RequestHandler,
+  authorizeKeyInScope,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;
@@ -419,6 +489,7 @@ keyRoutes.delete(
   requireAuth as RequestHandler,
   authorize('admin') as RequestHandler,
   rateLimit() as RequestHandler,
+  authorizeKeyInScope,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     try {
       const authService = req.container.authService;

@@ -14,6 +14,8 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ApiKey, CreateApiKeyRequest, Permission, RateLimitConfig, UpdateApiKeyRequest } from '@/types'
 import { PERMISSION_GROUPS, PERMISSION_LABELS } from './permissions'
 import { localDateTimeToIso, localDateTimeValue } from './expiry'
+import { opensEveryGraph } from '@/hooks/useKeyAccess'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 
 type Preset = keyof typeof PERMISSION_GROUPS | 'custom'
 
@@ -108,7 +110,9 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
   const [customPermissions, setCustomPermissions] = useState<Permission[]>(
     existing && presetOf(existing.permissions) === 'custom' ? [...existing.permissions] : []
   )
-  const [graphScope, setGraphScope] = useState<'all' | 'some'>(existingGraphs !== '*' ? 'some' : 'all')
+  // A key limited to certain graphs gives no other key more than its own.
+  const mayGiveAll = useBrowserKeyStore((state) => opensEveryGraph(state.info))
+  const [graphScope, setGraphScope] = useState<'all' | 'some'>(existingGraphs !== '*' || !mayGiveAll ? 'some' : 'all')
   const [chosenGraphs, setChosenGraphs] = useState<string[]>(existingGraphs !== '*' ? [...existingGraphs] : [])
   // A stored limit that is not a positive whole number (0 refuses every
   // request; an earlier version stored such values) is not put in the field,
@@ -155,7 +159,9 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
   const problems: Partial<Record<Field, string>> = {}
   if (!name.trim()) problems.name = 'Give the key a name.'
   if (permissions.length === 0) problems.permissions = 'Choose at least one permission.'
-  if (graphScope === 'some' && chosenGraphs.length === 0) problems.graphs = 'Choose at least one graph, or allow all graphs.'
+  if (graphScope === 'some' && chosenGraphs.length === 0) {
+    problems.graphs = mayGiveAll ? 'Choose at least one graph, or allow all graphs.' : 'Choose at least one graph.'
+  }
   for (const { key } of LIMIT_FIELDS) {
     const problem = limitProblem(limits[key])
     if (problem) problems[key] = problem
@@ -316,14 +322,15 @@ export const KeyForm: React.FC<KeyFormProps> = (props) => {
       <fieldset>
         <legend className="block text-sm font-medium text-ink-secondary mb-2">Graphs this key can use</legend>
         <div className="space-y-2 text-sm text-ink">
-          <label className="flex items-center gap-2">
+          <label className={`flex items-center gap-2 ${mayGiveAll ? '' : 'text-ink-muted'}`}>
             <input
               type="radio"
               name={id('scope')}
               checked={graphScope === 'all'}
+              disabled={!mayGiveAll}
               onChange={() => setGraphScope('all')}
             />
-            All graphs
+            All graphs{!mayGiveAll && ' (this browser’s key is limited to certain graphs, so it can’t give more)'}
           </label>
           <label className="flex items-center gap-2">
             <input

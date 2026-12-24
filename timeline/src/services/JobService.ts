@@ -3,6 +3,7 @@
  */
 
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
 import {
   AsyncJob,
   JobStatus,
@@ -522,6 +523,12 @@ export class JobService extends EventEmitter {
         this.dispatchWebhook(job);
       }
     } catch (error) {
+      // Cancelled while it ran: the cancel is what stopped it, and is recorded
+      // already. It is not a failure, and nobody is told that it was.
+      if (job.status === 'cancelled') {
+        this.logger.info('Export job stopped: it was cancelled', { jobId: job.id });
+        return;
+      }
       const errorMessage = error instanceof Error ? error.message : String(error);
       job.fail(errorMessage);
       await this.jobRepository.update(job);
@@ -610,6 +617,12 @@ export class JobService extends EventEmitter {
       await writes;
     }
 
+    if (job.status === 'cancelled') {
+      // Nobody can download it, and no job would name it for the cleanup.
+      await fs.promises.unlink(filePath).catch((error: unknown) => {
+        this.logger.warn('Could not remove the file of a cancelled export', { jobId: job.id, error });
+      });
+    }
     await this.reportProgress(job, 100, 'Export complete');
 
     return {
@@ -720,7 +733,7 @@ export class JobService extends EventEmitter {
    * `webhookDeliveryStatus: 'abandoned'` rather than being lost.
    */
   private async sendWebhook(job: AsyncJob): Promise<void> {
-    if (!job.webhookUrl || job.webhookSent) return;
+    if (!job.webhookUrl || job.webhookSent || job.status === 'cancelled') return;
 
     const webhookUrl = job.webhookUrl;
     const payload = JSON.stringify({

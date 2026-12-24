@@ -138,11 +138,20 @@ rate limits, and its form says so.
 **The last admin key is kept.** A key cannot revoke or delete itself (`400`).
 An update, revoke or delete that would leave no active key with `admin` that
 lasts (one that expires within the hour does not count: it would leave none
-an hour later) is refused with `409` and
+an hour later) and may open every graph (one limited to certain graphs does not
+count: it cannot manage the others) is refused with `409` and
 `{"error": {"code": "LAST_ADMIN_KEY", "message": "...", "requestId": "..."}}`,
-and nothing is changed: no key could manage keys any more, and only a restart
+and nothing is changed: no key could manage every key any more, and only a restart
 (which generates an admin key, or re-enables `ADMIN_API_KEY`) would recover.
 Give another key `admin` first.
+
+**An admin key limited to certain graphs** (`allowedGraphs` a list) manages only
+the keys within them: those whose own `allowedGraphs` is a list that names no
+other graph. It cannot lift its own limit, nor make or change a key to reach
+further: an `allowedGraphs` beyond its own, `"*"`, or one left out on create
+(which means `"*"`) is a `403` with code `KEY_SCOPE_EXCEEDED`, whether or not the
+graphs named exist. So is reading, changing, narrowing, revoking or deleting a
+key that reaches further, and `GET /api/keys` and `/stats` leave such keys out.
 
 The fields are checked before anything is stored, on create and on
 `PUT /api/keys/:id`, and a malformed one is a `400`: `permissions` is a
@@ -300,13 +309,20 @@ rather than silently operating on the wrong one.
 
 The active graph is one per server, shared by every client, so changing it
 (`POST /api/graphs/:id/activate`) needs `write:graphs` **and** a key that may
-access every graph (`allowedGraphs: "*"`) or `admin`. A key limited to some
-graphs gets `403` (code `ACTIVATION_NEEDS_ALL_GRAPHS`) even for one of its
+access every graph (`allowedGraphs: "*"`). A key limited to some graphs, an
+admin key included, gets `403` (code `ACTIVATION_NEEDS_ALL_GRAPHS`) even for one of its
 own: it would redirect every other client's header-less requests. Send
 `X-Graph-Id` instead.
 
-Reading the active graph (`GET /api/graphs/active`, or `POST /api/graphs/copy`
-without a source) with a key limited to some graphs, when the active graph is
+**Making a graph** needs such a key too. A new graph is not among a limited
+key's graphs, and is not added to them, so the key could not open what it had
+made: creating, branching or copying a graph, an import with mode `create-new`
+(or its preview), approving an extraction into a new graph, and generating a
+timeline or branch (except as a `dryRun`) answer `403` with code
+`NEW_GRAPH_OUTSIDE_KEY_SCOPE`. Make the graph with another key, then add it to
+this one's `allowedGraphs`.
+
+Reading the active graph (`GET /api/graphs/active`) with a key limited to some graphs, when the active graph is
 not one of them, answers `403` with code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`, and
 does not name the graph. The key is not at fault: list the graphs it may access
 (`GET /api/graphs`) and send `X-Graph-Id` for one. A `403` without a code here
@@ -315,16 +331,16 @@ means the key lacks `read:graphs`.
 Other writes can still move the active graph as a side effect, for a key
 limited to some graphs as for any other with `write:graphs`: deleting the
 active graph (one of its own) makes the first other active graph the active one
-(the key cannot choose which), and creating a graph when none is active makes
-the new one active. Archiving the active graph does not move it: it stays the
+(the key cannot choose which). Creating a graph when none is active makes the
+new one active. Archiving the active graph does not move it: it stays the
 active graph, and requests without `X-Graph-Id` go on reading and writing it.
 Clients that must not depend on the active graph should always send
 `X-Graph-Id`.
 
 **Import is the exception.** `POST /api/import` does not read `X-Graph-Id`: it
 takes its target from the body's `targetGraphId`, and creates a new graph when
-that is omitted. A key restricted to some graphs gets `403` for a
-`targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
+that is omitted (which a key restricted to some graphs may not do). Such a key
+also gets `403` for a `targetGraphId` (or, on `validate-incremental`, a `graphId`) outside them, and
 an import job is visible to, and cancellable by, only the key that started it.
 
 **What an import's `mode` does.** `create-new` makes a new graph from the
@@ -738,6 +754,8 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `KEY_INVALID` | `401` | A key was sent and refused: revoked, expired or unknown ("Invalid or expired API key"). |
 | `PERMISSION_DENIED` | `403` | The key lacks the permission the route needs. |
 | `GRAPH_ACCESS_DENIED` | `403` | The key may not touch that graph. |
+| `NEW_GRAPH_OUTSIDE_KEY_SCOPE` | `403` | The key is limited to certain graphs, so it could not open the graph this would make. |
+| `KEY_SCOPE_EXCEEDED` | `403` | An admin key limited to certain graphs asked for, or about, a key that reaches further. |
 | `UNKNOWN_HOST` | `421` | A local server was asked for under a host name it does not answer (see `API_ALLOWED_HOSTS`). |
 | `NOT_FOUND` | `404` | The entity, graph or job does not exist (`KEY_NOT_FOUND`, `IMPORT_JOB_NOT_FOUND` for those). |
 | `CAUSAL_PARADOX`, `TEMPORAL_CONSTRAINT` | `400` | A link whose cause follows its effect; a date outside what its arc allows. |
@@ -970,7 +988,7 @@ never made the active graph while it fills, even when the active graph is
 deleted meanwhile.
 
 To stop a copy, `POST /api/graphs/copy/:id/cancel` (with `write:graphs`; a key
-limited to some graphs may cancel the copies it started). It answers `202` at
+limited to some graphs since it started a copy may still follow and cancel it). It answers `202` at
 once, and the copy reads `in_progress` with `cancelling: true` until it stops at
 its next batch; its graph is then removed and its status is `cancelled`. A copy
 that has ended, or has finished copying and is recording its end, can no longer
@@ -992,6 +1010,7 @@ terminal state, the server POSTs the result there, in the background:
 
 Delivery is recorded separately from the job's own status: a webhook that never
 arrives does not make the job failed, and a failed job still attempts delivery.
+A cancelled job sends none, also when it was cancelled while it ran.
 `GET /api/export/jobs/:jobId` (and the list) shows it as
 `webhookDeliveryStatus`: `pending` until it has ended, then `delivered`,
 `failed` (every attempt was refused or lost) or `abandoned` (the server stopped
@@ -1106,7 +1125,8 @@ the half-written graph is an ordinary graph to finish, edit or delete.
 `write:events`, `write:arcs` and `write:relationships` for a timeline or branch;
 `write:events` and `write:arcs` for an expansion. A branch or expansion also needs
 access to its graph (`allowedGraphs`). A timeline or branch makes a new graph, as
-`POST /api/graphs` does.
+`POST /api/graphs` does, so a key limited to certain graphs may only try one out
+(`dryRun`).
 
 **Cost.** A job spends the app's model key, so on top of the key's request rate
 limit a start is refused with `429` and `Retry-After` when the key already has 2
@@ -1161,7 +1181,7 @@ curl -s -X POST http://localhost:3000/api/stream/token \
 A subscription needs `read:events` and access to the graph (`*`, the graph list,
 needs `read:graphs`; it hears only graphs the key may access). A socket may watch
 10 graphs at once and counts against the key's concurrent streams. The key is
-**checked again every 30 seconds**: a key that is revoked or loses `read:events`
+**checked at every change it would hear, and every 30 seconds**: a key that is revoked or loses `read:events`
 has its socket closed (`KEY_INVALID`), and one that loses a graph is sent
 `{"type":"unsubscribed","reason":"access_revoked"}` and hears no more of it. Send
 `{"type":"ping"}` at least every few minutes (answered with `pong`): a session

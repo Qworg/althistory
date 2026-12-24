@@ -47,7 +47,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { noticeRateLimited, retryAfterSeconds } from '@/services/rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from '@/services/clientIdentity'
 import { getTabGraphId } from '@/services/activeGraph'
-import { currentApiKey, isCurrentKeyRefused } from '@/services/currentApiKey'
+import { currentApiKey, isCurrentKeyRefused, noteKeyRefused } from '@/services/currentApiKey'
 import { API_BASE_URL } from '@/services/apiBaseUrl'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
@@ -156,7 +156,11 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
     })
 
     if (!response.ok) {
-      if (response.status === 401) noticeReplayUnauthorized(token ?? '')
+      if (response.status === 401) {
+        noticeReplayUnauthorized(token ?? '')
+        // Recorded as the API client records it, so that neither offers this key again.
+        if (token && (await refusalCode(response)) === 'KEY_INVALID') noteKeyRefused(token)
+      }
       if (response.status === 404 && mutation.graphId) {
         // A 404 can be the item or the graph. Ask which, so the notice does not
         // blame the wrong one.
@@ -308,6 +312,12 @@ function addNotification(message: string, type: 'network' | 'request' = 'network
 
 function notifyQueuedWrite(isOffline: boolean): void {
   addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE)
+}
+
+/** The error code in a refused answer's body, if it has one. */
+async function refusalCode(response: Response): Promise<unknown> {
+  const body: unknown = await response.clone().json().catch(() => null)
+  return (body as { error?: { code?: unknown } } | null)?.error?.code
 }
 
 const REPLAY_UNAUTHORIZED_MESSAGE =

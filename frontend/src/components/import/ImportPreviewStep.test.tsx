@@ -1,3 +1,4 @@
+import { setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -98,6 +99,14 @@ describe('ImportPreviewStep', () => {
       
       const createNewRadio = screen.getByRole('radio', { name: /Create New Graph/i })
       expect(createNewRadio).toBeChecked()
+    })
+
+    it('withholds a new graph from a key limited to certain graphs, with the reason (#178)', () => {
+      setBrowserKey(['import'], { allowedGraphs: ['g1'] })
+      renderComponent(createPreviewMock(), 'merge')
+      expect(screen.getByRole('radio', { name: /create new graph.*limited to certain graphs/i })).toBeDisabled()
+      expect(screen.getByRole('radio', { name: /merge/i })).toBeEnabled()
+      setBrowserKey(null)
     })
 
     it('should call onModeChange when mode is changed', async () => {

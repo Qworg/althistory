@@ -44,6 +44,7 @@ vi.mock('@/api/middleware', async () => {
           hasPermission: (p: Permission) => permissions.includes(p),
           hasAnyPermission: () => true,
           canAccessGraph: () => true,
+          allowedGraphs: '*',
           rateLimit: { requestsPerMinute: 60, requestsPerHour: 1000, requestsPerDay: 10000 },
           toJSON: () => ({
             id: 'test-key-id',

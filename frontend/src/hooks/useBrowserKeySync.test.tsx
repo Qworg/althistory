@@ -42,6 +42,27 @@ describe('useBrowserKeySync', () => {
     expect(useBrowserKeyStore.getState()).toMatchObject({ refused: true, info: { name: 'Reading room' } })
   })
 
+  it('hears from another tab that the key was refused, and that it was accepted again', async () => {
+    renderWithProviders(<Shell />)
+    await waitFor(() => expect(useBrowserKeyStore.getState().info).not.toBeNull())
+    const { retries } = useLiveChangesStore.getState()
+    // Another tab writes the storage; this one is told by the event.
+    const fromAnotherTab = (value: string | null) =>
+      act(() => {
+        const oldValue = localStorage.getItem('api_key_refused')
+        if (value === null) localStorage.removeItem('api_key_refused')
+        else localStorage.setItem('api_key_refused', value)
+        window.dispatchEvent(new StorageEvent('storage', { key: 'api_key_refused', oldValue, newValue: value }))
+      })
+    fromAnotherTab('ak_someone0')
+    expect(useBrowserKeyStore.getState().refused).toBe(false)
+    fromAnotherTab('ak_reading0')
+    expect(useBrowserKeyStore.getState()).toMatchObject({ refused: true, info: { name: 'Reading room' } })
+    fromAnotherTab(null)
+    expect(useBrowserKeyStore.getState().refused).toBe(false)
+    expect(useLiveChangesStore.getState().retries).toBe(retries + 1)
+  })
+
   it('a refusal for want of a permission asks again: the key was narrowed meanwhile', async () => {
     renderWithProviders(<Shell />)
     await waitFor(() => expect(useBrowserKeyStore.getState().info).not.toBeNull())

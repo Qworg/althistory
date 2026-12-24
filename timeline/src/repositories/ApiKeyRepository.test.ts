@@ -1327,14 +1327,25 @@ describe('ApiKeyRepository', () => {
       expect(after?.isActive).toBe(true);
     });
 
-    it('can still be renamed, rescoped or rate-limited', async () => {
+    it('can still be renamed or rate-limited', async () => {
       const admin = await onlyAdmin();
       const updated = await repository.updateById(admin.id, {
         name: 'Ops',
-        allowedGraphs: ['g1'],
         rateLimit: { requestsPerMinute: 5 },
       });
       expect(updated?.name).toBe('Ops');
+    });
+
+    it('cannot be limited to certain graphs, nor left to one that is', async () => {
+      const admin = await onlyAdmin();
+      await expect(repository.updateById(admin.id, { allowedGraphs: ['g1'] })).rejects.toBeInstanceOf(
+        LastAdminKeyError
+      );
+      const limited = await repository.create({ name: 'Limited', permissions: ['admin'], allowedGraphs: ['g1'] });
+      await expect(repository.revoke(admin.id)).rejects.toBeInstanceOf(LastAdminKeyError);
+      expect((await repository.findById(admin.id))?.allowedGraphs).toBe('*');
+      // The limited one is not the last of anything.
+      await expect(repository.revoke(limited.id)).resolves.toBe(true);
     });
 
     it('cannot be revoked or deleted', async () => {

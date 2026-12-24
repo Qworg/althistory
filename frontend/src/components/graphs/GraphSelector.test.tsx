@@ -500,6 +500,14 @@ describe('GraphSelector', () => {
       setBrowserKey(null)
     })
 
+    it('holds New Graph back for a key limited to certain graphs, which could not open it (#178)', async () => {
+      setBrowserKey(['admin'], { allowedGraphs: ['g1'] })
+      render(<GraphSelector />)
+      await user.click(screen.getByRole('button'))
+      expect(screen.getByRole('button', { name: 'New Graph' })).toHaveAttribute('title', expect.stringContaining('limited to certain graphs'))
+      setBrowserKey(null)
+    })
+
     it('should create graph when Enter is pressed in input', async () => {
       render(<GraphSelector />)
       

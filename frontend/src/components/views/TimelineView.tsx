@@ -31,7 +31,7 @@ import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, ArcDetailPanel } from '@/components/modals'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { ArcEditRefused } from '@/components/modals/arcEditRefused'
-import { gated, useKeyAccess, withheld } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess, withheld } from '@/hooks/useKeyAccess'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { EventArcAssignmentDialog } from '@/components/timeline/EventArcAssignmentDialog'
 import {
@@ -231,7 +231,7 @@ export function TimelineView() {
   // What this browser's key may change here.
   const editEvents = useKeyAccess('write:events')
   const editArcs = useKeyAccess('write:arcs')
-  const makeGraphs = useKeyAccess('write:graphs')
+  const makeGraphs = useNewGraphAccess()
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState>(null)
   const [editModal, setEditModal] = useState<EditModalState>(null)
   /**

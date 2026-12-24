@@ -1,6 +1,7 @@
-import { memo, useCallback, useId, useState, type FormEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { apiClient, storeApiKey } from '@/services/api'
+import { currentApiKey } from '@/services/currentApiKey'
 
 interface KeyEntryFormProps {
   /**
@@ -38,6 +39,14 @@ export const KeyEntryForm = memo(function KeyEntryForm({ keepView = false, onUse
   const inputId = useId()
   const errorId = useId()
   const hintId = useId()
+  // Closing the form while the key is checked calls the change off.
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
 
   const handleSubmit = useCallback(
     async (event: FormEvent) => {
@@ -50,10 +59,16 @@ export const KeyEntryForm = memo(function KeyEntryForm({ keepView = false, onUse
       }
       setError(null)
       setChecking(true)
+      const before = currentApiKey()
       const problem = await problemWith(trimmed)
+      if (!open.current) return
       setChecking(false)
       if (problem) {
         setError(problem)
+        return
+      }
+      if (currentApiKey() !== before) {
+        setError('This browser’s key was changed while this one was checked, so this one was not saved. Press “Use this key” again to use it instead.')
         return
       }
       storeApiKey(trimmed)
@@ -76,6 +91,7 @@ export const KeyEntryForm = memo(function KeyEntryForm({ keepView = false, onUse
           autoComplete="off"
           spellCheck={false}
           value={key}
+          readOnly={checking}
           onChange={(event) => setKey(event.target.value)}
           placeholder="ak_…"
           aria-invalid={error ? true : undefined}

@@ -38,8 +38,8 @@ export class LastAdminKeyError extends Error {
 
   constructor(action: 'update' | 'revoke' | 'delete') {
     const consequence =
-      'and no key could manage keys any more (an admin key that expires within the hour does not count).' +
-      ' Give another key admin, without an expiry that close, first.';
+      'and no key could manage every key any more (an admin key that expires within the hour, or is limited to' +
+      ' certain graphs, does not count). Give another key admin for every graph, without an expiry that close, first.';
     super(
       action === 'update'
         ? `This change would leave no lasting admin key, ${consequence}`
@@ -488,7 +488,8 @@ export class ApiKeyRepository {
         : updates.expiresAt === null || new Date(updates.expiresAt).getTime() > Date.now() + LASTING_ADMIN_MARGIN_MS;
     const adminAfter =
       Boolean(activeAfter) && lastsAfter && Array.isArray(permissionsAfter) && permissionsAfter.includes('admin');
-    this.refuseLosingLastAdmin(apiKey, adminAfter, 'update');
+    const everyGraphAfter = (updates.allowedGraphs ?? apiKey.allowedGraphs) === '*';
+    this.refuseLosingLastAdmin(apiKey, adminAfter, 'update', everyGraphAfter);
     this.forgetVerified(id);
 
     if (updates.name !== undefined) {
@@ -541,6 +542,8 @@ export class ApiKeyRepository {
     this.refuseLosingLastAdmin(apiKey, false, 'delete');
 
     this.keys.delete(id);
+    // Whoever still holds the key (an open live feed) sees that it is over.
+    apiKey.revoke();
     this.unindexPrefix(apiKey);
     this.forgetVerified(id);
     this.lastUsedWrittenAt.delete(id);
@@ -588,10 +591,20 @@ export class ApiKeyRepository {
    * that expires in a minute would leave the store with none a minute later.
    * A store with no working admin key to begin with is not made worse, so its
    * other edits go through.)
+   *
+   * An admin key limited to certain graphs cannot manage the keys that reach
+   * further, so it does not stand in for one that may open every graph.
    */
-  private refuseLosingLastAdmin(apiKey: ApiKey, adminAfter: boolean, action: 'update' | 'revoke' | 'delete'): void {
-    const isWorkingAdmin = (key: ApiKey) => key.isValid() && key.hasPermission('admin');
-    if (adminAfter || !isWorkingAdmin(apiKey)) return;
+  private refuseLosingLastAdmin(
+    apiKey: ApiKey,
+    adminAfter: boolean,
+    action: 'update' | 'revoke' | 'delete',
+    everyGraphAfter = apiKey.allowedGraphs === '*'
+  ): void {
+    const everyGraph = apiKey.allowedGraphs === '*';
+    const isWorkingAdmin = (key: ApiKey) =>
+      key.isValid() && key.hasPermission('admin') && (!everyGraph || key.allowedGraphs === '*');
+    if ((adminAfter && (everyGraphAfter || !everyGraph)) || !isWorkingAdmin(apiKey)) return;
     const lastsUntil = Date.now() + LASTING_ADMIN_MARGIN_MS;
     const lasts = (key: ApiKey) => {
       if (!key.expiresAt) return true;

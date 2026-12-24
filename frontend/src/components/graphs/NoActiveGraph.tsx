@@ -1,6 +1,6 @@
 import { memo, useCallback, useState, type FormEvent } from 'react'
 import { useGraphManagement } from '@/hooks/useGraphs'
-import { useKeyAccess } from '@/hooks/useKeyAccess'
+import { useNewGraphAccess } from '@/hooks/useKeyAccess'
 
 /**
  * Stands in for the view when no graph is active.
@@ -12,7 +12,7 @@ import { useKeyAccess } from '@/hooks/useKeyAccess'
 export const NoActiveGraph = memo(function NoActiveGraph() {
   const { graphs, switchGraph, createGraph, isLoadingGraphs, isCreating, isSwitching } = useGraphManagement()
   const [name, setName] = useState('')
-  const making = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   const [error, setError] = useState<string | null>(null)
 
   const handleCreate = useCallback(

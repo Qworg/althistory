@@ -239,9 +239,14 @@ export class AsyncJob implements IAsyncJob {
   }
 
   /**
-   * Fail the job
+   * Fail the job. A cancelled job stays cancelled: work that notices the
+   * cancel by an error must not turn it into a failure. (A completed job may
+   * still fail: its result could not be saved.)
    */
   fail(error: string): void {
+    if (this.status === 'cancelled') {
+      throw new Error(`Cannot fail job in ${this.status} status`);
+    }
     this.status = 'failed';
     this.completedAt = new Date().toISOString();
     this.error = error;
@@ -436,7 +441,7 @@ export function jobStatusResponse(job: AsyncJob): JobStatusResponse {
     error: job.error,
     ...(job.webhookUrl && (job.webhookDeliveryStatus || job.status !== 'cancelled')
       ? {
-          webhookDeliveryStatus: job.webhookDeliveryStatus ?? 'pending',
+          webhookDeliveryStatus: job.webhookDeliveryStatus ?? (job.webhookSent ? 'delivered' : 'pending'),
           webhookDeliveryError: job.webhookDeliveryError,
         }
       : {}),

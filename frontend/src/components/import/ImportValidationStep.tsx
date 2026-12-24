@@ -5,6 +5,7 @@
  */
 
 // React import not needed with new JSX transform
+import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
 import { ImportValidationResult, ImportError, ImportWarning, GraphCalendar, ImportMode } from '@/types'
 import { formatHistoricalDate } from '@/utils/historicalTime'
 
@@ -81,6 +82,7 @@ export function ImportValidationStep({
   onModeChange,
 }: ImportValidationStepProps) {
   const { valid, errors, warnings, summary } = validation
+  const asNew = useImportAsNewAccess()
 
   return (
     <div className="space-y-6">
@@ -91,12 +93,16 @@ export function ImportValidationStep({
           <legend className="px-1 text-sm font-medium text-ink-secondary">Import</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             {(Object.keys(MODE_LABELS) as ImportMode[]).map((option) => (
-              <label key={option} className="flex items-center gap-2 text-sm text-ink">
+              <label
+                key={option}
+                className={`flex items-center gap-2 text-sm ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
+              >
                 <input
                   type="radio"
                   name="validation-mode"
                   value={option}
                   checked={mode === option}
+                  disabled={option === 'create-new' && !asNew.allowed}
                   onChange={() => onModeChange(option)}
                   className="h-4 w-4 text-baseline border-line focus:ring-selected"
                 />
@@ -104,6 +110,7 @@ export function ImportValidationStep({
               </label>
             ))}
           </div>
+          {!asNew.allowed && <p className="mt-2 text-xs text-ink-muted">{asNew.reason}</p>}
         </fieldset>
       )}
       <div className="text-center">

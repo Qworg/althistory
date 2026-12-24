@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '@/test/utils'
 import { answerGraphReads, testGraph } from '@/test/apiStubs'
@@ -8,6 +8,7 @@ import { APIError, apiClient } from '@/services/api'
 import { ApiKeyRequired } from '@/components/graphs/ApiKeyRequired'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { BrowserKeyDialog } from './BrowserKeyDialog'
+import { UserProfileMenu } from '@/components/layout/UserProfileMenu'
 import { KeyStatusBadge } from './KeyStatusBadge'
 
 const SECRET = 'ak_reading0_never_to_be_shown'
@@ -58,6 +59,52 @@ describe('This browser’s key', () => {
     await user.click(screen.getByRole('button', { name: 'Use this key' }))
     await waitFor(() => expect(localStorage.getItem('api_key')).toBe('ak_good0000_x'))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  /** Types a key and presses Use, with the server's answer held until `answer` is called. */
+  async function useSlowly(key: string) {
+    let answer!: () => void
+    vi.spyOn(apiClient.keys, 'check').mockImplementation(
+      () => new Promise((resolve) => (answer = () => resolve(keyInfo(['admin']))))
+    )
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('API key'), key)
+    await user.click(screen.getByRole('button', { name: 'Use this key' }))
+    expect(screen.getByRole('button', { name: 'Checking…' })).toBeInTheDocument()
+    return { user, answer: () => act(async () => answer()) }
+  }
+
+  it('closing the dialog while the key is checked calls the change off', async () => {
+    open()
+    const { user, answer } = await useSlowly('ak_late0000_x')
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await answer()
+    expect(localStorage.getItem('api_key')).toBe(SECRET)
+  })
+
+  it('does not put a checked key over one that came into use meanwhile, and says so', async () => {
+    open()
+    const { answer } = await useSlowly('ak_late0000_x')
+    localStorage.setItem('api_key', 'ak_newer000_x')
+    await answer()
+    expect(localStorage.getItem('api_key')).toBe('ak_newer000_x')
+    expect(screen.getByRole('alert')).toHaveTextContent('was changed while this one was checked, so this one was not saved')
+  })
+
+  it('gives focus back to the button that opened it', async () => {
+    setBrowserKey(READS)
+    renderWithProviders(<><UserProfileMenu /><KeyStatusBadge /><BrowserKeyDialog /></>)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(screen.getByRole('menuitem', { name: 'This browser’s key' }))
+    expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement)
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus()
+
+    await user.click(screen.getByRole('button', { name: 'Read-only key' }))
+    await user.keyboard('{Escape}')
+    expect(screen.getByRole('button', { name: 'Read-only key' })).toHaveFocus()
   })
 
   it('asks before forgetting the key, and says what is used then', async () => {

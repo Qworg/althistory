@@ -12,8 +12,8 @@ import {
   ArcDetailPanel
 } from '@/components/modals'
 import { PanelBase } from '@/components/modals/ModalBase'
-import { OPEN_TOOLBAR_TOOL_EVENT, TOOLBAR_NEEDS, type ToolbarTool } from './toolbarTools'
-import { keyAccess, sayWhyNot, useReadOnlyKey } from '@/hooks/useKeyAccess'
+import { OPEN_TOOLBAR_TOOL_EVENT, toolbarAccess, type ToolbarTool } from './toolbarTools'
+import { sayWhyNot, useReadOnlyKey } from '@/hooks/useKeyAccess'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { KeyStatusBadge } from '@/components/api-keys/KeyStatusBadge'
 import { useCreateArc } from '@/hooks/useAPI'
@@ -521,7 +521,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   const requireGraph = useCallback(
     (actions: ToolbarAction[]): ToolbarAction[] =>
       actions.map(action => {
-        const access = keyAccess(keyInfo, ...(TOOLBAR_NEEDS[action.id] ?? []))
+        const access = toolbarAccess(keyInfo, action.id, Boolean(activeGraphId))
         if (!access.allowed) return { ...action, disabled: true, withheld: true, tooltip: access.reason }
         return !activeGraphId && NEEDS_GRAPH_ACTION_IDS.has(action.id)
           ? { ...action, disabled: true, tooltip: 'Choose a graph first, from the graph menu at the top right' }
@@ -565,7 +565,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   React.useEffect(() => {
     const handleOpenTool = (event: Event) => {
       const tool = (event as CustomEvent<ToolbarTool>).detail
-      const access = keyAccess(useBrowserKeyStore.getState().info, ...(TOOLBAR_NEEDS[TOOL_ACTION_IDS[tool]] ?? []))
+      const access = toolbarAccess(useBrowserKeyStore.getState().info, TOOL_ACTION_IDS[tool], Boolean(activeGraphId))
       if (!access.allowed) return sayWhyNot(access)
       if (tool === 'create-event') setShowCreateEventModal(true)
       else if (tool === 'ingest') setShowIngestionWizard(true)
@@ -573,7 +573,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
     }
     window.addEventListener(OPEN_TOOLBAR_TOOL_EVENT, handleOpenTool)
     return () => window.removeEventListener(OPEN_TOOLBAR_TOOL_EVENT, handleOpenTool)
-  }, [])
+  }, [activeGraphId])
 
   // Handle keyboard shortcuts
   React.useEffect(() => {

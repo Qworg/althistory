@@ -721,8 +721,11 @@ describe('GraphManagerModal', () => {
     })
   })
 
-  it('holds back making, changing and deleting graphs for a key that may only read (#178)', async () => {
-    setBrowserKey(READS)
+  it.each([
+    ['holds back making, changing and deleting graphs for a key that may only read', READS, '*' as const, [/New Graph/, /Branch/, /Edit/, /Delete/], []],
+    ['holds back only making them for a key limited to certain graphs', [...READS, 'write:graphs' as const], ['g1'], [/New Graph/, /Branch/], [/Edit/, /Delete/]],
+  ])('%s (#178)', async (_says, permissions, allowedGraphs, held, offered) => {
+    setBrowserKey(permissions, { allowedGraphs })
     render(<GraphManagerModal isOpen onClose={vi.fn()} />)
     await userEvent.click(screen.getByText('Alternative Branch').closest('[data-graph-row]')!)
     const heldBack = screen
@@ -730,7 +733,8 @@ describe('GraphManagerModal', () => {
       .filter((button) => button.getAttribute('aria-disabled') === 'true')
       .map((button) => button.getAttribute('aria-label') ?? button.textContent)
       .join(' | ')
-    for (const action of [/New Graph/, /Branch/, /Edit/, /Delete/]) expect(heldBack).toMatch(action)
+    for (const action of held) expect(heldBack).toMatch(action)
+    for (const action of offered) expect(heldBack).not.toMatch(action)
     setBrowserKey(null)
   })
 })

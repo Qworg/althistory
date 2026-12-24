@@ -12,7 +12,7 @@
 import { useMemo, type MouseEvent } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
-import { keyHolds, lacksText } from '@/services/keyRefusals'
+import { keyHolds, lacksText, LIMITED_TO_GRAPHS } from '@/services/keyRefusals'
 import type { ApiKey, Permission } from '@/types'
 
 export interface KeyAccess {
@@ -35,6 +35,34 @@ export function useKeyAccess(...permissions: Permission[]): KeyAccess {
   const info = useBrowserKeyStore((state) => state.info)
   const asked = permissions.join(' ')
   return useMemo(() => keyAccess(info, ...(asked.split(' ').filter(Boolean) as Permission[])), [info, asked])
+}
+
+/** Whether a key may open every graph: one limited to some could not open a graph it made. */
+export function opensEveryGraph(info: ApiKey | null): boolean {
+  return !info || info.allowedGraphs === '*'
+}
+
+/**
+ * {@link keyAccess} for an action that makes a graph (a new one, a branch, a
+ * copy, an import as a new graph): besides `permissions`, the key must be able
+ * to open what it makes.
+ */
+export function newGraphAccess(info: ApiKey | null, ...permissions: Permission[]): KeyAccess {
+  const access = keyAccess(info, ...permissions)
+  if (!access.allowed || opensEveryGraph(info)) return access
+  return { allowed: false, reason: LIMITED_TO_GRAPHS }
+}
+
+/** {@link newGraphAccess} for this browser's key, making a graph through the graph routes. */
+export function useNewGraphAccess(): KeyAccess {
+  const info = useBrowserKeyStore((state) => state.info)
+  return useMemo(() => newGraphAccess(info, 'write:graphs'), [info])
+}
+
+/** {@link newGraphAccess} for this browser's key, importing a file as a new graph. */
+export function useImportAsNewAccess(): KeyAccess {
+  const info = useBrowserKeyStore((state) => state.info)
+  return useMemo(() => newGraphAccess(info), [info])
 }
 
 /** The permissions that change a graph's contents. */

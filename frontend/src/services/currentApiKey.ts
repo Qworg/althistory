@@ -127,9 +127,21 @@ export function forgetApiKey(): void {
   announceBrowserKey('changed')
 }
 
-/** Hear that another tab of this browser changed or forgot the key. Returns the unsubscribe. */
+/**
+ * Hear that another tab of this browser changed or forgot the key. What the
+ * server made of the key in another tab (refused it, or took it again) is
+ * announced here as if this tab had met it. Returns the unsubscribe.
+ */
 export function onOtherTabsKeyChange(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
+    if (event.key === REFUSED_NAME) {
+      const prefix = currentApiKeyPrefix()
+      // About a key this browser no longer sends, it says nothing.
+      if (prefix === null || event.oldValue === event.newValue) return
+      if (event.newValue === prefix) announceBrowserKey('refused')
+      else if (event.oldValue === prefix) announceBrowserKey('accepted')
+      return
+    }
     // `key` is null when the storage was cleared.
     if (event.key !== null && !(STORED_KEY_NAMES as readonly string[]).includes(event.key)) return
     if (event.key === null || event.oldValue !== event.newValue) listener()

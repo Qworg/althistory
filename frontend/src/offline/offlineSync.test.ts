@@ -488,6 +488,19 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     expect(useGlobalStore.getState().errors.map((e) => e.type)).toEqual(['request'])
   })
 
+  it('records that the server refused the key, and does not send it that key again (#178)', async () => {
+    localStorage.setItem('api_key', 'ak_revoked0_x')
+    enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
+    const fetchMock = vi.fn(async () => new Response('{"error":{"code":"KEY_INVALID"}}', { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(localStorage.getItem('api_key_refused')).toBe('ak_revoked0')
+    expect((await replayQueuedMutations()).remaining).toBe(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    localStorage.removeItem('api_key')
+    localStorage.removeItem('api_key_refused')
+  })
+
   it('holds the queue while the key is known to be refused, and sends it with the next key (#178)', async () => {
     enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
     localStorage.setItem('api_key', 'ak_refused0_x')

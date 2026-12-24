@@ -32,6 +32,7 @@ import {
   rateLimit,
   resolveGraphContext,
   authorizeGraphAccess,
+  authorizeNewGraph,
   requireGraphId,
   asyncHandler,
   GRAPH_ID_HEADER,
@@ -538,6 +539,7 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
   router.post(
     '/jobs/:id/approve',
     mayCreateGraph,
+    authorizeNewGraph((req) => namesNewGraph(req) || (isRecord(req.body) && req.body.mode === 'create-new')),
     unlessNewGraph(resolveGraphContext()),
     unlessNewGraph(authorizeGraphAccess((req) => requireGraphId(req)) as RequestHandler),
     asyncHandler(async (req: AuthenticatedRequest, res: Response) => {

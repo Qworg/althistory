@@ -4,7 +4,7 @@
  * Full-featured modal for managing graphs: create, edit, delete, branch, merge.
  */
 
-import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { 
   useGraphManagement, 
@@ -380,6 +380,7 @@ const GraphsTab = memo(function GraphsTab({
   onCreate,
 }: GraphsTabProps) {
   const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   // When an edit form closes (saved or cancelled), focus goes back to the
   // row's own button rather than dropping to the page.
   const lastEditedId = useRef<string | null>(null)
@@ -399,7 +400,7 @@ const GraphsTab = memo(function GraphsTab({
         <div className="flex items-center gap-2">
           <button
             onClick={onCreate}
-            {...gated(changing)}
+            {...gated(making)}
             className="px-3 py-1.5 text-sm bg-baseline text-on-accent rounded hover:bg-baseline/90"
           >
             New Graph
@@ -407,7 +408,7 @@ const GraphsTab = memo(function GraphsTab({
           <button
             onClick={onBranch}
             disabled={!activeGraphId}
-            {...gated(changing)}
+            {...gated(making)}
             className="px-3 py-1.5 text-sm border border-divergence/60 text-ink rounded hover:bg-divergence/10 disabled:opacity-50"
           >
             Branch this graph
@@ -606,7 +607,7 @@ const BranchesTab = memo(function BranchesTab({
   onCompare,
   onCreateBranch,
 }: BranchesTabProps) {
-  const changing = useKeyAccess('write:graphs')
+  const making = useNewGraphAccess()
   if (isLoading) {
     return <div className="text-center py-8 text-ink-muted">Loading branches...</div>
   }
@@ -617,7 +618,7 @@ const BranchesTab = memo(function BranchesTab({
         <h3 className="font-display text-xl font-semibold text-ink">Branches</h3>
         <button
           onClick={onCreateBranch}
-          {...gated(changing)}
+          {...gated(making)}
           className="px-3 py-1.5 text-sm border border-divergence/60 text-ink rounded hover:bg-divergence/10"
         >
           Create branch

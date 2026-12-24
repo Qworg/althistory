@@ -135,6 +135,15 @@ describe('ViewToolbar', () => {
       expect(screen.queryByRole('button', { name: 'Read-only key' })).not.toBeInTheDocument()
     })
 
+    it('offers a key limited to certain graphs no copy, which it could not open', () => {
+      setBrowserKey([...READS, 'write:graphs', 'import'], { allowedGraphs: ['g1'] })
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      fireEvent.click(screen.getByRole('button', { name: /^graph/i }))
+      const copy = screen.getByRole('menuitem', { name: /copy/i })
+      expect(copy).toHaveAttribute('aria-disabled', 'true')
+      expect(document.body.innerHTML).toContain('is limited to certain graphs, so it couldn’t open a new one')
+    })
+
     it('does not open a dialog that another part of the app asks for either', () => {
       setBrowserKey(READS)
       renderWithProviders(<ViewToolbar viewMode="timeline" />)

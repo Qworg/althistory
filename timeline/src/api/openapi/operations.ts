@@ -15,6 +15,12 @@
 
 import { entityOperationAuth } from '@/api/entityAuth';
 
+/** Why a key limited to certain graphs is refused making another, and changing keys that reach further. */
+const NEW_GRAPH_REFUSAL =
+  '(code `NEW_GRAPH_OUTSIDE_KEY_SCOPE`) the key is limited to certain graphs, so it could not open the new one.';
+const KEY_SCOPE_REFUSAL =
+  '(code `KEY_SCOPE_EXCEEDED`) it is limited to certain graphs, and the key asked about, or the `allowedGraphs` sent, reaches further.';
+
 export interface OperationSpec {
   /** One line: what the operation does. */
   summary: string;
@@ -196,6 +202,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'Graph',
     status: 201,
     auth: 'required',
+    responses: { 403: `The key lacks \`write:graphs\`; or ${NEW_GRAPH_REFUSAL}` },
   },
   'GET /api/graphs/active': {
     summary: 'The graph that requests without a graph header are about.',
@@ -226,7 +233,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/graphs/:id/activate': {
     summary:
       'Make a graph the active one: the graph every request without `X-Graph-Id`, from every client, reads. ' +
-      'Needs `write:graphs` and a key that may access every graph (`allowedGraphs: "*"`) or `admin`.',
+      'Needs `write:graphs` and a key that may access every graph (`allowedGraphs: "*"`).',
     response: 'GenericObject',
     auth: 'required',
     responses: {
@@ -270,6 +277,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'Graph',
     status: 201,
     auth: 'required',
+    responses: { 403: `The key lacks \`write:graphs\` or may not access the graph; or ${NEW_GRAPH_REFUSAL}` },
   },
   'GET /api/graphs/:id/branches': {
     summary: 'The branches of a graph.',
@@ -322,8 +330,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     responses: {
       403:
-        'The key lacks `write:graphs` or may not read the source graph; or (code `ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE`), ' +
-        'with no source given, the active graph is not one the key may access -- name a source.',
+        'The key lacks `write:graphs`; or (code `NEW_GRAPH_OUTSIDE_KEY_SCOPE`) it is limited to certain graphs, ' +
+        'so it could not open the copy.',
     },
   },
   'GET /api/graphs/copy/:copyId': {
@@ -1024,6 +1032,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'ImportPreview',
     envelope: 'bare',
     auth: 'required',
+    responses: {
+      403: `The key lacks \`import\` or may not access the target; or, for \`create-new\`, ${NEW_GRAPH_REFUSAL}`,
+    },
   },
   'POST /api/import': {
     summary: 'Import an export document into a graph.',
@@ -1035,6 +1046,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
     responses: {
       202: 'The import is running as a job.',
+      403: `The key lacks \`import\` or may not access the target; or, for \`create-new\`, ${NEW_GRAPH_REFUSAL}`,
       409: 'An import is already running for this graph, or the idempotency key was used.',
     },
   },
@@ -1134,6 +1146,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
     graphScoped: true,
+    responses: {
+      403: `The key lacks \`ingest\` or may not access the graph; or, for a new graph, ${NEW_GRAPH_REFUSAL}`,
+    },
   },
   'DELETE /api/ingest/jobs/:id': {
     summary: 'Discard an extraction and the entities it found.',
@@ -1154,7 +1169,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     status: 202,
     auth: 'required',
-    responses: { 429: 'The key, or the app, is at its limit of generation jobs; see `Retry-After`.' },
+    responses: {
+      403: `The key lacks the permissions, or may not access the graph; or, unless it is a \`dryRun\`, ${NEW_GRAPH_REFUSAL}`,
+      429: 'The key, or the app, is at its limit of generation jobs; see `Retry-After`.',
+    },
   },
   'POST /api/generate/branch': {
     summary:
@@ -1167,7 +1185,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 202,
     auth: 'required',
     graphScoped: true,
-    responses: { 429: 'The key, or the app, is at its limit of generation jobs; see `Retry-After`.' },
+    responses: {
+      403: `The key lacks the permissions, or may not access the graph; or, unless it is a \`dryRun\`, ${NEW_GRAPH_REFUSAL}`,
+      429: 'The key, or the app, is at its limit of generation jobs; see `Retry-After`.',
+    },
   },
   'POST /api/generate/expand': {
     summary:
@@ -1206,7 +1227,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
 
   // --- keys ----------------------------------------------------------------
   'GET /api/keys': {
-    summary: 'The API keys, with their pagination.',
+    summary:
+      'The API keys, with their pagination. An admin key limited to certain graphs is shown the keys within them.',
     response: 'ApiKeyList',
     envelope: 'bare',
     auth: 'required',
@@ -1223,6 +1245,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     status: 201,
     auth: 'required',
+    responses: { 403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}` },
   },
   'GET /api/keys/me': {
     summary: 'The key the request was made with.',
@@ -1241,12 +1264,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'ApiKey',
     envelope: 'bare',
     auth: 'required',
+    responses: { 403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}` },
   },
   'GET /api/keys/:id/usage': {
     summary: "How much of the key's rate limits has been used.",
     response: 'ApiKeyUsage',
     envelope: 'bare',
     auth: 'required',
+    responses: { 403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}` },
   },
   'PUT /api/keys/:id': {
     summary: 'Change an API key: its name, permissions, graphs, limits or expiry; or revoke it.',
@@ -1255,7 +1280,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
     responses: {
-      409: 'LAST_ADMIN_KEY: the change would leave no active admin key that lasts past the next hour. KEY_REVOKED: a revoked key cannot be made active again.',
+      403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}`,
+      409: 'LAST_ADMIN_KEY: the change would leave no active admin key for every graph that lasts past the next hour. KEY_REVOKED: a revoked key cannot be made active again.',
     },
   },
   'POST /api/keys/:id/revoke': {
@@ -1264,7 +1290,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     envelope: 'bare',
     auth: 'required',
     responses: {
-      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+      403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}`,
+      409: 'LAST_ADMIN_KEY: no other active admin key for every graph lasts past the next hour.',
     },
   },
   'DELETE /api/keys/:id': {
@@ -1272,7 +1299,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'GenericObject',
     auth: 'required',
     responses: {
-      409: 'LAST_ADMIN_KEY: no other active admin key lasts past the next hour.',
+      403: `The key lacks \`admin\`; or ${KEY_SCOPE_REFUSAL}`,
+      409: 'LAST_ADMIN_KEY: no other active admin key for every graph lasts past the next hour.',
     },
   },
 

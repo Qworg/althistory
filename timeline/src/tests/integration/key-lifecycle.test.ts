@@ -18,6 +18,7 @@ import { errorHandler, injectContainer } from '@/api/middleware';
 import { apiRouter } from '@/api/routes';
 import { JobRepository } from '@/repositories/JobRepository';
 import { JobService } from '@/services/JobService';
+import { AsyncJob, jobStatusResponse } from '@/models/AsyncJob';
 import type { Permission } from '@/models/ApiKey';
 
 const HOOK = 'https://93.184.216.34/hook?token=in-the-url';
@@ -161,6 +162,117 @@ describe('API keys and webhooks, end to end (#178)', () => {
     await request(app).get('/api/keys').set('X-API-Key', reader.key).expect(403);
   });
 
+  describe('an admin key limited to certain graphs', () => {
+    let other: string;
+    let own: { id: string; key: string };
+    let wide: { id: string; key: string };
+    let elsewhere: { id: string; key: string };
+    let within: { id: string; key: string };
+    const as = (method: 'get' | 'post' | 'put' | 'delete', url: string) =>
+      request(app)[method](url).set('X-API-Key', own.key);
+
+    beforeAll(async () => {
+      other = (await container.graphService.createGraph({ name: 'Not for the limited key' })).id;
+      const made = async (permissions: Permission[], allowedGraphs: string[] | '*') =>
+        (await make(permissions, { allowedGraphs, name: `limited-suite-${String(allowedGraphs)}` }).expect(201)).body;
+      own = await made(['admin'], [graphId]);
+      wide = await made(['read:events'], '*');
+      elsewhere = await made(['read:events'], [other]);
+      within = await made(['read:events'], [graphId]);
+    });
+
+    it('cannot lift its own limit', async () => {
+      for (const allowedGraphs of ['*', [graphId, other], [other], [graphId, 'graph_nope']]) {
+        const refused = await as('put', `/api/keys/${own.id}`).send({ allowedGraphs }).expect(403);
+        expect(refused.body.error.code).toBe('KEY_SCOPE_EXCEEDED');
+      }
+      expect((await container.authService.getApiKey(own.id))?.allowedGraphs).toEqual([graphId]);
+      await as('put', `/api/keys/${own.id}`)
+        .send({ name: 'Renamed', allowedGraphs: [graphId] })
+        .expect(200);
+    });
+
+    it('cannot make a key that reaches further, or widen one within its reach', async () => {
+      const body = { name: 'wider', permissions: ['read:events'] };
+      const before = (await container.authService.listApiKeys()).length;
+      const said = new Set<string>();
+      // Left out is every graph. One that does not exist reads like one that does: no way to ask which there are.
+      for (const allowedGraphs of [undefined, '*', [other], [graphId, other], ['graph_nope']]) {
+        const refused = await as('post', '/api/keys')
+          .send({ ...body, allowedGraphs })
+          .expect(403);
+        said.add(refused.body.error.message);
+      }
+      expect(said.size).toBe(1);
+      expect(await container.authService.listApiKeys()).toHaveLength(before);
+      await as('put', `/api/keys/${within.id}`)
+        .send({ allowedGraphs: [graphId, other] })
+        .expect(403);
+      await as('put', `/api/keys/${within.id}`).send({ allowedGraphs: '*' }).expect(403);
+      expect((await container.authService.getApiKey(within.id))?.allowedGraphs).toEqual([graphId]);
+    });
+
+    it('neither sees nor changes a key that reaches further', async () => {
+      for (const { id } of [wide, elsewhere, admin]) {
+        await as('get', `/api/keys/${id}`).expect(403);
+        await as('get', `/api/keys/${id}/usage`).expect(403);
+        await as('put', `/api/keys/${id}`).send({ name: 'taken' }).expect(403);
+        // Narrowing is a change too.
+        await as('put', `/api/keys/${id}`)
+          .send({ allowedGraphs: [graphId] })
+          .expect(403);
+        await as('post', `/api/keys/${id}/revoke`).expect(403);
+        const refused = await as('delete', `/api/keys/${id}`).expect(403);
+        expect(JSON.stringify(refused.body)).not.toContain(other);
+        expect((await container.authService.getApiKey(id))?.isValid()).toBe(true);
+      }
+      await as('get', '/api/keys/key_nope').expect(404);
+      const { keys, pagination } = (await as('get', '/api/keys?pageSize=100').expect(200)).body;
+      expect(keys.map((key: { id: string }) => key.id)).toEqual(expect.arrayContaining([own.id, within.id]));
+      for (const key of keys) expect(key.allowedGraphs).toEqual([graphId]);
+      expect(pagination.total).toBe(keys.length);
+      expect((await as('get', '/api/keys/stats').expect(200)).body.total).toBe(keys.length);
+    });
+
+    it('manages the keys within its graphs', async () => {
+      const made = (
+        await as('post', '/api/keys')
+          .send({ name: 'inside', permissions: ['read:events'], allowedGraphs: [graphId] })
+          .expect(201)
+      ).body;
+      await as('put', `/api/keys/${made.id}`).send({ name: 'inside 2' }).expect(200);
+      await as('get', `/api/keys/${made.id}/usage`).expect(200);
+      await as('post', `/api/keys/${made.id}/revoke`).expect(200);
+      await as('delete', `/api/keys/${made.id}`).expect(200);
+    });
+
+    it('and any key so limited makes no graph it could not open', async () => {
+      const count = async () => (await container.graphService.listGraphs()).total;
+      const before = await count();
+      const event = { divergeAtEventId: 'e', counterfactualPrompt: 'p', branchName: 'b' };
+      const requests: Array<[string, Record<string, unknown>]> = [
+        ['/api/graphs', { name: 'n' }],
+        ['/api/graphs/copy', { sourceGraphId: graphId, targetName: 'n' }],
+        [`/api/graphs/${graphId}/branch`, { name: 'n' }],
+        ['/api/import', { data: {} }],
+        ['/api/import', { data: {}, mode: 'create-new', targetGraphId: graphId }],
+        ['/api/import/preview', { data: {} }],
+        ['/api/ingest/jobs/any/approve', { graphName: 'n' }],
+        ['/api/ingest/jobs/any/approve', { mode: 'create-new' }],
+        ['/api/generate/timeline', { premise: 'p' }],
+        ['/api/generate/branch', event],
+      ];
+      for (const [url, body] of requests) {
+        const refused = await as('post', url).set('X-Graph-Id', graphId).send(body);
+        expect([url, refused.status, refused.body.error?.code]).toEqual([url, 403, 'NEW_GRAPH_OUTSIDE_KEY_SCOPE']);
+      }
+      expect(await count()).toBe(before);
+      // What stays within its graph is not refused for this (the empty document is, further on).
+      const merge = await as('post', '/api/import').send({ data: {}, mode: 'merge', targetGraphId: graphId });
+      expect(merge.status).not.toBe(403);
+    });
+  });
+
   describe('a job webhook', () => {
     const start = (body: Record<string, unknown>) =>
       request(app)
@@ -203,7 +315,12 @@ describe('API keys and webhooks, end to end (#178)', () => {
 
       const list = await request(app).get('/api/export/jobs').set('X-API-Key', admin.key).expect(200);
       expect(list.body.data.find((one: { id: string }) => one.id === jobId).webhookDeliveryStatus).toBe('delivered');
-      const file = await fs.readFile(path.join(dir, 'jobs', `${jobId}.json`), 'utf8');
+      // The outcome is told once it is known; the file follows.
+      const file = await vi.waitFor(async () => {
+        const text = await fs.readFile(path.join(dir, 'jobs', `${jobId}.json`), 'utf8');
+        expect(text).toContain('delivered');
+        return text;
+      });
       for (const text of [JSON.stringify(job), JSON.stringify(list.body), String(init.body), file, logged.join('\n')]) {
         expect(text).not.toContain(webhookSecret);
       }
@@ -238,6 +355,61 @@ describe('API keys and webhooks, end to end (#178)', () => {
       const answer = await start(body).expect(400);
       expect(answer.body.error.message).toContain('webhookSecret');
       expect(JSON.stringify(answer.body)).not.toContain(String(body.webhookSecret));
+    });
+
+    it('is not sent for a job cancelled while it runs, which stays cancelled and keeps no file', async () => {
+      const sent = vi.fn(async () => new Response(null, { status: 200 }));
+      vi.stubGlobal('fetch', sent);
+      const { exportService } = container.jobService as unknown as {
+        exportService: { exportToFile: (...args: unknown[]) => Promise<string> };
+      };
+      const write = exportService.exportToFile.bind(exportService);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let file: string | undefined;
+      const spy = vi.spyOn(exportService, 'exportToFile').mockImplementationOnce(async (...args) => {
+        await held;
+        file = await write(...args);
+        return file;
+      });
+      const failed = vi.fn();
+      container.jobService.on('jobFailed', failed);
+
+      const { jobId } = (await start({ webhook: HOOK }).expect(202)).body.data;
+      await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { timeout: 8000 });
+      await request(app).delete(`/api/export/jobs/${jobId}`).set('X-API-Key', admin.key).expect(200);
+      expect((await status(jobId)).body.data.status).toBe('cancelled');
+      release();
+      await vi.waitFor(async () => {
+        expect(file).toBeDefined();
+        await expect(fs.stat(file!)).rejects.toThrow();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const job = (await status(jobId)).body.data;
+      expect(job.status).toBe('cancelled');
+      expect(job).not.toHaveProperty('error');
+      expect(job).not.toHaveProperty('webhookDeliveryStatus');
+      expect(JSON.parse(await fs.readFile(path.join(dir, 'jobs', `${jobId}.json`), 'utf8')).status).toBe('cancelled');
+      expect(sent).not.toHaveBeenCalled();
+      expect(failed).not.toHaveBeenCalled();
+      container.jobService.off('jobFailed', failed);
+      spy.mockRestore();
+    });
+
+    it('reads as delivered on a job stored before outcomes were kept', () => {
+      const job = AsyncJob.fromJSON({
+        id: 'job_old',
+        type: 'export',
+        status: 'completed',
+        progress: 100,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        expiresAt: '2026-01-02T00:00:00.000Z',
+        parameters: { type: 'export', graphId, scope: 'full', includeProvenance: false },
+        webhookUrl: HOOK,
+        webhookSent: true,
+      });
+      expect(jobStatusResponse(job).webhookDeliveryStatus).toBe('delivered');
     });
 
     it('has no outcome for a job without one', async () => {

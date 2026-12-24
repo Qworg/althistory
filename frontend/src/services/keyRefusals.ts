@@ -40,6 +40,10 @@ export function lacksText(missing: readonly Permission[]): string {
   return `This browser’s key can’t ${listed(missing.map((name) => CAN[name]), 'or')} (it needs ${listed([...missing], 'and')}).`
 }
 
+/** Why a key limited to certain graphs is not offered making another. */
+export const LIMITED_TO_GRAPHS =
+  'This browser’s key is limited to certain graphs, so it couldn’t open a new one. Making graphs needs a key for all graphs.'
+
 const FIX_KEY = 'Change it in Settings, under This browser’s key.'
 
 /**
@@ -56,6 +60,7 @@ export function keyRefusalText(status: number, code: string | undefined, message
   }
   if (status !== 403) return null
   if (code === 'GRAPH_ACCESS_DENIED') return `This browser’s key is limited to other graphs, so it can’t use this one. ${FIX_KEY}`
+  if (code === 'NEW_GRAPH_OUTSIDE_KEY_SCOPE') return LIMITED_TO_GRAPHS
   if (code !== 'PERMISSION_DENIED') return null
   const names = (message?.split(':').slice(1).join(':') ?? '').split(',').map((name) => name.trim()).filter(isPermission)
   if (names.length === 0) return null

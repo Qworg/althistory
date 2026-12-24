@@ -24,6 +24,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
   const managing = useKeyAccess('admin')
@@ -59,6 +60,14 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
     }
   }, [isOpen])
 
+  // An item that opens a dialog goes away with the menu. Its focus goes to the
+  // menu's button first, which is then where the dialog gives it back.
+  const leaveFor = (open: () => void) => {
+    triggerRef.current?.focus()
+    setIsOpen(false)
+    open()
+  }
+
   const handleLayoutChange = (newLayout: LayoutMode) => {
     setUserPreferences({ layoutMode: newLayout })
   }
@@ -92,6 +101,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
     <div ref={menuRef} className={`relative ${isSidebarVariant ? 'w-full' : ''}`}>
       {/* Trigger button */}
       <button
+        ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
         className={`
           ${isRail
@@ -273,10 +283,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
               <button
                 className="w-full text-left text-sm text-ink-secondary hover:text-ink transition-colors"
                 role="menuitem"
-                onClick={() => {
-                  setIsOpen(false)
-                  setKeyDialogOpen(true)
-                }}
+                onClick={() => leaveFor(() => setKeyDialogOpen(true))}
               >
                 This browser’s key
               </button>
@@ -286,10 +293,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
             <button
               className="w-full text-left text-sm text-ink-secondary hover:text-ink transition-colors"
               role="menuitem"
-              onClick={() => {
-                setIsOpen(false)
-                setShowApiKeys(true)
-              }}
+              onClick={() => leaveFor(() => setShowApiKeys(true))}
               {...gated(managing)}
             >
               API Keys
@@ -298,10 +302,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
             <button
               className="w-full flex items-center justify-between text-left text-sm text-ink-secondary hover:text-ink transition-colors"
               role="menuitem"
-              onClick={() => {
-                setIsOpen(false)
-                openHelp()
-              }}
+              onClick={() => leaveFor(() => openHelp())}
             >
               <span>Help &amp; keyboard shortcuts</span>
               <kbd className="font-mono-code text-xs text-ink-muted" aria-hidden="true">?</kbd>
