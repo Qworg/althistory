@@ -139,9 +139,9 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     id: 'world-calendar',
     term: 'World calendar',
-    aliases: ['invented world', 'fictional calendar', 'month', 'era', 'day length'],
+    aliases: ['world', 'calendar', 'invented world', 'fictional calendar', 'month', 'era', 'day length'],
     definition:
-      'A calendar of an invented world: its own months, festival days, leap years, eras and length of day. Set one when you create a graph, or with Graph > Calendar…; the graph’s dates are then written and read in it.',
+      'A calendar of an invented world: its own months, festival days, leap years, eras and length of day. Set one when you create a graph, or with Graph > Calendar…; the graph’s dates are then written and read in it. A graph can have more than one.',
   },
   {
     id: 'version',
@@ -163,13 +163,6 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     aliases: ['ingest', 'extract', 'extraction', 'review', 'import'],
     definition:
       'Adding events from elsewhere: extracted from text or Wikipedia, or imported from an export file. Extracted events are shown for review first, and only those you keep are written to the graph.',
-  },
-  {
-    id: 'world-calendar',
-    term: 'World calendar',
-    aliases: ['world', 'calendar', 'era', 'invented world'],
-    definition:
-      'The calendar of an invented world, with its own months, eras and length of day. A graph can have one or more, set when it is created or edited in the Graph Manager; its dates are then read and shown in them.',
   },
   {
     id: 'live-sync',
