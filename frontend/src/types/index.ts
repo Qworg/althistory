@@ -759,6 +759,10 @@ export interface ImportJob {
   completedAt?: string
   result?: ImportResult
   error?: string
+  /** False once it is saving its result, once a cancel was asked for, and once it has ended. */
+  cancellable?: boolean
+  /** A cancel was asked for, and it has not stopped yet. */
+  cancelling?: boolean
 }
 
 export interface AsyncImportResponse {

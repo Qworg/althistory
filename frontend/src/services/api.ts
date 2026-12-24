@@ -74,6 +74,7 @@ import {
   GraphStatus,
   ImportValidationResult,
   ImportPreview,
+  ImportJob,
   ImportResult,
   ImportMode,
   ConflictResolution,
@@ -1557,16 +1558,7 @@ class APIClient {
             }
         },
 
-        getJob: async (jobId: string): Promise<{
-            id: string
-            status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
-            progress: number
-            createdAt: string
-            startedAt?: string
-            completedAt?: string
-            result?: ImportResult
-            error?: string
-        }> => {
+        getJob: async (jobId: string): Promise<ImportJob> => {
             try {
                 const response = await this.client.get(`/import/jobs/${jobId}`)
                 return response.data
@@ -1575,6 +1567,7 @@ class APIClient {
             }
         },
 
+        /** Refused with a 409 (`IMPORT_NOT_CANCELLABLE`) once the import is saving its result, or has ended. */
         cancelJob: async (jobId: string): Promise<{ message: string; jobId: string }> => {
             try {
                 const response = await this.client.post(`/import/jobs/${jobId}/cancel`)

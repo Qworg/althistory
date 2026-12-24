@@ -16,7 +16,7 @@ import { streamRoutes } from './routes/stream';
 import { generateRoutes } from './routes/generate';
 import { feedbackRoutes } from './routes/feedback';
 import { loadConfig } from '../utils/config';
-import type { ReplacedReason } from '../services/ChangeFeedService';
+import type { HeadReplacedHook } from '../services/LiveStoreSyncService';
 import { getContainer } from '../container';
 import { buildOpenApiDocument } from './openapi/document';
 import { uniqueRoutes } from './openapi/routeInventory';
@@ -40,15 +40,28 @@ const dataDir = config.localExecution.dataDirectory;
 // version tree; bring the graph's live store up to the new head so the entity
 // routes and the UI see it. Resolved at call time: the container is built after
 // this module loads.
-const onHeadReplaced = async (graphId: string, reason?: ReplacedReason): Promise<void> => {
-  await getContainer().liveStoreSyncService.materialize(graphId, reason);
+const onHeadReplaced: HeadReplacedHook = async (graphId, reason, control) => {
+  await getContainer().liveStoreSyncService.materialize(graphId, reason, control);
+};
+const importHooks = {
+  onHeadReplaced,
+  clearLiveStore: (graphId: string): Promise<void> => getContainer().clearLiveStore(graphId),
+  // Announced as any graph made is, so the open apps list it.
+  onGraphCreated: (graph: { id: string; name: string }): void => {
+    getContainer().changeFeedService.publish(graph.id, {
+      kind: 'graph',
+      operation: 'create',
+      name: graph.name,
+      summary: `Created the graph “${graph.name}”`,
+    });
+  },
 };
 
 // Create import router with config
-const importRoutes = createImportRouter({ dataDir, onHeadReplaced });
+const importRoutes = createImportRouter({ dataDir, ...importHooks });
 
 // Create ingestion router with config. Ingestion reuses the import pipeline.
-const ingestRoutes = createIngestRouter({ dataDir, onHeadReplaced });
+const ingestRoutes = createIngestRouter({ dataDir, ...importHooks });
 
 // Root API endpoint
 apiRouter.get('/', (_req, res) => {

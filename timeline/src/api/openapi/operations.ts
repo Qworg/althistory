@@ -1044,9 +1044,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'POST /api/import/jobs/:jobId/cancel': {
-    summary: 'Cancel a running import job.',
+    summary:
+      'Ask an import job to stop. It stops before anything it writes counts: its status becomes `cancelled`, a new graph is removed, and a merge or replace leaves its target as it was.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      404: 'No import job has that id, or another key started it.',
+      409: 'Too late (code `IMPORT_NOT_CANCELLABLE`): the import is saving its result and will finish, or it has ended. The job is in `job`.',
+    },
   },
 
   // --- ingest --------------------------------------------------------------

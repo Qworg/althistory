@@ -2,7 +2,7 @@
  * Tests for Import API Routes
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express, { ErrorRequestHandler, Express } from 'express';
 import request from 'supertest';
 import * as fs from 'fs/promises';
@@ -867,6 +867,45 @@ describe('Import API Routes', () => {
       const cancelResponse = await request(app).post(`/api/import/jobs/${jobId}/cancel`).expect(200);
 
       expect(cancelResponse.body.message).toContain('cancellation requested');
+    });
+
+    it('refuses to cancel a job that has ended, with its state (#157)', async () => {
+      const { jobId } = (
+        await request(app)
+          .post('/api/import')
+          .send({ data: createValidExport(), mode: 'create-new', async: true })
+          .expect(202)
+      ).body;
+      await vi.waitFor(async () => {
+        const { body } = await request(app).get(`/api/import/jobs/${jobId}`);
+        expect(body).toMatchObject({ status: 'completed', cancellable: false });
+      });
+
+      const refused = await request(app).post(`/api/import/jobs/${jobId}/cancel`).expect(409);
+      expect(refused.body.error).toMatchObject({
+        code: 'IMPORT_NOT_CANCELLABLE',
+        message: 'The import has already ended (completed)',
+      });
+      expect(refused.body.job).toMatchObject({ id: jobId, status: 'completed', result: { success: true } });
+    });
+
+    it('takes the next import into a graph as soon as a cancelled one has ended', async () => {
+      const graphId = (
+        await request(app).post('/api/import').send({ data: createValidExport(), mode: 'create-new' }).expect(201)
+      ).body.graphId;
+      const merge = { data: createValidExport(), mode: 'merge', targetGraphId: graphId };
+      const { jobId } = (
+        await request(app)
+          .post('/api/import')
+          .send({ ...merge, async: true })
+          .expect(202)
+      ).body;
+      await request(app).post(`/api/import/jobs/${jobId}/cancel`).expect(200);
+      await vi.waitFor(async () => {
+        const { body } = await request(app).get(`/api/import/jobs/${jobId}`);
+        expect(body.status).toBe('cancelled');
+      });
+      await request(app).post('/api/import').send(merge).expect(201);
     });
 
     it('should return 404 for non-existent job cancel', async () => {

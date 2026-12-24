@@ -766,7 +766,15 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: { type: 'string' },
       status: { type: 'string' },
       progress: { type: 'number' },
+      progressMessage: { type: 'string' },
+      cancellable: {
+        type: 'boolean',
+        description:
+          'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
+      },
+      cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
       result: { type: 'object' },
+      error: { type: 'string' },
     },
   },
 

@@ -13,8 +13,7 @@ import type {
   PreviewImportOptions,
   ExecuteImportOptions,
 } from '@/hooks/useImport'
-import type { APIError } from '@/services/api'
-import { apiClient } from '@/services/api'
+import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { ImportValidationResult, ImportPreview, ImportResult, AlthistoryExport } from '@/types'
 
@@ -724,6 +723,53 @@ describe('ImportWizard', () => {
           expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
         } finally {
           getJob.mockRestore()
+        }
+      })
+
+      it('says a cancelled import imported nothing, not that it failed (#157)', async () => {
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 40, cancellable: true } as never)
+        const cancelJob = vi.spyOn(apiClient.import, 'cancelJob').mockImplementation(async () => {
+          getJob.mockResolvedValue({ id: 'job-1', status: 'cancelled', progress: 40, cancellable: false } as never)
+          return { message: 'Import cancellation requested', jobId: 'job-1' }
+        })
+        try {
+          await startAsync()
+          await user.click(await screen.findByRole('button', { name: 'Cancel Import' }))
+          expect(await screen.findByRole('heading', { name: 'Import Cancelled' })).toHaveFocus()
+          expect(screen.getByText('Nothing was imported. Your graphs are as they were.')).toBeInTheDocument()
+          expect(screen.queryByText('Import Failed')).not.toBeInTheDocument()
+          expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+          expect(screen.getByRole('button', { name: 'Import Again' })).toBeEnabled()
+        } finally {
+          getJob.mockRestore()
+          cancelJob.mockRestore()
+        }
+      })
+
+      it('says when it is too late to cancel, and shows how the import ended (#157)', async () => {
+        useGlobalStore.getState().clearErrors()
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 90, cancellable: true } as never)
+        const cancelJob = vi.spyOn(apiClient.import, 'cancelJob').mockImplementation(async () => {
+          getJob.mockResolvedValue({ id: 'job-1', status: 'processing', progress: 90, cancellable: false } as never)
+          throw new APIError('Too late to cancel', 409, 'IMPORT_NOT_CANCELLABLE')
+        })
+        try {
+          await startAsync()
+          await user.click(await screen.findByRole('button', { name: 'Cancel Import' }))
+          expect(
+            await screen.findByText('Too late to cancel: the import is being saved and will finish.')
+          ).toBeInTheDocument()
+          expect(screen.queryByRole('button', { name: 'Cancel Import' })).not.toBeInTheDocument()
+          expect(useGlobalStore.getState().errors).toEqual([])
+          getJob.mockResolvedValue({ id: 'job-1', status: 'completed', progress: 100, result: successfulImportResult } as never)
+          expect(await screen.findByText('Import Complete')).toBeInTheDocument()
+        } finally {
+          getJob.mockRestore()
+          cancelJob.mockRestore()
         }
       })
 

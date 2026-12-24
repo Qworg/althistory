@@ -22,7 +22,7 @@ import { ImportConflictStep } from './ImportConflictStep'
 import { ImportExecuteStep } from './ImportExecuteStep'
 import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, SyncImportResponse } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
-import { apiClient } from '@/services/api'
+import { apiClient, APIError } from '@/services/api'
 import { MAX_LISTED_IMPORT_ERRORS, jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
 import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { reportApiError } from '@/services/rateLimitNotice'
@@ -92,6 +92,10 @@ export function ImportWizard({
    */
   const [lastRefusal, setLastRefusal] = useState<{ message: string; errors: string[] } | null>(null)
   const [isCancelling, setIsCancelling] = useState(false)
+  /** The running import is saving its result: it can no longer be cancelled. */
+  const [isTooLate, setIsTooLate] = useState(false)
+  /** The last attempt was cancelled, and imported nothing. */
+  const [wasCancelled, setWasCancelled] = useState(false)
   
   // FIX #2: Track polling interval for cleanup
   const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -328,6 +332,8 @@ export function ImportWizard({
     }
 
     setExecuteProgress(0)
+    setWasCancelled(false)
+    setIsTooLate(false)
     // A retry starts clean: the last failure is not this attempt's, and while
     // it shows, the step offers Retry rather than reading as busy.
     dispatch({ type: 'SET_ERROR', payload: null })
@@ -374,6 +380,7 @@ export function ImportWizard({
             if (job.progress !== undefined) {
               setExecuteProgress(job.progress)
             }
+            setIsTooLate(job.cancellable === false && !job.cancelling)
             if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
               // Clear interval on completion
               if (pollIntervalRef.current) {
@@ -398,10 +405,7 @@ export function ImportWizard({
                   payload: message,
                 })
               } else if (job.status === 'cancelled') {
-                dispatch({
-                  type: 'SET_ERROR',
-                  payload: 'Import was cancelled',
-                })
+                setWasCancelled(true)
               }
             }
           } catch (error) {
@@ -485,6 +489,7 @@ export function ImportWizard({
   const handleBack = useCallback(() => {
     // The error on screen is this step's; a refusal stays as a note (lastRefusal).
     setRefusalErrors([])
+    setWasCancelled(false)
     // Back through the steps the user passes: Conflicts only when the preview
     // found some (Back from Import used to land on an empty Conflicts step).
     const hasConflictStep = (state.preview?.conflicts?.length ?? 0) > 0
@@ -523,6 +528,11 @@ export function ImportWizard({
       // The import goes on: say so, and offer Cancel again (it stayed
       // "Cancelling..." for good).
       setIsCancelling(false)
+      if (error instanceof APIError && error.code === 'IMPORT_NOT_CANCELLABLE') {
+        // It is finishing or has finished: the polling shows how it ended.
+        setIsTooLate(true)
+        return
+      }
       reportApiError("Couldn't cancel the import", error)
     }
   }, [currentJobId])
@@ -548,7 +558,7 @@ export function ImportWizard({
   const stepRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLElement>(null)
   const executePhase =
-    state.step !== 'execute' ? '' : state.result ? 'done' : isBusy ? 'running' : state.error ? 'failed' : 'ready'
+    state.step !== 'execute' ? '' : state.result ? 'done' : isBusy ? 'running' : state.error ? 'failed' : wasCancelled ? 'cancelled' : 'ready'
   const focusKey = `${state.step}:${executePhase}`
   const shownFocusKey = useRef(focusKey)
   useEffect(() => {
@@ -714,6 +724,8 @@ export function ImportWizard({
               onComplete={handleComplete}
               onCancel={currentJobId ? handleCancel : undefined}
               isCancelling={isCancelling}
+              isTooLateToCancel={isTooLate}
+              isCancelled={wasCancelled}
             />
           )}
         </div>
