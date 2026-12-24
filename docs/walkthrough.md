@@ -66,7 +66,9 @@ weight, drawn as its thickness. The graph opens in *Time order*, left to right
 by date as on the timeline, with events that have no link yet in rows of their
 own below the linked ones; *Cause to effect* reads top to bottom from causes
 to effects. Selecting an event keeps its causes and consequences lit and fades
-the rest. *Draw Link* adds a relationship by hand.
+the rest. *Explore Paths* steps through the chains that lead on from it,
+strongest first; closing it gives you back the view you had. *Draw Link* adds
+a relationship by hand.
 
 ## 5. Actor perspective
 
@@ -74,7 +76,8 @@ the rest. *Draw Link* adds a relationship by hand.
 
 **Actor Perspective** follows one actor through the history. Pick an actor to
 see how often they act and how often they are acted upon, and over what span
-of time.
+of time. Select an event to edit it, or to go to it on the timeline or in the
+causal graph.
 
 ## 6. Bringing history in
 
