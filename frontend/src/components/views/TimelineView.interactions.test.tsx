@@ -163,11 +163,22 @@ function currentTimelineProps(): TimelineProps {
 beforeEach(() => {
   answerGraphReads()
   answerEmptyGraphContent()
-  // What an undo reads before it writes. Not readable unless a test says, so
-  // the view goes by the copy it holds.
-  vi.spyOn(apiClient.events, 'getById').mockRejectedValue(new Error('not readable'))
-  vi.spyOn(apiClient.arcs, 'getById').mockRejectedValue(new Error('not readable'))
+  // What an undo reads before it writes: what was given, as last written.
+  saved.clear()
+  const asSaved = <T extends { id: string }>(all: T[] | undefined, id: string): T => {
+    const found = all?.find((each) => each.id === id)
+    if (!found) throw Object.assign(new Error('not found'), { status: 404 })
+    return { ...found, ...saved.get(id) }
+  }
+  vi.spyOn(apiClient.events, 'getById').mockImplementation(async (id) => asSaved(vi.mocked(useEvents)().data, id))
+  vi.spyOn(apiClient.arcs, 'getById').mockImplementation(async (id) => asSaved(vi.mocked(useArcs)().data, id))
 })
+
+/** The fields written to each entity, as the server would hold them. */
+const saved = new Map<string, object>()
+const keep = async ({ id, data }: { id: string; data: object }) => {
+  saved.set(id, { ...saved.get(id), ...data })
+}
 
 describe('TimelineView direct-manipulation handlers', () => {
   afterEach(() => setTabGraphId(null))
@@ -175,8 +186,8 @@ describe('TimelineView direct-manipulation handlers', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.timelineProps.current = null
-    mocks.updateEvent.mockResolvedValue(undefined)
-    mocks.updateArc.mockResolvedValue(undefined)
+    mocks.updateEvent.mockImplementation(keep)
+    mocks.updateArc.mockImplementation(keep)
     // useCreateEvent resolves to an offline-aware outcome, not the bare event.
     mocks.createEvent.mockResolvedValue({ delivery: 'sent', value: { id: 'created', description: 'A new battle', actor: 'Someone', target: 'Somewhere', timestamp: '2020-06-01T10:00:00.000Z', created_at: '', updated_at: '' } })
     useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
@@ -625,6 +636,27 @@ describe('TimelineView direct-manipulation handlers', () => {
     expect(useGlobalStore.getState().errors).toEqual([])
   })
 
+  // On a phone the inspector is a sheet over the page, which covered the line and its Undo.
+  it.each([true, false])('keeps the status line and Undo in sight while something is selected (phone: %s)', async (phone) => {
+    const user = userEvent.setup()
+    const real = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: phone && query.includes('max-width: 1023'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      renderView()
+      act(() => currentTimelineProps().onEventSelect?.(events[0]!))
+      await act(async () => {
+        await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+      })
+      const sheet = screen.getByRole('complementary', { name: 'Selection' })
+      const line = screen.getByText(/^Moved "Battle of Hastings" to/)
+      expect(sheet.contains(line)).toBe(phone)
+      await user.click(screen.getByRole('button', { name: /^Undo/ }))
+      expect(await screen.findByText(/^Undone: moved/)).toBeInTheDocument()
+    } finally {
+      window.matchMedia = real
+    }
+  })
+
   describe('undo and redo', () => {
     const ctrlZ = () =>
       act(async () => {
@@ -643,6 +675,33 @@ describe('TimelineView direct-manipulation handlers', () => {
       expect(await screen.findByText('Nothing was undone: "Battle of Hastings" has been changed elsewhere since.')).toHaveAttribute('role', 'status')
       expect(mocks.updateEvent).not.toHaveBeenCalled()
       expect(screen.getByRole('button', { name: /^Undo/ })).toBeDisabled()
+    })
+
+    // The copy held here was taken for the server's when that could not be read,
+    // and the undo wrote over whatever someone else had put there.
+    it.each([
+      ['an event', 500],
+      ['an event', 408],
+      ['an event', 429],
+      ['an arc', 500],
+      ['an arc', 429],
+    ])('leaves %s as it is, and keeps the change, when it cannot be read (%i)', async (kind, status) => {
+      renderView()
+      await act(async () => {
+        if (kind === 'an event') await currentTimelineProps().onEventDrag?.(events[0]!, new Date('1066-11-01T00:00:00.000Z'))
+        else await currentTimelineProps().onArcResize?.(normanArc, { start: new Date(normanArc.start_time), end: new Date('1067-02-01T00:00:00.000Z') })
+      })
+      const [get, write] = kind === 'an event' ? [apiClient.events.getById, mocks.updateEvent] : [apiClient.arcs.getById, mocks.updateArc]
+      vi.mocked(get as typeof apiClient.events.getById).mockRejectedValueOnce(Object.assign(new Error('no'), { status }))
+      write.mockClear()
+      await ctrlZ()
+      expect(await screen.findByText(new RegExp(`could not be undone: the ${kind.split(' ')[1]} could not be read`))).toBeInTheDocument()
+      expect(write).not.toHaveBeenCalled()
+      await ctrlZ()
+      expect(await screen.findByText(/^Undone: (moved|resized)/)).toBeInTheDocument()
+      expect(write).toHaveBeenCalledTimes(1)
+      // What was said of the attempt before goes with the one that worked.
+      expect(useGlobalStore.getState().errors).toEqual([])
     })
 
     // #179: an edit in the form was not recorded, so Ctrl+Z reverted the move before it.
@@ -930,11 +989,11 @@ describe('TimelineView direct-manipulation handlers', () => {
   })
 })
 
-describe('undoing a move before the events are fetched again (an offline queue, a refetch on its way)', () => {
+describe('undoing a move while offline, from the copy held here', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.timelineProps.current = null
-    mocks.updateEvent.mockResolvedValue(undefined)
+    mocks.updateEvent.mockImplementation(keep)
     useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useArcs).mockReturnValue(arcsResult({ data: arcs, isLoading: false, error: null }))
   })
@@ -946,12 +1005,14 @@ describe('undoing a move before the events are fetched again (an offline queue, 
     await act(async () => {
       await currentTimelineProps().onEventDrag?.(monthEvent, new Date('1066-11-01T06:00:00.000Z'))
     })
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     mocks.updateEvent.mockClear()
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
     })
     await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalled())
     expect(mocks.updateEvent.mock.calls[0]![0].data.metadata).toMatchObject({ datePrecision: 'month', dateCalendar: 'tide' })
+    online.mockRestore()
   })
 })
 
@@ -959,8 +1020,8 @@ describe('undo messages in a world with several calendars', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.timelineProps.current = null
-    mocks.updateEvent.mockResolvedValue(undefined)
-    mocks.updateArc.mockResolvedValue(undefined)
+    mocks.updateEvent.mockImplementation(keep)
+    mocks.updateArc.mockImplementation(keep)
     useGlobalStore.setState({ errors: [], activeFilters: { ...defaultFilters }, selectedEvents: [], selectedArcs: [] })
     vi.mocked(useEvents).mockReturnValue(eventsResult({ data: events, isLoading: false, error: null }))
     vi.mocked(useArcs).mockReturnValue(arcsResult({ data: arcs, isLoading: false, error: null }))

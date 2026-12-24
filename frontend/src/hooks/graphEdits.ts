@@ -1,10 +1,11 @@
 import { compareInstants, toInstant } from '@althistory/calendar'
 import type { QueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
-import { isRefusal } from '@/services/rateLimitNotice'
-import { useGlobalStore } from '@/stores/globalStore'
+import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
+import { isOnline } from '@/offline/connectivity'
 import type { Arc, CausalRelationship, Event, UpdateArcRequest, UpdateEventRequest } from '@/types'
 import type { EditHistoryEntry, EditStepResult } from './useEditHistory'
+import { type EntryNotices, entryNotices } from './undoNotices'
 
 /**
  * How each change to a graph is taken back, and made again.
@@ -18,40 +19,47 @@ import type { EditHistoryEntry, EditStepResult } from './useEditHistory'
  * id it had: an older entry that names it needs nothing more. Every read and
  * write names the graph the change was made in (`GraphEditContext`), whatever
  * the tab has open by then.
+ *
+ * A write that got no answer may have been made all the same: the next attempt
+ * takes an entity that is already as wanted for done (see `Tries`).
  */
 
 // ---------------------------------------------------------------------------
 // Reading an entity as it is
 
-/** The entity, `null` when it is gone, `undefined` when it cannot be read now (offline, a refusal). */
-type Current<T> = T | null | undefined
+const statusOf = (error: unknown): unknown => (error as { status?: unknown } | null)?.status
 
-async function readNow<T>(read: () => Promise<T>): Promise<Current<T>> {
-  try {
-    return (await read()) ?? undefined
-  } catch (error) {
-    return (error as { status?: unknown } | null)?.status === 404 ? null : undefined
+/** What a step had to see before it writes could not be read: nothing was sent. */
+export class ReadFailed extends Error {
+  constructor(what: string, public readonly why: unknown) {
+    super(`the ${what} could not be read`)
   }
+}
+
+/** An entity as the server has it, or `null` when it is gone. Throws {@link ReadFailed} when that cannot be told. */
+async function read<T>(what: string, get: () => Promise<T>): Promise<T | null> {
+  let value: T
+  try {
+    value = await get()
+  } catch (error) {
+    if (statusOf(error) === 404) return null
+    throw new ReadFailed(what, error)
+  }
+  if (value === undefined || value === null) throw new ReadFailed(what, undefined)
+  return value
 }
 
 /** The graph a read is of: the one the change was made in. */
 export interface ReadScope {
   graphId?: string | null
 }
-export const readEvent = (id: string, scope: ReadScope): Promise<Current<Event>> => readNow(() => apiClient.events.getById(id, ...inGraph(scope)))
-export const readArc = (id: string, scope: ReadScope): Promise<Current<Arc>> => readNow(() => apiClient.arcs.getById(id, ...inGraph(scope)))
-
-/** An entity that must be read before it is written: a failure is the step's (see {@link stepFailed}). */
-async function read<T>(current: Promise<Current<T>>, what: string): Promise<T | null> {
-  const value = await current
-  if (value === undefined) throw new Error(`the ${what} could not be read`)
-  return value
-}
+export const readEvent = (id: string, scope: ReadScope): Promise<Event | null> => read('event', () => apiClient.events.getById(id, ...inGraph(scope)))
+const readArc = (id: string, scope: ReadScope): Promise<Arc | null> => read('arc', () => apiClient.arcs.getById(id, ...inGraph(scope)))
 
 /** The links at an event. */
-export const linksAt = async (id: string, scope: ReadScope): Promise<Current<CausalRelationship[]>> => {
-  const links = await readNow(() => apiClient.causal.getRelationships(...inGraph(scope)))
-  return links && links.filter((link) => link.cause_event_id === id || link.effect_event_id === id)
+export const linksAt = async (id: string, scope: ReadScope): Promise<CausalRelationship[]> => {
+  const links = (await read('links of the event', () => apiClient.causal.getRelationships(...inGraph(scope)))) ?? []
+  return links.filter((link) => link.cause_event_id === id || link.effect_event_id === id)
 }
 
 /** What names the graph in an API call: nothing when no graph was open. */
@@ -102,10 +110,51 @@ export const goneSince = (step: Step, name: string): EditStepResult => ({
 const NOT_NOW = new Set([0, 401, 403, 408, 429, 502, 503, 504])
 
 /** Whether a failure is about the change itself, so that trying it again would come to the same. */
-export function isFinal(error: unknown): boolean {
-  const status = (error as { status?: unknown } | null)?.status
+function isFinal(error: unknown): boolean {
+  const status = statusOf(error)
   return status !== undefined && !NOT_NOW.has(status as number)
 }
+
+const isServerError = (error: unknown): boolean => Number(statusOf(error)) >= 500
+
+/** What an entry remembers of the attempts at its step that failed. */
+export class Tries {
+  /** A write went out and had no answer, or a failure for one: it may have been made. */
+  mayBeDone = false
+  private serverErrors = 0
+
+  async send<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write()
+    } catch (error) {
+      const status = statusOf(error)
+      if (!status || status === 408 || isServerError(error)) this.mayBeDone = true
+      throw error
+    }
+  }
+
+  /**
+   * Whether the entry is kept after `error`, to be tried again. A server error
+   * is worth one more try, as its message says; a second means the change
+   * itself cannot be taken back.
+   */
+  keeps(error: unknown): boolean {
+    if (!isFinal(error)) return true
+    if (!isServerError(error)) return false
+    this.serverErrors += 1
+    return this.serverErrors < 2
+  }
+
+  /** The step was made: the next one starts afresh. */
+  reset(): void {
+    this.mayBeDone = false
+    this.serverErrors = 0
+  }
+}
+
+/** Why an entry is dropped, as the end of a sentence. */
+export const dropReason = (error: unknown): string =>
+  isServerError(error) ? 'the server failed twice, so it was dropped from the changes to go back through' : plainReason(error)
 
 /** Why the server would not take a change back, without its ids. */
 function plainReason(error: unknown): string {
@@ -116,21 +165,21 @@ function plainReason(error: unknown): string {
 }
 
 /**
- * What a step whose write failed comes to. A failure that is not about the
- * change (offline, a busy server, a refused key) keeps the entry, to try
+ * What a step that failed comes to. A failure that is not about the change
+ * (a busy server, a refused key, a read that failed) keeps the entry, to try
  * again: nothing older could be undone then either. Any other stands aside, so
  * that one change that cannot be taken back never blocks the ones before it.
  */
-export function stepFailed(step: Step, name: string, error: unknown): EditStepResult {
-  const status = (error as { status?: unknown } | null)?.status
+function stepFailed(step: Step, name: string, error: unknown, tries: Tries, notices: EntryNotices): EditStepResult {
+  const why = error instanceof ReadFailed ? error.why : error
   // The entity, or what it hangs on, went between the read and the write.
-  if (status === 404) return goneSince(step, name)
-  if (!isFinal(error)) {
-    const reason = isRefusal(error) ? 'the server is busy, try again shortly' : plainReason(error)
-    useGlobalStore.getState().addError({ type: 'request', message: `The change to "${name}" could not be ${DONE[step]}: ${reason}.` })
+  if (statusOf(error) === 404) return goneSince(step, name)
+  if (error instanceof ReadFailed || tries.keeps(error)) {
+    const reason = isRefusal(why) ? 'the server is busy, try again shortly' : plainReason(error)
+    notices.tell(`The change to "${name}" could not be ${DONE[step]}: ${reason}.`, 'failure', apiErrorType(why, 'network'))
     return false
   }
-  return { standAside: `Nothing was ${DONE[step]}: "${name}" could not be changed back, because ${plainReason(error)}.` }
+  return { standAside: `Nothing was ${DONE[step]}: "${name}" could not be changed back, because ${dropReason(error)}.` }
 }
 
 /** A step that must not go on: `message` is what the status line says. */
@@ -140,11 +189,11 @@ class StandAside extends Error {}
  * Takes back a deletion. `null` when it is in the graph already: someone else
  * brought it back, and what the step is for is done.
  */
-async function bringBack<T>(step: Step, name: string, restore: () => Promise<T>): Promise<T | null> {
+async function bringBack<T>(step: Step, name: string, { tries }: EntryState, restore: () => Promise<T>): Promise<T | null> {
   try {
-    return await restore()
+    return await tries.send(restore)
   } catch (error) {
-    const status = (error as { status?: unknown } | null)?.status
+    const status = statusOf(error)
     if (status === 409) return null
     if (status !== 404) throw error
     const why = error instanceof Error && /one of its events/.test(error.message) ? 'one of its events is gone' : 'the graph has no record of its deletion'
@@ -152,22 +201,75 @@ async function bringBack<T>(step: Step, name: string, restore: () => Promise<T>)
   }
 }
 
-/** Said when something came back, but not all of it. */
-const partlyBack = (message: string): void => {
-  useGlobalStore.getState().addError({ type: 'general', message })
+/** What one entry keeps from attempt to attempt. */
+interface EntryState {
+  tries: Tries
+  notices: EntryNotices
 }
+const entryState = ({ graphId }: ReadScope): EntryState => ({ tries: new Tries(), notices: entryNotices(graphId) })
 
-/** Runs a step's writes; see {@link stepFailed} for what a failure comes to. */
-async function attempt(step: Step, name: string, write: () => Promise<EditStepResult | void>): Promise<EditStepResult> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    useGlobalStore.getState().addError({ type: 'info', message: `You are offline, so this cannot be ${DONE[step]} yet.` })
+/** Runs a step; see {@link stepFailed} for what a failure comes to. */
+async function attempt(
+  state: EntryState,
+  step: Step,
+  name: string,
+  run: () => Promise<EditStepResult | void>,
+  /** The step can be queued while offline. */
+  offline = false
+): Promise<EditStepResult> {
+  const { tries, notices } = state
+  notices.clear('failure')
+  if (!isOnline() && !offline) {
+    notices.tell(`You are offline, so this cannot be ${DONE[step]} yet.`, 'failure', 'info')
     return false
   }
   try {
-    return (await write()) ?? true
+    const result = (await run()) ?? true
+    if (result === true) tries.reset()
+    return result
   } catch (error) {
-    return error instanceof StandAside ? { standAside: error.message } : stepFailed(step, name, error)
+    return error instanceof StandAside ? { standAside: error.message } : stepFailed(step, name, error, tries, notices)
   }
+}
+
+/** How a change to an entity's fields is taken back and made again. */
+interface FieldChange<T> {
+  read: () => Promise<T | null>
+  /** Whether the entity is as it was before the change, or as the change left it. */
+  is: (current: T, side: Side) => boolean
+  write: (current: T, side: Side) => Promise<unknown>
+  /**
+   * The copy held here, for a write that is queued while offline: there is
+   * nothing to ask then. Without it, the change waits for the connection.
+   */
+  offline?: () => T | undefined
+}
+type Side = 'before' | 'after'
+
+/** The one way a change to an entity's fields is undone and redone: read, check, write. */
+function fieldSteps<T>(ctx: GraphEditContext, name: string, change: FieldChange<T>): Pick<EditHistoryEntry, 'undo' | 'redo'> {
+  const state = entryState(ctx)
+  const apply = (step: Step) => {
+    const [left, wanted]: [Side, Side] = step === 'undo' ? ['after', 'before'] : ['before', 'after']
+    return attempt(
+      state,
+      step,
+      name,
+      async () => {
+        const unseen = !isOnline()
+        const current = unseen ? (change.offline?.() ?? null) : await change.read()
+        if (!current) return goneSince(step, name)
+        if (!unseen && !change.is(current, left)) {
+          if (!(state.tries.mayBeDone && change.is(current, wanted))) return changedSince(step, name)
+        } else {
+          await state.tries.send(() => change.write(current, wanted))
+        }
+        refresh(ctx.queryClient)
+      },
+      change.offline !== undefined
+    )
+  }
+  return { undo: () => apply('undo'), redo: () => apply('redo') }
 }
 
 /** Everything read from the graph's contents is read again. */
@@ -221,23 +323,80 @@ export function eventEdited(ctx: GraphEditContext, before: Event, after: Event, 
   }
   if (Object.keys(fields.to).length === 0 && Object.keys(metadata.to).length === 0) return null
 
-  const apply = (step: Step) => {
-    const [expected, wanted] = step === 'undo' ? (['to', 'from'] as const) : (['from', 'to'] as const)
-    return attempt(step, after.description, async () => {
-      const current = await read(readEvent(before.id, ctx), 'event')
-      if (!current) return goneSince(step, after.description)
-      if (!holds(eventValues(current), fields[expected]) || !holds(current.metadata ?? {}, metadata[expected])) {
-        return changedSince(step, after.description)
-      }
-      const data: UpdateEventRequest = { ...fields[wanted] }
-      // Metadata is replaced whole: the changed keys go onto what it is now. A
-      // date sent without any is taken for a day, so the two always go together.
-      if (Object.keys(metadata[wanted]).length > 0) data.metadata = metadataWith(current.metadata, metadata[wanted])
-      await apiClient.events.update(current.id, data, ...inGraph(ctx))
-      refresh(ctx.queryClient)
-    })
+  const at = (side: Side) => (side === 'before' ? 'from' : 'to')
+  return {
+    description: description ?? `edited "${after.description}"`,
+    ...fieldSteps<Event>(ctx, after.description, {
+      read: () => readEvent(before.id, ctx),
+      is: (current, side) => holds(eventValues(current), fields[at(side)]) && holds(current.metadata ?? {}, metadata[at(side)]),
+      write: (current, side) => {
+        const data: UpdateEventRequest = { ...fields[at(side)] }
+        // Metadata is replaced whole: the changed keys go onto what it is now. A
+        // date sent without any is taken for a day, so the two always go together.
+        if (Object.keys(metadata[at(side)]).length > 0) data.metadata = metadataWith(current.metadata, metadata[at(side)])
+        return apiClient.events.update(current.id, data, ...inGraph(ctx))
+      },
+    }),
   }
-  return { description: description ?? `edited "${after.description}"`, undo: () => apply('undo'), redo: () => apply('redo') }
+}
+
+/** An event's date, with how much of it is known. */
+export interface EventMoment {
+  timestamp: string
+  datePrecision?: unknown
+  dateCalendar?: unknown
+}
+
+/** How the view that moved something writes it, now or in the queue while offline. */
+export interface MovedBy<T, V> {
+  offline: () => T | undefined
+  write: (current: T, to: V) => Promise<unknown>
+}
+
+/** An event was moved on the timeline. */
+export function eventMoved(
+  ctx: GraphEditContext,
+  event: Event,
+  before: EventMoment,
+  after: EventMoment,
+  description: EditHistoryEntry['description'],
+  by: MovedBy<Event, EventMoment>
+): EditHistoryEntry {
+  const moments = { before, after }
+  return {
+    description,
+    ...fieldSteps<Event>(ctx, event.description, {
+      read: () => readEvent(event.id, ctx),
+      is: (current, side) =>
+        sameValue('timestamp', current.timestamp, moments[side].timestamp) && sameValue('datePrecision', current.metadata?.datePrecision, moments[side].datePrecision),
+      write: (current, side) => by.write(current, moments[side]),
+      offline: by.offline,
+    }),
+  }
+}
+
+/** An arc's two ends. */
+export type ArcBounds = Pick<Arc, 'start_time' | 'end_time'>
+
+/** An arc was moved or resized on the timeline. */
+export function arcMoved(
+  ctx: GraphEditContext,
+  arc: Arc,
+  before: ArcBounds,
+  after: ArcBounds,
+  description: EditHistoryEntry['description'],
+  by: MovedBy<Arc, ArcBounds>
+): EditHistoryEntry {
+  const bounds = { before, after }
+  return {
+    description,
+    ...fieldSteps<Arc>(ctx, arc.name, {
+      read: () => readArc(arc.id, ctx),
+      is: (current, side) => holds({ ...current }, { ...bounds[side] }),
+      write: (current, side) => by.write(current, bounds[side]),
+      offline: by.offline,
+    }),
+  }
 }
 
 /** The ids of a set are all among `known`: nothing was added to it since. */
@@ -246,30 +405,45 @@ const onlyKnown = (now: ReadonlyArray<{ id: string }>, known: ReadonlySet<string
 /** An event was created, with the link from its cause when one was named. */
 export function eventCreated(ctx: GraphEditContext, event: Event, link?: CausalRelationship): EditHistoryEntry {
   const name = event.description
-  let made: Values = { ...pick(eventValues(event), EVENT_FIELDS), metadata: event.metadata ?? {} }
+  const state = entryState(ctx)
+  const asMade = (given: Event): Values => ({ ...pick(eventValues(given), EVENT_FIELDS), metadata: given.metadata ?? {} })
+  let made = asMade(event)
+  let own = link
   let links = new Set(link ? [link.id] : [])
   return {
     description: `created "${name}"`,
     undo: () =>
-      attempt('undo', name, async () => {
-        const current = await read(readEvent(event.id, ctx), 'event')
-        if (!current) return goneSince('undo', name)
-        if (!holds({ ...eventValues(current), metadata: current.metadata ?? {} }, made)) return changedSince('undo', name)
-        const touching = (await read(linksAt(event.id, ctx), 'links of the event')) ?? []
-        // Linked to by someone else since, or its own link edited: that would go with it.
-        const own = touching.find((other) => other.id === link?.id)
-        if (!onlyKnown(touching, links) || (link && own && !sameLink(own, link))) return changedSince('undo', name)
-        await apiClient.events.delete(event.id, ...inGraph(ctx))
+      attempt(state, 'undo', name, async () => {
+        const current = await readEvent(event.id, ctx)
+        if (current) {
+          if (!holds({ ...eventValues(current), metadata: current.metadata ?? {} }, made)) return changedSince('undo', name)
+          const touching = await linksAt(event.id, ctx)
+          // Linked to by someone else since, or its own link edited: that would go with it.
+          const ownNow = touching.find((other) => other.id === own?.id)
+          if (!onlyKnown(touching, links) || (own && ownNow && !sameLink(ownNow, own))) return changedSince('undo', name)
+          await state.tries.send(() => apiClient.events.delete(event.id, ...inGraph(ctx)))
+        } else if (!state.tries.mayBeDone) {
+          return goneSince('undo', name)
+        }
+        state.notices.clear('state')
         refresh(ctx.queryClient)
       }),
     redo: () =>
-      attempt('redo', name, async () => {
-        const back = await bringBack('redo', name, () => apiClient.events.restore(event.id, ...inGraph(ctx)))
+      attempt(state, 'redo', name, async () => {
+        const back = await bringBack('redo', name, state, () => apiClient.events.restore(event.id, ...inGraph(ctx)))
         if (back) {
-          made = { ...pick(eventValues(back.event), EVENT_FIELDS), metadata: back.event.metadata ?? {} }
+          made = asMade(back.event)
           links = new Set(back.links)
-          if (back.lostLinks.length > 0) partlyBack(`"${name}" is back, but its causal link could not be restored.`)
-          if (back.releasedFromArc) partlyBack(`"${name}" is back, but not in its arc, which was deleted or no longer covers its date.`)
+          if (back.lostLinks.length > 0) state.notices.tell(`"${name}" is back, but its causal link could not be restored.`, 'state')
+          if (back.releasedFromArc) state.notices.tell(`"${name}" is back, but not in its arc, which was deleted or no longer covers its date.`, 'state')
+        } else {
+          // Back already: what a later undo may delete is the event as it is now.
+          const current = await readEvent(event.id, ctx)
+          if (!current) return goneSince('redo', name)
+          const touching = await linksAt(event.id, ctx)
+          made = asMade(current)
+          links = new Set(touching.map(({ id }) => id))
+          own = touching.find(({ id }) => id === own?.id) ?? own
         }
         refresh(ctx.queryClient)
       }),
@@ -279,18 +453,15 @@ export function eventCreated(ctx: GraphEditContext, event: Event, link?: CausalR
 export function arcEdited(ctx: GraphEditContext, before: Arc, after: Arc, description?: EditHistoryEntry['description']): EditHistoryEntry | null {
   const fields = difference({ ...before }, { ...after }, ARC_FIELDS)
   if (Object.keys(fields.to).length === 0) return null
-  const apply = (step: Step) => {
-    const [expected, wanted] = step === 'undo' ? (['to', 'from'] as const) : (['from', 'to'] as const)
-    return attempt(step, after.name, async () => {
-      const current = await read(readArc(before.id, ctx), 'arc')
-      if (!current) return goneSince(step, after.name)
-      if (!holds({ ...current }, fields[expected])) return changedSince(step, after.name)
-      const data: UpdateArcRequest = { ...fields[wanted] }
-      await apiClient.arcs.update(current.id, data, ...inGraph(ctx))
-      refresh(ctx.queryClient)
-    })
+  const at = (side: Side) => (side === 'before' ? 'from' : 'to')
+  return {
+    description: description ?? `edited the arc "${after.name}"`,
+    ...fieldSteps<Arc>(ctx, after.name, {
+      read: () => readArc(before.id, ctx),
+      is: (current, side) => holds({ ...current }, fields[at(side)]),
+      write: (current, side) => apiClient.arcs.update(current.id, { ...fields[at(side)] } as UpdateArcRequest, ...inGraph(ctx)),
+    }),
   }
-  return { description: description ?? `edited the arc "${after.name}"`, undo: () => apply('undo'), redo: () => apply('redo') }
 }
 
 /** An arc as a change of ours left it: with what it held. */
@@ -313,35 +484,48 @@ export function arcDeleted(ctx: GraphEditContext, arc: Arc): EditHistoryEntry {
 
 /** Deletes an arc that is still as `held` says, and brings it back. */
 function arcSteps(ctx: GraphEditContext, name: string, held: HeldArc) {
+  const state = entryState(ctx)
+  const childrenOf = async (id: string) =>
+    ((await read('arcs', () => apiClient.arcs.getAll(undefined, ...inGraph(ctx)))) ?? []).filter((other) => other.parent_arc_id === id)
   return {
     remove: (step: Step) =>
-      attempt(step, name, async () => {
+      attempt(state, step, name, async () => {
         const { arc } = held
-        const current = await read(readArc(arc.id, ctx), 'arc')
-        if (!current) return goneSince(step, name)
-        if (!holds({ ...current }, pick({ ...arc }, ['name', 'description', 'start_time', 'end_time', 'parent_arc_id']))) return changedSince(step, name)
-        const all = (await read(readNow(() => apiClient.arcs.getAll(undefined, ...inGraph(ctx))), 'arcs')) ?? []
-        // Whatever someone put in it since would be let go of with it.
-        const children = all.filter((other) => other.parent_arc_id === arc.id)
-        if (!onlyKnown(children, new Set(held.childArcs))) return changedSince(step, name)
-        if (!onlyKnown(await eventsIn(ctx, current), new Set(held.events))) return changedSince(step, name)
-        await apiClient.arcs.delete(arc.id, ...inGraph(ctx))
+        const current = await readArc(arc.id, ctx)
+        if (current) {
+          if (!holds({ ...current }, pick({ ...arc }, ['name', 'description', 'start_time', 'end_time', 'parent_arc_id']))) return changedSince(step, name)
+          // Whatever someone put in it since would be let go of with it.
+          if (!onlyKnown(await childrenOf(arc.id), new Set(held.childArcs))) return changedSince(step, name)
+          if (!onlyKnown(await eventsIn(ctx, arc.id), new Set(held.events))) return changedSince(step, name)
+          await state.tries.send(() => apiClient.arcs.delete(arc.id, ...inGraph(ctx)))
+        } else if (!state.tries.mayBeDone) {
+          return goneSince(step, name)
+        }
+        state.notices.clear('state')
         refresh(ctx.queryClient)
       }),
     restore: (step: Step) =>
-      attempt(step, name, async () => {
-        const back = await bringBack(step, name, () => apiClient.arcs.restore(held.arc.id, ...inGraph(ctx)))
+      attempt(state, step, name, async () => {
+        const { id } = held.arc
+        const back = await bringBack(step, name, state, () => apiClient.arcs.restore(id, ...inGraph(ctx)))
         if (back) {
           held = back
           const left = back.leftChildArcs.length + back.leftEvents.length
           if (left > 0) {
-            partlyBack(
-              `The arc "${name}" is back, but ${left} of the sub-arcs and events it held ${left === 1 ? 'stays' : 'stay'} out of it: moved, changed or deleted since.`
+            state.notices.tell(
+              `The arc "${name}" is back, but ${left} of the sub-arcs and events it held ${left === 1 ? 'stays' : 'stay'} out of it: moved, changed or deleted since.`,
+              'state'
             )
           }
           if (back.releasedFromParent) {
-            partlyBack(`The arc "${name}" is back at the top level: the arc it was in was deleted or no longer covers it.`)
+            state.notices.tell(`The arc "${name}" is back at the top level: the arc it was in was deleted or no longer covers it.`, 'state')
           }
+        } else {
+          // Back already: what a later step may delete is the arc as it is now.
+          const arc = await readArc(id, ctx)
+          if (!arc) return goneSince(step, name)
+          const ids = (all: ReadonlyArray<{ id: string }>) => all.map((each) => each.id)
+          held = { arc, childArcs: ids(await childrenOf(id)), events: ids(await eventsIn(ctx, id)) }
         }
         refresh(ctx.queryClient)
       }),
@@ -349,9 +533,9 @@ function arcSteps(ctx: GraphEditContext, name: string, held: HeldArc) {
 }
 
 /** The events assigned to an arc. (Not every one need lie within its dates, so all are asked for.) */
-async function eventsIn(ctx: GraphEditContext, arc: Arc): Promise<Event[]> {
-  const events = (await read(readNow(() => apiClient.events.getAll(undefined, ...inGraph(ctx))), 'events')) ?? []
-  return events.filter(({ metadata }) => (metadata?.arcId ?? metadata?.arc_id) === arc.id)
+async function eventsIn(ctx: GraphEditContext, arcId: string): Promise<Event[]> {
+  const events = (await read('events', () => apiClient.events.getAll(undefined, ...inGraph(ctx)))) ?? []
+  return events.filter(({ metadata }) => (metadata?.arcId ?? metadata?.arc_id) === arcId)
 }
 
 // ---------------------------------------------------------------------------
@@ -369,24 +553,34 @@ export const sameLink = (now: CausalRelationship, was: CausalRelationship): bool
 
 /** The link as the graph has it now. */
 async function readLink(ctx: GraphEditContext, link: CausalRelationship): Promise<CausalRelationship | null> {
-  const links = (await read(linksAt(link.cause_event_id, ctx), 'link')) ?? []
+  const links = await linksAt(link.cause_event_id, ctx)
   return links.find((other) => other.id === link.id) ?? null
 }
 
 /** Deletes a link that is still as it was left, and brings it back. */
 function linkSteps(ctx: GraphEditContext, link: CausalRelationship, name: string) {
+  const state = entryState(ctx)
+  let left = link
   return {
     remove: (step: Step) =>
-      attempt(step, name, async () => {
+      attempt(state, step, name, async () => {
         const current = await readLink(ctx, link)
-        if (!current) return goneSince(step, name)
-        if (!sameLink(current, link)) return changedSince(step, name)
-        await apiClient.causal.deleteLink(current.cause_event_id, current.effect_event_id, current.id, ...inGraph(ctx))
+        if (current) {
+          if (!sameLink(current, left)) return changedSince(step, name)
+          await state.tries.send(() => apiClient.causal.deleteLink(current.cause_event_id, current.effect_event_id, current.id, ...inGraph(ctx)))
+        } else if (!state.tries.mayBeDone) {
+          return goneSince(step, name)
+        }
         refresh(ctx.queryClient)
       }),
     restore: (step: Step) =>
-      attempt(step, name, async () => {
-        await bringBack(step, name, () => apiClient.causal.restoreLink(link.id, ...inGraph(ctx)))
+      attempt(state, step, name, async () => {
+        // Back already: what a later step may delete is the link as it is now.
+        if ((await bringBack(step, name, state, () => apiClient.causal.restoreLink(link.id, ...inGraph(ctx)))) === null) {
+          const current = await readLink(ctx, link)
+          if (!current) return goneSince(step, name)
+          left = current
+        }
         refresh(ctx.queryClient)
       }),
   }
@@ -406,15 +600,14 @@ export function linkDeleted(ctx: GraphEditContext, link: CausalRelationship, nam
 export function linkEdited(ctx: GraphEditContext, before: CausalRelationship, after: CausalRelationship, name: string): EditHistoryEntry | null {
   const fields = difference({ ...before }, { ...after }, LINK_FIELDS)
   if (Object.keys(fields.to).length === 0) return null
-  const apply = (step: Step) => {
-    const [expected, wanted] = step === 'undo' ? (['to', 'from'] as const) : (['from', 'to'] as const)
-    return attempt(step, name, async () => {
-      const current = await readLink(ctx, before)
-      if (!current) return goneSince(step, name)
-      if (!holds({ ...current }, fields[expected])) return changedSince(step, name)
-      await apiClient.causal.updateLink(current.cause_event_id, current.effect_event_id, { ...linkFields(current), ...fields[wanted] }, current.id, ...inGraph(ctx))
-      refresh(ctx.queryClient)
-    })
+  const at = (side: Side) => (side === 'before' ? 'from' : 'to')
+  return {
+    description: `edited the link "${name}"`,
+    ...fieldSteps<CausalRelationship>(ctx, name, {
+      read: () => readLink(ctx, before),
+      is: (current, side) => holds({ ...current }, fields[at(side)]),
+      write: (current, side) =>
+        apiClient.causal.updateLink(current.cause_event_id, current.effect_event_id, { ...linkFields(current), ...fields[at(side)] }, current.id, ...inGraph(ctx)),
+    }),
   }
-  return { description: `edited the link "${name}"`, undo: () => apply('undo'), redo: () => apply('redo') }
 }

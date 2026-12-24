@@ -2748,10 +2748,11 @@ const Timeline = memo(function Timeline({
           {/* Time axis */}
           <g transform={`translate(0,${axisY})`}>
             <line x1={0} y1={0} x2={innerWidth} y2={0} style={{ stroke: 'var(--text-muted)' }} strokeWidth={1} />
-            {axisTickMarks.map(({ x, label, anchor }, i) => (
+            {axisTickMarks.map(({ x, label, anchor, dx, bare }, i) => (
               <g key={i} transform={`translate(${x},0)`}>
                 <line y1={0} y2={6} style={{ stroke: 'var(--text-muted)' }} strokeWidth={1} />
-                <text
+                {!bare && <text
+                  x={dx}
                   y={20}
                   textAnchor={anchor}
                   fontSize={LABEL_FONT_SIZE}
@@ -2759,7 +2760,7 @@ const Timeline = memo(function Timeline({
                   style={{ fill: 'var(--text-muted)' }}
                 >
                   {label}
-                </text>
+                </text>}
               </g>
             ))}
             {axisCaption && (

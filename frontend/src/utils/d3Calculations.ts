@@ -31,7 +31,7 @@ import { Event, Arc, GraphCalendar } from '@/types'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { axisOf, calendarIn, compareInstants, formatBoundAt, gregorianTicks, instantOfAxisTime, labelsDistinctPerDay, msApart, toInstant, worldAxisDays, worldTicks } from '@althistory/calendar'
 import { type InstantScale, type PositionScale, instantScale, usesArithmeticTicks } from '@/utils/timeScale'
-import { type LabelAnchor, anchorInward, thinTickLabels } from '@/utils/axisLabelFit'
+import { type LabelAnchor, anchorInward, slideInward, thinTickLabels } from '@/utils/axisLabelFit'
 import { ArcWithUIState } from '@/components/timeline/arcHierarchyUtils'
 
 /**
@@ -408,7 +408,8 @@ function isTypedSet(dates: readonly Date[], calendar: GraphCalendar | null): boo
 }
 
 export interface FittedAxis<T> {
-  ticks: Array<T & { anchor: LabelAnchor }>
+  /** `dx`: how far a label is drawn from its tick, 0 when absent. `bare`: the tick has no room for its label. */
+  ticks: Array<T & { anchor: LabelAnchor; dx?: number; bare?: boolean }>
   /**
    * What the labels leave unsaid of the date. The day the axis shows, when
    * they are times of day (or it has no tick at all, as a few seconds of deep
@@ -439,6 +440,8 @@ export interface FittedAxis<T> {
  * thinned to an even stride ({@link thinTickLabels}), keeping each label that
  * names a day among times, and a set of times of day gets a caption naming
  * the day. Any other set (a real history's, a world's) is centred and whole,
+ * an end label that would run past the SVG slid just inside it (`dx`;
+ * left out where that would overprint the next, `bare`),
  * but for times to the millisecond, with a caption for what its labels leave
  * unsaid of the date.
  *
@@ -463,7 +466,7 @@ export function fitAxis<T extends { date: Date; x: number; label: string }>(
     return {
       ticks: long
         ? thinTickLabels(anchorInward(ticks, charPx, room), { charPx, gapPx: AXIS_LABEL_GAP_PX })
-        : ticks.map((tick) => ({ ...tick, anchor: 'middle' as const })),
+        : slideInward(ticks, charPx, room),
       ...(full === null ? { caption: null } : captioned(full, () => `${full.split(' – ')[0]} …`)),
       fitted: long,
     }

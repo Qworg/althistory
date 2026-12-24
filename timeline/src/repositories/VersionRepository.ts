@@ -981,7 +981,10 @@ export class VersionRepository {
       const entries: Array<[string, string]> =
         wanted === 'all'
           ? (Object.entries(tree[key]) as [string, string][])
-          : wanted.flatMap((id): Array<[string, string]> => (tree[key][id] ? [[id, tree[key][id]]] : []));
+          : wanted.flatMap(
+              (id): Array<[string, string]> =>
+                Object.prototype.hasOwnProperty.call(tree[key], id) ? [[id, tree[key][id]]] : []
+            );
       for (const [id, hash] of entries) {
         const obj = await this.getObject(graphId, hash);
         if (obj) result[key][id] = obj.data;

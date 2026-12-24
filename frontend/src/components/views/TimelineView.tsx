@@ -45,13 +45,13 @@ import {
 import type { UpdateArcRequest } from '@/types'
 import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
-import type { EditStepResult } from '@/hooks/useEditHistory'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
-import { changedSince, goneSince, readArc, readEvent, sameValue, stepFailed } from '@/hooks/graphEdits'
+import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { useKeptRef } from '@/hooks/useKeptState'
+import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
 import { ActorLink } from './ActorLink'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { confidenceTier } from '@/components/timeline/confidenceTier'
@@ -515,6 +515,7 @@ export function TimelineView() {
   const hasInspectorSelection = Boolean(selectedEvent || selectedArc)
   // Where the inspector is a bottom sheet, bring the selected mark above it.
   useRevealSelectionAboveSheet(selectedEvent?.id ?? null)
+  const inspectorIsSheet = useInspectorIsSheet()
   useEffect(() => {
     if (!hasInspectorSelection) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -789,62 +790,21 @@ export function TimelineView() {
   }, [deleteArcMutation, recorded, inGraph])
 
   /**
-   * Re-apply a recorded event time to the event as it is NOW (it may have been
-   * edited elsewhere since). It puts back a state the graph was in, so the
-   * rules a drag is held to are not asked again (an event dragged into an arc
-   * could otherwise never go back out); what the server refuses stands aside.
+   * How undoing a move writes it back. It puts back a state the graph was in,
+   * so the rules a drag is held to are not asked again (an event dragged into
+   * an arc could otherwise never go back out); what the server refuses stands
+   * aside. An entry recorded before the view was remounted for another calendar
+   * (it keeps the history) reaches this, refreshed on every render, not the
+   * replaced view's frozen data.
    */
-  const reapplyEventTime = useCallback(async (
-    step: 'undo' | 'redo',
-    eventId: string,
-    description: string,
-    iso: string,
-    restored: DatePeriod | undefined,
-    /** The date this step takes back, as the last one left it. */
-    left: { iso: string; period?: DatePeriod }
-  ): Promise<EditStepResult> => {
-    // As the server has it now; the copy held here when that cannot be read.
-    const read = await readEvent(eventId, { graphId: activeGraphId })
-    const current = read === undefined ? fetchedEventsRef.current.find((e) => e.id === eventId) : read
-    if (!current) return goneSince(step, description)
-    // Moved or dated again somewhere else since: that date stays.
-    if (read && !(sameValue('timestamp', read.timestamp, left.iso) && read.metadata?.datePrecision === left.period?.datePrecision)) {
-      return changedSince(step, description)
-    }
-    try {
-      await writeEventTime(current, toInstant(iso), restored ?? {})
-      return true
-    } catch (error) {
-      return stepFailed(step, description, error)
-    }
-  }, [writeEventTime, activeGraphId])
-
-  const reapplyArcBounds = useCallback(async (
-    step: 'undo' | 'redo',
-    arcId: string,
-    name: string,
-    bounds: { start: string; end: string },
-    left: { start: string; end: string }
-  ): Promise<EditStepResult> => {
-    const read = await readArc(arcId, { graphId: activeGraphId })
-    const current = read === undefined ? fetchedArcsRef.current.find((a) => a.id === arcId) : read
-    if (!current) return goneSince(step, name)
-    if (read && !(sameValue('start_time', read.start_time, left.start) && sameValue('end_time', read.end_time, left.end))) {
-      return changedSince(step, name)
-    }
-    try {
-      await writeArcBounds(current, { start: toInstant(bounds.start), end: toInstant(bounds.end) })
-      return true
-    } catch (error) {
-      return stepFailed(step, name, error)
-    }
-  }, [writeArcBounds, activeGraphId])
-
-  // What an undo entry does, as the view on screen does it: an entry recorded
-  // before the view was remounted for another calendar (it keeps the history)
-  // reaches this, refreshed on every render, not the replaced view's frozen data.
-  const reapply = useKeptRef('timeline.reapply', activeGraphId, { eventTime: reapplyEventTime, arcBounds: reapplyArcBounds })
-  reapply.current = { eventTime: reapplyEventTime, arcBounds: reapplyArcBounds }
+  const writers = {
+    event: (current: Event, to: EventMoment) => writeEventTime(current, toInstant(to.timestamp), to as DatePeriod),
+    arc: (current: Arc, to: ArcBounds) => writeArcBounds(current, { start: toInstant(to.start_time), end: toInstant(to.end_time) }),
+    events: fetchedEventsRef,
+    arcs: fetchedArcsRef,
+  }
+  const moving = useKeptRef('timeline.moving', activeGraphId, writers)
+  moving.current = writers
 
   const handleEventDrag = useCallback(async (event: Event, newTimestamp: Date, precision: DatePrecision = 'day') => {
     const from = event.timestamp
@@ -855,24 +815,42 @@ export function TimelineView() {
     const toPeriod: DatePeriod | undefined =
       precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
     if (!(await moveEvent(event, newTimestamp, toPeriod))) return
-    recordEdit({
-      // Written when shown, in the calendar shown then (a world's viewer may switch).
-      description: (takenBack) => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`, takenBack),
-      undo: () => reapply.current.eventTime('undo', event.id, event.description, from, fromPeriod, { iso: to, period: toPeriod }),
-      redo: () => reapply.current.eventTime('redo', event.id, event.description, to, toPeriod, { iso: from, period: fromPeriod }),
-    })
-  }, [moveEvent, recordEdit, reapply])
+    const by: MovedBy<Event, EventMoment> = {
+      offline: () => moving.current.events.current.find((e) => e.id === event.id),
+      write: (current, moment) => moving.current.event(current, moment),
+    }
+    recordEdit(
+      eventMoved(
+        { graphId: activeGraphId },
+        event,
+        { timestamp: from, ...fromPeriod },
+        { timestamp: to, ...toPeriod },
+        // Written when shown, in the calendar shown then (a world's viewer may switch).
+        (takenBack) => whileOffline(`moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`, takenBack),
+        by
+      )
+    )
+  }, [moveEvent, recordEdit, moving, activeGraphId])
 
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
-    const from = { start: arc.start_time, end: arc.end_time }
-    const to = { start: newBounds.start.toISOString(), end: newBounds.end.toISOString() }
+    const from = { start_time: arc.start_time, end_time: arc.end_time }
+    const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
     if (!(await resizeArc(arc, newBounds))) return
-    recordEdit({
-      description: (takenBack) => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start)} – ${formatHistoricalEnd(to.end)}`, takenBack),
-      undo: () => reapply.current.arcBounds('undo', arc.id, arc.name, from, to),
-      redo: () => reapply.current.arcBounds('redo', arc.id, arc.name, to, from),
-    })
-  }, [resizeArc, recordEdit, reapply])
+    const by: MovedBy<Arc, ArcBounds> = {
+      offline: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+      write: (current, bounds) => moving.current.arc(current, bounds),
+    }
+    recordEdit(
+      arcMoved(
+        { graphId: activeGraphId },
+        arc,
+        from,
+        to,
+        (takenBack) => whileOffline(`${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`, takenBack),
+        by
+      )
+    )
+  }, [resizeArc, recordEdit, moving, activeGraphId])
 
   // Context menu handlers
   const handleEventContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
@@ -1179,6 +1157,8 @@ export function TimelineView() {
     : ''
 
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
+  // The sheet covers the status line under the canvas, and its Undo: it shows them then.
+  const statusInSheet = hasInspector && inspectorIsSheet
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
   const reserveRail = hasInspector || !filterPanelOpen
@@ -1334,7 +1314,7 @@ export function TimelineView() {
         </>
         )}
 
-        <EditStatusBar history={editHistory} className="mb-4" />
+        {!statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
 
         {/* The pressure exploration: the detail modal, the evidence highlighting
             and the confidence tracker all live inside it. A section of this
@@ -1372,6 +1352,7 @@ export function TimelineView() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
+          {statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
       <section aria-label="Selection inspector" className="text-ink [overflow-wrap:anywhere]">
         {inspectedEvent && inspector && (
           <div className="space-y-4">

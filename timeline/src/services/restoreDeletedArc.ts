@@ -18,7 +18,7 @@ import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { ArcHierarchyService } from './ArcHierarchyService';
-import { findDeletion, unreadableDeletion } from './deletionHistory';
+import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 import { asRecord } from './LiveStoreSyncService';
 import { arcOfEvent, parentOfArc } from './threeWayMerge';
 
@@ -68,12 +68,12 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
   const deletion = await findDeletion(graphRepository, graphId, 'arc', arcId, { a: 'an arc', resource: 'Arc' });
   const what = `Arc ${arcId}`;
   const then = await graphRepository.getTreeAt(graphId, deletion.from);
-  if (!then?.arcs[arcId]) throw unreadableDeletion(graphId, what, deletion.from);
+  if (!entry(then?.arcs, arcId)) throw unreadableDeletion(graphId, what, deletion.from);
   // Its deletion changed every event and arc it let go of, so only what differs from the version after is read.
   const after = await graphRepository.getTreeAt(graphId, deletion.version);
   if (!after) throw unreadableDeletion(graphId, what, deletion.version);
   const changedBy = (kind: 'events' | 'arcs'): string[] =>
-    Object.keys(then[kind]).filter((id) => then[kind][id] !== after[kind][id]);
+    Object.keys(then![kind]).filter((id) => then![kind][id] !== entry(after[kind], id));
   const before = await graphRepository
     .checkoutSelected(
       graphId,
@@ -84,7 +84,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
     .catch((error: unknown) => {
       throw unreadableDeletion(graphId, what, deletion.from, error);
     });
-  const stored = before.arcs[arcId];
+  const stored = entry(before.arcs, arcId);
   const start = stored && toInstant(stored.start_time as string);
   const end = stored && toInstant(stored.end_time as string);
   if (!stored || !start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
@@ -99,7 +99,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
   const arcs = new Map((await arcRepository.findAll()).map((arc) => [arc.id, arc]));
   const heads = await versioning.headArcs(graphId, [...arcs.keys()]);
   const parentNow = (id: string): string | null =>
-    parentOfArc(heads[id]) ?? parentOfArc({ metadata: arcs.get(id)?.metadata });
+    parentOfArc(entry(heads, id)) ?? parentOfArc({ metadata: arcs.get(id)?.metadata });
   const contains = (outer: { start_time: Date; end_time: Date }, from: Date, to: Date): boolean =>
     compareInstants(from, outer.start_time) >= 0 && compareInstants(to, outer.end_time) <= 0;
 
@@ -118,7 +118,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
     const why = !child
       ? GONE
       : // Where the deletion put it is where nobody has moved it from.
-        parentNow(id) !== parentOfArc(lifted[id])
+        parentNow(id) !== parentOfArc(entry(lifted, id))
         ? 'it was moved to another place since'
         : above.has(id)
           ? 'the arc is now under it'
@@ -178,7 +178,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
 
     const pressures = new Map<string, Entity>();
     for (const [id, pressure] of Object.entries(currentPressures)) {
-      const acted = before.pressures[id]?.affected_arc_ids;
+      const acted = entry(before.pressures, id)?.affected_arc_ids;
       const acts = Array.isArray(pressure.affected_arc_ids) ? (pressure.affected_arc_ids as unknown[]) : [];
       if (!Array.isArray(acted) || !acted.includes(arcId) || acts.includes(arcId)) continue;
       const again = acted.filter((each) => each === arcId || acts.includes(each));

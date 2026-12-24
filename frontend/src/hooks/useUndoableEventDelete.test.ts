@@ -436,4 +436,62 @@ describe('useUndoableEventDelete', () => {
       expect(messages().join()).toContain('could not be read')
     })
   })
+
+  describe('after an attempt that failed', () => {
+    const fail = (status: number, message = 'Network Error') => Object.assign(new Error(message), { status })
+    const deleted = async (links: CausalRelationship[] = []) => {
+      const record = vi.fn<(entry: EditHistoryEntry) => void>()
+      const { result } = renderHook(() => useUndoableEventDelete(record))
+      await act(() => result.current(event, links, []))
+      return record.mock.calls[0]![0]
+    }
+
+    it('takes a restore whose answer was lost for done, and deletes the event again as it is now', async () => {
+      const entry = await deleted([link('l1', 'e0', 'e1')])
+      restoreEvent.mockRejectedValueOnce(fail(0)).mockRejectedValueOnce(fail(409, 'there is nothing to restore'))
+      // As the server restored it, which only a read can tell now.
+      vi.spyOn(apiClient.events, 'getById').mockResolvedValue({ ...event, metadata: { confidence: 0.9 } })
+      vi.spyOn(apiClient.causal, 'getRelationships').mockResolvedValue([link('l1', 'e0', 'e1')])
+      expect(await entry.undo()).toBe(false)
+      expect(useGlobalStore.getState().errors).toMatchObject([{ type: 'network' }])
+      expect(await entry.undo()).toBe(true)
+      expect(messages()).toEqual([])
+      expect(await entry.redo()).toBe(true)
+    })
+
+    it('says which links are not back, when the answer that would have said so was lost', async () => {
+      const entry = await deleted([link('l1', 'e0', 'e1')])
+      restoreEvent.mockRejectedValueOnce(fail(0)).mockRejectedValueOnce(fail(409, 'there is nothing to restore'))
+      await entry.undo()
+      expect(await entry.undo()).toBe(true)
+      expect(messages()).toEqual(['"Babbage completes the Engine" is back, but without 1 of its causal links.'])
+    })
+
+    it('takes a delete whose answer was lost for done, but not one someone else made', async () => {
+      const entry = await deleted()
+      await entry.undo()
+      const getById = vi.spyOn(apiClient.events, 'getById')
+      deleteEvent.mockRejectedValueOnce(fail(504, 'Gateway Timeout'))
+      expect(await entry.redo()).toBe(false)
+      getById.mockRejectedValue(fail(404, 'not found'))
+      expect(await entry.redo()).toBe(true)
+      expect(messages()).toEqual([])
+
+      getById.mockResolvedValue(event)
+      await entry.undo()
+      getById.mockRejectedValue(fail(404, 'not found'))
+      expect(await entry.redo()).toEqual({ standAside: expect.stringContaining('no longer exists') })
+    })
+
+    it.each(['undo', 'redo'] as const)('keeps the %s on the first server error, and drops it on the second, saying so', async (step) => {
+      const entry = await deleted()
+      if (step === 'redo') await entry.undo()
+      const write = step === 'undo' ? restoreEvent : deleteEvent
+      write.mockRejectedValueOnce(fail(500, 'It broke. Try again.')).mockRejectedValueOnce(fail(500, 'It broke. Try again.'))
+      expect(await entry[step]()).toBe(false)
+      expect(messages().join()).toContain('Try again')
+      expect(await entry[step]()).toEqual({ standAside: expect.stringContaining('the server failed twice, so it was dropped') })
+      expect(messages().join()).not.toContain('Try again')
+    })
+  })
 })

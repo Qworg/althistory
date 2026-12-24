@@ -1,12 +1,12 @@
 import { useCallback } from 'react'
 import { useDeleteEvent, useRestoreEvent } from '@/hooks/useAPI'
-import { useGlobalStore } from '@/stores/globalStore'
 import type { EditHistoryEntry } from '@/hooks/useEditHistory'
-import type { CausalRelationship, ErrorState, Event } from '@/types'
+import type { CausalRelationship, Event } from '@/types'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isOnline } from '@/offline/connectivity'
-import { changedSince, goneSince, isFinal, linksAt, readEvent, sameLink, sameValue } from './graphEdits'
+import { changedSince, dropReason, goneSince, linksAt, readEvent, ReadFailed, sameLink, sameValue, Tries } from './graphEdits'
+import { entryNotices } from './undoNotices'
 
 /** An error's message as the end of a sentence: no stop of its own, so the caller's does not double it. */
 function sentence(error: unknown): string {
@@ -16,34 +16,6 @@ function sentence(error: unknown): string {
 
 /** The status the server answered a failed request with, if it answered. */
 const statusOf = (error: unknown): unknown => (error as { status?: unknown } | null)?.status
-
-/** The graph this tab has open now, as the rest of the app reads it. */
-function openGraphId(): string | null {
-  return getTabGraphId()
-}
-
-/**
- * The lasting notices these entries have left, by notice id, with the graph each
- * belongs to. They name events of that graph, so they go when another graph is
- * opened (as the edit history itself is reset). This listener lives at module
- * scope, not in a component, so it works whichever view is mounted.
- */
-const noticeGraph = new Map<string, string | null>()
-
-if (typeof window !== 'undefined') {
-  const onGraphSwitched = (event: globalThis.Event) => {
-    const now = (event as CustomEvent<{ graphId?: string | null }>).detail?.graphId ?? openGraphId()
-    const { errors, removeError } = useGlobalStore.getState()
-    for (const [id, graph] of noticeGraph) {
-      if (graph === now) continue
-      if (errors.some((e) => e.id === id)) removeError(id)
-      noticeGraph.delete(id)
-    }
-  }
-  window.addEventListener('graph-switched', onGraphSwitched)
-  // A hot reload evaluates this module again: do not leave the old listener.
-  import.meta.hot?.dispose(() => window.removeEventListener('graph-switched', onGraphSwitched))
-}
 
 /**
  * The restored events that still have a "weren't restored" notice, by event id,
@@ -70,7 +42,6 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
   // outlive this render, keep working.
   const { mutateAsync: deleteEvent } = useDeleteEvent()
   const { mutateAsync: restoreEvent } = useRestoreEvent()
-  const addError = useGlobalStore((state) => state.addError)
 
   return useCallback(
     async (
@@ -91,14 +62,11 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
       restoredEvents.get(event.id)?.()
       restoredEvents.delete(event.id)
 
-      // This entry's lasting notices, by id, two slots per history entry (so two
-      // events with identical text never share a notice):
-      //  - state: what is true of the event now ("is back, but 2 links weren't
-      //    restored"). Taken down only by a step that changes that state: an undo
-      //    that restores the event, or a redo that deletes it.
-      //  - failure: why the last attempt failed. Replaced on every attempt.
-      let stateSlot: string[] = []
-      let failureSlot: string[] = []
+      const tries = new Tries()
+      const notices = entryNotices(graphId)
+      const { tell } = notices
+      const clearState = () => notices.clear('state')
+      const clearFailure = () => notices.clear('failure')
       /** The event as the undo left it, with the ids of its links: what a redo may delete. */
       let left = { event, links: links.map((link) => link.id) }
       const linkCount = links.length
@@ -114,38 +82,6 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
         return known ? `"${known.description}"` : id
       }
 
-      const takeDown = (ids: string[]) => {
-        const { errors, removeError } = useGlobalStore.getState()
-        for (const id of ids) {
-          if (errors.some((e) => e.id === id)) removeError(id)
-          noticeGraph.delete(id)
-        }
-      }
-      const clearState = () => {
-        takeDown(stateSlot)
-        stateSlot = []
-      }
-      const clearFailure = () => {
-        takeDown(failureSlot)
-        failureSlot = []
-      }
-
-      /**
-       * A lasting notice for this entry, tied to the event's graph. If another
-       * graph has been opened since, it names events nobody is looking at, so
-       * it is not posted.
-       */
-      const tell = (
-        message: string,
-        kind: 'state' | 'failure',
-        type: ErrorState['type'] = 'general'
-      ) => {
-        if (openGraphId() !== graphId) return
-        const id = addError({ type, message })
-        ;(kind === 'state' ? stateSlot : failureSlot).push(id)
-        noticeGraph.set(id, graphId)
-      }
-
       record({
         description,
         // One request, which the server does whole or not at all.
@@ -156,8 +92,9 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             return false
           }
           try {
-            const { lostLinks, releasedFromArc, ...restored } = await restoreEvent({ id: event.id, ...scope })
+            const { lostLinks, releasedFromArc, ...restored } = await tries.send(() => restoreEvent({ id: event.id, ...scope }))
             left = restored
+            tries.reset()
             // A step that restores the event follows a delete, which already took
             // down what was said before, so there is nothing to clear here.
             restoredEvents.set(event.id, clearState)
@@ -184,25 +121,43 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             return true
           } catch (error) {
             if (statusOf(error) === 409) {
-              // Someone else put it back, or an older version was restored:
-              // what the undo is for is done.
+              // An undo of ours that got no answer put it back, or someone else
+              // did: what the undo is for is done. A redo may delete it as it
+              // is now.
+              const ours = tries.mayBeDone
+              try {
+                const now = await readEvent(event.id, scope)
+                if (!now) return goneSince('undo', event.description)
+                left = { event: now, links: (await linksAt(event.id, scope)).map((link) => link.id) }
+              } catch (unread) {
+                tell(`"${event.description}" is back, but it could not be read.`, 'failure', apiErrorType(unread instanceof ReadFailed ? unread.why : unread, 'network'))
+                return false
+              }
+              tries.reset()
               restoredEvents.set(event.id, clearState)
-              tell(`"${event.description}" is already back in the graph.`, 'state', 'info')
+              const lost = links.filter((link) => !left.links.includes(link.id)).length
+              if (lost > 0) tell(`"${event.description}" is back, but without ${lost} of its causal links.`, 'state')
+              else if (!ours) tell(`"${event.description}" is already back in the graph.`, 'state', 'info')
               return true
             }
             const gone = statusOf(error) === 404
+            // What will not come back must not stand before the older changes.
+            const kept = tries.keeps(error)
+            const failedTwice = !kept && Number(statusOf(error)) >= 500
+            const because = failedTwice ? `, because ${dropReason(error)}` : ''
             const why = gone
               ? 'the graph has no record of its deletion'
-              : isRefusal(error)
-                ? 'the server is busy, try again shortly'
-                : sentence(error).split(event.id).join('it')
+              : failedTwice
+                ? 'the server failed twice'
+                : isRefusal(error)
+                  ? 'the server is busy, try again shortly'
+                  : sentence(error).split(event.id).join('it')
             tell(
               `"${event.description}" could not be restored: ${why}.${gone ? '' : ' It is still in Version history.'}`,
               'failure',
               apiErrorType(error, 'network')
             )
-            // What will not come back must not stand before the older changes.
-            return isFinal(error) ? { standAside: `Nothing was undone: "${event.description}" could not be restored.` } : false
+            return kept ? false : { standAside: `Nothing was undone: "${event.description}" could not be restored${because}.` }
           }
         },
         redo: async () => {
@@ -210,25 +165,38 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
           // Restored, then changed, linked or deleted somewhere else: that is
           // not this entry's to delete. (Offline there is nothing to ask, and
           // the delete is queued, as the first one would be.)
-          const now = isOnline() ? await readEvent(event.id, scope) : undefined
-          if (now === null) return goneSince('redo', event.description)
-          const touching = now && (await linksAt(event.id, scope))
-          if (isOnline() && !(now && touching)) {
-            tell(`"${event.description}" could not be deleted again: it could not be read.`, 'failure', 'network')
-            return false
-          }
-          if (now && touching) {
+          const online = isOnline()
+          if (online) {
+            let now: Event | null
+            let touching: CausalRelationship[] = []
+            try {
+              now = await readEvent(event.id, scope)
+              if (now) touching = await linksAt(event.id, scope)
+            } catch (unread) {
+              tell(`"${event.description}" could not be deleted again: it could not be read.`, 'failure', apiErrorType(unread instanceof ReadFailed ? unread.why : unread, 'network'))
+              return false
+            }
+            if (!now) {
+              if (!tries.mayBeDone) return goneSince('redo', event.description)
+              // The last attempt deleted it, though its answer was lost.
+              tries.reset()
+              clearState()
+              restoredEvents.delete(event.id)
+              return true
+            }
+            const { event: was, links: known } = left
             const same =
-              (['description', 'actor', 'target', 'timestamp'] as const).every((field) => sameValue(field, now[field], left.event[field])) &&
-              sameValue('metadata', now.metadata ?? {}, left.event.metadata ?? {}) &&
+              (['description', 'actor', 'target', 'timestamp'] as const).every((field) => sameValue(field, now[field], was[field])) &&
+              sameValue('metadata', now.metadata ?? {}, was.metadata ?? {}) &&
               touching.every((link) => {
-                const was = links.find((other) => other.id === link.id)
-                return left.links.includes(link.id) && (!was || sameLink(link, was))
+                const before = links.find((other) => other.id === link.id)
+                return known.includes(link.id) && (!before || sameLink(link, before))
               })
             if (!same) return changedSince('redo', event.description)
           }
           try {
-            const again = await deleteEvent({ id: event.id, ...scope })
+            const again = await tries.send(() => deleteEvent({ id: event.id, ...scope }))
+            tries.reset()
             // Deleted again (or queued to be, offline): "is back, but…" no longer holds.
             clearState()
             restoredEvents.delete(event.id)
@@ -237,18 +205,22 @@ export function useUndoableEventDelete(record: (entry: EditHistoryEntry) => void
             }
             return true
           } catch (error) {
+            if (statusOf(error) === 404) return goneSince('redo', event.description)
+            if (!tries.keeps(error)) {
+              return { standAside: `Nothing was redone: "${event.description}" could not be deleted again, because ${dropReason(error)}.` }
+            }
             tell(
               `"${event.description}" could not be deleted again: ${
                 isRefusal(error) ? 'the server is busy, try again shortly' : sentence(error)
               }.`,
               'failure',
-              'network'
+              apiErrorType(error, 'network')
             )
             return false
           }
         },
       })
     },
-    [record, addError, deleteEvent, restoreEvent]
+    [record, deleteEvent, restoreEvent]
   )
 }

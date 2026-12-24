@@ -817,6 +817,29 @@ describe('axisTicks near a Date\'s lower bound', () => {
       expect(fitAxis(ticks, VAEL, room(100), [ticks[0]!.date, ticks[2]!.date], CHAR_PX)).toMatchObject({ ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' })), fitted: false })
     })
 
+    // The last label ran off the SVG's right edge ("2000" read "200").
+    it('draws an end label of an axis after 1 CE whole, and never over the one beside it', () => {
+      const YEAR = 365.25 * 86_400_000
+      for (const width of [280, 334, 700, 1300]) {
+        for (let years = 1; years < 400; years = Math.ceil(years * 1.3)) {
+          for (const over of [0, 0.02, 0.05]) {
+            const from = new Date('1900-01-01T00:00:00Z')
+            const to = new Date(+from + years * YEAR * (1 + over))
+            const { ticks } = fitAxis(place([from, to], width), null, room(width), [from, to], CHAR_PX)
+            const drawn = ticks.filter((tick) => !tick.bare).map(({ dx = 0, ...tick }) => ({ ...tick, x: tick.x + dx, slid: dx !== 0 }))
+            expect(drawn.length).toBeGreaterThanOrEqual(ticks.length - 1)
+            for (const tick of drawn) {
+              const [left, right] = labelExtent(tick, CHAR_PX)
+              expect(left).toBeGreaterThanOrEqual(ROOM.left - 0.01)
+              expect(right, `${width} ${years} ${tick.label}`).toBeLessThanOrEqual(width + ROOM.right + 0.01)
+            }
+            const ends = [drawn.slice(0, 2), drawn.slice(-2)].filter((pair) => pair.some((tick) => tick.slid))
+            for (const pair of ends) expect(overlaps(pair), `${width} ${years} ${JSON.stringify(pair)}`).toBe(false)
+          }
+        }
+      }
+    })
+
     it('never drops a tick from an axis after 1 CE', () => {
       const DAY = 86_400_000
       const spans = [DAY / 24, DAY / 2, DAY, 3 * DAY, 9.5 * DAY, 13.5 * DAY, 40 * DAY, 200 * DAY, 400 * DAY, 3 * 365 * DAY, 12 * 365 * DAY, 35 * 365 * DAY, 120 * 365 * DAY, 900 * 365 * DAY]

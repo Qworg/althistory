@@ -22,6 +22,7 @@ import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, CausalRelationshipModal } from '@/components/modals'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
@@ -239,6 +240,9 @@ export function CausalGraphView() {
     () => (selectedEventId ? filteredEvents.find((e) => e.id === selectedEventId) ?? null : null),
     [selectedEventId, filteredEvents]
   )
+  // The sheet covers the status line, and its Undo: it shows them then.
+  const inspectorIsSheet = useInspectorIsSheet()
+  const statusInSheet = selectedEventNow !== null && inspectorIsSheet
   const selectedEvent = selectedEventNow
 
   // A link can name the event to open on (`?event=<id>`), as on the timeline.
@@ -598,7 +602,7 @@ export function CausalGraphView() {
         )}
       </div>
 
-      <EditStatusBar history={editHistory} />
+      {!statusInSheet && <EditStatusBar history={editHistory} />}
 
       {/* The graph, with the selected event's inspector beside it on a wide
           screen and under it on a narrow one. */}
@@ -663,6 +667,7 @@ export function CausalGraphView() {
         )}
         {selectedEventNow && (
           <div className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl">
+            {statusInSheet && <EditStatusBar history={editHistory} className="mb-3" />}
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}

@@ -46,6 +46,27 @@ export function anchorInward<T extends Placed>(
   })
 }
 
+/**
+ * Each label centred on its tick, one that would run past `left` or `right`
+ * moved by `dx`, just far enough to stand whole inside. Where that would put
+ * it over the label beside it, its tick is `bare`: drawn without a label.
+ */
+export function slideInward<T extends Placed>(
+  ticks: readonly T[],
+  charPx: number,
+  room: { left: number; right: number }
+): Array<T & { anchor: 'middle'; dx?: number; bare?: boolean }> {
+  const extent = (tick: T | undefined) => tick && labelExtent({ x: tick.x, label: tick.label }, charPx)
+  return ticks.map((tick, i) => {
+    const [left, right] = extent(tick)!
+    const dx = left < room.left ? room.left - left : right > room.right ? room.right - right : 0
+    if (dx === 0) return { ...tick, anchor: 'middle' as const }
+    const beside = extent(ticks[dx > 0 ? i + 1 : i - 1])
+    const bare = beside !== undefined && (dx > 0 ? right + dx > beside[0] : left + dx < beside[1])
+    return { ...tick, anchor: 'middle' as const, dx, ...(bare ? { bare } : {}) }
+  })
+}
+
 /** Whether two labels, drawn with their anchors, keep the gap between them. */
 function fits(a: Placed, b: Placed, { charPx, gapPx }: LabelFit): boolean {
   return labelExtent(b, charPx)[0] - labelExtent(a, charPx)[1] >= gapPx

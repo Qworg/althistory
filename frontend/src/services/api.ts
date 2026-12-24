@@ -532,7 +532,7 @@ class APIClient {
         // Response interceptor
         this.client.interceptors.response.use(
             (response) => {
-                announceBulkWrite(response.config)
+                announceBulkWrite(response)
                 return response
             },
             (error: AxiosError) => {

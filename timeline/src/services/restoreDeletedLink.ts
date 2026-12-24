@@ -11,7 +11,7 @@ import type { CausalRelationship } from '../models/relationships';
 import { IntegrityError, NotFoundError } from '../utils/errors';
 import type { StoredCausalRelationship } from './CausalService';
 import type { Container } from '../container';
-import { findDeletion, unreadableDeletion } from './deletionHistory';
+import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 
 export interface RestoredLink {
   relationship: StoredCausalRelationship;
@@ -28,7 +28,7 @@ export async function restoreDeletedLink(
   const { eventRepository, causalService } = await container.graphScopedRepositories(graphId);
   const inHead = await graphRepository.checkoutSelected(graphId, { relationships: [linkId] });
   if (
-    inHead.relationships[linkId] ||
+    entry(inHead.relationships, linkId) ||
     (await causalService.getAllRelationships()).some((relationship) => relationship.id === linkId)
   ) {
     throw new IntegrityError(`Causal link ${linkId} is in the graph: there is nothing to restore`, 'link_exists');
@@ -44,7 +44,7 @@ export async function restoreDeletedLink(
     .catch((error: unknown) => {
       throw unreadableDeletion(graphId, what, deletion.from, error);
     });
-  const stored = before.relationships[linkId];
+  const stored = entry(before.relationships, linkId);
   if (!stored) throw unreadableDeletion(graphId, what, deletion.from);
 
   const [causeEventId, effectEventId] = [String(stored.cause_event_id), String(stored.effect_event_id)];

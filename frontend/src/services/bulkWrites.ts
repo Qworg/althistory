@@ -11,6 +11,12 @@ export interface BulkWrite {
   graphId: string | null
 }
 
+interface Response {
+  config?: Request
+  data?: unknown
+  status?: number
+}
+
 interface Request {
   method?: string
   url?: string
@@ -29,7 +35,7 @@ function bodyOf(data: unknown): Record<string, unknown> {
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
 
-/** What a request that succeeded changed, when it is one of these. */
+/** What a request changes, when it is one of these. */
 export function bulkWriteOf(request: Request | undefined): BulkWrite | null {
   if (request?.method?.toLowerCase() !== 'post') return null
   const path = (request.url ?? '').split('?')[0] ?? ''
@@ -40,15 +46,39 @@ export function bulkWriteOf(request: Request | undefined): BulkWrite | null {
     // A new graph's own import changes nothing of the one open.
     return body.mode === 'create-new' ? null : { what: 'Imported into this graph', graphId: text(body.targetGraphId) }
   }
-  if (/^\/ingest\/jobs\/[^/]+\/approve$/.test(path)) return { what: 'Added the reviewed events', graphId: null }
+  if (/^\/ingest\/jobs\/[^/]+\/approve$/.test(path)) {
+    // With a name, they went into a new graph.
+    return body.graphName === undefined ? { what: 'Added the reviewed events', graphId: scoped } : null
+  }
   if (path === '/inference/simulate') return { what: 'Added the simulated events', graphId: scoped }
   const graph = /^\/graphs\/([^/]+)\/(merge|rollback\/[^/]+)$/.exec(path)
   if (graph) return { what: graph[2] === 'merge' ? 'Merged a graph into this one' : 'Restored an earlier version', graphId: graph[1] ?? null }
   return null
 }
 
+/** The imports the server took on but has not finished, by job id: they change the graph when they end. */
+const importing = new Map<string, BulkWrite>()
+
+/** The bulk write a response says is done: a large import's is, once its job has completed. */
+function finishedBulkWrite({ config, data, status }: Response): BulkWrite | null {
+  const answer = bodyOf(data)
+  const write = bulkWriteOf(config)
+  if (write && (status === 202 || answer.async === true)) {
+    if (text(answer.jobId)) importing.set(String(answer.jobId), write)
+    return null
+  }
+  if (write) return write
+  const job = /^\/import\/jobs\/([^/]+)$/.exec((config?.url ?? '').split('?')[0] ?? '')?.[1]
+  const started = job ? importing.get(job) : undefined
+  if (!job || !started || config?.method?.toLowerCase() !== 'get') return null
+  const { status: state } = answer
+  if (state === 'completed' || state === 'failed' || state === 'cancelled') importing.delete(job)
+  // One that failed or was cancelled imported nothing.
+  return state === 'completed' ? started : null
+}
+
 /** Tells the app of it (see `useKeepGraphEditHistory`). */
-export function announceBulkWrite(request: Request | undefined): void {
-  const write = bulkWriteOf(request)
+export function announceBulkWrite(response: Response): void {
+  const write = finishedBulkWrite(response)
   if (write && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: write }))
 }

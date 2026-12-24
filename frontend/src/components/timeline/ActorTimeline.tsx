@@ -679,12 +679,13 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
                           dx={rotateTickLabels ? '-.8em' : undefined}
                           dy={rotateTickLabels ? '.15em' : '.71em'}
                           transform={rotateTickLabels ? 'rotate(-45)' : undefined}
+                          x={rotateTickLabels ? undefined : tick.dx}
                           textAnchor={rotateTickLabels ? 'end' : tick.anchor}
                           fontSize={11}
                           className="font-mono-code axis-tick"
                           style={{ fill: 'var(--text-secondary)' }}
                         >
-                          {tick.label}
+                          {tick.bare && !rotateTickLabels ? null : tick.label}
                         </text>
                       </g>
                     ))}

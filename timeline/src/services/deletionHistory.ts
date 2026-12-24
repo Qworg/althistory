@@ -5,7 +5,7 @@
 
 import type { GraphRepository } from '../repositories/GraphRepository';
 import type { EntityType } from '../models/Graph';
-import { CausalParadoxError, DataCorruptionError, NotFoundError, ValidationError } from '../utils/errors';
+import { DataCorruptionError, NotFoundError } from '../utils/errors';
 
 export interface Deletion {
   /** The version that deleted it. */
@@ -55,7 +55,7 @@ export function unreadableDeletion(
   );
 }
 
-/** Something the graph's rules refuse now, as opposed to a store that failed. */
-export function isRuleRefusal(error: unknown): error is Error {
-  return error instanceof ValidationError || error instanceof CausalParadoxError;
+/** An entity by id, where an id such as "constructor" must not find what every object has. */
+export function entry<T>(entities: Record<string, T> | undefined, id: string): T | undefined {
+  return entities && Object.prototype.hasOwnProperty.call(entities, id) ? entities[id] : undefined;
 }

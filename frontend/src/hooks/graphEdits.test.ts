@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
+import { setTabGraphId } from '@/services/activeGraph'
 import type { Arc, CausalRelationship, Event } from '@/types'
 import * as edits from './graphEdits'
 
@@ -57,6 +58,7 @@ const link = (id: string, cause: string, effect: string, over: Partial<CausalRel
 })
 
 beforeEach(() => {
+  setTabGraphId('g1')
   events.clear()
   arcs.clear()
   links.clear()
@@ -383,8 +385,6 @@ it('stands aside with a plain reason when the server will not take the change ba
   const refuse = (status: number, message: string) => vi.mocked(apiClient.events.update).mockRejectedValueOnce(Object.assign(new Error(message), { status }))
   refuse(400, 'Causal paradox detected: cause event "event_17_x" at 1700-01-01T00:00:00.000Z cannot occur after effect event "event_18_y"')
   expect(await entry.undo()).toEqual({ standAside: 'Nothing was undone: "Event e-refused" could not be changed back, because a cause would come after its effect.' })
-  refuse(500, 'Internal server error')
-  expect(await entry.undo()).toEqual(standsAside(/because Internal server error\.$/))
   // A server that is away says nothing of the change: it is kept.
   refuse(503, 'Unavailable')
   expect(await entry.undo()).toBe(false)
@@ -413,4 +413,119 @@ it('reads and writes in the graph the change was made in, whatever is open', asy
   const calls = spied.flatMap((method) => (vi.isMockFunction(method) ? method.mock.calls : []))
   expect(calls.length).toBeGreaterThan(20)
   for (const call of calls) expect(call[call.length - 1]).toEqual({ graphId: 'g1' })
+})
+
+describe('after an attempt that failed', () => {
+  const fail = (status?: number, message = 'Network Error') => Object.assign(new Error(message), { status })
+  /** Lets the next call through to the graph, and loses its answer. */
+  const loseAnswer = (method: unknown, status = 0) => {
+    const spy = vi.mocked(method as (...args: unknown[]) => Promise<unknown>)
+    const real = spy.getMockImplementation()!
+    spy.mockImplementationOnce(async (...args) => {
+      await real(...args)
+      throw fail(status)
+    })
+  }
+  const messages = () => useGlobalStore.getState().errors.map((e) => `${e.type}: ${e.message}`)
+  /** One change of each kind, made; and the call each of its steps sends. */
+  const made: Record<string, () => { entry: ReturnType<typeof edits.eventCreated>; undo: unknown; redo: unknown }> = {
+    'an edited event': () => {
+      events.set('a', event('a', { actor: 'C' }))
+      return { entry: edits.eventEdited(ctx, event('a'), event('a', { actor: 'C' }))!, undo: apiClient.events.update, redo: apiClient.events.update }
+    },
+    'a created event': () => {
+      events.set('b', event('b'))
+      events.set('a', event('a'))
+      links.set('l', link('l', 'b', 'a'))
+      return { entry: edits.eventCreated(ctx, event('a'), link('l', 'b', 'a')), undo: apiClient.events.delete, redo: apiClient.events.restore }
+    },
+    'an edited arc': () => {
+      arcs.set('r', arc('r', { name: 'New' }))
+      return { entry: edits.arcEdited(ctx, arc('r'), arc('r', { name: 'New' }))!, undo: apiClient.arcs.update, redo: apiClient.arcs.update }
+    },
+    'a created arc': () => {
+      arcs.set('r', arc('r'))
+      return { entry: edits.arcCreated(ctx, arc('r')), undo: apiClient.arcs.delete, redo: apiClient.arcs.restore }
+    },
+    'a deleted arc': () => {
+      const inside = event('in', { metadata: { arcId: 'r' } })
+      arcs.set('r', arc('r'))
+      events.set('in', inside)
+      void apiClient.arcs.delete('r')
+      return { entry: edits.arcDeleted(ctx, arc('r')), undo: apiClient.arcs.restore, redo: apiClient.arcs.delete }
+    },
+    'a drawn link': () => {
+      events.set('a', event('a'))
+      events.set('b', event('b'))
+      links.set('l', link('l', 'a', 'b'))
+      return { entry: edits.linkCreated(ctx, link('l', 'a', 'b'), 'a → b'), undo: apiClient.causal.deleteLink, redo: apiClient.causal.restoreLink }
+    },
+    'an edited link': () => {
+      links.set('l', link('l', 'a', 'b', { weight: 0.9 }))
+      return { entry: edits.linkEdited(ctx, link('l', 'a', 'b'), link('l', 'a', 'b', { weight: 0.9 }), 'a → b')!, undo: apiClient.causal.updateLink, redo: apiClient.causal.updateLink }
+    },
+  }
+  const graph = () => JSON.stringify([events, arcs, links].map((map) => [...map.values()].map((each) => ({ ...each })).sort((a, b) => (a.id < b.id ? -1 : 1))))
+
+  it.each(Object.keys(made))('takes %s that is already as wanted for done, when the answer was lost', async (kind) => {
+    const { entry, undo, redo } = made[kind]!()
+    const [there, back] = [graph(), entry.undo]
+    for (const status of [0, 503]) {
+      loseAnswer(undo, status)
+      expect(await back()).toBe(false)
+      expect(messages()).toHaveLength(1)
+      const undone = graph()
+      expect(await entry.undo()).toBe(true)
+      expect(graph()).toBe(undone)
+      expect(messages()).toEqual([])
+      loseAnswer(redo, status)
+      expect(await entry.redo()).toBe(false)
+      expect(await entry.redo()).toBe(true)
+      expect(graph()).toBe(there)
+    }
+  })
+
+  it('still leaves alone what someone else changed after the answer was lost', async () => {
+    const { entry, undo } = made['an edited event']!()
+    loseAnswer(undo)
+    await entry.undo()
+    events.set('a', event('a', { actor: 'Someone else' }))
+    expect(await entry.undo()).toEqual(standsAside(/changed elsewhere/))
+    expect(events.get('a')!.actor).toBe('Someone else')
+  })
+
+  it('takes nothing for done when nothing was sent: it was someone else', async () => {
+    const { entry } = made['a drawn link']!()
+    vi.mocked(apiClient.causal.getRelationships).mockRejectedValueOnce(fail(0))
+    expect(await entry.undo()).toBe(false)
+    links.clear()
+    expect(await entry.undo()).toEqual(standsAside(/no longer exists/))
+  })
+
+  it('deletes again what someone else brought back, as it is now', async () => {
+    const { entry } = made['a deleted arc']!()
+    await apiClient.arcs.restore('r')
+    arcs.set('r', arc('r', { name: 'Renamed meanwhile' }))
+    expect(await entry.undo()).toBe(true)
+    expect(await entry.redo()).toBe(true)
+    expect(arcs.has('r')).toBe(false)
+  })
+
+  it('keeps the entry on the first server error, and drops it on the second, saying so', async () => {
+    const { entry, undo } = made['an edited event']!()
+    const refuse = () => vi.mocked(undo as typeof apiClient.events.update).mockRejectedValueOnce(fail(500, 'The server reported an error (500). Try again; if it keeps failing, check the server log.'))
+    refuse()
+    expect(await entry.undo()).toBe(false)
+    expect(messages()).toEqual(['server: The change to "Event a" could not be undone: The server reported an error (500). Try again; if it keeps failing, check the server log.'])
+    refuse()
+    expect(await entry.undo()).toEqual(standsAside(/the server failed twice, so it was dropped/))
+    expect(messages()).toEqual([])
+  })
+
+  it('calls a lost connection a network error, not a refusal', async () => {
+    const { entry, undo } = made['an edited event']!()
+    vi.mocked(undo as typeof apiClient.events.update).mockRejectedValueOnce(fail(0))
+    await entry.undo()
+    expect(messages()[0]).toMatch(/^network: /)
+  })
 })

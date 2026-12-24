@@ -335,6 +335,16 @@ describe('taking back a deletion', () => {
     expect((await restoreLink(graph, link, both)).status).toBe(201);
   });
 
+  it('takes an id every object has for an id like any other', async () => {
+    const graph = await newGraph();
+    for (const id of ['constructor', '__proto__', 'toString']) {
+      for (const url of [`/arcs/${id}/restore`, `/causal/link/${id}/restore`, `/events/${id}/restore`]) {
+        const response = await send('post', url, graph, undefined, { ok: false });
+        expect([url, response.status]).toEqual([url, 404]);
+      }
+    }
+  });
+
   it('gives back every state of a run of deletions, taken back in turn', async () => {
     let seed = 7;
     const pick = <V>(from: V[]): V => from[(seed = (seed * 48271) % 2147483647) % from.length]!;
