@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
-import { instantScale, rescaleInstantX, type InstantScale } from '@/utils/timeScale'
-import { allowedX, plotXOf, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { instantScale, type InstantScale } from '@/utils/timeScale'
+import { allowedX, canGlide, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
@@ -252,6 +252,13 @@ const MIN_ZOOM = 0.5
 function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
   const slack = Math.abs(msApart(a.start, a.end)) / 1000
   return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
+}
+
+/** Glides (or, from very far in, jumps) back to the whole extent. */
+function zoomToWhole(svgEl: SVGSVGElement, zoom: d3.ZoomBehavior<SVGSVGElement, unknown>): void {
+  const svg = d3.select(svgEl)
+  if (canGlide(d3.zoomTransform(svgEl), d3.zoomIdentity)) svg.transition().duration(300).call(zoom.transform, d3.zoomIdentity)
+  else svg.call(zoom.transform, d3.zoomIdentity)
 }
 
 /**
@@ -646,8 +653,7 @@ const Timeline = memo(function Timeline({
     setZoomQuietly(svgEl, zoomTransformAt(x, current.k, marginLeft), quietZoomRef)
     if (x !== scaled) {
       const base = instantScale().domain([originalExtent.start, originalExtent.end]).range([0, innerWidth])
-      const [start, end] = rescaleInstantX(d3.zoomIdentity.translate(x, 0).scale(current.k), base).domain()
-      if (start && end) setVisibleTimeRange({ start, end })
+      setVisibleTimeRange(rangeShown(d3.zoomIdentity.translate(x, 0).scale(current.k), base))
     }
     // Only a change of width or margin moves it; the extent's own changes are the effect above's.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -661,10 +667,7 @@ const Timeline = memo(function Timeline({
       // Reset zoom
       setVisibleTimeRange(originalExtent)
       if (svgRef.current && zoomRef.current) {
-        const svg = d3.select(svgRef.current)
-        svg.transition()
-          .duration(300)
-          .call(zoomRef.current.transform, d3.zoomIdentity)
+        zoomToWhole(svgRef.current, zoomRef.current)
       }
     }
   }, [fitToViewTrigger, originalExtent])
@@ -1646,10 +1649,7 @@ const Timeline = memo(function Timeline({
   const handleResetZoom = useCallback(() => {
     setVisibleTimeRange(originalExtent)
     if (svgRef.current && zoomRef.current) {
-      const svg = d3.select(svgRef.current)
-      svg.transition()
-        .duration(300)
-        .call(zoomRef.current.transform, d3.zoomIdentity)
+      zoomToWhole(svgRef.current, zoomRef.current)
     }
   }, [originalExtent])
 
@@ -1691,18 +1691,9 @@ const Timeline = memo(function Timeline({
         userZoomedRef.current = !openingZoomRef.current && !(transform.k === 1 && transform.x === 0)
 
         // Calculate new domain from the ORIGINAL scale
-        const newTimeScale = rescaleInstantX(transform, zoomBaseScaleRef.current ?? baseTimeScale)
-        const newDomain = newTimeScale.domain()
-
-        setVisibleTimeRange({
-          start: newDomain[0],
-          end: newDomain[1]
-        })
-
-        onTimeRangeChangeRef.current?.(
-          { start: newDomain[0], end: newDomain[1] },
-          { atMaxZoom: atMaxZoom(transform.k) }
-        )
+        const shown = rangeShown(transform, zoomBaseScaleRef.current ?? baseTimeScale)
+        setVisibleTimeRange(shown)
+        onTimeRangeChangeRef.current?.(shown, { atMaxZoom: atMaxZoom(transform.k) })
       })
 
     // Keep a mouse pan from starting on a timeline mark: otherwise d3 calls
@@ -1776,7 +1767,7 @@ const Timeline = memo(function Timeline({
     const transform = svgRef.current ? (d3.zoomTransform(svgRef.current) as d3.ZoomTransform | undefined) : undefined
     if (!transform || !(innerWidth > 0)) return whole
     const base = instantScale().domain([whole.start, whole.end]).range([marginLeft, marginLeft + innerWidth])
-    const [start, end] = rescaleInstantX(transform, base).domain()
+    const { start, end } = rangeShown(transform, base)
     return start && end ? { start, end } : whole
   }
 
@@ -1787,7 +1778,7 @@ const Timeline = memo(function Timeline({
     const svg = d3.select(svgRef.current)
     const transform = view.k === 1 ? d3.zoomIdentity : zoomTransformAt(view.x, view.k, marginLeft)
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (animate && !reduce) svg.transition().duration(300).call(zoom.transform, transform)
+    if (animate && !reduce && canGlide(d3.zoomTransform(svgRef.current), transform)) svg.transition().duration(300).call(zoom.transform, transform)
     else svg.call(zoom.transform, transform)
   }
 

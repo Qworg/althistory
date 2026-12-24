@@ -23,8 +23,8 @@ export function paddedExtent(events: readonly Event[], arcs: readonly Arc[], cal
 const BASE_MAX_ZOOM = 20
 /** How far apart (px) the two closest events are drawn when the timeline is zoomed in all the way. */
 const SEPARATED_PX = 48
-/** No narrower than this: a transform's pixels are doubles, and past it they no longer place a mark. */
-const MAX_ZOOM_LIMIT = 2 ** 41
+/** No further than this: d3's transform is in doubles, and past it a pan would move in steps anyone can see. */
+const MAX_ZOOM_LIMIT = 2 ** 44
 
 /** The time between each moment and the next later one, in ms. */
 function gaps(moments: Array<bigint | null>): number[] {

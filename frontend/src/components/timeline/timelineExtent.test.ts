@@ -22,6 +22,14 @@ describe('maxZoomFor', () => {
     expect((closest / (span / zoomOf(events))) * 728).toBeCloseTo(48, 3)
   })
 
+  it('separates two events a minute apart in 500 million years', () => {
+    const events = [event('old', '-249999999-01-01T00:00:00.000Z'), event('far', '+250000000-01-01T00:00:00.000Z'), event('a', '1969-07-20T20:17:00.000Z'), event('b', '1969-07-20T20:18:00.000Z')]
+    const extent = paddedExtent(events, [], null)!
+    expect(msApart(extent.start, extent.end)).toBeGreaterThan(1.5e19)
+    const shown = msApart(extent.start, extent.end) / zoomOf(events)
+    expect((60_000 / shown) * 728).toBeGreaterThan(40)
+  })
+
   it('counts the length of an arc, and not two events at one moment', () => {
     const far = [event('a', '1000-01-01T00:00:00.000Z'), event('b', '2000-01-01T00:00:00.000Z'), event('twin', '2000-01-01T00:00:00.000Z')]
     expect(zoomOf(far)).toBe(20)
