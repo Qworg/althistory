@@ -254,26 +254,33 @@ describe('VersionRepository storage', () => {
     it('stores 500 edits in a small part of what whole trees took, each readable from two files', async () => {
       const repository = open(100);
       await seed(repository, 400);
-      const whole = JSON.stringify(plain.tree).length;
+      const wholeSize = JSON.stringify(plain.tree).length;
       for (let i = 0; i < 500; i++) await edit(repository, `edit ${i}`, `e${(i * 37) % 400}`);
 
       // A difference is always from a whole tree, and never more than 64 from one.
       const uses = new Map<string, number>();
+      const whole = new Set<string>();
       for (const file of treeFiles()) {
         const stored = await decodeTreeFile(fs.readFileSync(objectFile(file)));
-        if (!('base' in stored)) continue;
+        if (!('base' in stored)) {
+          whole.add(file.replace('.tree', ''));
+          continue;
+        }
         expect(stored.count).toBeLessThanOrEqual(64);
         expect('tree' in (await decodeTreeFile(fs.readFileSync(objectFile(`${stored.base}.tree`))))).toBe(true);
         uses.set(stored.base, (uses.get(stored.base) ?? 0) + 1);
       }
       expect(uses.size).toBeGreaterThan(1);
       expect(Math.max(...uses.values())).toBeLessThanOrEqual(64);
+      // Packing takes a whole tree away with the last version that needs it.
+      for (const { treeHash } of plain.versions.slice(-100)) whole.delete(treeHash);
+      expect([...whole].filter((hash) => !uses.has(hash))).toEqual([]);
 
       const sizeOf = (folder: string) =>
         fs
           .readdirSync(path.join(graphDir, folder))
           .reduce((sum, file) => sum + fs.statSync(path.join(graphDir, folder, file)).size, 0);
-      expect(sizeOf('objects') + sizeOf('packs') + sizeOf('versions')).toBeLessThan((whole * 500) / 10);
+      expect(sizeOf('objects') + sizeOf('packs') + sizeOf('versions')).toBeLessThan((wholeSize * 500) / 10);
       for (const version of [0, 1, 99, 100, 101, 250, 399, 400, 401, 463, 464, 465, 499, 500]) {
         const data = await open().checkout('g', version, { strict: true });
         expect(JSON.stringify(data)).toBe(JSON.stringify(plain.versions[version].data));

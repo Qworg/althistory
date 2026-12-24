@@ -8,8 +8,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError } from '@/utils/errors';
-import { GRAPHS_LIVE_DIRECTORY } from '@/utils/GraphContextStore';
-import { syncedSidecarPath } from '@/utils/LocalGraphStore';
 import { logger } from '@/utils/logger';
 import {
   Graph,
@@ -892,8 +890,11 @@ export class GraphRepository {
     return this.versionRepository.gc(graphId);
   }
 
-  /** What the graph takes on disk. It asks for the size of each file and reads none. */
-  async getStorage(graphId: string): Promise<GraphStorage> {
+  /**
+   * What the graph takes on disk. It asks for the size of each file and reads
+   * none. `live` names the files of its live store, under the data directory.
+   */
+  async getStorage(graphId: string, live: string[] = []): Promise<GraphStorage> {
     const none = (): StorageUse => ({ files: 0, bytes: 0 });
     const parts = { objects: none(), versions: none(), packs: none(), live: none(), other: none() };
     let sharedBytes = 0;
@@ -922,8 +923,7 @@ export class GraphRepository {
         await Promise.all(files.slice(i, i + 100).map((file) => add(part, path.join(dir, file))));
       }
     }
-    const live = path.join(this.dataDir, GRAPHS_LIVE_DIRECTORY, `${graphId}.json`);
-    for (const file of [live, syncedSidecarPath(live)]) await add(parts.live, file);
+    for (const file of live) await add(parts.live, path.join(this.dataDir, file));
 
     const all = Object.values(parts);
     return {

@@ -2,7 +2,8 @@
  * Graph Service for business logic around multi-graph management
  */
 
-import { assertSafeGraphId } from '../utils/GraphContextStore';
+import { assertSafeGraphId, GRAPHS_LIVE_DIRECTORY } from '../utils/GraphContextStore';
+import { syncedSidecarPath } from '../utils/LocalGraphStore';
 import {
   Graph,
   IGraph,
@@ -951,7 +952,8 @@ export class GraphService {
   async getStorage(graphId: string): Promise<GraphStorage> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.getStorage(graphId);
+    const live = `${GRAPHS_LIVE_DIRECTORY}/${graphId}.json`;
+    return this.graphRepository.getStorage(graphId, [live, syncedSidecarPath(live)]);
   }
 
   // Private helper methods

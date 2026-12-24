@@ -287,7 +287,7 @@ data/
   an eighth of the tree. Reading any version takes at most two tree files. In
   a graph of 4,000 events and 3,000 links, one edit adds about 12 KB of disk
   while its version is recent (most of it is three small files, a 4 KB block
-  each), and about 5 KB once it is packed; 300 edits added 5 MB. Before this,
+  each), and about 7 KB once it is packed; 500 edits added 7 MB. Before this,
   one edit added about 600 KB, and packing did not reduce it. What does not
   shrink: each entity of the current graph has its own file (a 4 KB block at
   least, so 7,000 entities take about 28 MB), and packs an older release wrote

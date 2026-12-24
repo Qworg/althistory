@@ -980,7 +980,7 @@ export class VersionRepository {
     // provided it can be read back. One that cannot is written again, whole.
     if (await this.holds(this.getObjectPath(graphId, hash), content)) return whole;
     const treePath = this.getTreePath(graphId, hash);
-    const stored = await this.readTreeFile(graphId, hash, after).then(
+    const stored = await this.readTreeFile(graphId, hash).then(
       (loaded) => loaded ?? 'absent',
       () => 'damaged' as const
     );
@@ -1393,6 +1393,14 @@ export class VersionRepository {
         try {
           // Old trees, read for the pack: not kept, so the head stays in memory.
           near = await this.loadTree(graphId, vRef.treeHash, { keep: false, near });
+          // The whole tree it is stored against, when an earlier pack's version
+          // has it: this pack holds it too, so that its file can go with the
+          // last version that needs it.
+          const { base } = near;
+          if (base && base.hash !== vRef.treeHash && !packedTrees.trees[base.hash]) {
+            const whole = JSON.stringify(base.tree);
+            if (hashOf(whole) === base.hash) packedTrees.add(base.hash, base.tree, whole);
+          }
           const content = JSON.stringify(near.tree);
           // One that is not what its name says stays where it is, for a person to look at.
           if (hashOf(content) === vRef.treeHash) packedTrees.add(vRef.treeHash, near.tree, content);

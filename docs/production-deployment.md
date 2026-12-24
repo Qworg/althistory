@@ -204,7 +204,7 @@ version head at startup; see the durability notes in
 [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
 Every edit records a version, and versions are kept for good, so `/data` grows
-with use. Plan for about 5 KB for each edit of a graph of a few thousand
+with use. Plan for about 7 KB for each edit of a graph of a few thousand
 entities (about 12 KB while it is among the last 100 to 200), and about 4 KB
 for each entity a graph holds. `GET /api/graphs/:id/storage` says what a graph
 takes. Take a copy of `/data` (with the app stopped) before an upgrade: a
