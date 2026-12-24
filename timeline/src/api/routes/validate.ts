@@ -121,13 +121,19 @@ function fieldProblems(
   const missing = required.filter((field) => !fields[field]);
   const idProblem = suppliedIdProblem(entity.id);
   const idIsText = typeof entity.id === 'string' && entity.id !== '';
+  const metadata = metadataProblem(entity.metadata);
+  // An import keeps an `arcId` that is no text, which places the event nowhere.
+  const isObject = typeof entity.metadata === 'object' && !Array.isArray(entity.metadata);
   const texts = (...problems: Array<string | undefined>) => problems.filter((text) => text !== undefined);
   return {
     refused: [
       ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
-      ...texts(metadataProblem(entity.metadata), idIsText ? undefined : idProblem),
+      ...texts(isObject ? undefined : metadata, idIsText ? undefined : idProblem),
     ],
-    writeOnly: [...overTextLimits(fields, limited), ...texts(idIsText ? idProblem : undefined)],
+    writeOnly: [
+      ...overTextLimits(fields, limited),
+      ...texts(isObject ? metadata : undefined, idIsText ? idProblem : undefined),
+    ],
   };
 }
 

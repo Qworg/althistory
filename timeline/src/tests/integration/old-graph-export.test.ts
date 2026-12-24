@@ -190,6 +190,7 @@ const cases: Array<{ name: string; added: Entry[]; rules: string[]; counts: Reco
     added: [
       event('a b/c', '1900', { metadata: { arcId: 'nope' } }),
       event('x'.repeat(300), '1901', { description: 'y'.repeat(60_000) }),
+      event('n', '1902', { metadata: { arcId: 5 } }),
       link('l/1', 'a b/c', 'x'.repeat(300), { evidence: '' }),
     ],
     rules: [],
