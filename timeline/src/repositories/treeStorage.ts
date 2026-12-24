@@ -192,7 +192,10 @@ export function treeOfPack(content: PackContent, hash: string): TreeObject | und
     Object.prototype.hasOwnProperty.call(content.trees, name) ? content.trees[name] : undefined;
   const stored = own(hash);
   if (!stored) return undefined;
-  if ('tree' in stored) return stored.tree;
+  if ('tree' in stored) {
+    if (hashOf(JSON.stringify(stored.tree)) !== hash) throw new Error(`its tree ${hash} does not match its name`);
+    return stored.tree;
+  }
   const base = own(stored.base);
   if (!base || !('tree' in base)) throw new Error(`its tree ${hash} needs tree ${stored.base}, which it does not hold`);
   const tree = applyDelta(base.tree, stored.delta);

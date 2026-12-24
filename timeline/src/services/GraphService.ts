@@ -27,7 +27,12 @@ import {
 } from '../models/Graph';
 import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
-import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
+import {
+  ResolvedGraphData,
+  EntityChanges,
+  StaleVersionError,
+  type ResolveOptions,
+} from '../repositories/VersionRepository';
 import { ValidationError, NotFoundError, GraphBeingCopiedError, DataCorruptionError } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
@@ -914,12 +919,16 @@ export class GraphService {
   }
 
   /**
-   * Get the full data for a graph
+   * Get the full data for a graph, at its head or at one version. What the
+   * version has but whose record cannot be read is left out, and is named in
+   * the `missing` the caller passes.
    */
-  async getGraphData(graphId: string, version?: number): Promise<ResolvedGraphData> {
+  async getGraphData(graphId: string, version?: number, options?: ResolveOptions): Promise<ResolvedGraphData> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.checkout(graphId, version);
+    return options
+      ? this.graphRepository.checkout(graphId, version, options)
+      : this.graphRepository.checkout(graphId, version);
   }
 
   /**

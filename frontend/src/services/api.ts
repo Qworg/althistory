@@ -1440,13 +1440,17 @@ class APIClient {
          * A graph's events as they stood at one of its versions (`GET
          * /graphs/:id/data?version=`): a branch's parent at its branch point
          * is the history the branch started from. A version's events carry no
-         * created/updated times; they read as empty.
+         * created/updated times; they read as empty. `missing` holds the ids of
+         * the events the version has but the server could not read.
          */
-        getEventsAt: async (id: string, version: number): Promise<Event[]> => {
+        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; missing: string[] }> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> } }> =
+                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>> }; missing?: Array<{ type: string; id: string }> }> =
                     await this.client.get(`/graphs/${id}/data`, { params: { version } })
-                return response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event }))
+                return {
+                    events: response.data.data.events.map((event) => ({ created_at: '', updated_at: '', ...event })),
+                    missing: (response.data.missing ?? []).flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
+                }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }

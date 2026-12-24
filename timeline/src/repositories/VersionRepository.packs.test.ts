@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -134,13 +135,14 @@ describe('VersionRepository pack lookups', () => {
   });
 
   it('reads a pack written after the index was made', async () => {
-    const missing = 'e'.repeat(64);
+    const late = { type: 'event', data: { id: 'late' } };
+    const missing = crypto.createHash('sha256').update(JSON.stringify(late)).digest('hex');
     await repository.getObject('g1', missing);
     const pack = {
       id: 'late',
       createdAt: new Date().toISOString(),
       versionRange: { start: 0, end: 0 },
-      objects: { [missing]: { type: 'event', data: { id: 'late' } } },
+      objects: { [missing]: late },
       trees: {},
       versions: [],
     };

@@ -486,7 +486,7 @@ export interface StorageUse {
 
 /** What a graph takes on disk (backups and exports are not counted). */
 export interface GraphStorage extends StorageUse {
-  /** How much of `bytes` is in files another graph uses too (a branch may share its original's records). */
+  /** How much of `bytes` is in files with other hard links (a branch's or its original's, or a backup made of links). */
   sharedBytes: number;
   parts: {
     /** Records, and the trees of the versions not packed yet. */

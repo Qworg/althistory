@@ -5,9 +5,10 @@
  * the size on disk (issue 171).
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import express, { Express } from 'express';
+import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -140,6 +141,62 @@ describe('version files stored as differences', () => {
       expect(await at(graph, version)).toEqual(versions[version]);
   });
 
+  it('makes every lost tree again from the version records: edits, a branch, a merge, rollbacks and a restore', async () => {
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const objects = path.join(dir, 'graphs', graph, 'objects');
+    const { versions: refs } = await container.versionRepository.getVersionHistory(graph, 1000);
+    expect(new Set(refs.map(({ operation }) => operation))).toContain('merge');
+    expect(new Set(refs.map(({ operation }) => operation))).toContain('rollback');
+    const before = new Map<number, unknown>();
+    for (const { version } of refs) before.set(version, await at(graph, version));
+    for (const { treeHash } of refs) {
+      await fs.rm(path.join(objects, `${treeHash}.tree`), { force: true });
+      await fs.rm(path.join(objects, `${treeHash}.json`), { force: true });
+    }
+    for (const { version, treeHash } of refs) {
+      expect(await at(graph, version)).toEqual(before.get(version));
+      const tree = await container.versionRepository.getTree(graph, treeHash);
+      expect(crypto.createHash('sha256').update(JSON.stringify(tree)).digest('hex')).toBe(treeHash);
+    }
+    expect(warnings).toHaveBeenCalled();
+    warnings.mockRestore();
+  }, 60_000);
+
+  it('names a record it cannot read, and makes no branch without it', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { versions: refs } = await container.versionRepository.getVersionHistory(graph, 1);
+    const { events } = await container.versionRepository.getTree(graph, refs[0].treeHash);
+    const file = path.join(dir, 'graphs', graph, 'objects', `${events[ids[60]]}.json`);
+    const saved = await fs.readFile(file);
+    const packs = path.join(dir, 'graphs', graph, 'packs');
+    await fs.rename(packs, `${packs}-away`);
+    await fs.mkdir(packs);
+    await fs.rm(file);
+
+    const { body } = await send('get', `/graphs/${graph}/data?version=${refs[0].version}`, graph);
+    expect(body.missing).toEqual([{ type: 'event', id: ids[60] }]);
+    expect(saidBy(body.data.events)).not.toHaveProperty(ids[60]);
+
+    const graphs = await fs.readdir(path.join(dir, 'graphs'));
+    const branch = () =>
+      request(app)
+        .post(`/api/graphs/${graph}/branch`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graph)
+        .send({ name: 'Short' });
+    const refused = await branch();
+    expect(refused.status).toBe(500);
+    expect(refused.text).toContain(`event ${ids[60]}`);
+    expect(await fs.readdir(path.join(dir, 'graphs'))).toEqual(graphs);
+
+    await fs.writeFile(file, saved);
+    await fs.rm(packs, { recursive: true });
+    await fs.rename(`${packs}-away`, packs);
+    expect((await send('get', `/graphs/${graph}/data`, graph)).body.missing).toEqual([]);
+    expect((await branch()).status).toBeLessThan(300);
+    errors.mockRestore();
+  });
+
   it('says what the graph takes on disk, in the API and the CLI', async () => {
     const { data } = (await send('get', `/graphs/${graph}/storage`, graph)).body as { data: GraphStorage };
     const parts = Object.values(data.parts);
@@ -150,7 +207,7 @@ describe('version files stored as differences', () => {
     expect(data.parts.live.files).toBeGreaterThan(0);
     expect(data.parts.packs.bytes).toBeGreaterThan(0);
 
-    // A file with two names is on disk once: it is said to be shared.
+    // A file with two names is on disk once: it is counted as shared, whoever made the link.
     const [record] = (await filesOf(graph, 'objects')).filter((file) => file.endsWith('.json'));
     const file = path.join(dir, 'graphs', graph, 'objects', record);
     await fs.link(file, path.join(dir, 'also-here.json'));

@@ -425,8 +425,9 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       sharedBytes: {
         type: 'integer',
         description:
-          "How much of `bytes` is in files another graph uses too (a branch may share its original's records): " +
-          'adding up several graphs counts these more than once, and deleting this graph does not free them.',
+          'How much of `bytes` is in files with other hard links: those a branch shares with its original, or a ' +
+          'backup made of links. Adding up several graphs counts these more than once, and deleting this graph does ' +
+          'not free them while the other links are there.',
       },
       parts: {
         type: 'object',

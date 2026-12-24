@@ -293,22 +293,38 @@ data/
   least, so 7,000 entities take about 28 MB), and packs an older release wrote
   stay as they are. `althistory graph storage <id>` and
   `GET /api/graphs/:id/storage` say what a graph takes.
-- **Damage stays where it is.** A tree is checked against its hash each time
-  it is read. A damaged or missing file is an error that names the file, never
-  an empty or a different graph, and only the versions that need the file
-  cannot be opened: one version for a difference, at most 65 for a whole tree
-  (its own and the 64 stored against it), and the versions of the pack for a
-  pack. Put back from a backup of the data directory, the file brings them
-  back.
+- **Damage stays where it is.** What is read is checked against the hash it is
+  named by. What a damaged or missing file costs depends on the file:
+  - **A tree** costs nothing as long as the version records are there. Each
+    says what it added, changed and deleted, so the tree is made again from
+    them when it is next needed, checked against its hash, written back whole
+    and logged. A new tree is stored against a whole one only after that one
+    was read back from the disk.
+  - **A version record** costs that version. The trees after it are not
+    affected; one that is damaged too can be made again only from a readable
+    tree between the two. Where that fails, opening the version is an error
+    that names the files, never an empty graph.
+  - **A pack** costs the versions in it, and the records only it holds. Once a
+    garbage collection has removed their own files, later versions can need
+    those too, but never the newest: its records keep their own files.
+  - **A record** (an event, arc, link or pressure) is left out of each version
+    that names it. `GET /api/graphs/:id/data` lists what was left out under
+    `missing`, and the timeline says so beside a branch it compares with such
+    a version. A branch, a merge, and a rollback that would have to restore the
+    record are refused. An export or a CLI `graph diff` leaves it out, and only
+    the log says so. The live store, which the app works on, has its own copy.
+
+  A file put back from a backup of the data directory brings back what it held.
 - **Going back to an older release is not supported.** This release reads
   everything older ones wrote, and does not convert it. An older release
   cannot read what this one writes: it says "Tree not found" when it opens
-  such a version, and records no new version of the graph (its edits would
-  land in the live store only). To go back, either restore a copy of
-  `LOCAL_DATA_DIR` made before the upgrade, or export each graph with this
-  release (`althistory export <id>`, or **Export** in the app) and import the
-  files into an empty data directory under the older one. An export holds the
-  graph as it is, or one version of it, not its history.
+  such a version, and records no new version of the graph. Adding or editing
+  anything then answers 500; a deletion answers 500 too, but the live store
+  has already lost the record, and no version says so. To go back, either
+  restore a copy of `LOCAL_DATA_DIR` made before the upgrade, or export each
+  graph with this release (`althistory export <id>`, or **Export** in the app)
+  and import the files into an empty data directory under the older one. An
+  export holds the graph as it is, or one version of it, not its history.
 - **Packing.** Every 100 versions, the versions older than the last 100 that
   are not yet packed are written to one new pack, in the background (the write
   that set it off is not held up, and other writes carry on). The pack is read
@@ -325,11 +341,16 @@ data/
   be read and holds everything the other does. The version history
   lists packed versions as well as loose ones. A garbage collection
   (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
-  that the head does not name, and temporary files a crash left behind.
+  that the head does not name, and temporary files a crash left behind. Only
+  the running app does it; the CLI has no command for it.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
   lock, so a collection can never run between a commit's object writes and its
-  version record, and two commits never take one version number.
+  version record, and two commits never take one version number. The lock is
+  the process's own, so never let two processes work on one data directory: the
+  CLI refuses `--direct` while an app answers on the default address, but it
+  does not see one on another port, and `ALTHISTORY_ALLOW_DIRECT=1` turns the
+  check off.
 - **A version that cannot be read** is never taken for "not there", which
   could let a commit number itself over it or a collection delete what it
   names. The error and the log say which file it is and why:

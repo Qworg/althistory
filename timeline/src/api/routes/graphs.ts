@@ -32,6 +32,7 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import type { RequestContainer } from '../../container';
 import type { IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
+import type { ResolveOptions } from '@/repositories/VersionRepository';
 
 export const graphRoutes = Router();
 
@@ -1032,7 +1033,8 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
     const { version } = req.query;
     const parsedVersion = version === undefined ? undefined : parseVersion(version);
 
-    const data = await service.getGraphData(req.params.id, parsedVersion);
+    const missing: NonNullable<ResolveOptions['missing']> = [];
+    const data = await service.getGraphData(req.params.id, parsedVersion, { missing });
 
     res.json({
       success: true,
@@ -1048,6 +1050,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
         relationships: Object.keys(data.relationships).length,
         pressures: Object.keys(data.pressures).length,
       },
+      missing,
       requestId: req.requestId,
     });
   } catch (error) {

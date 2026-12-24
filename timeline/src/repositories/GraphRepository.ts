@@ -766,13 +766,22 @@ export class GraphRepository {
     // versions, i.e. there is no fork point to recover.
     const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
 
+    // The state at the recorded fork point, whole: a record left out because it
+    // cannot be read would be missing from the branch without a word, and a
+    // merge back would take it for deleted there.
+    const missing: NonNullable<ResolveOptions['missing']> = [];
+    const sourceData = await this.checkout(sourceGraphId, forkVersion?.version, { missing });
+    if (missing.length > 0) {
+      const named = missing.slice(0, 5).map(({ type, id }) => `${type} ${id}`);
+      const more = missing.length > named.length ? ` and ${missing.length - named.length} more` : '';
+      throw new DataCorruptionError(
+        `The branch was not made: ${missing.length} of the records of graph ${sourceGraphId} cannot be read (${named.join(', ')}${more})`
+      );
+    }
+
     // Initialize version storage
     await this.versionRepository.initializeGraph(branchGraph.id);
 
-    // Copy the state at the recorded fork point
-    const sourceData = forkVersion
-      ? await this.checkout(sourceGraphId, forkVersion.version)
-      : await this.checkout(sourceGraphId);
     const changes: EntityChanges = {
       added: [],
       modified: [],

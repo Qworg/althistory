@@ -442,6 +442,7 @@ function graphData(method: string, path: string, params: URLSearchParams): Reply
         relationships: contents.relationships.length,
         pressures: pressures.length,
       },
+      missing: [],
     },
   }
 }

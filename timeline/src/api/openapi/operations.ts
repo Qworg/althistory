@@ -306,7 +306,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/data': {
-    summary: 'The contents of a graph at its head, or at one of its versions.',
+    summary:
+      'The contents of a graph at its head, or at one of its versions. Beside `data`, `missing` lists (as `{ type, id }`) ' +
+      'what the version has but could not be read, because a file of the graph is lost or damaged: it was not deleted.',
     response: 'GraphData',
     auth: 'required',
     query: [
@@ -329,7 +331,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: { 404: 'The graph does not exist.' },
   },
   'POST /api/graphs/:id/gc': {
-    summary: 'Collect the objects no version of a graph refers to any more.',
+    summary:
+      'Collect the objects no version of a graph refers to any more. `freedBytes` leaves out files with other hard ' +
+      'links, which stay on the disk under those names.',
     response: 'GenericObject',
     auth: 'required',
   },

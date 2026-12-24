@@ -78,6 +78,14 @@ describe('VersionRepository storage', () => {
   const edit = (repository: VersionRepository, note: string, id = 'e3') =>
     commit(repository, { modified: [event(id, note)] });
 
+  /** Remove the own file of every version's tree. */
+  const loseTrees = () => {
+    for (const { treeHash } of plain.versions) {
+      fs.rmSync(objectFile(`${treeHash}.json`), { force: true });
+      fs.rmSync(objectFile(`${treeHash}.tree`), { force: true });
+    }
+  };
+
   /** A graph whose tree is far too large to be stored whole for each edit. */
   const seed = async (repository: VersionRepository, size = 100) => {
     await repository.initializeGraph('g');
@@ -245,6 +253,12 @@ describe('VersionRepository storage', () => {
         expect(await readAll()).toEqual(new Map());
         await repository.gc('g');
         expect(await readAll()).toEqual(new Map());
+
+        // Every tree with its own file lost: the version records make them again, rollbacks and all.
+        const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        loseTrees();
+        expect(await readAll()).toEqual(new Map());
+        expect(warnings).toHaveBeenCalled();
       },
       60_000
     );
@@ -451,51 +465,155 @@ describe('VersionRepository storage', () => {
     };
     const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
+    /** Take files away, and put them back. */
+    const without = (...files: string[]) => {
+      const saved = files.map((file) => [file, fs.readFileSync(file)] as const);
+      for (const file of files) fs.unlinkSync(file);
+      return () => saved.forEach(([file, data]) => fs.writeFileSync(file, data));
+    };
+    const treeAt = (version: number) => objectFile(`${plain.versions[version].treeHash}.tree`);
+    const recordAt = (version: number) => path.join(graphDir, 'versions', `${version}.json`);
+
     it.each(spoil)(
-      '%s: loses only the versions that need it, and says which file',
+      '%s: a tree is made again from the version records, written back whole, and logged',
       async (_name, damage) => {
+        const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         await history();
-        const cases: Array<[at: number, lost: number[]]> = [
-          [0, range(0, 64)],
-          [1, [1]],
-          [40, [40]],
-          [64, [64]],
-          [65, range(65, 70)],
-          [69, [69]],
-        ];
-        for (const [at, lost] of cases) {
-          const { treeHash } = plain.versions[at];
-          const file = objectFile(`${treeHash}.tree`);
-          const whole = fs.readFileSync(file);
-          damage(file);
-          const failed = await readAll({ whole: Infinity });
-          expect([...failed.keys()]).toEqual(lost);
-          for (const message of failed.values()) {
-            expect(message).toContain('Tree not found');
-            expect(message).toContain(treeHash);
-          }
-          fs.writeFileSync(file, whole);
+        for (const at of [0, 1, 40, 64, 65, 69]) {
+          warnings.mockClear();
+          damage(treeAt(at));
+          expect(await readAll({ whole: Infinity })).toEqual(new Map());
+          expect(await decodeTreeFile(fs.readFileSync(treeAt(at)))).toHaveProperty('tree');
+          // Once, however many versions needed it.
+          expect(warnings).toHaveBeenCalledTimes(1);
+          expect(warnings.mock.calls[0][0]).toContain(plain.versions[at].treeHash);
         }
         expect(await readAll()).toEqual(new Map());
       },
       60_000
     );
 
-    it('refuses to build on a head it cannot read, and builds whole on one it still can', async () => {
+    it('makes a tree again past a missing version record only from a readable tree after it', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       await history();
-      const repository = open();
-      const base = objectFile(`${plain.versions[65].treeHash}.tree`);
-      const saved = fs.readFileSync(base);
-      await repository.getHeadTree('g');
-      fs.unlinkSync(base);
-      await expect(open().commit('g', changes({ deleted: [{ type: 'event', id: 'e1' }] }), 'delete')).rejects.toThrow(
-        /difference from another tree that cannot be read/
+      // Version 40 from the tree of version 39; version 0, and all stored against it, from its own record.
+      let restore = without(recordAt(20), treeAt(40), treeAt(0));
+      let failed = await readAll({ whole: Infinity });
+      expect([...failed.keys()]).toEqual([20]);
+      expect(failed.get(20)).toContain('Version 20 not found');
+      restore();
+
+      // Nothing readable between the record that is gone and the trees that need the one that is.
+      restore = without(recordAt(65), treeAt(65));
+      failed = await readAll({ whole: Infinity });
+      expect([...failed.keys()]).toEqual(range(65, 70));
+      expect(failed.get(68)).toContain('Tree not found');
+      expect(failed.get(68)).toContain(plain.versions[65].treeHash);
+      expect(failed.get(68)).toContain('the record of version 65 is missing');
+      await expect(open().commit('g', changes({ modified: [event('e1', 'x')] }), 'update')).rejects.toThrow(
+        'the record of version 65 is missing'
       );
-      // This one has the head in memory: what it writes does not lean on the lost file.
-      await edit(repository, 'after the loss');
-      expect([...(await readAll()).keys()]).toEqual(range(65, 70));
-      fs.writeFileSync(base, saved);
+      restore();
       expect(await readAll()).toEqual(new Map());
+    });
+
+    it('does not take a tree the records do not lead to', async () => {
+      await history();
+      const ref = JSON.parse(fs.readFileSync(recordAt(30), 'utf-8'));
+      ref.changes.modified[0].hash = 'f'.repeat(64);
+      const restore = without(treeAt(30), recordAt(30));
+      fs.writeFileSync(recordAt(30), JSON.stringify(ref));
+      const failed = await readAll({ whole: Infinity });
+      expect([...failed.keys()]).toEqual([30]);
+      expect(failed.get(30)).toContain('do not lead to it');
+      restore();
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('makes a tree again once for readers at the same time, and gives it when it cannot be written back', async () => {
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await history();
+      const read = () => {
+        const [one, two] = [open(), open()];
+        return Promise.all(
+          range(1, 30).map((version) => (version % 2 ? one : two).checkoutSelected('g', version, { events: ['e1'] }))
+        );
+      };
+      fs.unlinkSync(treeAt(0));
+      await read();
+      expect(warnings).toHaveBeenCalledTimes(1);
+
+      fs.unlinkSync(treeAt(0));
+      const write = vi.spyOn(fs.promises, 'writeFile').mockRejectedValue(new Error('ENOSPC'));
+      await read();
+      write.mockRestore();
+      expect(fs.existsSync(treeAt(0))).toBe(false);
+      expect(String(errors.mock.calls[0][0])).toContain('could not be written back: ENOSPC');
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('stores nothing against a whole tree whose file it cannot read back', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await history();
+      // Running, with the head in memory, when the file of its whole tree is damaged.
+      const repository = open();
+      await edit(repository, 'before');
+      const restore = without(treeAt(65));
+      fs.writeFileSync(treeAt(65), 'damaged');
+      for (let i = 0; i < 10; i++) await edit(repository, `after ${i}`);
+      expect(await decodeTreeFile(fs.readFileSync(treeAt(72)))).toHaveProperty('tree');
+      expect(await decodeTreeFile(fs.readFileSync(treeAt(73)))).toMatchObject({ base: plain.versions[72].treeHash });
+      // Even with the record of version 65 gone, only what was stored before the damage is lost.
+      const putBack = without(recordAt(65));
+      expect([...(await readAll({ whole: Infinity })).keys()]).toEqual(range(65, 71));
+      putBack();
+      // With it, nothing is, and a restarted app goes on.
+      await edit(open(), 'restarted');
+      expect(await readAll()).toEqual(new Map());
+      restore();
+    });
+
+    it('checks a tree kept as .json, and reads past a wrong one', async () => {
+      const warnings = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      await history();
+      const wrong = JSON.stringify({ events: {}, arcs: {}, relationships: {}, pressures: {} });
+      const beside = (version: number) => objectFile(`${plain.versions[version].treeHash}.json`);
+      for (const version of [0, 40, 70]) fs.writeFileSync(beside(version), wrong);
+      expect(await readAll({ whole: Infinity })).toEqual(new Map());
+      expect(warnings).not.toHaveBeenCalled();
+
+      // A version with the content of version 0 puts the right text there.
+      await commit(open(), { modified: range(0, 6).map((i) => event(`e${i}`, 'as written')) });
+      expect(fs.readFileSync(beside(0), 'utf-8')).toBe(JSON.stringify(plain.tree));
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('makes a small tree again too, under its old name', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const repository = open();
+      await seed(repository, 3);
+      for (let i = 0; i < 4; i++) await edit(repository, `edit ${i}`, 'e1');
+      const file = objectFile(`${plain.versions[2].treeHash}.json`);
+      fs.writeFileSync(file, JSON.stringify({ events: {}, arcs: {}, relationships: {}, pressures: {} }));
+      expect(await readAll()).toEqual(new Map());
+      expect(sha(JSON.parse(fs.readFileSync(file, 'utf-8')))).toBe(plain.versions[2].treeHash);
+      expect(treeFiles()).toEqual([]);
+    });
+
+    it('takes no record for another whose file holds something else', async () => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const repository = open();
+      await seed(repository);
+      const fileOf = (id: string) => objectFile(`${sha({ type: 'event', data: event(id, 'as written').data })}.json`);
+      fs.copyFileSync(fileOf('e1'), fileOf('e2'));
+      await expect(open().checkout('g', 0, { strict: true })).rejects.toThrow('event e2');
+      const missing: Array<{ type: EntityType; id: string }> = [];
+      expect((await open().checkout('g', 0, { missing })).events).not.toHaveProperty('e2');
+      expect(missing).toEqual([{ type: 'event', id: 'e2' }]);
+      expect(errors).not.toHaveBeenCalled();
+      await open().checkout('g', 0);
+      expect(String(errors.mock.calls[0][0])).toContain('1 records of graph g cannot be read');
     });
 
     it('writes a damaged tree again when a version has the same content', async () => {
@@ -510,27 +628,51 @@ describe('VersionRepository storage', () => {
     });
 
     it('collects nothing while it cannot tell what a tree needs', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       await history();
-      const file = objectFile(`${plain.versions[40].treeHash}.tree`);
-      fs.writeFileSync(file, 'damaged');
-      const before = fs.readdirSync(path.join(graphDir, 'objects')).length;
-      await expect(open().gc('g')).rejects.toThrow(`${plain.versions[40].treeHash}.tree cannot be read`);
-      expect(fs.readdirSync(path.join(graphDir, 'objects'))).toHaveLength(before);
-      fs.unlinkSync(file);
+      // One that can be made again is, and is no reason to refuse.
+      fs.writeFileSync(treeAt(30), 'damaged');
       await open().gc('g');
-      expect([...(await readAll()).keys()]).toEqual([40]);
+      expect(await readAll()).toEqual(new Map());
+
+      const restore = without(recordAt(65), treeAt(65));
+      fs.writeFileSync(treeAt(65), 'damaged');
+      const before = fs.readdirSync(path.join(graphDir, 'objects')).length;
+      await expect(open().gc('g')).rejects.toThrow(/cannot be read/);
+      expect(fs.readdirSync(path.join(graphDir, 'objects'))).toHaveLength(before);
+      restore();
+      await open().gc('g');
+      expect(await readAll()).toEqual(new Map());
+    });
+
+    it('counts as freed only what no other link holds', async () => {
+      const repository = open();
+      await seed(repository);
+      await repository.gc('g');
+      const orphan = objectFile(`${'0'.repeat(64)}.json`);
+      const linked = objectFile(`${'1'.repeat(64)}.json`);
+      fs.writeFileSync(orphan, 'x'.repeat(50));
+      fs.writeFileSync(linked, 'x'.repeat(70));
+      fs.linkSync(linked, path.join(dir, 'backup.json'));
+      expect(await repository.gc('g')).toMatchObject({ freedBytes: 50 });
+      expect(fs.existsSync(linked)).toBe(false);
+      expect(fs.readFileSync(path.join(dir, 'backup.json'), 'utf-8')).toHaveLength(70);
     });
 
     it('packs the versions around a lost tree, and removes nothing it did not pack', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
       await history();
-      const file = objectFile(`${plain.versions[0].treeHash}.tree`);
-      const saved = fs.readFileSync(file);
-      fs.writeFileSync(file, 'damaged');
-      await open().packVersions('g', 0, 66);
+      const restore = without(recordAt(0), treeAt(0));
+      await open().packVersions('g', 1, 66);
       expect([...(await readAll()).keys()]).toEqual(range(0, 64));
-      // Put back from a backup, it brings them all back.
-      fs.writeFileSync(file, saved);
+      // Put back from a backup, they bring them all back.
+      restore();
+      expect(await readAll()).toEqual(new Map());
+
+      // With its record, a lost tree is made again and packed like any other.
+      fs.unlinkSync(treeAt(68));
+      await open().packVersions('g', 67, 69);
       expect(await readAll()).toEqual(new Map());
     });
 
@@ -550,7 +692,8 @@ describe('VersionRepository storage', () => {
       expect((await open().getVersionHistory('g', 100)).versions).toHaveLength(46);
       let failed = await readAll();
       expect([...failed.keys()]).toEqual(range(11, 20));
-      expect(failed.get(15)).toContain('Tree not found');
+      // Their trees are made again from the records; the events only the pack has are lost.
+      expect(failed.get(15)).toMatch(/names event e\d+, whose object \w+ cannot be read/);
       expect(errors.mock.calls.some(([message]) => String(message).includes(pack))).toBe(true);
       await expect(open().gc('g')).rejects.toThrow(pack);
 
