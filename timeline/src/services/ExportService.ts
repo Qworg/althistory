@@ -14,6 +14,8 @@ import { ResolvedGraphData } from '../repositories/VersionRepository';
 import { type ExportAdjustments, type SettledGraph, missingGraphs, settleGraph } from './exportable';
 import { ExportFilters } from '../models/AsyncJob';
 import { NotFoundError } from '../utils/errors';
+import { withoutImportStamps } from '../utils/importStamps';
+import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { createLogger, ILogger } from '../utils/logger';
 import { rangeBound } from '../utils/rangeBound';
 import { assertSafeGraphId } from '../utils/GraphContextStore';
@@ -263,10 +265,10 @@ const DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD = 10_000;
 /**
  * Service for exporting graph data
  */
-/** A filter's range on the axis; null where a bound names no time (which matches nothing). */
+/** A filter's range on the axis: undefined where an end is left open, null where it names no time (which matches nothing). */
 interface FilterRange {
-  start: AxisTime | null;
-  end: AxisTime | null;
+  start: AxisTime | null | undefined;
+  end: AxisTime | null | undefined;
 }
 
 /** An arc's parent: its own field, or the `parentArcId` its metadata records. */
@@ -275,6 +277,16 @@ function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   const recorded =
     metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).parentArcId : undefined;
   return typeof recorded === 'string' && recorded ? recorded : null;
+}
+
+/** Whether a range that begins at `start` (open when absent) has begun by `moment`. */
+function startsBy(start: AxisTime | null | undefined, moment: AxisTime): boolean {
+  return start === undefined || (start !== null && start <= moment);
+}
+
+/** Whether a range that ends at `end` (open when absent) has not ended before `moment`. */
+function endsFrom(end: AxisTime | null | undefined, moment: AxisTime): boolean {
+  return end === undefined || (end !== null && end >= moment);
 }
 
 export class ExportService {
@@ -337,14 +349,17 @@ export class ExportService {
       // which entities survive. Reading is unavoidable -- `checkout` loads the
       // tree either way -- while the guard exists to stop this method building
       // the *document*, which is the allocation on top of the tree.
-      data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
+      data = this.withoutStamps(
+        await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+        options
+      );
       scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
       // the guard runs before the tree is loaded.
       estimatedSize = await this.estimateExportSize(options);
-      data = await this.graphRepository.checkout(options.graphId, versionRef?.version);
+      data = this.withoutStamps(await this.graphRepository.checkout(options.graphId, versionRef?.version), options);
       scoped = data;
     }
 
@@ -530,7 +545,10 @@ export class ExportService {
     }
 
     const versionRef = await this.resolveVersionRef(options);
-    const data = await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version);
+    const data = this.withoutStamps(
+      await this.graphRepository.checkout(options.graphId, versionRef?.version ?? options.version),
+      options
+    );
 
     const { data: scoped, adjustments } = await this.settle(
       options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
@@ -837,9 +855,11 @@ export class ExportService {
     // The range on the axis, exactly: a double cannot order moments a second
     // apart past ±285,000 years. An end without a time is the whole of the
     // day, month or year it names.
+    const bound = (value: string | undefined, edge: 'start' | 'end') =>
+      value === undefined ? undefined : toAxisTime(rangeBound(value, edge, calendar));
     const range = filters.timeRange && {
-      start: toAxisTime(rangeBound(filters.timeRange.start, 'start', calendar)),
-      end: toAxisTime(rangeBound(filters.timeRange.end, 'end', calendar)),
+      start: bound(filters.timeRange.start, 'start'),
+      end: bound(filters.timeRange.end, 'end'),
     };
     const result: ResolvedGraphData = {
       events: {},
@@ -848,33 +868,42 @@ export class ExportService {
       pressures: {},
     };
 
+    // Each arc's parent, and which arcs are asked for: those named, or with
+    // no arc named, the ones the range overlaps. With the events chosen some
+    // other way, only the arcs those events need.
+    const parents = new Map(
+      Object.entries(data.arcs).map(([id, arc]) => {
+        const { parent_arc_id: parent, metadata } = arc as Record<string, unknown>;
+        return [id, parentArcIdOf(parent, metadata)] as const;
+      })
+    );
+    const named = filters.arcIds?.length ? new Set(filters.arcIds) : undefined;
+    const byEvent = Boolean(filters.actors?.length || filters.targets?.length || filters.eventIds?.length);
+
     // Filter events
     for (const [id, event] of Object.entries(data.events)) {
-      if (this.eventMatchesFilters(event as Record<string, unknown>, filters, range)) {
+      const record = event as Record<string, unknown>;
+      if (named && !arcsOfEvent(record.metadata).some((arcId) => named.has(arcId))) continue;
+      if (this.eventMatchesFilters(record, filters, range)) {
         result.events[id] = event;
       }
     }
 
-    // Filter arcs
+    // Filter arcs. An event comes with its arcs, and an arc with its
+    // ancestors: the importer refuses an arc whose parent is not in the
+    // document, so without them a filtered export could not be imported (#81).
+    const kept = arcsNeededBy(
+      Object.values(result.events).map((event) => (event as Record<string, unknown>).metadata),
+      parents
+    );
     for (const [id, arc] of Object.entries(data.arcs)) {
-      if (this.arcMatchesFilters(arc as Record<string, unknown>, filters, range)) {
-        result.arcs[id] = arc;
+      if (named ? !named.has(id) : byEvent) continue;
+      if (this.arcOverlapsRange(arc as Record<string, unknown>, range)) {
+        for (const needed of arcsNeededBy([{ arcId: id }], parents)) kept.add(needed);
       }
     }
-
-    // An arc comes with its ancestors: the importer refuses an arc whose
-    // parent is not in the document, so without them a filtered export could
-    // not be imported again (#81).
-    for (const id of Object.keys(result.arcs)) {
-      const seen = new Set<string>([id]);
-      let arc = result.arcs[id] as Record<string, unknown>;
-      for (;;) {
-        const parentId = parentArcIdOf(arc.parent_arc_id, arc.metadata);
-        if (parentId === null || seen.has(parentId) || data.arcs[parentId] === undefined) break;
-        seen.add(parentId);
-        result.arcs[parentId] = data.arcs[parentId];
-        arc = data.arcs[parentId] as Record<string, unknown>;
-      }
+    for (const [id, arc] of Object.entries(data.arcs)) {
+      if (kept.has(id)) result.arcs[id] = arc;
     }
 
     // Keep relationships that reference included events
@@ -925,9 +954,7 @@ export class ExportService {
     // Check time range
     if (range) {
       const timestamp = toAxisTime(event.timestamp);
-      const { start, end } = range;
-
-      if (timestamp === null || start === null || end === null || timestamp < start || timestamp > end) {
+      if (timestamp === null || !startsBy(range.start, timestamp) || !endsFrom(range.end, timestamp)) {
         return false;
       }
     }
@@ -949,32 +976,26 @@ export class ExportService {
     return true;
   }
 
-  private arcMatchesFilters(
-    arc: Record<string, unknown>,
-    filters: ExportFilters,
-    range: FilterRange | undefined
-  ): boolean {
-    // Check specific arc IDs
-    if (filters.arcIds && filters.arcIds.length > 0) {
-      if (!filters.arcIds.includes(arc.id as string)) {
-        return false;
+  /** Whether an arc and the range asked for have a moment in common; an end left out is open. */
+  private arcOverlapsRange(arc: Record<string, unknown>, range: FilterRange | undefined): boolean {
+    if (!range) return true;
+    const arcStart = toAxisTime(arc.start_time);
+    const arcEnd = toAxisTime(arc.end_time);
+    if (arcStart === null || arcEnd === null) return false;
+    return startsBy(range.start, arcEnd) && endsFrom(range.end, arcStart);
+  }
+
+  /** The graph's data without what an import wrote about itself in it (see `importStamps.ts`). */
+  private withoutStamps(data: ResolvedGraphData, options: Pick<ExportOptions, 'includeProvenance'>): ResolvedGraphData {
+    const strip = (entities: ResolvedGraphData['events']): ResolvedGraphData['events'] => {
+      const stripped: ResolvedGraphData['events'] = { ...entities };
+      for (const [id, entity] of Object.entries(entities)) {
+        const metadata = withoutImportStamps(entity.metadata, options.includeProvenance);
+        if (metadata !== entity.metadata) stripped[id] = { ...entity, metadata };
       }
-    }
-
-    // Check time range (arc must overlap with filter range)
-    if (range) {
-      const arcStart = toAxisTime(arc.start_time);
-      const arcEnd = toAxisTime(arc.end_time);
-      const { start: filterStart, end: filterEnd } = range;
-      if (arcStart === null || arcEnd === null || filterStart === null || filterEnd === null) return false;
-
-      // Arc overlaps if it starts before filter ends and ends after filter starts
-      if (arcEnd < filterStart || arcStart > filterEnd) {
-        return false;
-      }
-    }
-
-    return true;
+      return stripped;
+    };
+    return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
   }
 
   private convertToExportFormat(data: ResolvedGraphData): ExportData {
@@ -1224,10 +1245,11 @@ export class ExportService {
           // recursive, and the reference metadata of the embedded copy is not
           // part of the format for it.
           const ignoredRefs: CrossGraphRef[] = [];
+          const own = { ...raw, metadata: withoutImportStamps(raw.metadata) };
           embedded =
             ref.referencedEntityType === 'event'
-              ? this.convertEvent(ref.referencedEntityId, raw, ignoredRefs)
-              : this.convertArc(ref.referencedEntityId, raw, ignoredRefs);
+              ? this.convertEvent(ref.referencedEntityId, own, ignoredRefs)
+              : this.convertArc(ref.referencedEntityId, own, ignoredRefs);
           converted.set(entityKey, embedded);
         }
 

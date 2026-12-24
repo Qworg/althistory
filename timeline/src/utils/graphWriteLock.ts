@@ -44,6 +44,11 @@ const held = new AsyncLocalStorage<Turn>();
 /** The end of each graph's queue: settles (never rejects) when the last write in it ends. */
 const tails = new Map<string, Promise<void>>();
 
+/** For a test that plays a server killed in the middle of a write: the turns it held end with its process. */
+export function forgetGraphWrites(): void {
+  tails.clear();
+}
+
 function holds(graphId: string): boolean {
   for (let turn = held.getStore(); turn; turn = turn.outer) {
     if (turn.graphId === graphId && turn.active) return true;
@@ -58,29 +63,43 @@ function configuredWaitMs(): number {
   return loadConfig().performance.graphWriteWaitMs ?? DEFAULT_WAIT_MS;
 }
 
+export interface GraphWriteOptions {
+  /** The limit on the wait of a caller that has no request (a stream's message). */
+  maxWaitMs?: number;
+  /** Aborted to give up the wait (a job that was cancelled): rejects with its reason. A turn that has begun is not ended by it. */
+  signal?: AbortSignal;
+}
+
 /** Wait for the writes before this one, within the limits a caller that is waited on has. */
 function waitTurn(
   graphId: string,
   previous: Promise<void>,
   budget: RequestBudget | null,
-  maxWaitMs: number | undefined
+  { maxWaitMs, signal }: GraphWriteOptions
 ): Promise<void> {
   // Nobody waits for a request that has its answer: what it left running is a job.
   const limit = maxWaitMs ?? (budget && !budget.isAnswered ? configuredWaitMs() : undefined);
-  if (limit === undefined) return previous;
+  if (limit === undefined && !signal) return previous;
   return new Promise<void>((resolve, reject) => {
     const settle = (end: () => void): void => {
       clearTimeout(timer);
       budget?.abandoned.removeEventListener('abort', leave);
+      signal?.removeEventListener('abort', stop);
       end();
     };
     const leave = (): void => settle(() => reject(budget!.abandoned.reason));
-    const timer = setTimeout(() => {
-      // Answered since (a 202): it is a job now, and waits on.
-      if (maxWaitMs === undefined && budget?.isAnswered) return;
-      settle(() => reject(new GraphBusyError(graphId, Math.max(1, Math.ceil(limit / 1000)))));
-    }, limit);
+    const stop = (): void => settle(() => reject(signal!.reason));
+    const timer =
+      limit === undefined
+        ? undefined
+        : setTimeout(() => {
+            // Answered since (a 202): it is a job now, and waits on.
+            if (maxWaitMs === undefined && budget?.isAnswered) return;
+            settle(() => reject(new GraphBusyError(graphId, Math.max(1, Math.ceil(limit / 1000)))));
+          }, limit);
     if (budget?.abandoned.aborted) return leave();
+    if (signal?.aborted) return stop();
+    signal?.addEventListener('abort', stop, { once: true });
     budget?.abandoned.addEventListener('abort', leave, { once: true });
     void previous.then(() => settle(resolve));
   });
@@ -88,13 +107,12 @@ function waitTurn(
 
 /**
  * Run `fn` as the only write on the graph. A request that ran out of time
- * writes nothing (`checkpoint`), as its 408 says. `maxWaitMs` limits the wait
- * of a caller that has no request (a stream's message).
+ * writes nothing (`checkpoint`), as its 408 says.
  */
 export async function withGraphWrite<T>(
   graphId: string,
   fn: () => Promise<T>,
-  options: { maxWaitMs?: number } = {}
+  options: GraphWriteOptions = {}
 ): Promise<T> {
   if (holds(graphId)) return fn();
   const previous = tails.get(graphId);
@@ -111,7 +129,7 @@ export async function withGraphWrite<T>(
     const budget = currentBudget();
     budget?.pause();
     try {
-      await waitTurn(graphId, previous, budget, options.maxWaitMs);
+      await waitTurn(graphId, previous, budget, options);
     } catch (error) {
       // Its place in the queue goes when the writes before it are done, so the next still waits for them.
       void previous.then(end);

@@ -101,11 +101,31 @@ export interface MaterializeResult {
   warnings?: string[];
 }
 
+/** Lets the job that rebuilds a graph follow the rebuild, and stop it. */
+export interface MaterializeControl {
+  /** Called before each entity is written. Throwing stops the rebuild, which leaves the live store half written. */
+  onProgress?(done: number, total: number): void;
+  /**
+   * Let other requests run now and then. In local mode a rebuild never waits
+   * for anything outside the process, so without this no request (a cancel, a
+   * status poll) is answered until it ends. Only for a graph nothing can open
+   * yet: any other would be read half built.
+   */
+  yieldToOthers?: boolean;
+}
+
 /**
  * Called after an operation replaced a graph's version head. `reason` names the
  * operation, for the live change feed; a caller that does not say is `sync`.
  */
-export type HeadReplacedHook = (graphId: string, reason?: ReplacedReason) => Promise<void>;
+export type HeadReplacedHook = (
+  graphId: string,
+  reason?: ReplacedReason,
+  control?: MaterializeControl
+) => Promise<void>;
+
+/** How long a rebuild that yields runs between two yields. */
+const YIELD_EVERY_MS = 20;
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
@@ -193,17 +213,25 @@ export class LiveStoreSyncService {
     return report;
   }
 
-  async materialize(graphId: string, reason: ReplacedReason = 'sync'): Promise<MaterializeResult> {
+  async materialize(
+    graphId: string,
+    reason: ReplacedReason = 'sync',
+    control?: MaterializeControl
+  ): Promise<MaterializeResult> {
     // No write lands while the live store is replaced: it would be cleared
     // away, or written to a store half of the old graph and half of the new.
     // (The operation that replaced the head usually holds the turn already.)
-    return withGraphWrite(graphId, () => this.materializeNow(graphId, reason));
+    return withGraphWrite(graphId, () => this.materializeNow(graphId, reason, control));
   }
 
-  private async materializeNow(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
+  private async materializeNow(
+    graphId: string,
+    reason: ReplacedReason,
+    control?: MaterializeControl
+  ): Promise<MaterializeResult> {
     const previous = this.inFlight.get(graphId);
     const run = (previous ? previous.catch(() => undefined) : Promise.resolve()).then(() =>
-      this.replace(graphId, reason)
+      this.replace(graphId, reason, control)
     );
     this.inFlight.set(graphId, run);
     try {
@@ -219,7 +247,11 @@ export class LiveStoreSyncService {
    * record which version it then holds, so a restart can tell whether it
    * still matches the head (#56).
    */
-  private async replace(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
+  private async replace(
+    graphId: string,
+    reason: ReplacedReason,
+    control?: MaterializeControl
+  ): Promise<MaterializeResult> {
     try {
       // Recorded first, before the head is read or anything is deleted, so a
       // rebuild cut short at any point after this is found and finished
@@ -228,7 +260,7 @@ export class LiveStoreSyncService {
       await this.config.markers?.begin(graphId, reason);
       const result = await deferLiveStoreSaves(async () => {
         const version = this.config.headVersion ? await this.config.headVersion(graphId) : undefined;
-        const rebuilt = await this.rebuild(graphId, reason);
+        const rebuilt = await this.rebuild(graphId, reason, control);
         if (version !== undefined) await this.config.markSynced?.(graphId, version);
         return rebuilt;
       });
@@ -343,7 +375,11 @@ export class LiveStoreSyncService {
     return outcome;
   }
 
-  private async rebuild(graphId: string, reason: ReplacedReason): Promise<MaterializeResult> {
+  private async rebuild(
+    graphId: string,
+    reason: ReplacedReason,
+    control?: MaterializeControl
+  ): Promise<MaterializeResult> {
     const missing: Array<{ type: string; id: string }> = [];
     const tree = await this.config.checkout(graphId, { missing });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
@@ -356,11 +392,23 @@ export class LiveStoreSyncService {
         result.skipped.push({ type, id, reason: 'its object in the version store cannot be read' });
       }
     }
+    const total =
+      Object.keys(tree.arcs).length + Object.keys(tree.events).length + Object.keys(tree.relationships).length;
+    let done = 0;
+    let yieldedAt = Date.now();
+    const step = async (): Promise<void> => {
+      control?.onProgress?.(done++, total);
+      if (control?.yieldToOthers && Date.now() - yieldedAt >= YIELD_EVERY_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        yieldedAt = Date.now();
+      }
+    };
     const spans = new Map<string, { name: string; start: Date; end: Date; parent: string | null }>();
     /** The events written, which a link may join. */
     const written = new Set<string>();
 
     for (const [id, data] of Object.entries(tree.arcs)) {
+      if (control) await step();
       const start = asDate(data.start_time);
       const end = asDate(data.end_time);
       const name = asString(data.name);
@@ -411,6 +459,7 @@ export class LiveStoreSyncService {
     }
 
     for (const [id, data] of Object.entries(tree.events)) {
+      if (control) await step();
       const timestamp = asDate(data.timestamp);
       const description = asString(data.description);
       const actor = asString(data.actor);
@@ -432,6 +481,7 @@ export class LiveStoreSyncService {
     }
 
     for (const [id, data] of Object.entries(tree.relationships)) {
+      if (control) await step();
       const cause = asString(data.cause_event_id);
       const effect = asString(data.effect_event_id);
       if (!cause || !effect) {

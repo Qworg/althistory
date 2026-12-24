@@ -19,12 +19,14 @@ import {
   ImportMode,
   ConflictResolution,
   ImportOptions,
+  ImportServiceConfig,
   MAX_IMPORT_SIZE_BYTES,
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import { AlthistoryExport } from '../../services/ExportService';
-import { GraphBeingCopiedError, NotFoundError, ValidationError } from '../../utils/errors';
+import { GraphBeingCopiedError, ValidationError } from '../../utils/errors';
 import { createLogger } from '../../utils/logger';
+import { detachedFromRequest } from '../../utils/requestBudget';
 import { sendError } from '../errorResponse';
 import { assertSafeGraphId } from '../../utils/GraphContextStore';
 
@@ -42,6 +44,10 @@ export interface ImportRouterConfig {
   dataDir: string;
   /** Brings a graph's live store up to its version head after an import. */
   onHeadReplaced?: HeadReplacedHook;
+  /** Remove every live entity of a graph (a new graph whose import stopped or failed). */
+  clearLiveStore?: ImportServiceConfig['clearLiveStore'];
+  /** Announce a graph an import made. */
+  onGraphCreated?: ImportServiceConfig['onGraphCreated'];
   /** Disable rate limiting (for testing) */
   disableRateLimit?: boolean;
   /** Rate limit max requests per minute */
@@ -107,8 +113,6 @@ if (rateLimitCleanupInterval.unref) {
 // FIX: Added callback support for async job completion
 interface ImportLockInfo {
   startedAt: number;
-  jobId?: string;
-  onComplete?: () => void;
 }
 const activeImports = new Map<string, ImportLockInfo>();
 // FIX #10: Use a proper mutex for lock acquisition to prevent race conditions
@@ -262,15 +266,6 @@ async function releaseImportLock(graphId: string): Promise<void> {
   locksBeingReleased.add(graphId);
 
   try {
-    // FIX #1: Call completion callback if registered
-    if (lockInfo.onComplete) {
-      try {
-        lockInfo.onComplete();
-      } catch (error) {
-        logger.warn('Error in lock completion callback', { graphId, error });
-      }
-    }
-
     activeImports.delete(graphId);
 
     // FIX #6: Release distributed lock if provider is set
@@ -284,16 +279,6 @@ async function releaseImportLock(graphId: string): Promise<void> {
   } finally {
     // Always remove from tracking set
     locksBeingReleased.delete(graphId);
-  }
-}
-
-/**
- * FIX #1: Register a callback for when an async import completes
- */
-function registerLockCompletionCallback(graphId: string, callback: () => void): void {
-  const lockInfo = activeImports.get(graphId);
-  if (lockInfo) {
-    lockInfo.onComplete = callback;
   }
 }
 
@@ -722,13 +707,44 @@ function manualResolutionsOf(value: unknown): ImportOptions['manualResolutions']
   return value as ImportOptions['manualResolutions'];
 }
 
+/**
+ * The body of an import or its preview, whose `data` is the document. The
+ * document sent as the body itself has a `data` of its own, which read as a
+ * document without a version: said plainly instead.
+ */
+function documentBody(body: Record<string, unknown> | undefined) {
+  if (body && typeof body.version === 'string' && body.metadata !== undefined) {
+    throw new ValidationError(
+      'Send the export document inside a "data" field: { "data": <the document>, "mode": ... }'
+    );
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each field is checked by the route
+  return (body ?? {}) as Record<string, any>;
+}
+
 export function createImportRouter(config: ImportRouterConfig): Router {
   const router = Router();
-  const importService = new ImportService({ dataDir: config.dataDir, onHeadReplaced: config.onHeadReplaced });
+  const importService = new ImportService({
+    dataDir: config.dataDir,
+    onHeadReplaced: config.onHeadReplaced,
+    clearLiveStore: config.clearLiveStore,
+    onGraphCreated: config.onGraphCreated,
+  });
 
-  // Initialize service
-  importService.initialize().catch((err) => {
-    logger.error('Failed to initialize ImportService', err);
+  // Initialized by the first request, not when the router is made: that is
+  // when the app loads, before the startup sweep has settled the jobs a
+  // stopped server left, and the service would answer for them as it read
+  // them then ("processing" for ever).
+  let ready: Promise<void> | undefined;
+  router.use((_req: Request, _res: Response, next: NextFunction): void => {
+    ready ??= detachedFromRequest(() => importService.initialize());
+    ready.then(
+      () => next(),
+      (error: unknown) => {
+        ready = undefined;
+        next(error);
+      }
+    );
   });
 
   // FIX B#21: Add correlation ID to all requests
@@ -768,14 +784,6 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         .then((copying) => next(copying ? new GraphBeingCopiedError(graphId) : undefined))
         .catch(next);
     };
-
-  /** Refuse, with a 404, an import into a graph that is not there. */
-  const assertTargetExists = async (mode: ImportMode, targetGraphId: unknown): Promise<void> => {
-    if (mode === 'create-new' || typeof targetGraphId !== 'string') return;
-    if (!(await importService.hasGraph(targetGraphId))) {
-      throw new NotFoundError(`Graph ${targetGraphId} not found`, 'Graph', targetGraphId);
-    }
-  };
 
   // FIX #6: Apply CSRF protection to state-changing routes
   const csrfMiddleware = createCsrfMiddleware(config);
@@ -843,10 +851,13 @@ export function createImportRouter(config: ImportRouterConfig): Router {
    * {
    *   data: AlthistoryExport,
    *   targetGraphId?: string,
-   *   mode?: 'merge' | 'replace' | 'create-new'  // merge with a targetGraphId, else create-new
+   *   mode?: 'merge' | 'replace' | 'create-new',  // merge with a targetGraphId, else create-new
+   *   conflictResolution?: 'skip' | 'overwrite' | 'rename' | 'manual',  // default skip, as the import's
+   *   manualResolutions?: Record<string, 'skip' | 'overwrite' | 'rename'>
    * }
    *
-   * Response: ImportPreview
+   * Response: ImportPreview, whose counts are what the import with the same
+   * body would do, and whose `errors` say why it would be refused
    */
   router.post(
     '/preview',
@@ -854,7 +865,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
     notBeingCopied('targetGraphId'),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const { data, targetGraphId, mode = defaultMode(targetGraphId) } = req.body;
+        const { data, targetGraphId, mode = defaultMode(targetGraphId) } = documentBody(req.body);
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');
@@ -870,14 +881,14 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         if ((mode === 'merge' || mode === 'replace') && !targetGraphId) {
           throw new ValidationError(`targetGraphId is required for mode: ${mode}`);
         }
-        await assertTargetExists(mode, targetGraphId);
 
         logger.info('Generating import preview', { mode, targetGraphId });
 
         const preview = await importService.preview(data as AlthistoryExport, {
           graphId: targetGraphId,
           mode,
-          conflictResolution: 'skip', // Default for preview
+          conflictResolution: resolutionOf(req.body.conflictResolution),
+          manualResolutions: manualResolutionsOf(req.body.manualResolutions),
         });
 
         res.json(preview);
@@ -924,7 +935,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
           conflictResolution = 'skip',
           manualResolutions,
           async: forceAsync = false,
-        } = req.body;
+        } = documentBody(req.body);
 
         if (!data || typeof data !== 'object') {
           throw new ValidationError('Request body must include a valid "data" object');
@@ -948,7 +959,6 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         if ((mode === 'merge' || mode === 'replace') && !targetGraphId) {
           throw new ValidationError(`targetGraphId is required for mode: ${mode}`);
         }
-        await assertTargetExists(mode, targetGraphId);
 
         // For manual resolution, manualResolutions map is required if there are conflicts
         if (conflictResolution === 'manual' && !manualResolutions) {
@@ -976,50 +986,11 @@ export function createImportRouter(config: ImportRouterConfig): Router {
             conflictResolution,
           });
 
-          let jobId: string;
-          try {
-            const result = await importService.executeImportAsync(data as AlthistoryExport, options);
-            jobId = result.jobId;
-          } catch (asyncError) {
-            // FIX #3: If async job creation fails, ensure lock is released
-            logger.error('Async import setup failed', { targetGraphId, error: asyncError });
-            // Lock will be released in finally block since importLockGraphId is still set
-            throw asyncError;
-          }
+          const { jobId, done } = await importService.executeImportAsync(data as AlthistoryExport, options);
 
-          // FIX #1: Register callback to release lock when async job completes
+          // The graph takes the next import once this one has ended, however it ends.
           if (targetGraphId) {
-            const lockInfo = activeImports.get(targetGraphId);
-            if (lockInfo) {
-              lockInfo.jobId = jobId;
-            }
-            // Register completion callback that will be called when job finishes
-            registerLockCompletionCallback(targetGraphId, () => {
-              logger.info('Async import completed, lock released', { graphId: targetGraphId, jobId });
-            });
-
-            // Set up polling to check when job completes and release lock
-            const pollForCompletion = async () => {
-              try {
-                const job = await importService.getImportJob(jobId);
-                if (job && (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled')) {
-                  await releaseImportLock(targetGraphId);
-                } else if (job && job.status === 'processing') {
-                  // Still processing, check again in 1 second
-                  setTimeout(pollForCompletion, 1000);
-                } else if (!job) {
-                  // FIX #3: Job not found, release lock to prevent deadlock
-                  logger.warn('Job not found during polling, releasing lock', { jobId, targetGraphId });
-                  await releaseImportLock(targetGraphId);
-                }
-              } catch (error) {
-                logger.warn('Error polling for job completion', { jobId, error });
-                // Release lock on error to prevent deadlock
-                await releaseImportLock(targetGraphId);
-              }
-            };
-            // Start polling after a short delay
-            setTimeout(pollForCompletion, 500);
+            void done.then(() => releaseImportLock(targetGraphId));
           }
 
           // Consistent async response shape
@@ -1030,7 +1001,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
             message: 'Import started. Poll /api/import/jobs/:jobId for status.',
           });
 
-          // Don't release lock here - polling will handle it when job completes
+          // Not released below: the job holds it until it ends.
           extReq.importLockGraphId = undefined;
         } else {
           logger.info('Executing sync import', {
@@ -1111,7 +1082,10 @@ export function createImportRouter(config: ImportRouterConfig): Router {
   /**
    * POST /api/import/jobs/:jobId/cancel
    *
-   * Cancel an in-progress import job.
+   * Ask an import job to stop. `200`: it stops before anything it writes
+   * counts, and ends `cancelled` with the target as it was. `409`: it is too
+   * late (it is saving its result, and ends as it would have) or it has
+   * already ended; the job's state is in `job`.
    */
   router.post('/jobs/:jobId/cancel', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1121,16 +1095,32 @@ export function createImportRouter(config: ImportRouterConfig): Router {
         throw new ValidationError('jobId is required');
       }
 
-      const cancelled = importService.cancelImport(jobId, (req as Request & { userId?: string }).userId);
-
-      if (cancelled) {
+      const userId = (req as Request & { userId?: string }).userId;
+      const outcome = importService.cancelImport(jobId, userId);
+      if (outcome === 'cancelling') {
         res.json({
           message: 'Import cancellation requested',
           jobId,
         });
-      } else {
-        sendError(req, res, 404, 'IMPORT_JOB_NOT_FOUND', `Import job ${jobId} not found or already completed`);
+        return;
       }
+      const job = await importService.getImportJob(jobId, userId);
+      if (!job) {
+        sendError(req, res, 404, 'IMPORT_JOB_NOT_FOUND', `Import job ${jobId} not found`);
+        return;
+      }
+      const ended = job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled';
+      sendError(
+        req,
+        res,
+        409,
+        'IMPORT_NOT_CANCELLABLE',
+        ended
+          ? `The import has already ended (${job.status})`
+          : 'Too late to cancel: the import is being saved and will finish',
+        {},
+        { job }
+      );
     } catch (error) {
       next(error);
     }

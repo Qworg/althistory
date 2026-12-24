@@ -296,6 +296,13 @@ graph holds that the document does not name is deleted. The preview's
 `toUpdate` counts the shared ids, `toCreate` the new ones and `toDelete` the
 graph's others, exactly as the import does them.
 
+A preview takes the import's own body, `conflictResolution` and
+`manualResolutions` included, and its counts are what that import would do:
+`toSkip` counts what the graph keeps. Its `errors` say why the import would be
+refused (a wrong checksum, say). A record the graph already holds unchanged is
+listed with `identical: true` and severity `warning`, and needs no choice.
+A `targetGraphId` that does not exist is a `404`, from every import route.
+
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
 reads `X-Graph-Id` to find the graph the text is for (its world calendars tell
 the model how the world writes a date), but has no active-graph fallback:
@@ -740,6 +747,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `NOT_FOUND` | `404` | The entity, graph or job does not exist (`KEY_NOT_FOUND`, `IMPORT_JOB_NOT_FOUND` for those). |
 | `CAUSAL_PARADOX`, `TEMPORAL_CONSTRAINT` | `400` | A link whose cause follows its effect; a date outside what its arc allows. |
 | `IMPORT_IN_PROGRESS`, `IDEMPOTENCY_CONFLICT` | `409` | An import is already running for that graph; that idempotency key is in use. |
+| `IMPORT_NOT_CANCELLABLE` | `409` | An import job to cancel is already saving its result, or has ended. |
 | `PAYLOAD_TOO_LARGE` | `413` | The body is over the limit (10 MB; the import routes say theirs). |
 | `RATE_LIMITED`, `TOO_MANY_KEY_ATTEMPTS` | `429` | See [Rate limits](#rate-limits); `retryAfter` is in the body too. |
 | `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
@@ -843,6 +851,10 @@ per-window, so the minute and the hour can be in different states.
 
 Limits are per key, not per endpoint, and reads and writes count the same.
 
+A key may also ask for 10 merges a minute (`POST /api/graphs/:id/merge`);
+the next is a `429` with `Retry-After`. A preview (`dryRun: true`) is not
+counted.
+
 **Failed key attempts are limited per address.** A client address that sends
 20 keys the server rejects within a minute gets `429` with `Retry-After` for
 any further key it has not used successfully recently, until the minute is
@@ -918,6 +930,25 @@ started in-process rather than through the API, or before jobs recorded one)
 is visible to every key that may read its graph, unless it embeds referenced
 entities, in which case only an `admin` key sees it.
 
+An import of more than 100 entities (or one sent with `"async": true`) is a job:
+
+```http
+GET /api/import/jobs/:id            # status, progress, cancellable
+POST /api/import/jobs/:id/cancel    # 200: it will stop; 409: too late
+```
+
+A job that reads `completed` wrote what its `result` says; one that reads
+`failed` or `cancelled` wrote nothing: a merge or a replace left its target as
+it was, and a graph it was making was removed. That holds for a server that
+stops during an import too: its next start records the job as `completed` if
+the import had been saved, and otherwise as `failed`, and removes a half-made
+graph. A new graph is hidden (`copying`, as a copy's is) until it is whole.
+
+A cancel answers `200` while the import can still be stopped, and the job then
+ends `cancelled`. Once it is saving its result (`cancellable: false`) a cancel
+is refused with `409` (`IMPORT_NOT_CANCELLABLE`) and the import finishes; so is
+a cancel of a job that has ended. The job as it stands is in `job`.
+
 A graph copy is always a job:
 
 ```http
@@ -925,6 +956,13 @@ POST /api/graphs/copy               # 202: { id, jobId, status: "in_progress", .
 GET /api/graphs/copy/:id            # in_progress (with progress), completed, failed or cancelled
 POST /api/graphs/copy/:id/cancel    # 202: still in_progress, with cancelling: true
 ```
+
+`copyType` is `full` (the default), `time_range` (with a `timeRange`) or
+`filtered` (with a `filter`). A filter takes `actors`, `targets`, `arcLevels`
+and `minConfidence` (0 to 1): an event is kept when an actor or a target names
+it, with the arcs it is in and those above them, and a causal link when both
+its events are kept and it is at least that sure. An unknown filter, an empty
+one, or a `timeRange` or `filter` sent with another `copyType` is a `400`.
 
 The copy's `id` is the id of the graph it makes. That graph exists as soon as
 the copy starts, with the status `copying`, and it fills while the copy runs.

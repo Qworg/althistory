@@ -55,10 +55,11 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
     if (parsedActors.length > 0) {
       context.defaultActors = parsedActors
     }
-    if (startDate.trim() && endDate.trim()) {
+    // What only the model reads: the pattern reader uses neither.
+    if (useLLM && startDate.trim() && endDate.trim()) {
       context.defaultTimeRange = { start: startDate.trim(), end: endDate.trim() }
     }
-    if (locale.trim()) {
+    if (useLLM && locale.trim()) {
       context.locale = locale.trim()
     }
 
@@ -102,45 +103,52 @@ export function TextIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitChang
             className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
           />
         </div>
-        <div>
-          <label htmlFor="ingest-text-start-date" className="block text-xs font-medium text-ink-secondary">
-            Time range start
-          </label>
-          <input
-            id="ingest-text-start-date"
-            type="text"
-            value={startDate}
-            onChange={(event) => setStartDate(event.target.value)}
-            placeholder={calendar ? `e.g. ${worldBoundExamples(calendar).day}` : 'e.g. 1066-01-01'}
-            className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
-          />
-        </div>
-        <div>
-          <label htmlFor="ingest-text-end-date" className="block text-xs font-medium text-ink-secondary">
-            Time range end
-          </label>
-          <input
-            id="ingest-text-end-date"
-            type="text"
-            value={endDate}
-            onChange={(event) => setEndDate(event.target.value)}
-            placeholder={calendar ? `e.g. ${worldBoundExamples(calendar).year}` : 'e.g. 1066-12-31'}
-            className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
-          />
-        </div>
-        <div>
-          <label htmlFor="ingest-text-locale" className="block text-xs font-medium text-ink-secondary">
-            Locale
-          </label>
-          <input
-            id="ingest-text-locale"
-            type="text"
-            value={locale}
-            onChange={(event) => setLocale(event.target.value)}
-            placeholder="e.g. en"
-            className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
-          />
-        </div>
+        {useLLM && (
+          <>
+            <div>
+              <label htmlFor="ingest-text-start-date" className="block text-xs font-medium text-ink-secondary">
+                Time range start
+              </label>
+              <input
+                id="ingest-text-start-date"
+                type="text"
+                value={startDate}
+                onChange={(event) => setStartDate(event.target.value)}
+                placeholder={calendar ? `e.g. ${worldBoundExamples(calendar).day}` : 'e.g. 1066-01-01'}
+                className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
+              />
+            </div>
+            <div>
+              <label htmlFor="ingest-text-end-date" className="block text-xs font-medium text-ink-secondary">
+                Time range end
+              </label>
+              <input
+                id="ingest-text-end-date"
+                type="text"
+                value={endDate}
+                onChange={(event) => setEndDate(event.target.value)}
+                placeholder={calendar ? `e.g. ${worldBoundExamples(calendar).year}` : 'e.g. 1066-12-31'}
+                className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
+              />
+            </div>
+            <div>
+              <label htmlFor="ingest-text-locale" className="block text-xs font-medium text-ink-secondary">
+                Locale
+              </label>
+              <input
+                id="ingest-text-locale"
+                type="text"
+                value={locale}
+                onChange={(event) => setLocale(event.target.value)}
+                placeholder="e.g. en"
+                className="mt-1 block w-full rounded-md border border-line px-2 py-1 text-sm bg-card text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
+              />
+            </div>
+            <p className="text-xs text-ink-muted sm:col-span-4">
+              The time range and the locale tell the model what to expect; they do not leave out events.
+            </p>
+          </>
+        )}
       </div>
 
       <label className="flex items-center gap-2 text-sm font-medium text-ink">

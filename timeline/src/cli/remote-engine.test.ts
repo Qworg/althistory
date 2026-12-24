@@ -533,7 +533,7 @@ interface DaemonState {
   /** The status the export job reports while it is being polled. */
   exportJobStatus?: 'pending' | 'completed' | 'failed';
   /** The graphs the daemon lists. */
-  graphs?: Array<{ id: string; name: string; version: number }>;
+  graphs?: Array<{ id: string; name: string; version?: number; headVersion?: number | null }>;
   /** Whether the next request for the graphs is rate limited. */
   failGraphsListOnce?: boolean;
   /** Whether every request for the graphs is rate limited. */
@@ -571,6 +571,15 @@ describe('RemoteEngine against a stand-in daemon', () => {
     // A server from before `mode`: only cloud mode runs Redis.
     daemon.state.health = { status: 'healthy', uptime: 3, database };
     expect((await engine.getHealth()).mode).toBe('cloud');
+  });
+
+  it('tells a graph with no version from one whose version the daemon did not give', async () => {
+    daemon.state.graphs = [
+      { id: 'g1', name: 'Numbered', headVersion: 0 },
+      { id: 'g2', name: 'Empty', headVersion: null },
+      { id: 'g3', name: 'Unread' },
+    ];
+    expect((await engine.listGraphs()).map((graph) => graph.currentVersion)).toEqual(['v0', 'none', 'unknown']);
   });
 
   it('names the graph in the header the daemon reads on every graph-scoped request', async () => {
@@ -880,7 +889,8 @@ describe('RemoteEngine against a stand-in daemon', () => {
 
     // Nothing was created: the daemon holds the entities in a review job.
     expect(result.eventsCreated).toBe(0);
-    expect(result.dryRun).toBe(true);
+    // Not a dry run: the caller did not ask for one (#168).
+    expect(result.dryRun).toBe(false);
     expect(result.pendingReview?.jobId).toBe('job-1');
     expect(result.pendingReview?.events).toBe(1);
     expect(result.entities.events).toHaveLength(1);

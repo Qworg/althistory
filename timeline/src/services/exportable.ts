@@ -307,7 +307,9 @@ class Settler {
     private readonly data: ResolvedGraphData,
     private readonly options: SettleOptions
   ) {
-    this.when = momentText(options.calendar);
+    // A date alone where that is all there is to say.
+    const when = momentText(options.calendar);
+    this.when = (date) => when(date).replace('T00:00:00.000Z', '');
     const kept = (kind: Kind): Map<string, Entity> => new Map(Object.entries(data[kind] as Record<string, Entity>));
     this.now = {
       events: kept('events'),

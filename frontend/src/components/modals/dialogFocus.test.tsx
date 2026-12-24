@@ -153,7 +153,6 @@ describe('dialog keyboard contract (#101)', () => {
             isOpen
             onClose={close}
             eventPool={events}
-            availableGraphs={[{ id: 'g', name: 'G' }]}
           />
         )}
       </Harness>

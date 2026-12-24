@@ -1,8 +1,8 @@
 import type { Container } from '@/container';
-import type { EntityChanges } from '@/repositories/VersionRepository';
+import type { CommitControl, EntityChanges } from '@/repositories/VersionRepository';
 import type { StoredCausalRelationship } from './CausalService';
 import type { CopyPlan } from './GraphCopyService';
-import { arcPlacementsOfCopy, placedArcData } from './copyHierarchy';
+import { arcPlacementsOfCopy, isSureEnough, placedArcData } from './copyHierarchy';
 
 /**
  * Give a copied graph the version a branch gets (#35): the source's version head, recorded as
@@ -14,7 +14,7 @@ import { arcPlacementsOfCopy, placedArcData } from './copyHierarchy';
  * those, because the live store keeps less than the version store does. A full copy takes the
  * whole head; a time-range or filtered copy takes the head limited to the ids that were copied
  * (`selected`: `Label:id` keys, because an event and an arc may share an id), and a link only when
- * both its events are among them. An arc whose parent was not
+ * both its events are among them and it is at least as sure as `minConfidence`. An arc whose parent was not
  * copied is made a top-level arc (see `arcPlacementsOfCopy`); the plan returned says so, for the
  * live copy to follow.
  *
@@ -32,12 +32,15 @@ export async function versionCopyFromHead(
   sourceGraphId: string,
   targetGraphId: string,
   sourceName: string,
-  selected: ReadonlySet<string> | null
+  selected: ReadonlySet<string> | null,
+  control?: CommitControl,
+  minConfidence = 0
 ): Promise<CopyPlan> {
   const head = await container.graphRepository.checkout(sourceGraphId);
   const headIsEmpty =
     Object.keys(head.events).length + Object.keys(head.arcs).length + Object.keys(head.relationships).length === 0;
-  if (headIsEmpty) return versionFromLiveNodes(container, sourceGraphId, targetGraphId, sourceName, selected);
+  if (headIsEmpty)
+    return versionFromLiveNodes(container, sourceGraphId, targetGraphId, sourceName, selected, minConfidence);
 
   const keep = (label: 'Event' | 'Arc', id: string): boolean => selected === null || selected.has(`${label}:${id}`);
   const changes: EntityChanges = { added: [], modified: [], deleted: [] };
@@ -64,13 +67,23 @@ export async function versionCopyFromHead(
   for (const [id, data] of Object.entries(head.relationships)) {
     const cause = String(data.cause_event_id);
     const effect = String(data.effect_event_id);
+    if (!isSureEnough(data.confidence, minConfidence)) continue;
     if (selected === null || (selected.has(`Event:${cause}`) && selected.has(`Event:${effect}`))) {
       changes.added.push({ type: 'relationship', id, data });
     }
   }
 
   if (changes.added.length > 0) {
-    await container.graphRepository.commitChanges(targetGraphId, changes, 'branch', `Copied from ${sourceName}`);
+    await container.graphRepository.commitChanges(
+      targetGraphId,
+      changes,
+      'branch',
+      `Copied from ${sourceName}`,
+      undefined,
+      undefined,
+      undefined,
+      control
+    );
   }
   const nodes = changes.added.filter((entity) => entity.type === 'event' || entity.type === 'arc').length;
   return { arcs: placements, versionedNodes: nodes };
@@ -88,7 +101,8 @@ async function versionFromLiveNodes(
   sourceGraphId: string,
   targetGraphId: string,
   sourceName: string,
-  selected: ReadonlySet<string> | null
+  selected: ReadonlySet<string> | null,
+  minConfidence: number
 ): Promise<CopyPlan> {
   const { eventRepository, arcRepository, causalService } = await container.graphScopedRepositories(sourceGraphId);
   const [allEvents, allArcs, allLinks] = await Promise.all([
@@ -101,8 +115,9 @@ async function versionFromLiveNodes(
   const arcs = allArcs.filter((arc) => keep('Arc', arc.id));
   const links = allLinks.filter(
     (link) =>
-      selected === null ||
-      (selected.has(`Event:${link.cause_event_id}`) && selected.has(`Event:${link.effect_event_id}`))
+      isSureEnough(link.confidence, minConfidence) &&
+      (selected === null ||
+        (selected.has(`Event:${link.cause_event_id}`) && selected.has(`Event:${link.effect_event_id}`)))
   );
   if (events.length + arcs.length + links.length === 0) return {};
 

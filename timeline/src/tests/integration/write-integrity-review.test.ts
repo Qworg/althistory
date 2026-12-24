@@ -187,8 +187,9 @@ describe('a graph that is not there, in direct mode', () => {
     const before = await versionOf(g);
     await api.send('delete', `/api/graphs/${g}`, null).expect(200);
     for (const id of [g, 'no-such-graph']) {
-      for (const refused of [engine.validateGraph(id), engine.rollbackGraph(id, '0'), engine.exportGraph(id)])
-        await expect(refused).rejects.toMatchObject({ exitCode: 4 });
+      await expect(engine.validateGraph(id)).rejects.toMatchObject({ exitCode: 4 });
+      await expect(engine.rollbackGraph(id, '0')).rejects.toMatchObject({ exitCode: 4 });
+      await expect(engine.exportGraph(id)).rejects.toMatchObject({ exitCode: 4 });
     }
     await api.send('post', `/api/graphs/${g}/rollback`, null, { version: 0 }).expect(404);
     expect(await versionOf(g)).toBe(before);

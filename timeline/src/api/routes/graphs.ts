@@ -28,6 +28,8 @@ import type { EntityFilter } from '../../services/GraphCopyService';
 import type { AsyncJob, CopyJobParams } from '../../models/AsyncJob';
 import { findCopyJob, isCancelling, requestCopyCancel, startCopyJob } from '../../services/graphCopyJobs';
 import { NotFoundError, ValidationError } from '../../utils/errors';
+import type { RequestContainer } from '../../container';
+import type { IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
 
 export const graphRoutes = Router();
@@ -78,6 +80,67 @@ function parseVersion(value: unknown): number {
 const writeGraphAuth = [...writeGraphsAuth, authorizeGraphAccess(graphIdFromParams) as RequestHandler];
 
 /**
+ * A graph as the API answers it, with the number of its newest version: the
+ * one Version history, a merge and a rollback speak in. The record's own
+ * `version` counts changes to the record, and runs ahead of it. Null for a
+ * graph with no version yet; left out when it cannot be read.
+ */
+async function withHeadVersion(container: RequestContainer, graph: IGraph): Promise<object> {
+  const { toJSON } = graph as { toJSON?: () => object };
+  const record = toJSON ? toJSON.call(graph) : graph;
+  try {
+    const head = await container.versionRepository.getLatestVersion(graph.id);
+    return { ...record, headVersion: head?.version ?? null };
+  } catch {
+    return record;
+  }
+}
+
+/** Merges one key may ask for in a minute; each reads and writes two whole graphs. */
+const MERGES_PER_MINUTE = 10;
+const MERGE_WINDOW_MS = 60_000;
+
+/** When each key's merges of the last minute were asked for, per server. */
+const mergesAsked = new WeakMap<RequestContainer, Map<string, number[]>>();
+
+/**
+ * Hold a key to its merges per minute, answering 429 as every limit does. A
+ * preview (`dryRun`) changes nothing and is not counted; nor is the app's own
+ * key, which no limit holds.
+ */
+const limitMerges: RequestHandler = (req, res, next) => {
+  const { apiKey, container, body } = req as AuthenticatedRequest & RequestWithContainer;
+  if (!apiKey || apiKey.rateLimitExempt || body?.dryRun === true) {
+    next();
+    return;
+  }
+  const byKey = mergesAsked.get(container) ?? new Map<string, number[]>();
+  mergesAsked.set(container, byKey);
+  const now = Date.now();
+  for (const [id, times] of byKey) {
+    const recent = times.filter((time) => now - time < MERGE_WINDOW_MS);
+    if (recent.length > 0) byKey.set(id, recent);
+    else byKey.delete(id);
+  }
+  const asked = byKey.get(apiKey.id) ?? [];
+  if (asked.length >= MERGES_PER_MINUTE) {
+    const retryAfter = Math.max(1, Math.ceil((asked[0] + MERGE_WINDOW_MS - now) / 1000));
+    res.setHeader('Retry-After', String(retryAfter));
+    sendError(
+      req as RequestWithContainer,
+      res,
+      429,
+      'RATE_LIMITED',
+      `Rate limit exceeded: ${MERGES_PER_MINUTE} merges per minute`,
+      { retryAfter }
+    );
+    return;
+  }
+  byKey.set(apiKey.id, [...asked, now]);
+  next();
+};
+
+/**
  * Answer 403 for a request that resolved to the active graph when the key may
  * not access it. Same shape as `authorizeGraphAccess`, but without the id: the
  * caller never named this graph, so the refusal should not introduce it.
@@ -103,7 +166,59 @@ interface CopyGraphRequest {
   sourceGraphId?: string;
   copyType?: 'full' | 'time_range' | 'filtered';
   timeRange?: { start?: string; end?: string };
-  filter?: EntityFilter;
+  filter?: unknown;
+}
+
+/**
+ * What a filtered copy goes by, checked: a filter this server does not know,
+ * or one that names nothing, used to copy the whole graph and call it
+ * filtered (#166).
+ */
+function copyFilterOf(value: unknown): EntityFilter {
+  if (value === undefined || value === null) {
+    throw new ValidationError('filter is required for a filtered copy', 'filter');
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new ValidationError('filter must be an object', 'filter');
+  }
+  const { actors, targets, arcLevels, minConfidence, ...unknown } = value as Record<string, unknown>;
+  // An app page opened before the filter was dropped sends it empty with every filtered copy: it asks for nothing.
+  if (Array.isArray(unknown.eventTypes) && unknown.eventTypes.length === 0) delete unknown.eventTypes;
+  const unknownKeys = Object.keys(unknown);
+  if (unknownKeys.length > 0) {
+    throw new ValidationError(
+      `Unknown filter: ${unknownKeys.join(', ')}. A copy is filtered by actors, targets, arcLevels and minConfidence`,
+      `filter.${unknownKeys[0]}`
+    );
+  }
+  const names = (list: unknown, field: string): string[] | undefined => {
+    if (list === undefined) return undefined;
+    if (!Array.isArray(list) || !list.every((name) => typeof name === 'string')) {
+      throw new ValidationError(`${field} must be an array of strings`, `filter.${field}`);
+    }
+    return list.length > 0 ? list : undefined;
+  };
+  if (arcLevels !== undefined && !(Array.isArray(arcLevels) && arcLevels.every((level) => Number.isInteger(level)))) {
+    throw new ValidationError('arcLevels must be an array of whole numbers', 'filter.arcLevels');
+  }
+  if (minConfidence !== undefined && !(typeof minConfidence === 'number' && minConfidence >= 0 && minConfidence <= 1)) {
+    throw new ValidationError('minConfidence must be a number from 0 to 1', 'filter.minConfidence', minConfidence);
+  }
+  const byActor = names(actors, 'actors');
+  const byTarget = names(targets, 'targets');
+  const filter: EntityFilter = {
+    ...(byActor ? { actors: byActor } : {}),
+    ...(byTarget ? { targets: byTarget } : {}),
+    ...(arcLevels?.length ? { arcLevels } : {}),
+    ...(minConfidence ? { minConfidence } : {}),
+  };
+  if (Object.keys(filter).length === 0) {
+    throw new ValidationError(
+      'The filter names nothing to filter by: give actors, targets, arcLevels or a minConfidence above 0, or make a full copy',
+      'filter'
+    );
+  }
+  return filter;
 }
 
 /**
@@ -189,7 +304,7 @@ graphRoutes.get('/', ...readGraphsAuth, async (req: RequestWithContainer, res: R
 
     res.json({
       success: true,
-      data: result.graphs,
+      data: await Promise.all(result.graphs.map((graph) => withHeadVersion(req.container, graph))),
       pagination: {
         total: result.total,
         limit: parsedLimit,
@@ -216,7 +331,7 @@ graphRoutes.post('/', ...writeGraphsAuth, async (req: RequestWithContainer, res:
 
     res.status(201).json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       message: 'Graph created successfully',
       requestId: req.requestId,
     });
@@ -252,6 +367,16 @@ graphRoutes.post(
       if (!['full', 'time_range', 'filtered'].includes(copyType)) {
         throw new ValidationError('Copy type must be one of: full, time_range, filtered', 'copyType', copyType);
       }
+      // Part of a graph asked for, and the whole of it copied, is not an answer.
+      for (const [field, type] of [
+        ['timeRange', 'time_range'],
+        ['filter', 'filtered'],
+      ] as const) {
+        if (request[field] != null && copyType !== type) {
+          throw new ValidationError(`${field} is only for a copy with copyType "${type}"`, field);
+        }
+      }
+      const filter = copyType === 'filtered' ? copyFilterOf(request.filter) : undefined;
 
       let sourceGraphId = request.sourceGraphId;
       if (sourceGraphId) {
@@ -290,11 +415,6 @@ graphRoutes.post(
           throw new ValidationError('timeRange.start and timeRange.end must be valid dates', 'timeRange');
         }
       }
-
-      if (copyType === 'filtered' && !request.filter) {
-        throw new ValidationError('filter is required for a filtered copy', 'filter');
-      }
-      const filter: EntityFilter | undefined = copyType === 'filtered' ? request.filter : undefined;
 
       // Not listed, opened or written until the copy completes (#47).
       const targetGraph = await graphService.createGraph(
@@ -502,7 +622,7 @@ graphRoutes.get('/active', ...readGraphsAuth, async (req: RequestWithContainer, 
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -521,7 +641,7 @@ graphRoutes.get('/:id', ...readGraphAuth, async (req: RequestWithContainer, res:
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       requestId: req.requestId,
     });
   } catch (error) {
@@ -541,7 +661,7 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
 
     res.json({
       success: true,
-      data: graph,
+      data: await withHeadVersion(req.container, graph),
       message: 'Graph updated successfully',
       requestId: req.requestId,
     });
@@ -709,7 +829,7 @@ graphRoutes.post(
 
       res.json({
         success: true,
-        data: graph,
+        data: await withHeadVersion(req.container, graph),
         version: versionRef,
         ...(rebuild ? { rebuild } : {}),
         message: `Rolled back to version ${version}`,
@@ -737,7 +857,7 @@ graphRoutes.post(
 
       res.status(201).json({
         success: true,
-        data: branchGraph,
+        data: await withHeadVersion(req.container, branchGraph),
         message: 'Branch created successfully',
         requestId: req.requestId,
       });
@@ -792,6 +912,7 @@ graphRoutes.post(
   '/:id/merge',
   ...writeGraphAuth,
   authorizeGraphAccess((req) => (req as AuthenticatedRequest).body?.sourceGraphId) as RequestHandler,
+  limitMerges,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const service = req.container.graphService;

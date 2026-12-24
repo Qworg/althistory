@@ -1,3 +1,42 @@
+/** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
+export function arcsOfEvent(metadata: unknown): string[] {
+  if (!metadata || typeof metadata !== 'object') return [];
+  const { arcId, arc_ids: arcIds } = metadata as { arcId?: unknown; arc_ids?: unknown };
+  return [arcId, ...(Array.isArray(arcIds) ? arcIds : [])].filter(
+    (id): id is string => typeof id === 'string' && id !== ''
+  );
+}
+
+/**
+ * The arcs a selection of events needs: those the events are in, and those above them. `parents` holds
+ * every arc of the graph and its parent. An event taken without its arc would name an arc its new
+ * graph or document does not hold.
+ */
+export function arcsNeededBy(
+  eventMetadata: Iterable<unknown>,
+  parents: ReadonlyMap<string, string | null>
+): Set<string> {
+  const needed = new Set<string>();
+  for (const metadata of eventMetadata) {
+    for (const arcId of arcsOfEvent(metadata)) {
+      let id: string | null = arcId;
+      while (id !== null && parents.has(id) && !needed.has(id)) {
+        needed.add(id);
+        id = parents.get(id) ?? null;
+      }
+    }
+  }
+  return needed;
+}
+
+/** What a link that records no confidence is read as, here as everywhere. */
+export const UNSTATED_LINK_CONFIDENCE = 0.7;
+
+/** Whether a link is at least as sure as a copy asks for. */
+export function isSureEnough(confidence: unknown, minConfidence = 0): boolean {
+  return (typeof confidence === 'number' ? confidence : UNSTATED_LINK_CONFIDENCE) >= minConfidence;
+}
+
 /** Where an arc stands in the hierarchy of a copy that did not take every arc. */
 export interface ArcPlacement {
   parent: string | null;
