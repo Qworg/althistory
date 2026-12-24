@@ -89,7 +89,7 @@ describe('queued changes the server refuses to the key (403)', () => {
     act(() => rememberApiKey(ENGINE))
     await waitFor(() => expect(useGlobalStore.getState().heldMutations).not.toBeNull())
     expect(waiting()).toEqual(['first', 'second'])
-    expect(useGlobalStore.getState().heldMutations?.reason).toMatch(/limited to other graphs than the one/)
+    expect(useGlobalStore.getState().heldMutations?.reason).toBe('This browser’s key is limited to other graphs.')
 
     act(() => rememberApiKey(VAEL))
     await waitFor(() => expect(waiting()).toEqual([]))

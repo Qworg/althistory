@@ -112,7 +112,7 @@ async function graphIsDeleted(response: Response): Promise<boolean> {
 }
 
 /** Why a write is held whose graph this browser's key may not open. */
-const HELD_ELSEWHERE = 'This browser’s key is limited to other graphs than the one the change was made in.'
+const HELD_ELSEWHERE = 'This browser’s key is limited to other graphs.'
 
 /** Marks a 404 whose cause is that the write's graph no longer exists. */
 const GRAPH_GONE_PREFIX = 'graph-gone:'

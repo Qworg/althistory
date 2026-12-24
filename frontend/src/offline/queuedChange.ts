@@ -56,7 +56,7 @@ export function waitingForAKey(): string {
   const count = getQueueSize()
   if (count === 0) return ''
   const one = count === 1
-  return ` ${countOfChanges(count)} saved on this device ${one ? 'has' : 'have'} not been sent; ${one ? 'it stays' : 'they stay'} here until a key that may send ${one ? 'it' : 'them'} is used.`
+  return ` ${countOfChanges(count)} saved on this device ${one ? 'has' : 'have'} not been sent; ${one ? 'it stays' : 'they stay'} here until you use a key that can send ${one ? 'it' : 'them'}.`
 }
 
 /**
@@ -85,7 +85,7 @@ export function cannotSend(
   return [
     `${countOfChanges(blocked.length)} saved on this device ${one ? 'waits' : 'wait'} to be sent, and this key can’t send ${one ? 'it' : 'them'}.`,
     ...(missing.size > 0 ? [lacksText([...missing], 'It')] : []),
-    ...(elsewhere ? [`It is limited to other graphs than the one ${one ? 'it was' : 'they were'} made in.`] : []),
-    `${one ? 'It stays' : 'They stay'} here until a key that may is used.`,
+    ...(elsewhere ? ['It is limited to other graphs.'] : []),
+    `${one ? 'It stays' : 'They stay'} here until you use a key that can.`,
   ].join(' ')
 }
