@@ -38,6 +38,24 @@ describe('CLI ExecutionContext and Engine Selection', () => {
     expect(typeof health.uptimeSeconds).toBe('number');
   });
 
+  it('DirectEngine lists the other graphs when the newest version of one is damaged', async () => {
+    const engine = new DirectEngine();
+    const event = { description: 'An event', timestamp: '1800-01-01T00:00:00Z' };
+    const sound = await engine.createGraph('Sound');
+    await engine.createEvent(sound.id, event);
+    const damaged = await engine.createGraph('Damaged');
+    await engine.createEvent(damaged.id, event);
+    const newest = (await engine.getGraph(damaged.id)).currentVersion;
+    const file = path.join(process.env.LOCAL_DATA_DIR as string, 'graphs', damaged.id, 'versions', `${newest}.json`);
+    expect(fs.existsSync(file)).toBe(true);
+    fs.writeFileSync(file, '');
+
+    const versions = new Map((await engine.listGraphs()).map((graph) => [graph.id, graph.currentVersion]));
+    expect(versions.get(damaged.id)).toBe('unknown');
+    expect(versions.get(sound.id)).toMatch(/^\d+$/);
+    expect((await engine.getGraph(damaged.id)).name).toBe('Damaged');
+  });
+
   it('validates exit codes mapping correctly', () => {
     const valErr = new ValidationErrorCLI('Time invalid');
     expect(valErr.exitCode).toBe(ExitCode.VALIDATION_FAILED);

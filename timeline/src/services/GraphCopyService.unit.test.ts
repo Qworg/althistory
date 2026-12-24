@@ -839,6 +839,34 @@ describe('GraphCopyService Unit Tests', () => {
   });
 
   describe('copyByEntityFilter', () => {
+    it('selects the arcs a matching event is in and those above them, and only links sure enough', async () => {
+      const row = (nodeKey: string, matched: boolean, metadata: unknown) => ({
+        get: (key: string) => ({ nodeKey, matched, metadata })[key],
+      });
+      (mockSession.run as unknown as ReturnType<typeof vi.fn>).mockImplementation(async (query: unknown) =>
+        String(query).includes('AS nodeKey')
+          ? {
+              records: [
+                row('Event:e1', true, JSON.stringify({ arcId: 'inner' })),
+                row('Event:e2', true, null),
+                row('Arc:inner', false, JSON.stringify({ parentArcId: 'outer' })),
+                row('Arc:outer', false, ''),
+                row('Arc:other', false, null),
+              ],
+            }
+          : { records: [] }
+      );
+      const beforeCopy = vi.fn(async () => undefined);
+      await graphCopyService.copyByEntityFilter('src', { actors: ['A'], minConfidence: 0.6 }, 'dst', {
+        beforeCopy,
+        validateIntegrity: false,
+      });
+      expect(beforeCopy).toHaveBeenCalledWith(new Set(['Event:e1', 'Event:e2', 'Arc:inner', 'Arc:outer']));
+      const links = vi.mocked(mockSession.run).mock.calls.find((call) => String(call[0]).includes('as relId'));
+      expect(links?.[1]).toMatchObject({ minConfidence: 0.6 });
+      expect(String(links?.[0])).toContain('>= $minConfidence');
+    });
+
     it('should copy nodes matching actor filter', async () => {
       // Arrange
       const sourceGraphId = 'test-source';

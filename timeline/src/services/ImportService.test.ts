@@ -1288,8 +1288,7 @@ describe('ImportService', () => {
       });
 
       // Cancel immediately
-      const cancelled = importService.cancelImport(jobId);
-      expect(cancelled).toBe(true);
+      expect(importService.cancelImport(jobId)).toBe('cancelling');
     });
   });
 

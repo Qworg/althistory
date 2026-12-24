@@ -76,12 +76,7 @@ function manualRequest(sourceGraphId: string, manualResolutions: unknown): Merge
   } as unknown as MergeGraphRequest;
 }
 
-/**
- * A second GraphService over the same data directory. The service's merge rate
- * limiter is per instance (10 merges/minute) and this suite makes more than ten
- * merge calls, so tests that only exercise the validation path use this
- * instance rather than exhausting the shared container's budget.
- */
+/** A second GraphService over the same data directory, for the tests that only exercise the validation path. */
 async function createIsolatedService(dataDir: string): Promise<GraphService> {
   const service = new GraphService({ dataDir });
   await service.initialize();

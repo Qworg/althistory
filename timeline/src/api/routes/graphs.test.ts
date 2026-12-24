@@ -802,14 +802,14 @@ describe('Graph routes (request-level)', () => {
         .send({
           targetName: 'Route Test Filtered Copy',
           copyType: 'filtered',
-          filter: { actors: ['Actor A'], targets: ['Target B'], eventTypes: ['battle'] },
+          filter: { actors: ['Actor A'], targets: ['Target B'] },
         })
         .expect(202);
       await settled(response.body.data.id);
 
       expect(filterSpy).toHaveBeenCalledWith(
         sourceGraph.id,
-        { actors: ['Actor A'], targets: ['Target B'], eventTypes: ['battle'] },
+        { actors: ['Actor A'], targets: ['Target B'] },
         response.body.data.id,
         copyArgs
       );
@@ -1768,6 +1768,224 @@ describe('Graph routes (request-level)', () => {
         .send({ graphId: other.id, scope: 'full' })
         .expect(400);
       expect(response.body.error.message).toContain('contradicts');
+    });
+  });
+
+  describe('what a partial copy goes by (#166, #174)', () => {
+    let graphId: string;
+    // A key of its own: these poll, and the per-key budget is shared by every test of this file.
+    let copyKey: string;
+
+    const copy = (body: object) =>
+      request(app)
+        .post('/api/graphs/copy')
+        .set('Authorization', `Bearer ${copyKey}`)
+        .send({ sourceGraphId: graphId, targetName: 'Part of it', ...body });
+    const copied = async (body: object) => {
+      const { id } = (await copy(body).expect(202)).body.data;
+      await vi.waitFor(
+        async () => {
+          const status = await request(app).get(`/api/graphs/copy/${id}`).set('Authorization', `Bearer ${copyKey}`);
+          expect(status.body.data.status).toBe('completed');
+        },
+        { timeout: 20_000, interval: 20 }
+      );
+      const { data } = (
+        await request(app).get(`/api/graphs/${id}/data`).set('Authorization', `Bearer ${copyKey}`).expect(200)
+      ).body;
+      const ids = (list: Array<{ id: string }>) => list.map((entity) => entity.id).sort();
+      return { events: ids(data.events), arcs: ids(data.arcs), links: ids(data.relationships) };
+    };
+
+    beforeAll(async () => {
+      copyKey = (
+        await container.authService.createApiKey({
+          name: 'Partial copies',
+          permissions: ['read:graphs', 'write:graphs'],
+          rateLimit: { requestsPerMinute: 1000 },
+        })
+      ).key;
+      graphId = (await container.graphService.createGraph({ name: 'Of two actors' })).id;
+      const event = (id: string, actor: string, year: number, arcId?: string) => ({
+        type: 'event' as const,
+        id,
+        data: {
+          id,
+          description: id,
+          actor,
+          target: 'T',
+          timestamp: `${year}-01-01T00:00:00.000Z`,
+          ...(arcId ? { metadata: { arcId } } : {}),
+        },
+      });
+      const arc = (id: string, level: number, parent: string | null) => ({
+        type: 'arc' as const,
+        id,
+        data: {
+          id,
+          name: id,
+          description: id,
+          start_time: '1800-01-01T00:00:00.000Z',
+          end_time: '1900-01-01T00:00:00.000Z',
+          level,
+          parent_arc_id: parent,
+          metadata: parent ? { parentArcId: parent } : {},
+        },
+      });
+      const link = (id: string, cause: string, effect: string, confidence: number) => ({
+        type: 'relationship' as const,
+        id,
+        data: {
+          id,
+          cause_event_id: cause,
+          effect_event_id: effect,
+          weight: 0.5,
+          confidence,
+          evidence: 'x',
+          relationship_type: 'direct',
+        },
+      });
+      const added = [
+        event('a1', 'Ada', 1840, 'inner'),
+        event('a2', 'Ada', 1845, 'inner'),
+        event('a3', 'Ada', 1850),
+        event('b1', 'Babbage', 1842, 'other'),
+        arc('outer', 0, null),
+        arc('inner', 1, 'outer'),
+        arc('other', 0, null),
+        link('sure', 'a1', 'a2', 0.9),
+        link('unsure', 'a2', 'a3', 0.3),
+      ];
+      await container.graphRepository.commitChanges(graphId, { added, modified: [], deleted: [] }, 'import');
+      await container.liveStoreSyncService.materialize(graphId, 'import');
+    });
+
+    it("brings the arcs an actor's events are in, and the arcs above them", async () => {
+      expect(await copied({ copyType: 'filtered', filter: { actors: ['Ada'], targets: [] } })).toEqual({
+        events: ['a1', 'a2', 'a3'],
+        arcs: ['inner', 'outer'],
+        links: ['sure', 'unsure'],
+      });
+    });
+
+    it('takes the empty eventTypes an app page opened before it was dropped sends', async () => {
+      const { events } = await copied({
+        copyType: 'filtered',
+        filter: { actors: ['Ada'], targets: [], eventTypes: [] },
+      });
+      expect(events).toEqual(['a1', 'a2', 'a3']);
+    });
+
+    it('leaves out the links less sure than asked for', async () => {
+      expect(await copied({ copyType: 'filtered', filter: { minConfidence: 0.5 } })).toEqual({
+        events: ['a1', 'a2', 'a3', 'b1'],
+        arcs: ['inner', 'other', 'outer'],
+        links: ['sure'],
+      });
+    });
+
+    it.each([
+      ['a filter it does not know', { copyType: 'filtered', filter: { eventTypes: ['battle'] } }, 'eventTypes'],
+      ['the name GET /events uses', { copyType: 'filtered', filter: { involving: ['Ada'] } }, 'involving'],
+      ['an unknown filter beside a known one', { copyType: 'filtered', filter: { actors: ['Ada'], x: 1 } }, 'x'],
+      ['an empty filter', { copyType: 'filtered', filter: {} }, 'nothing to filter by'],
+      [
+        'a filter of empty lists',
+        { copyType: 'filtered', filter: { actors: [], targets: [] } },
+        'nothing to filter by',
+      ],
+      ['no filter', { copyType: 'filtered' }, 'filter is required'],
+      ['a filter that is a list', { copyType: 'filtered', filter: ['Ada'] }, 'must be an object'],
+      ['an actor that is no list', { copyType: 'filtered', filter: { actors: 'Ada' } }, 'actors must be an array'],
+      ['a level that is no number', { copyType: 'filtered', filter: { arcLevels: ['0'] } }, 'arcLevels must be'],
+      ['a confidence past 1', { copyType: 'filtered', filter: { minConfidence: 2 } }, 'minConfidence must be'],
+      ['a filter with no copyType', { filter: { actors: ['Ada'] } }, 'copyType \\"filtered\\"'],
+      ['a range with no copyType', { timeRange: { start: '1840', end: '1850' } }, 'copyType \\"time_range\\"'],
+    ])('refuses %s, and makes no graph', async (_what, body, says) => {
+      const graphs = async () => (await container.graphService.listGraphs({ limit: 1000, offset: 0 })).total;
+      const before = await graphs();
+      const refused = await copy(body).expect(400);
+      expect(JSON.stringify(refused.body.error)).toContain(says);
+      expect(await graphs()).toBe(before);
+    });
+  });
+
+  describe('the limit on merges (#173)', () => {
+    const merge = (key: string, body: object) =>
+      request(app)
+        .post(`/api/graphs/${sourceGraph.id}/merge`)
+        .set('Authorization', `Bearer ${key}`)
+        .send({ sourceGraphId: sourceGraph.id, conflictResolution: 'keep-target', ...body });
+    const newKey = async (name: string) =>
+      (await container.authService.createApiKey({ name, permissions: ['read:graphs', 'write:graphs'] })).key;
+
+    it('holds each key to ten a minute with a 429, and counts no preview', async () => {
+      vi.spyOn(container.graphService, 'mergeGraph').mockResolvedValue({
+        success: true,
+        conflicts: [],
+        anomalies: [],
+      } as unknown as Awaited<ReturnType<typeof container.graphService.mergeGraph>>);
+      const key = await newKey('Merger');
+      for (let i = 0; i < 12; i++) expect((await merge(key, { dryRun: true })).status).toBe(200);
+      for (let i = 0; i < 10; i++) expect((await merge(key, {})).status).toBe(200);
+
+      const refused = await merge(key, {});
+      expect(refused.status).toBe(429);
+      expect(refused.body.error.code).toBe('RATE_LIMITED');
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0);
+      expect(refused.body.error.retryAfter).toBe(Number(refused.headers['retry-after']));
+
+      // A preview still works, and another key has its own ten.
+      expect((await merge(key, { dryRun: true })).status).toBe(200);
+      expect((await merge(await newKey('Another merger'), {})).status).toBe(200);
+    });
+  });
+
+  describe("the number of a graph's newest version (#173)", () => {
+    it('is in every answer that gives a graph, and is one a rollback takes', async () => {
+      const ownKey = (
+        await container.authService.createApiKey({ name: 'Versions', permissions: ['read:graphs', 'write:graphs'] })
+      ).key;
+      const graph = await container.graphService.createGraph({ name: 'Numbered' });
+      await container.graphRepository.commitChanges(
+        graph.id,
+        { added: [{ type: 'event', id: 'e1', data: { id: 'e1', description: 'One' } }], modified: [], deleted: [] },
+        'create'
+      );
+      // Changes to the record move its own counter past the versions.
+      await container.graphService.updateGraph(graph.id, { name: 'Numbered again' });
+      await container.graphService.updateGraph(graph.id, { name: 'And again' });
+      const auth = (req: request.Test) => req.set('Authorization', `Bearer ${ownKey}`);
+
+      const versions = (await auth(request(app).get(`/api/graphs/${graph.id}/versions`)).expect(200)).body.data;
+      const newest = Math.max(...versions.map((version: { version: number }) => version.version));
+      const read = (await auth(request(app).get(`/api/graphs/${graph.id}`)).expect(200)).body.data;
+      expect(read.headVersion).toBe(newest);
+      expect(read.version).not.toBe(newest);
+      const list = (await auth(request(app).get('/api/graphs?limit=1000')).expect(200)).body.data;
+      expect(list.find((entry: IGraph) => entry.id === graph.id).headVersion).toBe(newest);
+
+      const server = app.listen(0);
+      try {
+        const engine = new RemoteEngine(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, ownKey);
+        const info = await engine.getGraph(graph.id);
+        expect(info.currentVersion).toBe(String(newest));
+        // An update, a create and a branch say it too.
+        expect((await engine.setGraphCalendar(graph.id, null)).currentVersion).toBe(String(newest));
+        const read = async (id: string) => (await engine.getGraph(id)).currentVersion;
+        const created = await engine.createGraph('Numbered from the start');
+        expect(created.currentVersion).toBe(await read(created.id));
+        expect(created.currentVersion).not.toBe('unknown');
+        const branch = await engine.branchGraph(graph.id, 'Numbered branch');
+        expect(branch.currentVersion).toMatch(/^\d+$/);
+        expect(branch.currentVersion).toBe(await read(branch.id));
+        expect(await engine.rollbackGraph(graph.id, info.currentVersion)).toEqual({
+          success: true,
+          currentVersion: String(newest + 1),
+        });
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
   });
 

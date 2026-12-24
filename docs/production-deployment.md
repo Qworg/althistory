@@ -347,8 +347,8 @@ index before upgrading; the constraint is the better one.
 
 A graph copy (`POST /api/graphs/copy`) keeps the ids of what it copies. Its first
 version is the source's version head (a time-range or filtered copy: the head limited
-to the ids copied, and a link only when both its events were), recorded before the
-live store is written, exactly as a branch records its version. So the copy can be
+to the ids copied, and a link only when both its events were and it is as sure as the
+filter's `minConfidence` asks), recorded before the live store is written, exactly as a branch records its version. So the copy can be
 edited, rolled back, exported, branched and merged by those ids, and it carries every
 field the source's history does (`sourceRef`, `parent_arc_id`, a link at weight 0, a
 link to another graph's event). Where copies differ:
@@ -370,7 +370,8 @@ link to another graph's event). Where copies differ:
   limited to that selection. Either way the copy's live store is then built from its
   version. A local partial copy copies no inferred pressures (they are not versioned,
   and inference recomputes them); a cloud time-range copy copies every pressure of the
-  source, and a cloud filtered copy copies them only when the filter names nothing.
+  source, and a cloud filtered copy copies them only when its filter is `minConfidence`
+  alone.
 - A copy whose live store is built from its version is checked against it, in either
   mode. Entities the rebuild refuses (data the source's history holds that no write
   accepts, which a branch also leaves out) are named in the copy's status as `skipped`,
@@ -387,7 +388,9 @@ and `GET /api/graphs/copy/:id` reports `in_progress` (with a percentage), `compl
 (with the nodes and relationships copied), `failed` or `cancelled`. A large copy therefore
 no longer outlasts the client's timeout or a proxy's. Until it completes, its graph has the
 status `copying`: it is not listed and every other request about it is a `409`.
-`POST /api/graphs/copy/:id/cancel` stops a running copy at its next batch and removes it.
+`POST /api/graphs/copy/:id/cancel` stops a running copy at its next batch and removes it,
+in local mode too, where the first half of the progress is the version and the second
+the live store built from it.
 On start, the server also removes any graph still marked `copying` that no copy is
 filling (one whose job was lost).
 

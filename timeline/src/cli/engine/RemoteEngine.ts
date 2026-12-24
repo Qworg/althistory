@@ -325,11 +325,14 @@ export class RemoteEngine implements IEngine {
   /** Map a graph record from the daemon to the CLI's summary shape. */
   private toGraphSummary(raw: unknown): GraphSummaryDto {
     const graph = isRecord(raw) ? raw : {};
+    // Null says it has no version; a field left out, that the daemon could not read it (or is an older one).
+    const head = graph.headVersion;
     return {
       id: readString(graph.id),
       name: readString(graph.name),
       description: readOptionalString(graph.description),
-      currentVersion: readString(graph.currentVersion || graph.version, 'v1'),
+      // Not `graph.version`, which counts changes to the record: a rollback refuses that number.
+      currentVersion: typeof head === 'number' ? String(head) : head === null ? 'none' : 'unknown',
       parentGraphId: readOptionalString(graph.parentGraphId),
       branchPointVersion: typeof graph.branchPoint === 'number' ? `v${graph.branchPoint}` : undefined,
       createdAt: readString(graph.createdAt, new Date().toISOString()),
@@ -527,10 +530,11 @@ export class RemoteEngine implements IEngine {
   async rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }> {
     try {
       const res = await this.client.post(`/api/graphs/${id}/rollback/${version}`);
-      const graph = isRecord(unwrap(res.data)) ? (unwrap(res.data) as Record<string, unknown>) : {};
+      // The version the rollback made, beside the graph in the answer.
+      const made = isRecord(res.data) && isRecord(res.data.version) ? res.data.version.version : undefined;
       return {
         success: true,
-        currentVersion: readString(graph.version, version),
+        currentVersion: typeof made === 'number' ? String(made) : version,
       };
     } catch (err) {
       return this.handleError(err, `rolling back graph ${id}`);
