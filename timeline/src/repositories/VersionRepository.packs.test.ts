@@ -73,6 +73,23 @@ describe('VersionRepository pack lookups', () => {
     expect(packReads(readFile)).toBe(0);
   });
 
+  it('reads each pack once for a whole version that only packs hold (#171)', async () => {
+    const objects = path.join(dir, 'graphs', 'g1', 'objects');
+    const { tree } = (await repository.getHeadTree('g1'))!;
+    for (const hash of Object.values(tree.events)) await fs.promises.unlink(path.join(objects, `${hash}.json`));
+    const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
+
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    // The newest version is in no pack, so neither is its own event.
+    const missing: Array<{ type: string; id: string }> = [];
+    const whole = await repository.resolveTree('g1', tree, { missing: missing as never });
+    expect(packReads(readFile)).toBeLessThanOrEqual(packs.length);
+    expect(Object.keys(whole.events).length + missing.length).toBe(16);
+    expect(Object.keys(whole.events).length).toBeGreaterThanOrEqual(10);
+    // In the order the tree names them, as they were read one by one.
+    expect(Object.keys(whole.events)).toEqual(Object.keys(tree.events).filter((id) => id in whole.events));
+  });
+
   it('reads a long history holding one pack at a time, and keeps none of their trees', async () => {
     const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
     expect(packs.length).toBeGreaterThan(2);

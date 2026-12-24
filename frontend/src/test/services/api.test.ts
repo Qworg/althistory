@@ -142,6 +142,19 @@ describe('APIClient', () => {
         expect((error as InstanceType<typeof APIError>).code).toBe('NETWORK_ERROR')
       }
     })
+
+    it('says that the server stopped a request at its limit, and tells that from one the client gave up on (#171)', async () => {
+      mockAxiosInstance.get.mockRejectedValue({
+        response: { status: 408, data: { error: { code: 'REQUEST_TIMEOUT', message: 'Request timeout', timeout: 2000 } } }
+      })
+      await expect(apiClient.events.getAll()).rejects.toMatchObject({
+        status: 408,
+        message: 'The server stopped this because it took longer than its limit of 2 seconds. Nothing was changed.'
+      })
+
+      mockAxiosInstance.get.mockRejectedValue({ request: {}, code: 'ECONNABORTED', message: 'timeout of 10000ms exceeded' })
+      await expect(apiClient.events.getAll()).rejects.toMatchObject({ status: 0, code: 'TIMEOUT', message: 'The server did not answer in time.' })
+    })
   })
 
   describe('the span of a graph\'s events', () => {

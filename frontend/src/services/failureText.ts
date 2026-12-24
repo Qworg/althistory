@@ -15,6 +15,26 @@ export function serverErrorText(status: number, message: string | undefined): st
   return `The server reported an error (${status}). Try again; if it keeps failing, check the server log.`
 }
 
+/**
+ * A 408 in words. The server cancels the work before it answers one, so
+ * nothing was saved, whatever was asked for.
+ */
+export function outOfTimeText(limitMs: unknown): string {
+  const limit = typeof limitMs === 'number' && limitMs > 0 ? ` of ${limitMs / 1000} seconds` : ''
+  return `The server stopped this because it took longer than its limit${limit}. Nothing was changed.`
+}
+
+/**
+ * Whether a request that failed may have done its work all the same: no answer
+ * came (a lost connection, a client that stopped waiting), or a proxy gave up
+ * on the server. Nobody may then say that nothing was changed.
+ */
+export function outcomeUnknown(error: unknown): boolean {
+  // The API client's status for a request that got no answer is 0.
+  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined
+  return status === 0 || status === 502 || status === 504
+}
+
 export type FailureKind = 'refused' | 'answered' | 'unanswered'
 
 function statusOf(error: unknown): number | undefined {

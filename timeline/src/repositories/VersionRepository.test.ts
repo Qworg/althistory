@@ -12,8 +12,8 @@ import { ContentObject, TreeObject, VersionRef, PackFile } from '../models/Graph
 import { NotFoundError } from '../utils/errors';
 
 // Mock the fs module
-vi.mock('fs', () => ({
-  promises: {
+vi.mock('fs', () => {
+  const promises = {
     mkdir: vi.fn().mockResolvedValue(undefined),
     access: vi.fn(),
     readFile: vi.fn(),
@@ -23,8 +23,14 @@ vi.mock('fs', () => ({
     rm: vi.fn().mockResolvedValue(undefined),
     readdir: vi.fn(),
     stat: vi.fn(),
-  },
-}));
+  };
+  return {
+    promises,
+    // Objects are read with the callback form: the same files, as `promises.readFile` is told to answer.
+    readFile: (file: string, encoding: string, done: (error: unknown, content?: unknown) => void) =>
+      void Promise.resolve(promises.readFile(file, encoding)).then((content) => done(null, content), done),
+  };
+});
 
 describe('VersionRepository Unit Tests', () => {
   let repository: VersionRepository;
@@ -373,9 +379,7 @@ describe('VersionRepository Unit Tests', () => {
 
     it('resolves a tree leniently by default, and throws for an unreadable entry when strict (a batch reads its head so)', async () => {
       const spied = repository as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-      vi.spyOn(spied, 'getObject').mockImplementation(async (_graphId: unknown, hash: unknown) =>
-        hash === 'hash-a1' ? { type: 'arc', data: { id: 'a1' } } : null
-      );
+      vi.spyOn(spied, 'getObjects').mockResolvedValue(new Map([['hash-a1', { type: 'arc', data: { id: 'a1' } }]]));
       const tree = { events: {}, arcs: { a1: 'hash-a1', a2: 'hash-a2' }, relationships: {}, pressures: {} };
 
       expect((await repository.resolveTree('graph-1', tree)).arcs).toEqual({ a1: { id: 'a1' } });
@@ -384,9 +388,7 @@ describe('VersionRepository Unit Tests', () => {
 
     it('throws only for the entries a strict predicate names, and reports the rest it left out', async () => {
       const spied = repository as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
-      vi.spyOn(spied, 'getObject').mockImplementation(async (_graphId: unknown, hash: unknown) =>
-        hash === 'hash-a1' ? { type: 'arc', data: { id: 'a1' } } : null
-      );
+      vi.spyOn(spied, 'getObjects').mockResolvedValue(new Map([['hash-a1', { type: 'arc', data: { id: 'a1' } }]]));
       const tree = {
         events: { e1: 'hash-e1' },
         arcs: { a1: 'hash-a1', a2: 'hash-a2' },

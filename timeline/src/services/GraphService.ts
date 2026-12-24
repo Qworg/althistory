@@ -33,6 +33,7 @@ import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeW
 import type { ExportProblem } from './mergeExportCheck';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
+import { checkpoint } from '@/utils/requestBudget';
 import {
   type WorldCalendarSet,
   calendarSetFromInput,
@@ -781,6 +782,8 @@ export class GraphService {
     };
     const targetData = await read(targetGraph.id, targetVersion);
     const sourceData = await read(sourceGraph.id, sourceVersion);
+    // A request that is out of time stops here rather than work on for nobody.
+    checkpoint();
 
     const found = await findMergeBase(
       this.graphRepository,
@@ -805,6 +808,8 @@ export class GraphService {
         reason = 'unreadable';
       }
     }
+
+    checkpoint();
 
     // A blended payload can change any field of the record it resolves, so it
     // is read and checked before it is applied. Only a manual merge reads the

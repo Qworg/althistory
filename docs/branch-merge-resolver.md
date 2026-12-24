@@ -145,6 +145,12 @@ to delete it.
 A key may ask for ten merges a minute (`429` past that); previews are not
 counted.
 
+A merge and its preview read two whole graphs, so they have a time budget of
+their own: `MERGE_TIMEOUT_MS`, a minute unless it is set. One that runs past it
+answers `408` and has merged nothing. A client that got no answer at all cannot
+know whether the merge was made: preview it again. `upToDate: true` says that
+it was. The app does this by itself.
+
 A merge writes one version of the target, whose `mergeParent` is the source
 version it took in. When there is nothing to bring, no version is written.
 

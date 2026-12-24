@@ -68,6 +68,8 @@ import type { SimulationResult } from '@/services/SimulationService';
 const INGEST_TIMEOUT_MS = 300_000;
 /** How long a simulation or an approval may take: the daemon writes as it goes before it answers. */
 const WRITE_TIMEOUT_MS = 120_000;
+/** How long a merge or its preview may take. The daemon has a limit of its own (`MERGE_TIMEOUT_MS`), and says when it is reached. */
+const MERGE_REQUEST_TIMEOUT_MS = 600_000;
 
 /**
  * The header the daemon reads to scope a request to one graph.
@@ -236,6 +238,13 @@ export class RemoteEngine implements IEngine {
       if (error.code === 'ECONNREFUSED' || error.code === 'ENOTFOUND') {
         throw new ConnectionErrorCLI(`Cannot connect to Althistory daemon at ${this.baseUrl} (${error.message})`);
       }
+      if (!error.response && (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')) {
+        throw new CLIError(
+          `The daemon did not answer in time while ${context}. It may still be working: check the result before trying again`,
+          ExitCode.GENERAL_ERROR,
+          'NO_ANSWER'
+        );
+      }
       const status = error.response?.status;
       // A request made with AS_TEXT has its error body as text too.
       const body = typeof error.response?.data === 'string' ? parseJson(error.response.data) : error.response?.data;
@@ -259,6 +268,16 @@ export class RemoteEngine implements IEngine {
         // Only the refusal's own details: the envelope's path and request id say nothing to the caller.
         const details = isRecord(body) && isRecord(body.error) ? body.error.details : undefined;
         throw new ValidationErrorCLI(`Validation error during ${context}: ${message}`, details);
+      }
+      if (status === 408) {
+        const limit = isRecord(body) && isRecord(body.error) ? readNumber(body.error.timeout, 0) : 0;
+        throw new CLIError(
+          `The daemon stopped ${context}: it did not finish within its limit${limit > 0 ? ` of ${limit / 1000} s` : ''}. ` +
+            `Nothing was saved. Try again${context.startsWith('merging') ? ', or raise MERGE_TIMEOUT_MS on the server' : ''}`,
+          ExitCode.GENERAL_ERROR,
+          'REQUEST_TIMEOUT',
+          limit > 0 ? { timeout: limit } : undefined
+        );
       }
       // The daemon's code and details (a simulation step that could not be
       // versioned says what was kept), as direct mode gives them: the
@@ -470,7 +489,9 @@ export class RemoteEngine implements IEngine {
   async mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome> {
     const merge = async (request: MergeGraphRequest): Promise<MergeResult> => {
       try {
-        const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, request);
+        const res = await this.client.post(`/api/graphs/${graphSegment(targetId)}/merge`, request, {
+          timeout: MERGE_REQUEST_TIMEOUT_MS,
+        });
         return res.data as MergeResult;
       } catch (err) {
         // A refused merge answers 409 with its whole report beside the error.

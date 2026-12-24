@@ -2,7 +2,7 @@ import axios from 'axios'
 import type { AxiosInstance, AxiosResponse, AxiosError } from 'axios'
 import { currentApiKey } from './currentApiKey'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
-import { serverErrorText } from './failureText'
+import { outOfTimeText, serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
@@ -116,6 +116,8 @@ interface APIErrorPayload {
     message?: string
     code?: string
     details?: unknown
+    /** On a 408: the limit that was reached, in milliseconds. */
+    timeout?: number
   }
 }
 
@@ -424,6 +426,13 @@ export function storeApiKey(key: string): void {
 /** Client-side budget for a synchronous extraction; see `ingest` below. */
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
 
+/**
+ * How long a merge or its preview is waited for. The server's own limit
+ * (`MERGE_TIMEOUT_MS`, a minute unless it is raised) is reached long before
+ * this, and says that nothing was changed; giving up here could not say that.
+ */
+const MERGE_REQUEST_TIMEOUT_MS = 600_000
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -456,6 +465,7 @@ function handleAPIError(error: AxiosError): never {
     // A refused request says what was refused and when to retry, not the
     // server's bare "Rate limit exceeded: 60/minute".
     if (status === 429) message = rateLimitedMessage(error.config ?? {})
+    if (status === 408) message = outOfTimeText(payload?.error?.timeout)
     // "Internal server error" says neither what happened nor what to do.
     if (status >= 500) message = serverErrorText(status, message)
     const code = payload?.error?.code || payload?.code
@@ -471,6 +481,9 @@ function handleAPIError(error: AxiosError): never {
       )
     }
     throw new APIError(message, status, code, details)
+  } else if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    // The client stopped waiting; the server may well be working on it.
+    throw new APIError('The server did not answer in time.', 0, 'TIMEOUT')
   } else if (error.request) {
     // Network error
     throw new APIError('Network error - please check your connection', 0, 'NETWORK_ERROR')
@@ -1363,7 +1376,7 @@ class APIClient {
         ): Promise<GraphMergeResponse> => {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
-                    await this.client.post(`/graphs/${targetGraphId}/merge`, request)
+                    await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: MERGE_REQUEST_TIMEOUT_MS })
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,

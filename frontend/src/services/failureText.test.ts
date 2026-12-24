@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeLoadFailure, describeWriteFailure, failureKind, serverErrorText } from './failureText'
+import { describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -19,6 +19,15 @@ describe('what a failed request is said to be', () => {
     expect(describeLoadFailure(failed(429, 'x'))).toMatch(/^Too many requests/)
     expect(describeLoadFailure(failed(0, 'Network error'))).toBe('The server didn’t answer.')
     expect(describeLoadFailure('already in words')).toBe('already in words')
+  })
+
+  it('knows when a request may have done its work all the same, and when it cannot have', () => {
+    for (const status of [0, 502, 504]) expect(outcomeUnknown(failed(status, 'x'))).toBe(true)
+    // A 408 is the server's word that nothing was saved.
+    for (const status of [400, 408, 409, 429, 500, 503]) expect(outcomeUnknown(failed(status, 'x'))).toBe(false)
+    expect(outOfTimeText(60000)).toBe(
+      'The server stopped this because it took longer than its limit of 60 seconds. Nothing was changed.'
+    )
   })
 
   it('gives a form whole sentences for why its write failed, and nothing for a 429 its notice tells', () => {

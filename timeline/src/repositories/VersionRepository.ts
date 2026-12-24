@@ -12,6 +12,7 @@ import * as crypto from 'crypto';
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
+import { promisify } from 'util';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { NotFoundError } from '@/utils/errors';
 import {
@@ -134,6 +135,15 @@ class GraphMutex {
 }
 
 const MAX_KEPT_TREES = 8;
+
+/** How many object files are read at once when a whole graph, or a part of one, is read. */
+const OBJECT_READS_AT_ONCE = 32;
+
+/**
+ * One small file. `fs.promises.readFile` opens a `FileHandle` for each, which
+ * costs several times what reading an object does; a graph has thousands.
+ */
+const readObjectFile = promisify(fs.readFile) as (file: string, encoding: 'utf-8') => Promise<string>;
 
 /**
  * The commit lock and the pack runs of a data directory, shared by every
@@ -901,12 +911,41 @@ export class VersionRepository {
     const objectPath = this.getObjectPath(graphId, hash);
 
     try {
-      const content = await fs.promises.readFile(objectPath, 'utf-8');
-      return JSON.parse(content) as ContentObject;
+      return JSON.parse(await readObjectFile(objectPath, 'utf-8')) as ContentObject;
     } catch {
       // Check pack files
-      return this.getObjectFromPacks(graphId, hash);
+      return (await this.getObjectsFromPacks(graphId, [hash])).get(hash) ?? null;
     }
+  }
+
+  /**
+   * Many objects by hash, several files at a time; what cannot be read is
+   * absent. Those that only packs hold are taken from them together, each
+   * pack read once: a pack is parsed whole, however little of it is wanted.
+   */
+  async getObjects(graphId: string, hashes: Iterable<string>): Promise<Map<string, ContentObject>> {
+    const wanted = [...new Set(hashes)];
+    const found = new Map<string, ContentObject>();
+    const absent: string[] = [];
+    let next = 0;
+    const read = async (): Promise<void> => {
+      while (next < wanted.length) {
+        const hash = wanted[next++];
+        try {
+          found.set(
+            hash,
+            JSON.parse(await readObjectFile(this.getObjectPath(graphId, hash), 'utf-8')) as ContentObject
+          );
+        } catch {
+          absent.push(hash);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(OBJECT_READS_AT_ONCE, wanted.length) }, read));
+    if (absent.length > 0) {
+      for (const [hash, object] of await this.getObjectsFromPacks(graphId, absent)) found.set(hash, object);
+    }
+    return found;
   }
 
   /**
@@ -968,27 +1007,31 @@ export class VersionRepository {
       pressures: {},
     };
 
-    // Resolve each entity type
     const kinds = [
       ['events', 'event'],
       ['arcs', 'arc'],
       ['relationships', 'relationship'],
       ['pressures', 'pressure'],
     ] as const;
-    for (const [key, type] of kinds) {
+    const named = kinds.flatMap(([key, type]) => {
       const wanted = selection === undefined ? 'all' : selection[key];
-      if (wanted === undefined) continue;
+      if (wanted === undefined) return [];
       const entries: Array<[string, string]> =
         wanted === 'all'
           ? (Object.entries(tree[key]) as [string, string][])
           : wanted.flatMap((id): Array<[string, string]> => (tree[key][id] ? [[id, tree[key][id]]] : []));
-      for (const [id, hash] of entries) {
-        const obj = await this.getObject(graphId, hash);
-        if (obj) result[key][id] = obj.data;
-        else if (strict === true || (typeof strict === 'function' && strict(type, id))) {
-          throw new Error(`The tree of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
-        } else missing?.push({ type, id });
-      }
+      return entries.map(([id, hash]) => ({ key, type, id, hash }));
+    });
+    const objects = await this.getObjects(
+      graphId,
+      named.map(({ hash }) => hash)
+    );
+    for (const { key, type, id, hash } of named) {
+      const obj = objects.get(hash);
+      if (obj) result[key][id] = obj.data;
+      else if (strict === true || (typeof strict === 'function' && strict(type, id))) {
+        throw new Error(`The tree of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
+      } else missing?.push({ type, id });
     }
 
     return result;
@@ -1591,7 +1634,10 @@ export class VersionRepository {
     return null;
   }
 
-  private async getObjectFromPacks(graphId: string, hash: string): Promise<ContentObject | null> {
+  /** The objects of `hashes` that packs hold, reading only the packs that hold one, and each of them once. */
+  private async getObjectsFromPacks(graphId: string, hashes: readonly string[]): Promise<Map<string, ContentObject>> {
+    const found = new Map<string, ContentObject>();
+    const wanted = new Set(hashes);
     const packsDir = path.join(this.getGraphDir(graphId), 'packs');
 
     try {
@@ -1601,6 +1647,7 @@ export class VersionRepository {
       const index = new Map<string, { size: number; mtimeMs: number; hashes: Set<string> }>();
       try {
         for (const packFile of packFiles) {
+          if (wanted.size === 0) break;
           if (!packFile.endsWith('.json')) continue;
           const packPath = path.join(packsDir, packFile);
           const stat = await fs.promises.stat(packPath).catch(() => null);
@@ -1608,20 +1655,22 @@ export class VersionRepository {
           const entry = known.get(packFile);
           if (entry && entry.size === stat.size && entry.mtimeMs === stat.mtimeMs) {
             index.set(packFile, entry);
-            if (!entry.hashes.has(hash)) continue;
+            if (![...wanted].some((hash) => entry.hashes.has(hash))) continue;
           }
-          // A pack not indexed yet (or changed since), or the one that holds the hash: read it.
+          // A pack not indexed yet (or changed since), or one that holds a hash wanted: read it.
           // One removed since the listing (superseded by a wider pack) is passed over.
           const pack = await readPack(packPath);
           if (!pack) continue;
           index.set(packFile, { size: stat.size, mtimeMs: stat.mtimeMs, hashes: new Set(Object.keys(pack.objects)) });
-          if (Object.prototype.hasOwnProperty.call(pack.objects, hash)) {
-            return pack.objects[hash] ?? null;
+          for (const hash of wanted) {
+            if (!Object.prototype.hasOwnProperty.call(pack.objects, hash)) continue;
+            wanted.delete(hash);
+            if (pack.objects[hash]) found.set(hash, pack.objects[hash]);
           }
         }
       } finally {
         // Only the packs there now: a removed pack is forgotten. A pack this
-        // lookup did not reach (it stopped at the one holding the hash) keeps
+        // lookup did not reach (it stopped once it had everything) keeps
         // its entry; its size and mtime are checked again at the next lookup.
         for (const packFile of packFiles) {
           const entry = known.get(packFile);
@@ -1633,7 +1682,7 @@ export class VersionRepository {
       // Packs dir might not exist
     }
 
-    return null;
+    return found;
   }
 
   private async getTreeFromPacks(graphId: string, hash: string): Promise<TreeObject | null> {
