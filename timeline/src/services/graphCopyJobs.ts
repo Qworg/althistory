@@ -19,8 +19,8 @@
  * The target graph is made with the status `copying`: it is not listed, and
  * nothing can open, read or write it, until the copy completes and makes it
  * `active` (`GraphService.finishCopy`). A running copy can be cancelled
- * (`requestCopyCancel`): it stops at its next batch, its graph is removed and
- * its job ends `cancelled`.
+ * (`requestCopyCancel`): it stops at its next batch (in local mode, its next
+ * entity), its graph is removed and its job ends `cancelled`.
  */
 
 import type { Container } from '../container';
@@ -126,6 +126,8 @@ interface CopyOutcome {
 
 /** How far the progress must move before it is written again, in percent. */
 const PROGRESS_STEP = 5;
+/** The progress at which a copy's version is recorded, and its live store begins to be written. */
+const VERSIONED_AT = 50;
 
 /**
  * Each copy job's writes, one after another. A job file is written in place
@@ -293,20 +295,35 @@ async function copyInto(
   let versionedNodes = 0;
   const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
     checkCancel();
-    const versioned = await versionCopyFromHead(container, sourceGraphId, target.id, sourceName, selected);
+    const versioned = await versionCopyFromHead(container, sourceGraphId, target.id, sourceName, selected, {
+      onProgress: during(0, VERSIONED_AT),
+    });
     versionedNodes = versioned.versionedNodes ?? 0;
     return versioned;
   };
 
   let written = 0;
-  const progressCallback = (progress: CopyProgress): void => {
-    checkCancel();
-    const percentage = Math.max(0, Math.min(99, Math.floor(progress.percentage)));
+  const report = (progress: number): void => {
+    const percentage = Math.max(0, Math.min(99, Math.floor(progress)));
     if (percentage < written + PROGRESS_STEP) return;
     written = percentage;
     job.updateProgress(percentage);
     // Best effort: a progress write that fails does not fail the copy.
     void write(container, job).catch(() => undefined);
+  };
+  /** A step that takes the progress from one share of the copy to another, and stops where it is when asked to. */
+  const during =
+    (from: number, to: number) =>
+    (done: number, total: number): void => {
+      checkCancel();
+      report(from + ((to - from) * done) / Math.max(1, total));
+    };
+  const copying = during(VERSIONED_AT, 99);
+  const progressCallback = (progress: CopyProgress): void => {
+    // In local mode the copy service writes no nodes, and says at once that it
+    // is done: the version and the live store built from it are the copy.
+    if (progress.totalNodes > 0) copying(progress.percentage, 100);
+    else checkCancel();
   };
 
   let result: CopyResult;
@@ -329,7 +346,10 @@ async function copyInto(
       const { eventRepository, arcRepository } = await container.graphScopedRepositories(target.id);
       const count = (await eventRepository.count()) + (await arcRepository.count());
       if (count < versionedNodes) {
-        const built = await container.liveStoreSyncService.materialize(target.id, 'branch');
+        const built = await container.liveStoreSyncService.materialize(target.id, 'branch', {
+          onProgress: during(VERSIONED_AT, 99),
+          yieldToOthers: true,
+        });
         // A copy that holds less than its version does is never reported done in silence. What the
         // rebuild refused (data the source's history holds but no write accepts, which a branch
         // also leaves out) is named in the copy's summary; anything else missing fails the copy.
@@ -355,6 +375,7 @@ async function copyInto(
         };
       }
     } catch (error) {
+      if (error instanceof CopyCancelledError) throw error;
       result = {
         ...result,
         success: false,

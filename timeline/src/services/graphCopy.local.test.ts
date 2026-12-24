@@ -273,6 +273,74 @@ describe('partial graph copies in local mode', () => {
     });
   }
 
+  describe('a large copy, followed and stopped while it runs (#173)', () => {
+    let source: string;
+
+    beforeAll(async () => {
+      source = await makeSource('Large');
+      await container.graphRepository.commitChanges(
+        source,
+        {
+          added: Array.from({ length: 800 }, (_, i) => ({
+            type: 'event' as const,
+            id: `large-${i}`,
+            data: {
+              id: `large-${i}`,
+              description: `Event ${i}`,
+              actor: 'A',
+              target: 'B',
+              timestamp: '1900-01-01T00:00:00.000Z',
+            },
+          })),
+          modified: [],
+          deleted: [],
+        },
+        'import'
+      );
+      await container.liveStoreSyncService.materialize(source);
+    });
+
+    const start = async (): Promise<string> =>
+      (
+        await api()
+          .post('/api/graphs/copy')
+          .set('X-API-Key', ADMIN_KEY)
+          .send({ sourceGraphId: source, targetName: 'Copy' })
+          .expect(202)
+      ).body.data.id;
+    const poll = async (id: string) =>
+      (await api().get(`/api/graphs/copy/${id}`).set('X-API-Key', ADMIN_KEY).expect(200)).body.data;
+    const pollUntil = async (id: string, reached: (status: Record<string, unknown>) => boolean) => {
+      const seen: number[] = [];
+      for (;;) {
+        const status = await poll(id);
+        if (typeof status.progress === 'number') seen.push(status.progress);
+        if (status.status !== 'in_progress' || reached(status)) return { status, seen };
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+
+    it('reports how far it is while it versions and while it builds the copy', async () => {
+      const { status, seen } = await pollUntil(await start(), () => false);
+      expect(status.status).toBe('completed');
+      expect(seen.some((progress) => progress > 0 && progress < 50)).toBe(true);
+      expect(seen.some((progress) => progress >= 50 && progress < 99)).toBe(true);
+      expect(seen).toEqual([...seen].sort((a, b) => a - b));
+    });
+
+    it.each([
+      ['its version', 10],
+      ['its live store', 55],
+    ])('stops while it writes %s, and keeps nothing', async (_step, at) => {
+      const id = await start();
+      const { status } = await pollUntil(id, ({ progress }) => Number(progress) >= at);
+      expect(status.status).toBe('in_progress');
+      await api().post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', ADMIN_KEY).expect(202);
+      expect((await pollUntil(id, () => false)).status.status).toBe('cancelled');
+      expect(await container.graphRepository.exists(id)).toBe(false);
+    });
+  });
+
   it('a partial copy called with no step to record its version fails rather than report an empty success', async () => {
     const source = await makeSource('direct source');
     await addEvent(source, '1910-01-01T00:00:00Z');

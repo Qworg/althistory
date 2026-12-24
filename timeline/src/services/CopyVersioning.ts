@@ -1,5 +1,5 @@
 import type { Container } from '@/container';
-import type { EntityChanges } from '@/repositories/VersionRepository';
+import type { CommitControl, EntityChanges } from '@/repositories/VersionRepository';
 import type { StoredCausalRelationship } from './CausalService';
 import type { CopyPlan } from './GraphCopyService';
 import { arcPlacementsOfCopy, placedArcData } from './copyHierarchy';
@@ -32,7 +32,8 @@ export async function versionCopyFromHead(
   sourceGraphId: string,
   targetGraphId: string,
   sourceName: string,
-  selected: ReadonlySet<string> | null
+  selected: ReadonlySet<string> | null,
+  control?: CommitControl
 ): Promise<CopyPlan> {
   const head = await container.graphRepository.checkout(sourceGraphId);
   const headIsEmpty =
@@ -70,7 +71,16 @@ export async function versionCopyFromHead(
   }
 
   if (changes.added.length > 0) {
-    await container.graphRepository.commitChanges(targetGraphId, changes, 'branch', `Copied from ${sourceName}`);
+    await container.graphRepository.commitChanges(
+      targetGraphId,
+      changes,
+      'branch',
+      `Copied from ${sourceName}`,
+      undefined,
+      undefined,
+      undefined,
+      control
+    );
   }
   const nodes = changes.added.filter((entity) => entity.type === 'event' || entity.type === 'arc').length;
   return { arcs: placements, versionedNodes: nodes };
