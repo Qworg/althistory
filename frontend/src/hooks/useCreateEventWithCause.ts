@@ -1,18 +1,12 @@
 import { useCallback } from 'react'
 import { useCreateCausalLink, useCreateEvent } from './useAPI'
 import type { CausalRelationship, CreateEventRequest, Event } from '@/types'
-import type { CausalLinkType, EventSaveExtras } from '@/components/modals/EventDetailModal'
+import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useGraphEditHistory } from './useGraphEditHistory'
+import { DEFAULT_LINK_WEIGHT } from '@/utils/linkDefaults'
 import { describeWriteFailure, failureKind } from '@/services/failureText'
 import { refusalMessage } from '@/services/keyRefusals'
-
-/** A new link's weight by its kind, until the user tunes it in the causal graph. */
-const DEFAULT_LINK_WEIGHT: Record<CausalLinkType, number> = {
-  direct: 0.7,
-  indirect: 0.4,
-  contributory: 0.5,
-}
 
 export type CreateEventOutcome =
   /** Created, and linked to its cause when one was named and the link was made. */
@@ -88,7 +82,7 @@ export function useCreateEventWithCause() {
           effectId: event.id,
           relationship: {
             relationship_type: cause.type,
-            weight: DEFAULT_LINK_WEIGHT[cause.type],
+            weight: DEFAULT_LINK_WEIGHT,
             confidence,
             evidence: cause.evidence.trim(),
           },

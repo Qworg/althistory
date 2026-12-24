@@ -185,6 +185,11 @@ export function CausalGraphView() {
   const part = capped && !(filteredByServer && matches?.total === 0) ? partQuery.data : undefined
   const fetchedEvents = part ? part.events : capped ? NO_EVENTS : listedEvents
   const fetchedRelationships = part ? part.relationships : capped ? NO_LINKS : listedRelationships
+  // A part around some events is drawn on a canvas of its own: laid out and
+  // framed for itself, while the overview keeps its places for the way back.
+  // By the events it was read for, so that the last part stays as it is while
+  // the next one loads.
+  const partKey = useMemo(() => [...(part?.focus ?? [])].sort().join('\n'), [part])
   const partLoading = capped && partQuery.isLoading && !(filteredByServer && matches?.total === 0)
   // The server has yet to answer for the filters as they stand.
   const searchingServer =
@@ -647,6 +652,8 @@ export function CausalGraphView() {
           </div>
         ) : (
           <CausalGraphComponent
+            key={partKey}
+            persistPositions={partKey === ''}
             canvasClassName={GRAPH_CANVAS_HEIGHT}
             events={filteredEvents}
             causalRelationships={drawnRelationships}

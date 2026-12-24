@@ -4,6 +4,8 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { formatEventDate } from '@/utils/historicalTime'
+import { DEFAULT_LINK_WEIGHT } from '@/utils/linkDefaults'
+import { briefDefinition } from '@/components/help/glossary'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ModalBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
@@ -47,7 +49,7 @@ export interface CausalRelationshipModalProps {
 }
 
 const NEW_LINK: CausalRelationshipData = {
-  weight: 0.5,
+  weight: DEFAULT_LINK_WEIGHT,
   evidence: '',
   confidence: 0.7,
   relationship_type: 'direct'
@@ -414,12 +416,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   value={formData.weight}
                   onChange={(e) => handleInputChange('weight', parseFloat(e.target.value))}
                   className="w-full h-2 bg-line rounded-lg appearance-none cursor-pointer"
+                  aria-describedby="causal-weight-help"
                   disabled={isLoading}
                 />
                 <div className="flex justify-between text-xs text-ink-muted mt-1">
                   <span>Weak (0.0)</span>
                   <span>Strong (1.0)</span>
                 </div>
+                <p id="causal-weight-help" className="mt-1 text-xs text-ink-secondary">{briefDefinition('weight')}</p>
               </div>
 
               {/* Confidence */}
@@ -436,12 +440,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   value={formData.confidence}
                   onChange={(e) => handleInputChange('confidence', parseFloat(e.target.value))}
                   className="w-full h-2 bg-line rounded-lg appearance-none cursor-pointer"
+                  aria-describedby="causal-confidence-help"
                   disabled={isLoading}
                 />
                 <div className="flex justify-between text-xs text-ink-muted mt-1">
                   <span>Low (0.0)</span>
                   <span>High (1.0)</span>
                 </div>
+                <p id="causal-confidence-help" className="mt-1 text-xs text-ink-secondary">{briefDefinition('confidence')}</p>
               </div>
 
               {/* Relationship Type */}

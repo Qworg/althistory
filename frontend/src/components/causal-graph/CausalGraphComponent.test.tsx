@@ -396,7 +396,7 @@ describe('CausalGraphComponent', () => {
       expect(divergence?.color).toBeUndefined()
     })
 
-    it('labels each node with its year over its event description, shortened to fit', async () => {
+    it('labels each node with its date over its event description, shortened to fit', async () => {
       graphData.events = [
         { ...mockEvents[0]!, description: 'Babbage completes the Analytical Engine in London' },
         { ...mockEvents[1]!, description: '' }
@@ -408,9 +408,9 @@ describe('CausalGraphComponent', () => {
       await waitFor(() => {
         expect(mockCy.add).toHaveBeenCalledWith(
           expect.arrayContaining([
-            expect.objectContaining({ data: expect.objectContaining({ id: '1', label: '2023\nBabbage completes the Analy…' }) }),
+            expect.objectContaining({ data: expect.objectContaining({ id: '1', label: 'Jan 1, 2023\nBabbage completes the Analy…', labelFull: 'Jan 1, 2023\nBabbage completes the Analytical Engine in London' }) }),
             // No description: the actor pair is all there is to say.
-            expect.objectContaining({ data: expect.objectContaining({ id: '2', label: '2023\nActor 2 → Target 2' }) })
+            expect.objectContaining({ data: expect.objectContaining({ id: '2', label: 'Jan 2, 2023\nActor 2 → Target 2' }) })
           ])
         )
       })
@@ -442,6 +442,23 @@ describe('CausalGraphComponent', () => {
       expect(canvas.getAttribute('aria-describedby')!.split(' ')).toContain(tooltip.id)
       // And how to use it by keyboard, whatever is under the pointer.
       expect(canvas).toHaveAccessibleDescription(/Arrow keys step through the events\. .*Add cause and Add effect/)
+    })
+
+    // #181: Cytoscape says nothing when the pointer goes from a node straight
+    // off the canvas, and the card stayed over the panels beside it.
+    it('takes the hover tooltip down when the pointer leaves the canvas', async () => {
+      const onNodeHover = vi.fn()
+      render(<Graph onNodeHover={onNodeHover} />)
+      await waitFor(() => expect(getEventHandlers(mockCy, 'mouseover', 'node').length).toBeGreaterThan(0))
+      act(() => {
+        getEventHandlers(mockCy, 'mouseover', 'node')[0]!({
+          target: { data: () => ({ id: '1', event: mockEvents[0] }), addClass: vi.fn(), renderedPosition: vi.fn(() => ({ x: 100, y: 100 })) }
+        })
+      })
+      expect(screen.getByRole('tooltip')).toBeInTheDocument()
+      fireEvent.mouseLeave(screen.getByRole('application'))
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+      expect(onNodeHover).toHaveBeenLastCalledWith(null)
     })
 
     it('announces the event keyboard navigation moves to, in full', async () => {
@@ -1205,14 +1222,14 @@ describe('CausalGraphComponent', () => {
                 id: '1',
                 event: mockEvents[0],
                 // Labelled with what happened, not with the actor pair.
-                label: '2023\nEvent 1'
+                label: 'Jan 1, 2023\nEvent 1'
               })
             }),
             expect.objectContaining({
               data: expect.objectContaining({
                 id: '2',
                 event: mockEvents[1],
-                label: '2023\nEvent 2'
+                label: 'Jan 2, 2023\nEvent 2'
               })
             }),
             expect.objectContaining({
@@ -1431,6 +1448,24 @@ describe('CausalGraphComponent', () => {
         expect(hookSpies.loadSuggestions).toHaveBeenLastCalledWith('2', true)
       } finally {
         hookSpies.suggestions.error = null
+      }
+    })
+
+    // #181: the panel lay over the events Draw Link asks to be clicked.
+    it('closes the open tool when Draw Link starts, and stops drawing when a tool opens', async () => {
+      render(<Graph />)
+      await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+      await tapNode(mockEvents[1]!)
+      const tool = (name: string) => screen.getByRole('button', { name })
+      for (const name of ['Suggest Links', 'Explore Paths']) {
+        fireEvent.click(tool(name))
+        expect(tool(name)).toHaveAttribute('aria-pressed', 'true')
+        fireEvent.click(tool('Draw Link'))
+        expect(tool(name)).toHaveAttribute('aria-pressed', 'false')
+        expect(tool('Cancel Link')).toBeInTheDocument()
+        fireEvent.click(tool(name))
+        expect(tool('Draw Link')).toBeInTheDocument()
+        fireEvent.click(tool(name))
       }
     })
 

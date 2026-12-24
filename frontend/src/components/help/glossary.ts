@@ -138,6 +138,12 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   },
 ]
 
+/** The first sentence of a term's definition, to explain a field where it is asked for. */
+export function briefDefinition(id: string): string {
+  const definition = GLOSSARY.find((entry) => entry.id === id)?.definition ?? ''
+  return /^.*?\.(?=\s|$)/.exec(definition)?.[0] ?? definition
+}
+
 /** Case-insensitive match against the term, its aliases and its definition. */
 export function filterGlossary(query: string, entries: readonly GlossaryEntry[] = GLOSSARY): GlossaryEntry[] {
   const needle = query.trim().toLowerCase()

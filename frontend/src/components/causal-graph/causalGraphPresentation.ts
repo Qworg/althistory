@@ -1,5 +1,5 @@
 import type { Event, GraphCalendar } from '@/types'
-import { historicalYear, formatEventDate } from '@/utils/historicalTime'
+import { datePrecisionOf, historicalYear, formatEventDate, formatHistoricalDate } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { toInstant } from '@althistory/calendar'
 
@@ -56,18 +56,72 @@ export function eventYear(timestamp: string | Date, calendar?: GraphCalendar | n
   return historicalYear(date, calendar === undefined ? getActiveCalendar() : calendar)
 }
 
+/** A node's name where its label has room for more of it. */
+export const NODE_LABEL_FULL_CHARS = 60
+
+/** A name of which the start is shared with another: its first words, then where it goes its own way. */
+function fromWhereItDiffers(text: string, others: readonly string[], max: number): string {
+  let shared = 0
+  for (const other of others) {
+    let i = 0
+    while (i < text.length && text[i] === other[i]) i++
+    shared = Math.max(shared, i)
+  }
+  // From the start of the word that differs.
+  const from = text.lastIndexOf(' ', shared) + 1
+  const head = truncateLabel(text.slice(0, from), 12)
+  return `${head.endsWith('…') ? head : `${head}…`} ${truncateLabel(text.slice(from), max - head.length - 2)}`
+}
+
+export interface NodeLabel {
+  /** The date over the name, shortened. */
+  label: string
+  /** The same with more of the name, for a node with room for it. */
+  full: string
+}
+
 /**
- * The label drawn on the canvas: the year over the description. The graph is
- * laid out by cause, not by date, so without the year a node gave no hint of
- * when it happened and every reading of the graph needed a hover.
+ * The labels drawn on the canvas for the events shown together: when over
+ * what. The graph is laid out by cause, not by date, so without a date a node
+ * gave no hint of when it happened.
+ *
+ * The date is as precise as it helps to be. Over a long history it is the
+ * year; where the events shown fall in one or two years ("1914" under every
+ * one of them), it is each event's date as its source gave it, with the time
+ * of day only where two of them share the day. Two events
+ * whose shortened names would read the same are cut where they differ instead.
  */
-export function eventNodeCanvasLabel(
-  event: Pick<Event, 'description' | 'actor' | 'target' | 'timestamp'>,
+export function eventNodeLabels(
+  events: ReadonlyArray<Pick<Event, 'id' | 'description' | 'actor' | 'target' | 'timestamp'> & Partial<Pick<Event, 'metadata'>>>,
   calendar?: GraphCalendar | null
-): string {
-  const year = eventYear(event.timestamp, calendar)
-  const label = eventNodeLabel(event)
-  return year ? `${year}\n${label}` : label
+): Map<string, NodeLabel> {
+  const years = events.map((event) => eventYear(event.timestamp, calendar))
+  const named = new Set(years.filter(Boolean))
+  const byDay = named.size > 0 && named.size <= 2 && events.length > named.size
+  const days = byDay
+    ? events.map((event, i) =>
+        !years[i] ? '' : datePrecisionOf(event.metadata) === 'day' ? formatHistoricalDate(event.timestamp, undefined, calendar) : formatEventDate(event, undefined, calendar)
+      )
+    : []
+  const onDay = new Map<string, number>()
+  for (const day of days) onDay.set(day, (onDay.get(day) ?? 0) + 1)
+  const texts = events.map((event) => normalise(event.description) || formatActorTarget(event))
+  const alike = new Map<string, Set<string>>()
+  for (const text of texts) {
+    const short = truncateLabel(text)
+    alike.set(short, (alike.get(short) ?? new Set()).add(text))
+  }
+  return new Map(
+    events.map((event, i) => {
+      const text = texts[i]!
+      const others = [...(alike.get(truncateLabel(text)) ?? [])].filter((other) => other !== text)
+      const name = (max: number) => (others.length > 0 && text.length > max ? fromWhereItDiffers(text, others, max) : truncateLabel(text, max))
+      const day = days[i]
+      const when = day ? ((onDay.get(day) ?? 0) > 1 ? formatEventDate(event, undefined, calendar) : day) : years[i]
+      const write = (max: number) => (when ? `${when}\n${name(max)}` : name(max))
+      return [event.id, { label: write(NODE_LABEL_MAX_CHARS), full: write(NODE_LABEL_FULL_CHARS) }]
+    })
+  )
 }
 
 /**
@@ -490,6 +544,32 @@ export function pickVisibleLabels(
   return visible
 }
 
+/**
+ * Of the labels drawn, those with room for the whole name: the taller box
+ * covers no other label drawn and no other node. Taken in the same order as
+ * pickVisibleLabels, so of two that want one space the higher-ranked has it.
+ */
+export function pickFullLabels(
+  items: ReadonlyArray<LabelBox & { extraHeight: number }>,
+  gap = 2,
+  obstacles: ReadonlyArray<{ id: string; box: LabelBox['box'] }> = []
+): Set<string> {
+  const ordered = [...items].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id))
+  const taken = new Map(items.map((item) => [item.id, item.box]))
+  const overlaps = (a: LabelBox['box'], b: LabelBox['box']) =>
+    a.x1 - gap < b.x2 && a.x2 + gap > b.x1 && a.y1 - gap < b.y2 && a.y2 + gap > b.y1
+  const full = new Set<string>()
+  for (const { id, box, extraHeight } of ordered) {
+    if (!(extraHeight > 0)) continue
+    const taller = { ...box, y2: box.y2 + extraHeight }
+    if ([...taken].some(([other, at]) => other !== id && overlaps(taller, at))) continue
+    if (obstacles.some((o) => o.id !== id && overlaps(taller, o.box))) continue
+    taken.set(id, taller)
+    full.add(id)
+  }
+  return full
+}
+
 /** Inset of the hover readout from the canvas edge (px). */
 const READOUT_INSET = 12
 /** Clearance under the canvas's top-right tool buttons (px). */
@@ -529,4 +609,34 @@ export function panToCentre(
   size: { width: number; height: number }
 ): { x: number; y: number } {
   return { x: size.width / 2 - point.x * zoom, y: size.height / 2 - point.y * zoom }
+}
+
+/** The most a fit to a few events enlarges them: past it a short path filled the canvas with two huge nodes. */
+export const PART_FIT_MAX_ZOOM = 1.25
+
+/**
+ * The view that shows `box` (model coordinates) whole in a canvas of `size`
+ * pixels, clear of what covers its right and bottom sides (`covered`), with
+ * `padding` pixels around it.
+ */
+export function fitBeside(
+  box: { x1: number; y1: number; x2: number; y2: number },
+  size: { width: number; height: number },
+  covered: { right: number; bottom: number },
+  padding: number,
+  maxZoom: number = PART_FIT_MAX_ZOOM
+): { zoom: number; pan: { x: number; y: number } } {
+  const free = {
+    width: Math.max(1, size.width - covered.right),
+    height: Math.max(1, size.height - covered.bottom),
+  }
+  const zoom = Math.max(
+    0.1,
+    Math.min(
+      maxZoom,
+      Math.max(1, free.width - 2 * padding) / Math.max(1, box.x2 - box.x1),
+      Math.max(1, free.height - 2 * padding) / Math.max(1, box.y2 - box.y1)
+    )
+  )
+  return { zoom, pan: panToCentre({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 }, zoom, free) }
 }

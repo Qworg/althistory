@@ -30,7 +30,8 @@ import { formatEventDate } from '@/utils/historicalTime'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import {
   eventNodeLabel,
-  eventNodeCanvasLabel,
+  eventNodeLabels,
+  pickFullLabels,
   hoverReadoutPlacement,
   formatActorTarget,
   describeEvent,
@@ -132,6 +133,8 @@ export interface CausalNodeData {
   id: string
   event: Event
   label: string
+  /** The label with more of the event's name, drawn where there is room. */
+  labelFull?: string
   /** 0–1: the node's reach relative to the graph's furthest-reaching event. Drawn as size. */
   weight: number
   /** How many events this one sets in motion (the timeline's reach). */
@@ -656,6 +659,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         const sizing = nodeLabelSizing(zoom)
         cy.batch(() => {
           cy.nodes().style(sizing)
+          cy.nodes().forEach(node => { node.removeClass?.('label-full') })
         })
         // Then hide labels that would overprint a more important one (see
         // pickVisibleLabels). Boxes are read after the sizing above applies.
@@ -681,11 +685,27 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           })
           if (body && Number.isFinite(body.x1)) bodies.push({ id: node.id(), box: { x1: body.x1, y1: body.y1, x2: body.x2, y2: body.y2 } })
         })
-        const visible = pickVisibleLabels(boxes, 3 / (zoom > 0 ? zoom : 1), bodies)
+        const gap = 3 / (zoom > 0 ? zoom : 1)
+        const visible = pickVisibleLabels(boxes, gap, bodies)
+        // The rest of a name goes on further lines, as wide as the ones it has.
+        const fontPx = Number.parseFloat(sizing['font-size'])
+        const lineChars = Number.parseFloat(sizing['text-max-width']) / (fontPx * 0.56)
+        const lines = (text: unknown) => String(text ?? '').split('\n').reduce((n, line) => n + Math.ceil(line.length / (lineChars * 0.85)), 0)
+        const full = pickFullLabels(
+          boxes.flatMap(box => {
+            if (!visible.has(box.id)) return []
+            const data = cy.getElementById(box.id).data() as CausalNodeData
+            const more = data.labelFull !== undefined && data.labelFull !== data.label
+            return [{ ...box, extraHeight: more ? Math.max(1, lines(data.labelFull) - lines(data.label)) * fontPx * 1.2 : 0 }]
+          }),
+          gap,
+          bodies
+        )
         cy.batch(() => {
           measured.forEach(node => {
             if (visible.has(node.id())) node.removeClass('label-culled')
             else node.addClass('label-culled')
+            if (full.has(node.id())) node.addClass('label-full')
           })
         })
       }
@@ -800,10 +820,12 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }))
     )
     const maxReach = Math.max(0, ...reach.values())
+    const labels = eventNodeLabels(events, calendar)
     const nodes: CausalNodeData[] = events.map(event => ({
       id: event.id,
       event,
-      label: eventNodeCanvasLabel(event, calendar),
+      label: labels.get(event.id)?.label ?? '',
+      labelFull: labels.get(event.id)?.full ?? '',
       reach: reach.get(event.id) ?? 0,
       weight: maxReach > 0 ? Math.pow((reach.get(event.id) ?? 0) / maxReach, 0.75) : 0.5,
       isSelected: selectedEventsRef.current.includes(event.id),
@@ -892,7 +914,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         relationship,
         relationshipType: relationship.relationship_type,
         weight: relationship.weight,
-        label: `W: ${relationship.weight.toFixed(2)} | C: ${relationship.confidence.toFixed(2)}`,
+        label: `weight ${relationship.weight.toFixed(2)} · confidence ${relationship.confidence.toFixed(2)}`,
         isSelected: false,
         isHighlighted: false,
         isCrossGraph: isCross,
@@ -1186,9 +1208,14 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }
       return
     }
+    // The events to click must be in sight: an open tool's panel lies over them.
+    if (!isCreatingLink) {
+      stopExploration()
+      setActiveTool(null)
+    }
     setIsCreatingLink(prev => !prev)
     setLinkCreationSource(null)
-  }, [readOnly, linking.allowed, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate])
+  }, [readOnly, linking.allowed, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate, stopExploration])
 
   // Cancel link creation
   const cancelLinkCreation = useCallback(() => {
@@ -1226,8 +1253,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       return
     }
     if (!toolTargetEventId) return
-    // Opening one tool closes the other.
+    // Opening one tool closes the other, and stops a link being drawn.
     if (activeTool === 'paths') stopExploration()
+    setIsCreatingLink(false)
+    setLinkCreationSource(null)
     setActiveTool(tool)
   }, [activeTool, closeTool, toolTargetEventId, stopExploration])
 
@@ -1566,6 +1595,18 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
   }, [showMobileSidebar])
 
+  // How much of the canvas the path panel covers, from its right or its
+  // bottom edge, measured when a path is fitted.
+  const pathPanelRef = useRef<HTMLDivElement>(null)
+  const coveredByPathPanel = useCallback(() => {
+    const canvas = containerRef.current?.getBoundingClientRect()
+    const panel = pathPanelRef.current?.getBoundingClientRect()
+    if (!canvas || !panel || panel.width === 0) return { right: 0, bottom: 0 }
+    return panel.width < canvas.width * 0.6
+      ? { right: canvas.right - panel.left, bottom: 0 }
+      : { right: 0, bottom: Math.max(0, canvas.bottom - panel.top) }
+  }, [])
+
   const nodeTooltipId = useId()
   const keysHintId = useId()
 
@@ -1614,6 +1655,20 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }
     }
   }, [events, selectedEvents, setSelectedEvents, onNodeClick, navigationState.isNavigating])
+
+  // The pointer can leave the canvas (for a panel, the sidebar) without
+  // leaving the node or link it was on, as Cytoscape sees it: what the hover
+  // showed goes all the same.
+  const clearHover = useCallback(() => {
+    cyRef.current?.elements('.highlighted').removeClass('highlighted show-label')
+    setHoveredNode(null)
+    setNodeTooltipPosition(null)
+    setHoveredRelationship(null)
+    setTooltipPosition(null)
+    setHoveredSuggestion(null)
+    onNodeHover?.(null)
+    onEdgeHover?.(null)
+  }, [onNodeHover, onEdgeHover])
 
   // The canvas's size, for placing the hover readout (see hoverReadoutPlacement).
   const canvasSize = () => ({
@@ -1716,6 +1771,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal relationships`}
           aria-describedby={hoveredNode ? `${keysHintId} ${nodeTooltipId}` : keysHintId}
           onKeyDown={handleGraphKeyDown}
+          onMouseLeave={clearHover}
           className={`w-full ${canvasClassName} bg-canvas rounded-lg border border-line focus:outline-none focus:ring-2 focus:ring-selected`}
           style={{ minHeight: `${canvasMinHeight}px` }}
         />
@@ -1738,6 +1794,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             currentStepIndex={navigationState.currentStepIndex}
             showCumulativeStrength={true}
             animationDuration={500}
+            covered={coveredByPathPanel}
           />
         )}
 
@@ -1754,7 +1811,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
         {/* Path Navigation panel (Explore Paths) */}
         {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
-          <div className="absolute top-14 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2">
+          // Beside the graph, as tall as the canvas; on a narrow canvas along
+          // its lower half. The path is fitted into what it leaves free.
+          <div ref={pathPanelRef} className="absolute z-20 overflow-y-auto space-y-2 right-4 top-14 w-80 max-h-[calc(100%-6rem)] max-sm:inset-x-2 max-sm:top-1/2 max-sm:w-auto max-sm:max-h-[calc(50%-2.5rem)]">
             {/* Mounted while the paths load, so the choice keeps its focus. */}
             <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
               <label htmlFor={chainDepthId} className="text-ink-secondary">

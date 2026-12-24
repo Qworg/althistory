@@ -192,6 +192,8 @@ export function buildCausalGraphStylesheet(theme: GraphCanvasTheme): StylesheetS
       }
     },
 
+    // More of the name, where the label has room for it
+    { selector: 'node.label-full', style: { label: 'data(labelFull)' } },
     // A label that would overprint a more important one is not drawn...
     {
       selector: 'node.label-culled',
