@@ -349,6 +349,8 @@ export class JobService extends EventEmitter {
     const estimatedTime = Math.ceil(estimatedSize / (1024 * 1024)) + 1;
 
     this.emit('jobCreated', { jobId: job.id, type: 'export' });
+    // Someone may be waiting for the file: it is begun now, not at the next poll (which still finds what this does not).
+    this.processNextJobs().catch((err) => this.logger.error('Job processing failed', err));
 
     return {
       jobId: job.id,

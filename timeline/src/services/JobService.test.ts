@@ -1757,6 +1757,27 @@ describe('JobService', () => {
   });
 
   describe('configuration', () => {
+    it('begins a new export at once, not at the next poll (#171)', async () => {
+      vi.useFakeTimers();
+      const job = createMockJob({ id: 'job_now', status: 'pending' });
+      mockGraphRepository.findById.mockResolvedValue({ id: 'graph_1', status: 'active' });
+      mockJobRepository.create.mockResolvedValue(job);
+      mockJobRepository.update.mockResolvedValue(job);
+      mockJobRepository.getNextPending.mockResolvedValue(null);
+      mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
+      jobService = new JobService({ dataDir: './test-data', pollIntervalMs: 60000 });
+      await jobService.initialize();
+      jobService.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      mockJobRepository.getNextPending.mockResolvedValueOnce(job).mockResolvedValue(null);
+      await jobService.createExportJob({ graphId: 'graph_1', scope: 'full' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(job.status).toBe('completed');
+      jobService.stop();
+      vi.useRealTimers();
+    });
+
     it('should use default configuration values', () => {
       const service = new JobService({ dataDir: './test' });
       // Service created with defaults

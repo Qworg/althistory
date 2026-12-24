@@ -51,7 +51,8 @@ export function useExportJob(jobId: string | null | undefined) {
     enabled: !!jobId,
     refetchInterval: (query) => {
       const data = query.state.data as ExportJob | undefined
-      const isActive = data?.status === 'pending' || data?.status === 'processing'
+      // One not read yet, or not once because the server was busy, is asked for again.
+      const isActive = !data || data.status === 'pending' || data.status === 'processing'
       return isActive ? 2000 : false // Poll every 2 seconds while active
     },
   })

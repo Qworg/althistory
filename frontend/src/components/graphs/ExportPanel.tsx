@@ -13,7 +13,31 @@ import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
 import { LoadFailed } from '@/components/ui/LoadFailed'
-import { reportApiError } from '@/services/rateLimitNotice'
+import { describeWriteFailure } from '@/services/failureText'
+import { isRefusal } from '@/services/rateLimitNotice'
+
+/**
+ * The most records the whole-graph download asks for in one request. The
+ * server gives a request 2 seconds (`QUERY_TIMEOUT_MS`): on a busy machine a
+ * graph of this size takes well under one, and one of 7,000 records can take
+ * more than two. A larger graph is prepared by an export job, however long it
+ * takes, and downloaded when it is ready.
+ */
+const RECORDS_IN_ONE_REQUEST = 1000
+
+/** Hands the browser a file to save. */
+function saveFile(blob: Blob, name: string): void {
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = name
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.URL.revokeObjectURL(url)
+}
+
+const isTimedOut = (error: unknown) => (error as { status?: unknown } | null)?.status === 408
 
 interface ExportPanelProps {
   className?: string
@@ -65,8 +89,20 @@ export const ExportPanel = memo(function ExportPanel({
     isReloadingJobs,
   } = useExportManagement(activeGraphId || undefined)
 
+  /** What went wrong, shown here beside what was asked for. */
+  const [failure, setFailure] = useState<string | null>(null)
+  const report = useCallback((what: string, error: unknown) => {
+    const why = isRefusal(error) ? (error as Error).message : describeWriteFailure(error)
+    setFailure(`${what}${why ? `: ${why}` : '.'}`)
+  }, [])
+  /** The job that prepares the whole graph, whose file is downloaded as soon as it is ready. */
+  const [awaited, setAwaited] = useState<{ jobId: string; graphName: string | undefined; name: string } | null>(null)
+
   // Handlers
   const handleExport = useCallback(async () => {
+    setFailure(null)
+    // The job shown from now on is this one; the file waited for appears under Recent exports.
+    setAwaited(null)
     try {
       await createExport({
         scope,
@@ -74,39 +110,69 @@ export const ExportPanel = memo(function ExportPanel({
         includeProvenance,
       })
     } catch (error) {
-      reportApiError('The export failed, and nothing was changed', error)
+      report('The export was not made', error)
     }
-  }, [createExport, scope, filters, includeProvenance])
+  }, [createExport, scope, filters, includeProvenance, report])
+
+  const counts = activeGraph?.metadata
+  const records = counts ? counts.eventCount + counts.arcCount + counts.relationshipCount + counts.pressureCount : 0
 
   const handleQuickExport = useCallback(async () => {
+    if (!activeGraphId) return
+    setFailure(null)
+    const whole = { scope: 'full', includeProvenance: false } as const
+    const name = `${activeGraph?.name || 'export'}_${Date.now()}.json`
     try {
-      const result = await syncExport({
-        scope: 'full',
-        includeProvenance: false,
-      })
-      
-      // Download the result directly
-      const blob = new Blob([JSON.stringify(result.export, null, 2)], { type: 'application/json' })
-      const url = window.URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${activeGraph?.name || 'export'}_${Date.now()}.json`
-      document.body.appendChild(link)
-      link.click()
-      document.body.removeChild(link)
-      window.URL.revokeObjectURL(url)
+      if (records <= RECORDS_IN_ONE_REQUEST) {
+        try {
+          const result = await syncExport(whole)
+          saveFile(new Blob([JSON.stringify(result.export, null, 2)], { type: 'application/json' }), name)
+          return
+        } catch (error) {
+          // Too much for one request after all (a busy server): prepared as a large graph is.
+          if (!isTimedOut(error)) throw error
+        }
+      }
+      const { jobId } = await createExport(whole)
+      setAwaited({ jobId, graphName: activeGraph?.name, name })
     } catch (error) {
-      reportApiError('The export failed, and nothing was changed', error)
+      report('The graph was not downloaded', error)
     }
-  }, [syncExport, activeGraph])
+  }, [syncExport, createExport, activeGraph, activeGraphId, records, report])
 
-  const handleDownload = useCallback(async (jobId: string) => {
+  const handleDownload = useCallback(async (jobId: string, name?: string) => {
+    setFailure(null)
     try {
-      await downloadExport(jobId, `${activeGraph?.name || 'export'}_${jobId}.json`)
+      await downloadExport(jobId, name ?? `${activeGraph?.name || 'export'}_${jobId}.json`)
     } catch (error) {
-      reportApiError('Download failed', error)
+      report('The file was not downloaded', error)
     }
-  }, [downloadExport, activeGraph])
+  }, [downloadExport, activeGraph, report])
+
+  const handleCancel = useCallback(async (jobId: string) => {
+    setFailure(null)
+    try {
+      await cancelExport(jobId)
+      setAwaited(null)
+    } catch (error) {
+      report('The export was not cancelled', error)
+    }
+  }, [cancelExport, report])
+
+  // The job shown ended: its file is downloaded when it was waited for, and a failure is said either way.
+  const endedJob = activeJob && activeJob.status !== 'pending' && activeJob.status !== 'processing' ? activeJob : null
+  const settledJob = useRef<string | null>(null)
+  useEffect(() => {
+    if (!endedJob || settledJob.current === endedJob.id) return
+    settledJob.current = endedJob.id
+    const waitedFor = awaited?.jobId === endedJob.id ? awaited : null
+    if (endedJob.status === 'failed') {
+      setFailure(`The export failed: ${endedJob.error ?? 'the server did not say why.'}`)
+    } else if (endedJob.status === 'completed' && waitedFor) {
+      void handleDownload(waitedFor.jobId, waitedFor.name)
+    }
+    if (waitedFor) setAwaited(null)
+  }, [endedJob, awaited, handleDownload])
 
 
   const handleFilterChange = useCallback(<K extends keyof ExportFilters>(key: K, value: ExportFilters[K]) => {
@@ -194,16 +260,16 @@ export const ExportPanel = memo(function ExportPanel({
           <div className="flex gap-2">
             <button
               onClick={handleQuickExport}
-              disabled={isSyncExporting}
+              disabled={isSyncExporting || awaited !== null}
               className="flex-1 px-4 py-2 bg-baseline text-on-accent rounded-lg hover:bg-baseline/90 disabled:opacity-50 flex items-center justify-center gap-2"
             >
-              {isSyncExporting ? (
+              {isSyncExporting || awaited !== null ? (
                 <>
                   <svg className="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
                   </svg>
-                  Downloading…
+                  {isSyncExporting ? 'Downloading…' : 'Preparing the file…'}
                 </>
               ) : (
                 <>
@@ -215,6 +281,12 @@ export const ExportPanel = memo(function ExportPanel({
               )}
             </button>
           </div>
+
+          {failure && (
+            <p role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
+              {failure}
+            </p>
+          )}
 
           {/* Export Options */}
           <div className="border border-line rounded-lg p-3 space-y-3">
@@ -357,7 +429,7 @@ export const ExportPanel = memo(function ExportPanel({
                 <span className="text-sm font-medium text-ink">Preparing the export…</span>
                 <button
                   type="button"
-                  onClick={() => cancelExport(activeJob.id)}
+                  onClick={() => void handleCancel(activeJob.id)}
                   className="text-xs text-danger hover:underline"
                 >
                   Cancel
@@ -370,6 +442,12 @@ export const ExportPanel = memo(function ExportPanel({
                 />
               </div>
               <div className="text-xs text-ink-secondary font-mono-code mt-1">{activeJob.progress}%</div>
+              {awaited?.jobId === activeJob.id && (
+                <p className="mt-1 text-xs text-ink-secondary">
+                  {awaited.graphName ? `“${awaited.graphName}”` : 'The graph'} is large, so its file is prepared first. It downloads by itself
+                  while this stays open; after that it is under Recent exports.
+                </p>
+              )}
             </div>
           )}
 
