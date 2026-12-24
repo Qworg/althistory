@@ -31,6 +31,7 @@ import {
   CausalPath,
   CausalSuggestion,
   CopyResult,
+  RestoredEvent,
   EntityFilter,
   TimeRange
 } from '@/types'
@@ -406,6 +407,8 @@ const scopeOf = (graphId: GraphKey): [] | [{ graphId: string }] => (graphId ? [{
 const queuedFor = (graphId: GraphKey) => (graphId ? { graphId } : {})
 /** What a delete takes: an id, or the id and its graph. */
 export type DeleteTarget = string | ({ id: string } & WriteScope)
+/** What a restore takes: the same as a delete. */
+export type RestoreTarget = DeleteTarget
 const targetOf = (target: DeleteTarget) => (typeof target === 'string' ? { id: target, graphId: undefined } : target)
 
 export function useCreateEvent(options?: UseMutationOptions<OfflineWriteOutcome<Event>, Error, CreateEventRequest & WriteScope>) {
@@ -525,6 +528,35 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
 
       // Every write is a new version: refresh the graph's metadata and version head
       queryClient.invalidateQueries({ queryKey: graphKeys.all })
+    },
+    networkMode: WRITE_NETWORK_MODE,
+    ...options
+  })
+}
+
+/**
+ * Take back an event's deletion: it returns under the same id, with its links.
+ * Not queued offline: what comes back depends on what the graph holds then.
+ */
+export function useRestoreEvent(options?: UseMutationOptions<RestoredEvent, Error, RestoreTarget>) {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (target: RestoreTarget) => {
+      const { id, graphId } = targetOf(target)
+      return sentTo(graphId, () => apiClient.events.restore(id, ...scopeOf(graphId)))
+    },
+    onSuccess: (restored) => {
+      patchTimelineEvents(queryClient, { kind: 'create', event: restored.event }, writtenGraph(restored))
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all, predicate: outsideTimelinePages })
+      queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
+      queryClient.invalidateQueries({ queryKey: graphKeys.all })
+    },
+    onError: (error) => {
+      // It is in the graph already, so what this page shows is older than that.
+      if (!(error instanceof APIError) || error.status !== 409) return
+      queryClient.invalidateQueries({ queryKey: queryKeys.events.all })
+      queryClient.invalidateQueries({ queryKey: queryKeys.causal.all })
     },
     networkMode: WRITE_NETWORK_MODE,
     ...options

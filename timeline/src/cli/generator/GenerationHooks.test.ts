@@ -106,7 +106,13 @@ describe('TimelineGenerator hooks', () => {
     const container = await engine.getContainer();
     const eventCounts: number[] = [];
     await new TimelineGenerator().generateTimeline(
-      { premise: 'What if?', divergencePoint: 'A turning point', eventCount: 5, graphName: 'Fill in' },
+      {
+        premise: 'What if?',
+        divergencePoint: 'A turning point',
+        startDate: '1914-06-28T10:00:00Z',
+        eventCount: 5,
+        graphName: 'Fill in',
+      },
       container,
       { onProgress: (p) => p.phase === 'events' && eventCounts.push(p.written.events) }
     );
@@ -118,7 +124,13 @@ describe('TimelineGenerator hooks', () => {
     const controller = new AbortController();
     let graphId: string | undefined;
     const run = new TimelineGenerator().generateTimeline(
-      { premise: 'What if?', divergencePoint: 'A turning point', eventCount: 6, graphName: 'Cancelled draft' },
+      {
+        premise: 'What if?',
+        divergencePoint: 'A turning point',
+        startDate: '1914-06-28T10:00:00Z',
+        eventCount: 6,
+        graphName: 'Cancelled draft',
+      },
       container,
       {
         signal: controller.signal,
@@ -147,7 +159,13 @@ describe('TimelineGenerator hooks', () => {
     controller.abort();
     await expect(
       new TimelineGenerator().generateTimeline(
-        { premise: 'What if?', divergencePoint: 'A turning point', eventCount: 3, graphName: 'Never made' },
+        {
+          premise: 'What if?',
+          divergencePoint: 'A turning point',
+          startDate: '1914-06-28T10:00:00Z',
+          eventCount: 3,
+          graphName: 'Never made',
+        },
         container,
         { signal: controller.signal }
       )
@@ -158,7 +176,13 @@ describe('TimelineGenerator hooks', () => {
   it('reports a branch and an expansion as they write, and names an expansion a template', async () => {
     const container = await engine.getContainer();
     const base = await new TimelineGenerator().generateTimeline(
-      { premise: 'Base', divergencePoint: 'A', eventCount: 4, graphName: 'Hooks base' },
+      {
+        premise: 'Base',
+        divergencePoint: 'A',
+        startDate: '1914-06-28T10:00:00Z',
+        eventCount: 4,
+        graphName: 'Hooks base',
+      },
       container
     );
 

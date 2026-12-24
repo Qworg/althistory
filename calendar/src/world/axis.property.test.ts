@@ -120,6 +120,16 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     expect(worldTicks(calendar, [day * 3n + 1n, day * 4n - 1n], 4).map((tick) => tick.label)).toEqual(['04:00', '08:00', '12:00', '16:00'])
   })
 
+  it('ticks inside a minute of 61 seconds, which no step but 1 divides', () => {
+    const set: WorldCalendarSet = {
+      version: 2,
+      dayLength: 1_000_000,
+      primary: 'world',
+      calendars: [{ id: 'world', name: 'The Reckoning', parts: [{ name: 'Qaa', days: 1 }], epoch: 0, time: { hoursPerDay: 3, minutesPerHour: 74, secondsPerMinute: 61 } }],
+    }
+    expect(worldTicks(calendarIn(set), [10712031531533, 10712032713043], 2).length).toBeGreaterThanOrEqual(1)
+  })
+
   it('leaves no gap under half another across midnight, however a day is divided', () => {
     fc.assert(
       fc.property(warb.calendarSet, fc.integer({ min: 2, max: 12 }), fc.integer({ min: 1, max: 5 }), (set, maxTicks, days) => {

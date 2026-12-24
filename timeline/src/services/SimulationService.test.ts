@@ -232,15 +232,15 @@ describe("SimulationService steps in the graph's own calendar (#93)", () => {
         graphCalendar: async () => calendar,
       });
       const { events } = await service.preview({ graphId: 'g1', steps: 1, domain: 'economic', ...stepped });
-      return events[0]!.description;
+      return events[0]!.metadata?.pressureNote;
     };
     // Whether the hop is stepped in the calendar or is a fixed span.
     for (const stepped of [{}, { stepDurationMs: 86_400_000 }]) {
       expect(await run(VAEL, inVael(312, 2, 4), stepped)).toContain(
-        '(economic pressure detected in cluster on Thaw 4, 312 AR)'
+        'Economic pressure detected in cluster on Thaw 4, 312 AR'
       );
     }
-    expect(await run(null, new Date('-000043-03-15T00:00:00Z'), {})).toContain('in cluster on Mar 15, 44 BC)');
+    expect(await run(null, new Date('-000043-03-15T00:00:00Z'), {})).toContain('in cluster on Mar 15, 44 BC');
   });
 
   it("steps the world's months, past its festival days, keeping the day", async () => {
@@ -564,6 +564,20 @@ describe('SimulationService', () => {
     });
 
     expect(seen).toEqual([0, 1, 2]);
+  });
+
+  it('writes a different, marked template sentence at each step, never of one party with itself', async () => {
+    const { service } = makeHarness([makeEvent({ actor: 'Salt-kings', target: 'Salt-kings' })]);
+
+    const result = await service.simulate({ graphId: 'g1', steps: 3, domain: 'economic' });
+
+    const { events } = result;
+    expect(new Set(events.map((event) => event.description)).size).toBe(3);
+    for (const event of events) {
+      expect(event.target).not.toBe(event.actor);
+      expect(event.description).not.toMatch(/pressure/i);
+      expect(event.metadata).toMatchObject({ generationSource: 'template', pressureNote: expect.any(String) });
+    }
   });
 
   it('does not invoke the step callback during a preview', async () => {

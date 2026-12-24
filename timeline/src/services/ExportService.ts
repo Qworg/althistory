@@ -12,6 +12,7 @@ import { pipeline } from 'stream/promises';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { ResolvedGraphData } from '../repositories/VersionRepository';
 import { ExportFilters } from '../models/AsyncJob';
+import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
@@ -936,6 +937,31 @@ export class ExportService {
       return stripped;
     };
     return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
+  }
+
+  /**
+   * The document some contents of a graph would export as, without reading or
+   * writing the graph: a merge asks the importer about it before it commits.
+   * It carries no checksum, and embeds nothing.
+   */
+  documentOf(
+    graph: Pick<IGraph, 'id' | 'name' | 'description' | 'calendar'>,
+    data: ResolvedGraphData
+  ): AlthistoryExport {
+    return {
+      version: exportVersionOf({ events: Object.values(data.events), arcs: Object.values(data.arcs), embedded: [] }),
+      metadata: {
+        graphId: graph.id,
+        graphName: graph.name,
+        description: graph.description,
+        exportedAt: new Date().toISOString(),
+        sourceVersion: this.appVersion,
+        graphVersion: 0,
+        checksum: '',
+        ...(graph.calendar ? { calendar: graph.calendar } : {}),
+      },
+      data: this.convertToExportFormat(data),
+    };
   }
 
   private convertToExportFormat(data: ResolvedGraphData): ExportData {

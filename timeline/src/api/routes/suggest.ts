@@ -1,5 +1,5 @@
 /**
- * Suggestion API routes for AI-powered recommendations
+ * Suggestion API routes for rule-based recommendations
  */
 
 import { Router, Response, RequestHandler } from 'express';
@@ -15,6 +15,7 @@ import {
   authorize,
   asyncHandler,
 } from '../middleware';
+import { decidedPairs } from './causal';
 import { Event } from '@/models/Event';
 import type {
   ArcClusterEvent,
@@ -90,6 +91,7 @@ suggestRoutes.post(
       const options = request.options || {};
 
       let events: Event[] = [];
+      let exclude: ((causeId: string, effectId: string) => boolean) | undefined;
 
       // Get events from request or from graph
       if (request.events && request.events.length > 0) {
@@ -105,6 +107,8 @@ suggestRoutes.post(
         );
       } else {
         const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+        // What the graph already decided is not suggested again, as in GET /causal/suggestions.
+        exclude = await decidedPairs(req);
         const allEvents = await eventRepository.findAll();
         events = allEvents.map(
           (e) =>
@@ -123,7 +127,11 @@ suggestRoutes.post(
       // response body.
       // `truncated`: the graph is dense enough that the scan stopped at its
       // pair budget, so better suggestions may lie among the pairs it skipped.
-      const { suggestions, truncated } = req.container.inferenceService.rankRelationships(events, options, calendar);
+      const { suggestions, truncated } = req.container.inferenceService.rankRelationships(
+        events,
+        { ...options, exclude },
+        calendar
+      );
 
       res.json({ suggestions, truncated });
     } catch (error) {

@@ -417,6 +417,7 @@ describe('TimelineGenerator Multi-Pass Engine', () => {
     const base = await engine.generateTimeline({
       premise: 'Pax Romana',
       divergencePoint: 'Augustus centralizes empire',
+      startDate: '0027-01-16',
       eventCount: 3,
       dryRun: false,
     });

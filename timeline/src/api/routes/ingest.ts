@@ -22,6 +22,7 @@
  * `services/ingestion/index.ts`. It has no separate report file.
  */
 
+import * as path from 'path';
 import { Router, Request, RequestHandler, Response, NextFunction } from 'express';
 import { getContainer } from '@/container';
 import {
@@ -45,6 +46,7 @@ import {
 import { ValidationError, NotFoundError, UpstreamServiceError } from '../../utils/errors';
 import { readTimeRange } from '../../services/ingestion/timeRange';
 import { ImportService, type ImportServiceConfig } from '../../services/ImportService';
+import { discardCopy } from '../../services/graphCopyJobs';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
 import {
   FetchHttpClient,
@@ -60,7 +62,7 @@ import { WikidataExtractor } from '../../services/ingestion/WikidataExtractor';
 import {
   ApproveIngestionRequest,
   ExtractedEdit,
-  InMemoryIngestionJobStore,
+  FileIngestionJobStore,
   IngestionJobNotFoundError,
   IngestionOrchestrator,
   IngestionValidationError,
@@ -98,13 +100,32 @@ export interface IngestRouterConfig {
    * the graph repository's; a test seam.
    */
   graphCalendar?: (graphId: string) => Promise<WorldCalendarSet | GraphCalendar | undefined>;
-  /** Makes and removes the graph an approval with `graphName` writes into; a test seam. */
-  graphs?: { create(name: string): Promise<string>; remove(graphId: string): Promise<void> };
+  /** The graphs approvals write into; a test seam. */
+  graphs?: {
+    /** A hidden (`copying`) graph for an approval with `graphName`: the next start removes it unless released. */
+    create(name: string): Promise<string>;
+    /** Show a graph `create` made, now that its import has succeeded. */
+    release(graphId: string): Promise<void>;
+    remove(graphId: string): Promise<void>;
+    /** Whether the graph is there to be opened: not removed, and not one still hidden. */
+    kept(graphId: string): Promise<boolean>;
+  };
 }
 
 const containerGraphs: NonNullable<IngestRouterConfig['graphs']> = {
-  create: async (name) => (await getContainer().graphService.createGraph({ name })).id,
-  remove: (graphId) => getContainer().graphService.removeGraph(graphId),
+  create: async (name) => (await getContainer().graphService.createGraph({ name }, { copying: true })).id,
+  release: async (graphId) => {
+    if (!(await getContainer().graphService.finishCopy(graphId))) {
+      throw new Error(`The new graph ${graphId} is gone, so nothing was imported`);
+    }
+  },
+  remove: async (graphId) => {
+    await discardCopy(getContainer(), graphId);
+  },
+  kept: async (graphId) => {
+    const graph = await getContainer().graphRepository.findById(graphId);
+    return graph !== null && graph.status !== 'copying' && graph.status !== 'deleted';
+  },
 };
 
 /**
@@ -275,6 +296,7 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
         ? conflictResolution
         : undefined,
     userId: typeof body.userId === 'string' ? body.userId : undefined,
+    confirmReimport: body.confirmReimport === true,
   };
 }
 
@@ -284,11 +306,20 @@ function parseApproveRequest(value: unknown): ApproveIngestionRequest {
  * the error handler as "500 Internal server error", which reads as a bug here
  * rather than "Wikipedia asked us to slow down".
  */
-async function withUpstreamErrors<T>(service: string, run: () => Promise<T>): Promise<T> {
+async function withUpstreamErrors<T>(service: string, run: () => Promise<T>, sentQuery = false): Promise<T> {
   try {
     return await run();
   } catch (error) {
+    // A request that never got an answer (no network, a timeout) is the upstream's failure, not a fault here.
+    if (error instanceof TypeError || (error instanceof Error && error.name === 'AbortError')) {
+      if (error instanceof TypeError && error.message !== 'fetch failed') throw error;
+      throw new UpstreamServiceError(`${service} could not be reached`, 502, service, 0, undefined, error);
+    }
     if (!(error instanceof HttpRequestError)) throw error;
+    // Only a query the caller wrote can be the caller's fault; one this server built falls through to 502.
+    if (error.status === 400 && sentQuery) {
+      throw new ValidationError(`${service} could not read the request (HTTP 400): check the query`, 'customQuery');
+    }
     if (error.status === 404) {
       throw new NotFoundError(`${service} has no page at that address`, 'page', error.url);
     }
@@ -350,7 +381,12 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         text: new TextExtractor({ llmClient }),
       },
       importExecutor: importService,
-      jobStore: new InMemoryIngestionJobStore(),
+      jobStore: new FileIngestionJobStore(path.join(config.dataDir, 'ingestion-jobs')),
+      graphKept: (graphId) => (config.graphs ?? containerGraphs).kept(graphId),
+      existingEvents: async (graphId) => {
+        const { eventRepository } = await getContainer().graphScopedRepositories(graphId);
+        return eventRepository.findAll();
+      },
     });
   }
 
@@ -448,8 +484,10 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
         limit: typeof body.limit === 'number' ? body.limit : undefined,
       };
       const context = await contextFor(req, body.context);
-      const preview = await withUpstreamErrors('Wikidata', () =>
-        orchestrator.ingest({ source: 'wikidata', wikidata: input }, context, ownerKeyId(req))
+      const preview = await withUpstreamErrors(
+        'Wikidata',
+        () => orchestrator.ingest({ source: 'wikidata', wikidata: input }, context, ownerKeyId(req)),
+        input.customQuery !== undefined
       );
       res.status(200).json(preview);
     })
@@ -560,7 +598,11 @@ export function createIngestRouter(config: IngestRouterConfig): Router {
           // The import would make a second graph beside the empty one.
           throw new ValidationError('graphName makes the new graph: leave mode "create-new" out', 'mode', approve.mode);
         }
-        newGraph = { create: () => graphs.create(graphName), remove: (graphId) => graphs.remove(graphId) };
+        newGraph = {
+          create: () => graphs.create(graphName),
+          release: (graphId) => graphs.release(graphId),
+          remove: (graphId) => graphs.remove(graphId),
+        };
         target = { calendar: undefined };
       } else {
         const resolvedGraphId = requireGraphId(req);

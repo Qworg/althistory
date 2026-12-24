@@ -54,14 +54,14 @@ describe('TextExtractor (pattern-based)', () => {
   it('extracts a dated event with actor and target', async () => {
     const extractor = new TextExtractor();
     const result = await extractor.extract({
-      text: 'The Treaty of Paris was signed on 10 February 1763 by representatives of Great Britain and France.',
+      text: 'Great Britain signed the Treaty of Paris on 10 February 1763.',
     });
 
     expect(result.events).toHaveLength(1);
     expect(result.events[0]).toMatchObject({
       timestamp: '1763-02-10T00:00:00Z',
-      actor: 'Treaty of Paris',
-      target: 'Great Britain',
+      actor: 'Great Britain',
+      target: 'Treaty of Paris',
       source: { type: 'text' },
       selected: true,
       edited: false,
@@ -109,12 +109,13 @@ describe('TextExtractor (pattern-based)', () => {
     });
   });
 
-  it('repeats the actor as the target when the sentence names only one entity', async () => {
+  it('leaves the actor empty, not repeated, when the sentence does not say who acted', async () => {
     const extractor = new TextExtractor();
     const result = await extractor.extract({ text: 'Paris was liberated on 25 August 1944.' });
 
     expect(result.events).toHaveLength(1);
-    expect(result.events[0]).toMatchObject({ actor: 'Paris', target: 'Paris', selected: true });
+    expect(result.events[0]).toMatchObject({ actor: '', target: 'Paris', selected: false });
+    expect(result.events[0].confidence).toBeLessThan(0.7);
   });
 
   it('records how much of the date the text stated, so a month is not read as its first day', async () => {

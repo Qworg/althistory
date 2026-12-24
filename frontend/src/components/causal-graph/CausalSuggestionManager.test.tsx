@@ -83,7 +83,7 @@ describe('CausalSuggestionManager', () => {
     expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(2)
     expect(screen.getByText('Actor 1 → Target 1')).toBeInTheDocument()
     expect(screen.getByText('Weight: 0.55')).toBeInTheDocument()
-    expect(screen.getAllByText(/"Strong causal connection/)).toHaveLength(2)
+    expect(screen.getAllByText(/^Strong causal connection/)).toHaveLength(2)
   })
 
   it('says "1 suggestion", not "1 suggestions"', () => {
@@ -91,10 +91,11 @@ describe('CausalSuggestionManager', () => {
     expect(screen.getByText('1 suggestion')).toBeInTheDocument()
   })
 
-  it('shows the confidence as a coloured bar', () => {
+  it('shows the confidence once, names the rule and claims no AI (#176)', () => {
     render(<CausalSuggestionManager suggestions={[suggestion()]} events={events} />)
-    expect(screen.getAllByText('90%').length).toBeGreaterThan(0)
-    expect(document.querySelector('.bg-success')).toBeInTheDocument()
+    expect(screen.getAllByText(/90%/)).toHaveLength(1)
+    expect(screen.getByText(/Found by rule: events up to 30 days apart/)).toBeInTheDocument()
+    expect(screen.queryByText(/\bAI\b/)).not.toBeInTheDocument()
   })
 
   it('hands Accept, Reject and Hide on, and calls no server itself', () => {

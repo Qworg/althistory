@@ -148,6 +148,7 @@ export type ImportWarningCode =
   | 'LINK_LEFT_OUT'
   | 'PRESSURE_LEFT_OUT'
   | 'ARC_LEFT_OUT'
+  | 'ALREADY_IN_GRAPH'
   | 'LIVE_STORE_NOT_REBUILT';
 
 export interface ImportSummary {

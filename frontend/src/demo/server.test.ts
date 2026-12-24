@@ -201,6 +201,30 @@ describe('demo server', () => {
     expect(world.branchPoint).toBe(20)
   })
 
+  it('restores a deleted event under its own id, with the links it can still have', async () => {
+    const { respond } = await load()
+    const links = async () => (await respond(request('get', '/causal/relationships'))).data.data as Array<{ id: string; cause_event_id: string; effect_event_id: string }>
+    const before = await links()
+    const { cause_event_id: id, effect_event_id: other } = before[0]!
+    const [event] = ((await respond({ ...request('get', '/events'), params: { limit: 500 } })).data.data as Array<{ id: string }>).filter((e) => e.id === id)
+    const touching = before.filter((l) => l.cause_event_id === id || l.effect_event_id === id)
+
+    await expect(respond(request('post', `/events/${id}/restore`, {}))).rejects.toMatchObject({ response: { status: 409 } })
+    await respond(request('delete', `/events/${id}`))
+    expect(await links()).toHaveLength(before.length - touching.length)
+    const restored = await respond(request('post', `/events/${id}/restore`, {}))
+    expect(restored.status).toBe(201)
+    expect(restored.data.data).toEqual({ event, links: touching.map((l) => l.id), lostLinks: [] })
+    expect(await links()).toHaveLength(before.length)
+
+    // With the other end deleted meanwhile, that link is reported lost.
+    await respond(request('delete', `/events/${id}`))
+    await respond(request('delete', `/events/${other}`))
+    const again = await respond(request('post', `/events/${id}/restore`, {}))
+    expect(again.data.data.lostLinks).toEqual([expect.objectContaining({ causeEventId: id, effectEventId: other })])
+    await expect(respond(request('post', '/events/never_there/restore', {}))).rejects.toMatchObject({ response: { status: 404 } })
+  })
+
   it('takes a branch saved before the demo kept versions as having no branch point', async () => {
     const first = await load()
     const old = (await first.respond(request('post', '/graphs/graph_engine_age/branch', { name: 'Old' }))).data.data as { id: string }

@@ -172,10 +172,10 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
             <div className="text-sm text-ink-secondary">
               <div className="flex items-center justify-between">
                 <span>
-                  {currentPath.events.length} events, {currentPath.relationships.length} links
+                  {currentPath.events.length} events, {currentPath.relationships.length} {currentPath.relationships.length === 1 ? 'link' : 'links'}
                 </span>
                 <span>
-                  Strength: {((currentPath.total_strength || 0) * 100).toFixed(1)}%
+                  Chain weight {(currentPath.total_strength || 0).toFixed(2)}
                 </span>
               </div>
             </div>

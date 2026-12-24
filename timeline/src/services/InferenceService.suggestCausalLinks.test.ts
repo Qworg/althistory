@@ -197,7 +197,7 @@ describe('InferenceService.rankCausalLinks on a dense graph', () => {
       (_, i) =>
         new Event({
           id: `s${String(i).padStart(2, '0')}`,
-          description: 'x y z',
+          description: `x y z ${i}`,
           actor: 'A',
           target: 'B',
           timestamp: new Date(START),

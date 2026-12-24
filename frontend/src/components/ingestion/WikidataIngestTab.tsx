@@ -29,10 +29,14 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
   const [subjectId, setSubjectId] = useState('')
   const [customQuery, setCustomQuery] = useState('')
   const [limit, setLimit] = useState(25)
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
 
   const customInvalid = queryType === 'custom' && customQuery.trim().length === 0
   const personInvalid = queryType === 'person-timeline' && personId.trim().length === 0
-  const canSubmit = !isSubmitting && !customInvalid && !personInvalid
+  // The server takes a range or none: one end alone would be refused.
+  const halfRange = Boolean(startDate.trim()) !== Boolean(endDate.trim())
+  const canSubmit = !isSubmitting && !customInvalid && !personInvalid && !halfRange
   useEffect(() => {
     onCanSubmitChange?.(canSubmit)
   }, [canSubmit, onCanSubmitChange])
@@ -47,28 +51,31 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
     event.preventDefault()
     if (!canSubmit) return
 
+    const range =
+      startDate.trim() && endDate.trim()
+        ? { context: { defaultTimeRange: { start: startDate.trim(), end: endDate.trim() } } }
+        : {}
+
     if (queryType === 'custom') {
       const trimmed = customQuery.trim()
       if (!trimmed) return
-      onSubmit({ queryType, customQuery: trimmed, limit })
+      onSubmit({ queryType, customQuery: trimmed, limit, ...range })
       return
     }
 
     if (queryType === 'person-timeline') {
       const trimmed = personId.trim()
       if (!trimmed) return
-      onSubmit({ queryType, parameters: { person: trimmed }, limit })
+      onSubmit({ queryType, parameters: { person: trimmed }, limit, ...range })
       return
     }
 
-    // No date range: the extractor has no date filter, and fields for one
-    // were sent and silently ignored.
     if (subjectId.trim()) {
-      onSubmit({ queryType, parameters: { subject: subjectId.trim() }, limit })
+      onSubmit({ queryType, parameters: { subject: subjectId.trim() }, limit, ...range })
       return
     }
 
-    onSubmit({ queryType, limit })
+    onSubmit({ queryType, limit, ...range })
   }
 
   return (
@@ -137,6 +144,42 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
             className="mt-1 block w-full rounded-md border border-line px-3 py-2 font-mono-code text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
           />
         </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div>
+          <label htmlFor="ingest-wikidata-start" className="block text-sm font-medium text-ink">
+            Time range start
+          </label>
+          <input
+            id="ingest-wikidata-start"
+            type="text"
+            value={startDate}
+            onChange={(event) => setStartDate(event.target.value)}
+            placeholder="e.g. 1815 or 44 BCE"
+            aria-describedby={halfRange ? 'ingest-wikidata-range-hint' : undefined}
+            className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
+          />
+        </div>
+        <div>
+          <label htmlFor="ingest-wikidata-end" className="block text-sm font-medium text-ink">
+            Time range end
+          </label>
+          <input
+            id="ingest-wikidata-end"
+            type="text"
+            value={endDate}
+            onChange={(event) => setEndDate(event.target.value)}
+            placeholder="e.g. 1871-03"
+            aria-describedby={halfRange ? 'ingest-wikidata-range-hint' : undefined}
+            className="mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm bg-card text-ink placeholder:text-ink-muted shadow-sm focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected"
+          />
+        </div>
+      </div>
+      {halfRange && (
+        <p id="ingest-wikidata-range-hint" className="text-xs text-ink-secondary">
+          Give both ends of the range, or neither.
+        </p>
       )}
 
       <div>

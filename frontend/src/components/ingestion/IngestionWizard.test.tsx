@@ -14,7 +14,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
 import { IngestionWizard } from './IngestionWizard'
-import { apiClient } from '@/services/api'
+import { APIError as apiErrorClass, apiClient } from '@/services/api'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { ApproveIngestionRequest, ImportResult, IngestResponse } from '@/types'
 import { VAEL } from '@/test/fixtures/worldCalendars'
@@ -40,6 +40,7 @@ vi.mock('@/services/api', () => ({
       approve: vi.fn(),
       deleteJob: vi.fn(),
     },
+    system: { health: vi.fn(async () => ({})) },
   },
   APIError: class APIError extends Error {
     constructor(message: string) {
@@ -724,6 +725,58 @@ describe('IngestionWizard', () => {
     expect(current()).toHaveTextContent('Review')
   })
 
+  describe('without a language model (#162)', () => {
+    it('says so on the Text tab and above the rows read by rules', async () => {
+      vi.mocked(apiClient.system.health).mockResolvedValue({ languageModel: { configured: false } })
+      const user = userEvent.setup()
+      const preview = makePreview()
+      preview.extraction.events = preview.extraction.events.map((event) => ({
+        ...event,
+        source: { ...event.source, type: 'text' as const },
+      }))
+      preview.extraction.impossibleDates = [{ date: '31 February 1900', sentence: 'On 31 February 1900 it rained.' }]
+      mockedText.mockResolvedValue(preview)
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+
+      await user.click(screen.getByRole('tab', { name: 'Text' }))
+      const panel = screen.getByRole('tabpanel')
+      const box = within(panel).getByLabelText('Use LLM extraction')
+      await waitFor(() => expect(box).toBeDisabled())
+      expect(box).not.toBeChecked()
+      expect(panel).toHaveTextContent('No language model is set up on this server')
+
+      await extractFromText(user)
+      expect(mockedText).toHaveBeenLastCalledWith(expect.objectContaining({ useLLM: false }))
+      expect(await screen.findByText(/read by text rules, not a language model/)).toBeInTheDocument()
+      expect(screen.getByText('31 February 1900')).toBeInTheDocument()
+      vi.mocked(apiClient.system.health).mockResolvedValue({})
+    })
+  })
+
+  describe('a review the server may already have imported', () => {
+    it('says the era was assumed, and imports again only when asked to', async () => {
+      const user = userEvent.setup()
+      const preview = makePreview()
+      preview.extraction.events[0]!.eraAssumed = 'BC'
+      mockedText.mockResolvedValue(preview)
+      mockedApprove.mockRejectedValueOnce(
+        Object.assign(new (apiErrorClass as unknown as new (message: string) => Error)('Ingestion job job-1 may already have been imported'), { status: 409 })
+      )
+      mockedApprove.mockResolvedValueOnce(makeImportResult())
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+      await extractFromText(user)
+      expect(screen.getByText(/No BC or AD written: read as BC/)).toBeInTheDocument()
+
+      await user.click(screen.getByLabelText('Select all event entities'))
+      await user.click(screen.getByRole('button', { name: /Import selected|Add \d/ }))
+      expect(await screen.findByText(/Look in the graph before you import it again/)).toBeInTheDocument()
+      expect(firstApproveCall()[1].confirmReimport).toBeUndefined()
+      await user.click(screen.getByRole('button', { name: 'Import again' }))
+      await waitFor(() => expect(mockedApprove).toHaveBeenCalledTimes(2))
+      expect(mockedApprove.mock.calls[1]![1]).toMatchObject({ confirmReimport: true })
+    })
+  })
+
   describe('text about an invented world', () => {
     afterEach(() => {
       useWorldCalendarStore.getState().setCalendar(null)
@@ -781,7 +834,7 @@ describe('IngestionWizard', () => {
       expect(note).toHaveTextContent('“Lowtide 1, 1 AR”')
       expect(within(panel).getByLabelText('Time range start')).toHaveAttribute('placeholder', 'e.g. Lowtide 1, 1 AR')
       await user.click(within(panel).getByLabelText('Use LLM extraction'))
-      expect(within(panel).getByRole('note')).toHaveTextContent('the pattern reader only reads Gregorian dates')
+      expect(within(panel).getByRole('note')).toHaveTextContent('only dates written in its own way')
     })
 
     // The pattern reader uses neither the range nor the locale (#166).

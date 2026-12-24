@@ -44,9 +44,10 @@ const BASE_STEPS: Record<Exclude<Unit, 'year'>, number[]> = {
 
 /**
  * A unit's round steps: the usual ones, then 1-2-5 steps past them up to the
- * most the calendar has of it (a day of a thousand hours steps by 200).
+ * most the calendar has of it (a day of a thousand hours steps by 200). Only
+ * those that tick evenly (see {@link evenSteps}), unless `uneven` ones will do.
  */
-function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>): number[] {
+function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>, uneven = false): number[] {
   const most =
     unit === 'month'
       ? calendar.definition.parts.length
@@ -60,7 +61,7 @@ function stepsOf(calendar: CompiledCalendar, unit: Exclude<Unit, 'year'>): numbe
               ? calendar.time.secondsPerMinute
               : Math.ceil(secondMs(calendar))
   const steps = roundSteps(BASE_STEPS[unit], most)
-  return unit === 'hour' || unit === 'minute' || unit === 'second' ? evenSteps(steps, most) : steps
+  return !uneven && (unit === 'hour' || unit === 'minute' || unit === 'second') ? evenSteps(steps, most) : steps
 }
 
 /** The usual steps of a unit there are `most` of, and 1-2-5 steps past them. */
@@ -302,10 +303,12 @@ export function worldTicks(
   if (!best) {
     // No round step fits the room exactly (30 days in a 51-day month, with
     // room for two): take the coarsest that overflows least, thinned evenly.
-    // Every tick still falls on that unit's boundary.
-    for (const unit of units) {
+    // Every tick still falls on that unit's boundary. A minute of 61 seconds
+    // has no even step but 1, too fine for 20 of them in the room for two: then
+    // an uneven one rather than no tick at all.
+    for (const [unit, uneven] of [false, true].flatMap((rough) => units.map((each) => [each, rough] as const))) {
       const length = unitMs(calendar, unit)
-      const steps = unit === 'year' ? yearSteps(span / length) : stepsOf(calendar, unit)
+      const steps = unit === 'year' ? yearSteps(span / length) : stepsOf(calendar, unit, uneven)
       for (const step of [...steps].reverse()) {
         if (span / (length * step) > maxTicks * 8) break
         const ticks = ticksOf(calendar, unit, step, lo, hi, maxTicks * 8)

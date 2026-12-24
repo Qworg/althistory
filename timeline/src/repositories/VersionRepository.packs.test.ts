@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as v8 from 'v8';
+import * as vm from 'vm';
 import { VersionRepository } from './VersionRepository';
 
 /**
@@ -69,6 +71,48 @@ describe('VersionRepository pack lookups', () => {
     readFile.mockClear();
     expect(await repository.getObject('g1', 'f'.repeat(64))).toBeNull();
     expect(packReads(readFile)).toBe(0);
+  });
+
+  it('reads a long history holding one pack at a time, and keeps none of their trees', async () => {
+    const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
+    expect(packs.length).toBeGreaterThan(2);
+    v8.setFlagsFromString('--expose_gc');
+    const collect = vm.runInNewContext('gc') as () => void;
+
+    // The trees of every pack parsed, as they can still be reached when the next one is.
+    // (`WeakRef` is newer than the `lib` this package compiles with.)
+    interface Weak {
+      deref(): object | undefined;
+    }
+    const { WeakRef } = globalThis as unknown as { WeakRef: new (target: object) => Weak };
+    const trees: Weak[] = [];
+    const alive: number[] = [];
+    const parse = JSON.parse;
+    const count = (): void => {
+      collect();
+      alive.push(trees.filter((tree) => tree.deref() !== undefined).length);
+    };
+    JSON.parse = (...args: Parameters<typeof parse>) => {
+      const parsed = parse(...args) as { trees?: object } | null;
+      if (parsed?.trees) {
+        count();
+        trees.push(new WeakRef(parsed.trees));
+      }
+      return parsed;
+    };
+    let history: Awaited<ReturnType<typeof repository.getVersionHistory>>;
+    try {
+      history = await repository.getVersionHistory('g1', Number.MAX_SAFE_INTEGER, 0);
+      await new Promise((resolve) => setImmediate(resolve));
+      count();
+    } finally {
+      JSON.parse = parse;
+    }
+
+    expect(history.versions.map(({ version }) => version)).toEqual(Array.from({ length: 16 }, (_, i) => 15 - i));
+    expect(trees).toHaveLength(packs.length);
+    expect(Math.max(...alive.slice(0, -1))).toBeLessThanOrEqual(1);
+    expect(alive[alive.length - 1]).toBe(0);
   });
 
   it('reads a pack written after the index was made', async () => {

@@ -241,7 +241,8 @@ describe('WikipediaExtractor', () => {
     const proseEvent = result.events.find((event) => event.description.includes('was fought on 14 October 1066'));
     expect(proseEvent).toBeDefined();
     expect(proseEvent?.source.type).toBe('wikipedia');
-    expect(proseEvent?.actor).toBe('Battle of Hastings');
+    // Passive prose does not say who acted: the article title is not put in its place.
+    expect(proseEvent?.actor).not.toBe('Battle of Hastings');
 
     expect(result.sources[0]).toMatchObject({
       type: 'wikipedia',
@@ -299,7 +300,7 @@ describe('WikipediaExtractor', () => {
     const result = await extractor.extract({ url: 'https://en.wikipedia.org/wiki/Plain_article' });
 
     expect(result.events).toHaveLength(1);
-    expect(result.events[0]).toMatchObject({ timestamp: '1066-10-14T00:00:00Z', target: 'Plain article' });
+    expect(result.events[0]).toMatchObject({ timestamp: '1066-10-14T00:00:00Z', target: '', selected: false });
   });
 
   it('fetches only the root page when link following is off', async () => {

@@ -28,6 +28,7 @@
  * those recordings come from.
  */
 
+import { readTimeRange } from './timeRange';
 import { describe, it, expect } from 'vitest';
 import { HttpClient, HttpRequest, HttpResponse } from './http';
 import {
@@ -457,7 +458,7 @@ describe('WikidataExtractor', () => {
     const extractor = new WikidataExtractor({ httpClient: http });
     const result = await extractor.extract({ queryType: 'person-timeline', parameters: { person: 'Q1048' } });
     const dated = result.events.map((event) => [
-      event.target,
+      event.description.split(' — ')[1],
       formatDateEntry(event.timestamp, event.datePrecision ?? 'day', null),
     ]);
     expect(dated).toEqual([
@@ -602,5 +603,23 @@ describe('WikidataExtractor', () => {
       queryType: 'historical-events',
     });
     expect(result.droppedRows).toBeUndefined();
+  });
+});
+
+describe('Wikidata request input (#162, #176)', () => {
+  it('refuses a subject that is not a Q-id instead of ignoring it', () => {
+    expect(() => buildSparqlQuery({ queryType: 'historical-events', parameters: { subject: 'battle' } }, 5)).toThrow(
+      /parameters\.subject must be a Wikidata id/
+    );
+    expect(() => buildSparqlQuery({ queryType: 'person-timeline', parameters: { person: 'Ada' } }, 5)).toThrow(
+      /parameters\.person/
+    );
+  });
+
+  it('puts the time range in the query, so the limit counts rows inside it', () => {
+    const range = readTimeRange({ start: '44 BCE', end: '1815-12-31' }, undefined);
+    expect(buildSparqlQuery({ queryType: 'historical-events' }, 5, range)).toContain(
+      'FILTER(?date >= "-0043-01-01T00:00:00.000Z"^^xsd:dateTime && ?date <= "1815-12-31T23:59:59.999Z"^^xsd:dateTime)'
+    );
   });
 });

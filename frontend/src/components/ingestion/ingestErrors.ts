@@ -10,6 +10,8 @@ export interface IngestErrorView {
   detail?: string
   /** Whether pasting the text instead would get round it (a fetch failed). */
   offerText: boolean
+  /** An earlier import may have written: offer to import again. */
+  confirmReimport?: boolean
 }
 
 const REMOTE: Partial<Record<IngestSource, string>> = { wikipedia: 'Wikipedia', wikidata: 'Wikidata' }
@@ -29,7 +31,10 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
 
   if (status === 0) {
     return {
-      message: "Couldn't reach the althistory server. Check that it is running and try again.",
+      message:
+        source === 'import'
+          ? "Couldn't reach the althistory server during the import, so it may have been written. Look in the graph before you try again."
+          : "Couldn't reach the althistory server. Check that it is running and try again.",
       detail,
       offerText: false,
     }
@@ -42,6 +47,15 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
           : 'This API key may not import history (it needs write access to events). Use a key that can.',
       detail,
       offerText: false,
+    }
+  }
+  if (status === 409 && serverText?.includes('may already have been imported')) {
+    return {
+      message:
+        'This review may already have been imported: the server stopped during its import. Look in the graph before you import it again.',
+      detail,
+      offerText: false,
+      confirmReimport: true,
     }
   }
   if (status === 429) {
@@ -65,7 +79,8 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
     // Validation: the server names the field, which is the useful part.
     return { message: serverText ?? 'The request was not accepted. Check the fields and try again.', offerText: false }
   }
-  if (remote) {
+  // Only a gateway's answer says the other service was the trouble.
+  if (remote && (status === 502 || status === 504 || status === undefined)) {
     return {
       message: `The server couldn't fetch from ${remote}. It may be offline or unable to reach the internet. Paste the article's text into the Text tab instead, or try again later.`,
       detail,
@@ -75,8 +90,8 @@ export function describeIngestError(error: unknown, source: IngestSource): Inges
   return {
     message:
       source === 'import'
-        ? 'The import failed on the server, and nothing was added. Your review is kept: try again.'
-        : 'The extraction failed on the server. Try again; if it keeps failing, try a shorter passage.',
+        ? 'The import did not finish and may have been written. Your review is kept: look in the graph before you try again.'
+        : 'The extraction failed on the server. Try again; if it keeps failing, try a shorter passage or a narrower request.',
     detail,
     offerText: false,
   }

@@ -293,8 +293,10 @@ describe('DirectEngine Ingestion', () => {
     expect(result.dryRun).toBe(true);
     expect(result.eventsCreated).toBe(1);
     expect(result.entities.events).toHaveLength(1);
-    expect(result.entities.events[0].actor).toBe('Treaty of Paris');
-    expect(result.entities.events[0].target).toBe('Great Britain');
+    // Passive: the treaty did not sign anything, and no signatory is named plainly.
+    expect(result.entities.events[0].actor).toBe('');
+    expect(result.entities.events[0].target).toBe('Treaty of Paris');
+    expect(result.entities.events[0].metadata).toMatchObject({ extractionMethod: 'rules' });
 
     // A dry run creates nothing at all -- not even the graph it would have
     // written to. The graph it names is a preview id, not a stored graph.

@@ -604,6 +604,44 @@ describe('Ingestion routes: upstream failures', () => {
     consoleSpy.mockRestore();
   });
 
+  it.each([
+    [new TypeError('fetch failed'), 502, 'could not be reached'],
+    [new HttpRequestError(400, 'https://en.wikipedia.org/w/api.php'), 502, 'returned HTTP 400'],
+  ])('answers an upstream that fails with %s with %i and a reason', async (failure, status, reason) => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await request(appWhoseWikipediaFails(failure))
+      .post('/api/ingest/url')
+      .set('X-API-Key', INGEST_KEY)
+      .send({ url: 'https://en.wikipedia.org/wiki/Battle_of_Hastings' });
+
+    expect(response.status).toBe(status);
+    expect(response.body.error.message).toContain(reason);
+    consoleSpy.mockRestore();
+  });
+
+  it('blames an upstream 400 on the query only when the caller wrote it', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const refuse = vi.fn().mockRejectedValue(new HttpRequestError(400, 'https://query.wikidata.org/sparql'));
+    const orchestrator = new IngestionOrchestrator({
+      extractors: {
+        wikipedia: { sourceType: 'wikipedia', extract: refuse } as Extractor<WikipediaExtractionInput>,
+        wikidata: { sourceType: 'wikidata', extract: refuse } as Extractor<WikidataExtractionInput>,
+        text: { sourceType: 'text', extract: refuse } as Extractor<TextExtractionInput>,
+      },
+      importExecutor: makeImportExecutor(),
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/ingest', createIngestRouter({ dataDir: '/tmp/unused', orchestrator }));
+    app.use(errorHandler);
+    const ask = (body: object) => request(app).post('/api/ingest/wikidata').set('X-API-Key', INGEST_KEY).send(body);
+
+    await expect(ask({ queryType: 'custom', customQuery: 'SELECT ...' })).resolves.toMatchObject({ status: 400 });
+    await expect(ask({ queryType: 'historical-events' })).resolves.toMatchObject({ status: 502 });
+    consoleSpy.mockRestore();
+  });
+
   it('answers a missing Wikipedia page with 404', async () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const app = appWhoseWikipediaFails(new HttpRequestError(404, 'https://en.wikipedia.org/w/api.php'));

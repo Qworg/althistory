@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import {
+  analyzeArcDivergence,
   analyzeEventDivergence,
   analyzeRelationshipDivergence,
   findPointOfDivergence,
   EventComparisonItem,
 } from './divergenceAnalysis'
-import { Event, CausalRelationship } from '@/types'
+import { Arc, Event, CausalRelationship } from '@/types'
 
 describe('divergenceAnalysis', () => {
   const createMockEvent = (id: string, timestamp: string, description: string, actor = 'A', target = 'B'): Event => ({
@@ -163,6 +164,61 @@ describe('divergenceAnalysis', () => {
       expect(modifiedResult?.status).toBe('weight_changed')
       expect(addedResult?.status).toBe('added')
       expect(removedResult?.status).toBe('removed')
+    })
+  })
+
+  describe('differences in detail', () => {
+    const base = { ...createMockEvent('e1', '1871-03-01T00:00:00Z', 'Same'), metadata: { arcId: 'a1', confidence: 0.5 } }
+
+    it('reports the arc, the notes and the precision of the date of an event, without a point of divergence', () => {
+      const moved = { ...base, metadata: { arcId: 'a2', confidence: 0.9 } }
+      const { items, metrics } = analyzeEventDivergence([base], [moved])
+      expect(items[0]).toMatchObject({
+        status: 'modified',
+        changes: [
+          { field: 'metadata.arcId', baselineValue: 'a1', counterfactualValue: 'a2' },
+          { field: 'metadata.confidence', baselineValue: 0.5, counterfactualValue: 0.9 },
+        ],
+      })
+      expect(metrics).toMatchObject({ modifiedEventsCount: 1, sharedEventsCount: 0, pointOfDivergence: null })
+    })
+
+    it('takes a month for another date than its first day', () => {
+      const month = { ...base, metadata: { ...base.metadata, datePrecision: 'month' } }
+      const { items, metrics } = analyzeEventDivergence([base], [month])
+      expect(items[0]?.changes?.map((change) => change.field)).toEqual(['timestamp'])
+      expect(metrics.pointOfDivergence?.type).toBe('event_modified')
+    })
+
+    it('compares arcs, but not the level that follows from the parent nor when each was written', () => {
+      const arc = (id: string, more: Partial<Arc> = {}): Arc => ({
+        id,
+        name: id,
+        description: '',
+        start_time: '1800-01-01T00:00:00Z',
+        end_time: '1900-01-01T00:00:00Z',
+        level: 0,
+        parent_arc_id: null,
+        created_at: '',
+        updated_at: '',
+        ...more,
+      })
+      const result = analyzeArcDivergence(
+        [arc('same'), arc('renamed'), arc('gone')],
+        [arc('same', { level: 1, updated_at: '2026-01-01' }), arc('renamed', { name: 'New name' }), arc('new')]
+      )
+      expect(result.map(({ id, status }) => [id, status])).toEqual([
+        ['same', 'shared'],
+        ['renamed', 'modified'],
+        ['new', 'added'],
+        ['gone', 'removed'],
+      ])
+    })
+
+    it('reports a link whose evidence or kind changed', () => {
+      const link = createMockRel('r', 'e1', 'e2')
+      const [found] = analyzeRelationshipDivergence([link], [{ ...link, evidence: 'Another' }])
+      expect(found).toMatchObject({ status: 'modified', changes: [{ field: 'evidence' }] })
     })
   })
 })
