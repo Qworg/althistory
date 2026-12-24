@@ -1,6 +1,6 @@
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useEffect, useMemo, useCallback, useId, useRef } from 'react'
-import { Event, Arc, CausalRelationship } from '@/types'
+import { Event, Arc, CausalRelationship, GraphContents } from '@/types'
 import { useGraphs, useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
 import { apiClient } from '@/services/api'
 import {
@@ -12,12 +12,11 @@ import {
   formatDivergenceDate,
   type ComparisonCalendars,
   type EventComparisonItem,
-  type FieldChange,
 } from '@/utils/divergenceAnalysis'
 import { useViewOfCalendars, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { sameCalendarSet, storedCalendarSet } from '@althistory/calendar'
 import { ModalBase } from '@/components/modals/ModalBase'
-import { branchLabel } from '@/components/graphs/graphTree'
+import { branchLabel, deletedParentText } from '@/components/graphs/graphTree'
 import { CounterfactualTimelineCanvas } from './CounterfactualTimelineCanvas'
 import { BranchMergeModal } from './BranchMergeModal'
 import {
@@ -29,7 +28,7 @@ import {
   joinList,
   quoted,
 } from './branchUi'
-import { fieldOf, showField, type MergeRecord } from './mergeFields'
+import { describeChanges, describeOtherDifferences, namesOf, type DiffStatus } from './differences'
 import { comparableGraphs, defaultPair, relationOf } from './comparePair'
 import { CausalGraphComponent } from '@/components/causal-graph/CausalGraphComponent'
 import { formatEventDate } from '@/utils/historicalTime'
@@ -57,13 +56,6 @@ export interface BranchComparisonModalProps {
 // with the branch, not in a dialog opened to compare.
 type ActiveTab = 'timeline' | 'causal' | 'diff' | 'summary'
 type DiffFilter = 'changes' | 'all' | 'divergent' | 'shared' | 'baseline_only' | 'modified'
-type DiffStatus = 'shared' | 'divergent_added' | 'baseline_only' | 'modified'
-
-interface GraphContents {
-  events: Event[]
-  arcs: Arc[]
-  relationships: CausalRelationship[]
-}
 
 /**
  * One side of the comparison. `contents` is there only once all of that graph
@@ -136,29 +128,6 @@ const STATUS_BADGES: Record<DiffStatus, { label: string; className: string }> = 
 }
 
 /**
- * "Date: Mar 2, 1838 → Jun 1, 1840 · Actor: Peel → Wellington": what differs
- * between two copies of a record, each side as its own graph shows it.
- */
-function describeChanges(
-  changes: readonly FieldChange[],
-  baseline: object | undefined,
-  branch: object | undefined,
-  names: ReadonlyMap<string, string>,
-  calendars: ComparisonCalendars
-): string {
-  return changes
-    .map(({ field: id }) => {
-      if (id === 'description') return 'Reworded'
-      const field = fieldOf(id)
-      const show = (record: object | undefined, side: 'baseline' | 'counterfactual') =>
-        showField((record ?? {}) as MergeRecord, field, names, comparisonCalendar(side, calendars))
-      const label = field.label.charAt(0).toUpperCase() + field.label.slice(1)
-      return `${label}: ${show(baseline, 'baseline')} → ${show(branch, 'counterfactual')}`
-    })
-    .join(' · ')
-}
-
-/**
  * What differs, without repeating the event (the Event column already names
  * it).
  */
@@ -179,15 +148,6 @@ function describeDifference(
     default:
       return item.diffSummary ?? ''
   }
-}
-
-/** An arc or a causal link that is not the same in both graphs. */
-interface OtherDifference {
-  key: string
-  kind: 'Arc' | 'Causal link'
-  status: Exclude<DiffStatus, 'shared'>
-  label: string
-  what: string
 }
 
 /** One figure in the at-a-glance strip; rules between them from md. */
@@ -258,6 +218,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 }) => {
   const activeGraphId = useActiveGraphId()
   const { data: graphsData } = useGraphs()
+  // Not offered to compare: only how the others are related through them.
+  const { data: deletedData } = useGraphs({ status: 'deleted' })
   const graphList = useMemo(() => comparableGraphs(graphsData?.graphs ?? []), [graphsData])
   const switchGraphMutation = useSwitchGraph()
 
@@ -371,47 +333,16 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
 
   const { items: eventDiffItems, metrics } = divergenceAnalysis
 
-  /** What the ids in the records are called; the branch's names win, as it is the one described. */
-  const names = useMemo(() => {
-    const known = new Map<string, string>()
-    for (const data of [baselineData, counterfactualData]) {
-      for (const event of data.events) known.set(event.id, event.description)
-      for (const arc of data.arcs) known.set(arc.id, arc.name)
-    }
-    return known
-  }, [baselineData, counterfactualData])
+  const names = useMemo(() => namesOf(baselineData, counterfactualData), [baselineData, counterfactualData])
 
-  const otherDifferences = useMemo((): OtherDifference[] => {
-    const nameOf = (id: string) => names.get(id) ?? id
-    const what = (status: OtherDifference['status'], changed: () => string) =>
-      status === 'divergent_added' ? 'Only in the branch' : status === 'baseline_only' ? 'Not in the branch' : changed()
-    const statusOf = (status: 'added' | 'removed' | 'modified' | 'weight_changed'): OtherDifference['status'] =>
-      status === 'added' ? 'divergent_added' : status === 'removed' ? 'baseline_only' : 'modified'
-    return [
-      ...arcDiff.flatMap((item): OtherDifference[] => {
-        if (item.status === 'shared') return []
-        const status = statusOf(item.status)
-        return [{
-          key: `arc:${item.id}`,
-          kind: 'Arc',
-          status,
-          label: (item.counterfactualArc ?? item.baselineArc)?.name ?? item.id,
-          what: what(status, () => describeChanges(item.changes ?? [], item.baselineArc, item.counterfactualArc, names, calendars)),
-        }]
-      }),
-      ...relationshipDiff.flatMap((item): OtherDifference[] => {
-        if (item.status === 'shared') return []
-        const status = statusOf(item.status)
-        return [{
-          key: `link:${item.id}`,
-          kind: 'Causal link',
-          status,
-          label: `${nameOf(item.causeEventId)} → ${nameOf(item.effectEventId)}`,
-          what: what(status, () => describeChanges(item.changes ?? [], item.baselineRel, item.counterfactualRel, names, calendars)),
-        }]
-      }),
-    ]
-  }, [arcDiff, relationshipDiff, names, calendars])
+  const otherDifferences = useMemo(
+    () =>
+      describeOtherDifferences(arcDiff, relationshipDiff, names, calendars).map(({ changes, ...item }) => ({
+        ...item,
+        what: item.status === 'divergent_added' ? 'Only in the branch' : item.status === 'baseline_only' ? 'Not in the branch' : changes,
+      })),
+    [arcDiff, relationshipDiff, names, calendars]
+  )
 
   /** Without a point of divergence the same things happen in both, which is not to say the graphs are the same. */
   const detailsDiffer = useMemo(() => {
@@ -528,7 +459,8 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   const isLoading = failed.length === 0 && (baselineSide.status === 'loading' || counterfactualSide.status === 'loading')
   // Nothing is said about the two, and no merge is offered, until both are read whole.
   const ready = baselineSide.status === 'ready' && counterfactualSide.status === 'ready' && !sameGraph
-  const relation = relationOf(graphsData?.graphs ?? [], baselineGraphId, counterfactualGraphId)
+  const relation = relationOf([...(deletedData?.graphs ?? []), ...(graphsData?.graphs ?? [])], baselineGraphId, counterfactualGraphId)
+  const deletedParent = graphList.find(g => g.id === counterfactualGraphId)?.deletedParent
   const canMerge = ready && Boolean(baselineGraphId && counterfactualGraphId && baselineGraphId !== counterfactualGraphId)
   const canSwitch = Boolean(counterfactualGraphId && counterfactualGraphId !== activeGraphId)
   const panelId = `${baseId}-panel`
@@ -700,6 +632,14 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             </div>
           )}
 
+          {deletedParent && !baselineGraphId && (
+            <p role="note" className="rounded-md border border-line bg-subtle p-3 text-ink">
+              {deletedParentText(deletedParent)}
+              {deletedParent.restorable
+                ? '. Restore it from Deleted in the Graph Manager to compare or merge the two.'
+                : ', so there is nothing to compare it with or merge it into.'}
+            </p>
+          )}
           {sameGraph && <p className="text-ink-secondary">Choose two different graphs to compare.</p>}
           {!sameGraph && (baselineSide.status === 'none' || counterfactualSide.status === 'none') && (
             <p className="text-ink-secondary">

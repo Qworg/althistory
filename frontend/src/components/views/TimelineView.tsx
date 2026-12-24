@@ -65,6 +65,7 @@ import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
 import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
+import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
@@ -1169,6 +1170,7 @@ export function TimelineView() {
       : (deleteConfirm.item as Arc).name
     : ''
 
+  const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // The sheet covers the status line under the canvas, and its Undo: it shows them then.
   const statusInSheet = hasInspector && inspectorIsSheet
@@ -1200,7 +1202,13 @@ export function TimelineView() {
           />
         )}
         <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1 mb-2 empty:hidden">
-          {baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
+          {deletedParent && (
+            <p className="text-sm text-ink-secondary" data-testid="branch-context">
+              {deletedParentText(deletedParent)}
+              {deletedParent.restorable && '. It can be restored from Deleted in the Graph Manager.'}
+            </p>
+          )}
+          {!deletedParent && baselineGhost.branch && baselineGhost.baseline && <div className="min-w-0">
             {/* On a branch: which baseline it came from and where it departs,
                 with the full comparison one click away. */}
             {baselineGhost.branch && baselineGhost.baseline && (

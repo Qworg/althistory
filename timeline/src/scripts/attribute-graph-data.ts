@@ -46,15 +46,19 @@ async function attribute(graphId: string, dryRun: boolean): Promise<void> {
   // written.
   const graphRepository = new GraphRepository({ dataDir: config.localExecution.dataDirectory });
   await graphRepository.initialize();
-  const knownGraphs = await graphRepository.findAll({ limit: 1000 });
-  const knownIds = knownGraphs.graphs.map((graph) => graph.id);
-  if (!knownIds.includes(graphId)) {
+  const target = await graphRepository.findById(graphId);
+  if (!target) {
+    const known = (await graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER })).graphs.map((graph) => graph.id);
     console.error(
       `No graph with id "${graphId}". Nothing was written.` +
-        (knownIds.length > 0
-          ? ` Known graphs: ${knownIds.join(', ')}`
-          : ' No graphs are registered in this data directory.')
+        (known.length > 0 ? ` Known graphs: ${known.join(', ')}` : ' No graphs are registered in this data directory.')
     );
+    process.exitCode = 1;
+    return;
+  }
+  // Its rows would be seen by nobody, and go with it if it is deleted permanently.
+  if (target.status === 'deleted') {
+    console.error(`The graph "${target.name}" (${graphId}) is deleted. Restore it first. Nothing was written.`);
     process.exitCode = 1;
     return;
   }

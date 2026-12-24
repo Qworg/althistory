@@ -8,20 +8,30 @@ import { ValidationError } from '@/utils/errors';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { PlacementReaders } from '@/services/entityRules';
-import { requireGraphId } from './middleware';
+import { type RequestWithContainer, requireGraphId } from './middleware';
 import { requestCalendar } from './worldDates';
 
 type Handler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 
 /**
- * A handler run as the only write on the request's graph, from its first read
+ * Run a write as the only one on the request's graph, from its first read
  * to its answer (`withGraphWrite`): what it checks is still so when it writes.
  */
+export async function inTurnOnGraph<T>(req: Request, write: () => Promise<T>): Promise<T> {
+  const graphId = requireGraphId(req);
+  return withGraphWrite(graphId, async () => {
+    // The graph may have been deleted while the request waited for its turn.
+    await (req as RequestWithContainer).container.graphService.requireGraph(graphId);
+    return write();
+  });
+}
+
+/** A route's handler, run as `inTurnOnGraph` runs a write. */
 export function graphWrite(handler: Handler): RequestHandler {
   return (req, res, next) => {
     void (async () => {
       try {
-        await withGraphWrite(requireGraphId(req), () => handler(req, res, next));
+        await inTurnOnGraph(req, () => handler(req, res, next));
       } catch (error) {
         next(error);
       }

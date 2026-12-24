@@ -44,6 +44,9 @@ interface GlobalState {
   // How many of those predate graph recording (see offlineSync.ts); the
   // indicator asks what to do with them.
   unscopedMutationCount: number
+  // Those made in a graph that is deleted, by graph: they wait for its restore
+  // (see offlineSync.ts).
+  deletedGraphMutations: Array<{ graphId: string; name: string; count: number }>
   // Those the server would not take from this browser's key, and why; null when
   // there are none. They wait for another key (see offlineSync.ts).
   heldMutations: { count: number; reason: string } | null
@@ -96,6 +99,7 @@ interface GlobalState {
   setOnline: (online: boolean) => void
   setPendingMutationCount: (count: number) => void
   setUnscopedMutationCount: (count: number) => void
+  setDeletedGraphMutations: (waiting: Array<{ graphId: string; name: string; count: number }>) => void
   setHeldMutations: (held: { count: number; reason: string } | null) => void
   setSyncInProgress: (inProgress: boolean) => void
   
@@ -217,6 +221,7 @@ export const useGlobalStore = create<GlobalState>()(
       isOnline: true,
       pendingMutationCount: 0,
       unscopedMutationCount: 0,
+      deletedGraphMutations: [],
       heldMutations: null,
       syncInProgress: false,
 
@@ -373,6 +378,7 @@ export const useGlobalStore = create<GlobalState>()(
       setOnline: (online) => set({ isOnline: online }),
       setPendingMutationCount: (count) => set({ pendingMutationCount: count }),
       setUnscopedMutationCount: (count) => set({ unscopedMutationCount: count }),
+      setDeletedGraphMutations: (waiting) => set({ deletedGraphMutations: waiting }),
       setHeldMutations: (held) => set({ heldMutations: held }),
       setSyncInProgress: (inProgress) => set({ syncInProgress: inProgress }),
       

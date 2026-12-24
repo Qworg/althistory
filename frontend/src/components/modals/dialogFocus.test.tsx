@@ -8,6 +8,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState, type ReactNode } from 'react'
 import { EventDetailModal } from './EventDetailModal'
+import { ModalBase } from './ModalBase'
 import { ArcDetailPanel } from './ArcDetailPanel'
 import { PressureDetailModal } from './PressureDetailModal'
 import { CausalRelationshipModal } from './CausalRelationshipModal'
@@ -236,4 +237,25 @@ describe('ContextMenu focus (#101)', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(opener)
   })
+})
+
+it('keeps Tab inside when focus is on a message that no control follows, and Shift+Tab when none comes before', async () => {
+  const user = userEvent.setup()
+  render(
+    <>
+      <button type="button">Behind</button>
+      <ModalBase isOpen onClose={() => undefined} title="A message">
+        <button type="button">Inside</button>
+        <p tabIndex={-1}>It was deleted.</p>
+      </ModalBase>
+      <button type="button">After</button>
+    </>
+  )
+  screen.getByText('It was deleted.').focus()
+  await user.tab()
+  expect(screen.getByRole('button', { name: 'Close modal' })).toHaveFocus()
+  screen.getByRole('dialog').setAttribute('tabindex', '-1')
+  screen.getByRole('dialog').focus()
+  await user.tab({ shift: true })
+  expect(screen.getByRole('button', { name: 'Inside' })).toHaveFocus()
 })

@@ -456,9 +456,37 @@ export interface Graph {
    * from, so the branch's own changes are measured against it.
    */
   branchPoint?: number | null
+  /** On a branch whose parent is deleted: no compare or merge with it until it is restored. */
+  deletedParent?: DeletedParent
+  /** On a deleted graph: when it was deleted, and the status a restore gives it back. */
+  deleted?: { at: string; from: 'active' | 'archived' }
   branchName?: string
   /** Present when the graph is an invented world with its own calendar. */
   calendar?: GraphCalendar
+}
+
+/** A graph's events, arcs and causal links, all of them. */
+export interface GraphContents {
+  events: Event[]
+  arcs: Arc[]
+  relationships: CausalRelationship[]
+  /** Left out where only the events, arcs and links are read (Compare branches). */
+  pressures?: InferredPressure[]
+  /** Records the version names whose files are missing or damaged: they are in none of the lists. */
+  unreadable?: UnreadableRecord[]
+}
+
+export interface UnreadableRecord {
+  type: 'event' | 'arc' | 'relationship' | 'pressure'
+  id: string
+}
+
+export interface DeletedParent {
+  id: string
+  /** Left out when it is gone for good, or the key may not read it. */
+  name?: string
+  /** False when it was permanently deleted. */
+  restorable: boolean
 }
 
 export interface GraphVersion {
@@ -503,6 +531,7 @@ export interface BranchGraphRequest {
   branchName: string
   /** Sent to the API as the new graph's description. */
   description?: string
+  /** The version the branch starts from; the newest when left out. */
   version?: number
 }
 
