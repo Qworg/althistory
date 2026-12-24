@@ -1,3 +1,4 @@
+import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService } from '@/services/ArcHierarchyService';
 import { CausalParadoxError, ValidationError } from '@/utils/errors';
 import { IEngine, type GenerationRunHooks } from './IEngine';
@@ -273,21 +274,9 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(branched);
   }
 
-  async mergeGraph(
-    sourceId: string,
-    targetId: string,
-    strategy: string = 'keep-source'
-  ): Promise<{ success: boolean; version?: string }> {
+  async mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome> {
     const container = await this.getInitializedContainer();
-    const validStrategy = (strategy === 'keep-target' ? 'keep-target' : 'keep-source') as 'keep-source' | 'keep-target';
-    const result = await container.graphService.mergeGraph(targetId, {
-      sourceGraphId: sourceId,
-      conflictResolution: validStrategy,
-    });
-    return {
-      success: result.success,
-      version: result.newVersion !== undefined ? String(result.newVersion) : undefined,
-    };
+    return mergeGraphs((request) => container.graphService.mergeGraph(targetId, request), sourceId, options);
   }
 
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {

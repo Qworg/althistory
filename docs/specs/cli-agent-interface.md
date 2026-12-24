@@ -149,7 +149,7 @@ The CLI is engineered from the ground up to follow the **Unix philosophy** and *
    - `althistory graph create <name> [--description <desc>]`
    - `althistory graph info <id>`
    - `althistory graph branch <id> <new-name>`
-   - `althistory graph merge <source-id> <target-id> [--strategy keep-source|keep-target]`
+   - `althistory graph merge <source-id> <target-id> [--strategy keep-source|keep-target] [--dry-run] [--allow-unrelated]` (a conflict stops the merge unless a strategy is given)
    - `althistory graph diff <graph-a> <graph-b>`
    - `althistory graph rollback <id> <version>`
    - `althistory graph delete <id>`

@@ -1,3 +1,4 @@
+import type { MergeOptions, MergeOutcome } from './mergeGraphs';
 import {
   HealthInfo,
   GraphSummaryDto,
@@ -59,7 +60,8 @@ export interface IEngine {
   setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto>;
   getGraph(id: string): Promise<GraphSummaryDto>;
   branchGraph(id: string, name: string): Promise<GraphSummaryDto>;
-  mergeGraph(sourceId: string, targetId: string, strategy?: string): Promise<{ success: boolean; version?: string }>;
+  /** Merge `sourceId` into `targetId`; refused (a `CLIError`) rather than choosing a side (see `mergeGraphs.ts`). */
+  mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome>;
   diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>>;
   rollbackGraph(id: string, version: string): Promise<{ success: boolean; currentVersion: string }>;
   deleteGraph(id: string): Promise<void>;
