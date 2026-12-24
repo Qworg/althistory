@@ -358,6 +358,8 @@ export interface UserPreferences {
     highContrast: boolean
     reducedMotion: boolean
     screenReaderOptimized: boolean
+    /** Shortcuts of one character (E, F, Shift+R, ?). Absent in older saved preferences: on. */
+    singleKeyShortcuts?: boolean
   }
   /** The sidebar is collapsed to its icon rail. Absent in older saved preferences. */
   sidebarCollapsed?: boolean

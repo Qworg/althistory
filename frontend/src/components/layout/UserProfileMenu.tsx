@@ -1,10 +1,11 @@
-import { useState, useRef, useEffect, Suspense } from 'react'
+import { useId, useState, useRef, useEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { useHelpStore } from '@/components/help/helpStore'
-import { LayoutMode } from '@/types'
+import type { LayoutMode, UserPreferences } from '@/types'
+import { useSystemAsksForContrast } from '@/hooks/useMediaQuery'
 import { DEMO_MODE } from '@/demo/flag'
 import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
@@ -20,11 +21,57 @@ interface UserProfileMenuProps {
   touch?: boolean
 }
 
+interface SwitchItemProps {
+  label: string
+  note?: string
+  checked: boolean
+  /** Shown, and not to be changed here. */
+  disabled?: boolean
+  onToggle: () => void
+}
+
+/** A checkable menu item drawn as a switch: in a menu, an on/off setting is
+ * menuitemcheckbox + aria-checked, not a menuitem reading "OFF". */
+function SwitchItem({ label, note, checked, disabled = false, onToggle }: SwitchItemProps) {
+  const noteId = useId()
+  return (
+    <button
+      type="button"
+      onClick={disabled ? undefined : onToggle}
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      aria-disabled={disabled || undefined}
+      aria-label={label}
+      aria-describedby={note ? noteId : undefined}
+      className={`w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-sm rounded-md border border-line bg-card text-ink transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${disabled ? 'cursor-default' : 'hover:bg-subtle'}`}
+    >
+      <span>
+        {label}
+        {note && <span id={noteId} className="block text-xs text-ink-muted">{note}</span>}
+      </span>
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+          checked ? 'border-selected bg-selected' : 'border-ink-muted bg-subtle'
+        }`}
+      >
+        <span
+          data-switch-thumb
+          className={`absolute h-3.5 w-3.5 rounded-full transition-transform ${
+            checked ? 'translate-x-[1.125rem] bg-on-accent' : 'translate-x-0.5 bg-ink-muted'
+          }`}
+        />
+      </span>
+    </button>
+  )
+}
+
 export function UserProfileMenu({ variant = 'header', compact = false, touch = false }: UserProfileMenuProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const labelId = useId()
   const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
   const managing = useKeyAccess('admin')
@@ -76,16 +123,12 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
     setUserPreferences({ theme: newTheme })
   }
 
-  const highContrast = Boolean(userPreferences.accessibility?.highContrast)
+  // The system's own request wins: the app cannot be asked for less than that.
+  const systemContrast = useSystemAsksForContrast()
+  const { highContrast = false, reducedMotion = false, screenReaderOptimized = false, singleKeyShortcuts = true } = userPreferences.accessibility ?? {}
 
-  const handleToggleHighContrast = () => {
-    setUserPreferences({
-      accessibility: {
-        highContrast: !highContrast,
-        reducedMotion: Boolean(userPreferences.accessibility?.reducedMotion),
-        screenReaderOptimized: Boolean(userPreferences.accessibility?.screenReaderOptimized),
-      },
-    })
+  const setAccessibility = (change: Partial<UserPreferences['accessibility']>) => {
+    setUserPreferences({ accessibility: { highContrast, reducedMotion, screenReaderOptimized, singleKeyShortcuts, ...change } })
   }
 
   const isSidebarVariant = variant === 'sidebar'
@@ -156,17 +199,17 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
           {/* User header */}
           <div className="px-4 py-3 border-b border-line bg-subtle">
             <p className="text-sm font-medium text-ink">Settings</p>
-            <p className="text-xs text-ink-muted">Theme, layout and contrast, saved in this browser</p>
+            <p className="text-xs text-ink-muted">Theme, layout, contrast and shortcuts, saved in this browser</p>
           </div>
 
           {/* Settings sections */}
           <div className="p-4 space-y-4">
             {/* Layout toggle */}
             <div>
-              <label className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
+              <p id={`${labelId}-layout`} className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
                 Layout
-              </label>
-              <div className="flex gap-2">
+              </p>
+              <div className="flex gap-2" role="group" aria-labelledby={`${labelId}-layout`}>
                 <button
                   onClick={() => handleLayoutChange('sidebar')}
                   className={`
@@ -176,7 +219,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                       : 'bg-card border-line text-ink-secondary hover:bg-subtle'
                     }
                   `}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={layoutMode === 'sidebar'}
                 >
                   Sidebar
                 </button>
@@ -189,7 +233,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                       : 'bg-card border-line text-ink-secondary hover:bg-subtle'
                     }
                   `}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={layoutMode === 'topbar'}
                 >
                   Top Bar
                 </button>
@@ -198,10 +243,10 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
 
             {/* Theme toggle */}
             <div>
-              <label className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
+              <p id={`${labelId}-theme`} className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
                 Theme
-              </label>
-              <div className="flex gap-2">
+              </p>
+              <div className="flex gap-2" role="group" aria-labelledby={`${labelId}-theme`}>
                 <button
                   onClick={() => handleThemeChange('light')}
                   className={`
@@ -211,7 +256,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                       : 'bg-card border-line text-ink-secondary hover:bg-subtle'
                     }
                   `}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={theme === 'light'}
                 >
                   Light
                 </button>
@@ -224,7 +270,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                       : 'bg-card border-line text-ink-secondary hover:bg-subtle'
                     }
                   `}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={theme === 'dark'}
                 >
                   Dark
                 </button>
@@ -237,7 +284,8 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
                       : 'bg-card border-line text-ink-secondary hover:bg-subtle'
                     }
                   `}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={theme === 'system'}
                 >
                   System
                 </button>
@@ -246,33 +294,24 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
 
             {/* Accessibility toggle */}
             <div>
-              <label className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
+              <p id={`${labelId}-accessibility`} className="block text-xs font-medium text-ink-muted uppercase tracking-wider mb-2">
                 Accessibility
-              </label>
-              {/* A checkable menu item drawn as a switch: in a menu, an on/off
-                  setting is menuitemcheckbox + aria-checked, not a menuitem
-                  reading "OFF". */}
-              <button
-                type="button"
-                onClick={handleToggleHighContrast}
-                role="menuitemcheckbox"
-                aria-checked={highContrast}
-                className="w-full flex items-center justify-between gap-3 px-3 py-2 text-sm rounded-md border border-line bg-card text-ink hover:bg-subtle transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-              >
-                <span>High contrast</span>
-                <span
-                  aria-hidden="true"
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                    highContrast ? 'border-selected bg-selected' : 'border-ink-muted bg-subtle'
-                  }`}
-                >
-                  <span
-                    className={`absolute h-3.5 w-3.5 rounded-full transition-transform ${
-                      highContrast ? 'translate-x-[1.125rem] bg-on-accent' : 'translate-x-0.5 bg-ink-muted'
-                    }`}
-                  />
-                </span>
-              </button>
+              </p>
+              <div className="space-y-2" role="group" aria-labelledby={`${labelId}-accessibility`}>
+                <SwitchItem
+                  label="High contrast"
+                  note={systemContrast ? 'On: your system asks for it' : undefined}
+                  checked={systemContrast || highContrast}
+                  disabled={systemContrast}
+                  onToggle={() => setAccessibility({ highContrast: !highContrast })}
+                />
+                <SwitchItem
+                  label="Single-key shortcuts"
+                  note="E, F, Shift+R, ? and the like"
+                  checked={singleKeyShortcuts}
+                  onToggle={() => setAccessibility({ singleKeyShortcuts: !singleKeyShortcuts })}
+                />
+              </div>
             </div>
           </div>
 
@@ -305,7 +344,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
               onClick={() => leaveFor(() => openHelp())}
             >
               <span>Help &amp; keyboard shortcuts</span>
-              <kbd className="font-mono-code text-xs text-ink-muted" aria-hidden="true">?</kbd>
+              {singleKeyShortcuts && <kbd className="font-mono-code text-xs text-ink-muted" aria-hidden="true">?</kbd>}
             </button>
           </div>
         </div>

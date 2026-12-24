@@ -1,8 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '../../test/utils'
 import { UserProfileMenu } from './UserProfileMenu'
+import { useGlobalStore } from '@/stores/globalStore'
 import { useHelpStore } from '@/components/help/helpStore'
 import { answerGraphReads } from '@/test/apiStubs'
 
@@ -38,6 +39,54 @@ describe('UserProfileMenu API key entry point', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument()
     })
     expect(screen.getByText('API Key Management')).toBeInTheDocument()
+  })
+})
+
+describe('UserProfileMenu accessibility settings', () => {
+  const preferences = useGlobalStore.getState().userPreferences
+  afterEach(() => {
+    useGlobalStore.setState({ userPreferences: preferences })
+    vi.unstubAllGlobals()
+  })
+  const openMenu = () => {
+    renderWithProviders(<UserProfileMenu />)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+  }
+
+  // #170: speech input and an unsteady hand send letters nobody meant.
+  it('switches the single-key shortcuts off and on, and keeps the other choices', () => {
+    useGlobalStore.setState({ userPreferences: { ...preferences, accessibility: { ...preferences.accessibility, highContrast: true } } })
+    openMenu()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'Single-key shortcuts' })
+    expect(item).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(item)
+    expect(item).toHaveAttribute('aria-checked', 'false')
+    expect(useGlobalStore.getState().userPreferences.accessibility).toMatchObject({ singleKeyShortcuts: false, highContrast: true })
+    fireEvent.click(item)
+    expect(useGlobalStore.getState().userPreferences.accessibility.singleKeyShortcuts).toBe(true)
+  })
+
+  it('has the shortcuts on for preferences saved before the setting', () => {
+    const older = { ...preferences.accessibility }
+    delete older.singleKeyShortcuts
+    useGlobalStore.setState({ userPreferences: { ...preferences, accessibility: older } })
+    openMenu()
+    expect(screen.getByRole('menuitemcheckbox', { name: 'Single-key shortcuts' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows high contrast on, and why, when the system asks for it', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('prefers-contrast: more'), media: query, addEventListener() {}, removeEventListener() {} }))
+    openMenu()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'High contrast' })
+    expect(item).toHaveAttribute('aria-checked', 'true')
+    expect(item).toHaveAccessibleDescription('On: your system asks for it')
+    fireEvent.click(item)
+    expect(useGlobalStore.getState().userPreferences.accessibility.highContrast).toBe(false)
+  })
+
+  it('says which layout and theme are chosen', () => {
+    openMenu()
+    expect(screen.getAllByRole('menuitemradio', { checked: true }).map((item) => item.textContent?.trim())).toEqual(['Sidebar', expect.any(String)])
   })
 })
 

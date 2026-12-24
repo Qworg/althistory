@@ -124,6 +124,8 @@ export const GraphSelector = memo(function GraphSelector({
     switchTargetId,
     clearSwitchError,
   } = useGraphManagement({ quiet: true })
+  // Opening a graph is a switch, then the load of what it is: one wait for the button.
+  const isBusy = isSwitching || isLoading
   const headVersion = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   const accessProblem = useApiAccess()
   const making = useNewGraphAccess()
@@ -197,10 +199,10 @@ export const GraphSelector = memo(function GraphSelector({
   }, [])
 
   const handleToggle = useCallback(() => {
-    if (isSwitching) return
+    if (isBusy) return
     setIsOpen(prev => !prev)
     setIsCreating(false)
-  }, [isSwitching])
+  }, [isBusy])
 
   const handleSelectGraph = useCallback((graphId: string) => {
     if (graphId !== activeGraphId) {
@@ -277,7 +279,7 @@ export const GraphSelector = memo(function GraphSelector({
           ? 'Graph list unavailable'
           : 'Offline: graph list unavailable'
         : 'Select a graph')
-  const isDisabled = isLoading || Boolean(accessProblem)
+  const isDisabled = Boolean(accessProblem)
 
   const panelBody = (
     <>
@@ -508,10 +510,10 @@ export const GraphSelector = memo(function GraphSelector({
         onClick={handleToggle}
         disabled={isDisabled}
         // Not `disabled`: it holds the focus while the graph opens.
-        aria-disabled={isSwitching || undefined}
+        aria-disabled={isBusy || undefined}
         className={`
           flex items-center gap-2 px-3 py-2 rounded-lg border border-line
-          ${isDisabled || isSwitching
+          ${isDisabled || isBusy
             ? 'bg-subtle text-ink-muted cursor-not-allowed'
             : 'bg-card hover:bg-subtle text-ink cursor-pointer'}
           transition-colors min-w-[200px]

@@ -1,3 +1,4 @@
+import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useFeedbackStore } from './feedbackStore'
 
 export function FeedbackIcon({ className = 'h-5 w-5' }: { className?: string }) {
@@ -21,6 +22,7 @@ export function FeedbackButton() {
   const openFeedback = useFeedbackStore((state) => state.openFeedback)
   const phase = useFeedbackStore((state) => state.phase)
   const available = useFeedbackStore((state) => state.available)
+  const singleKeys = useSingleKeyShortcuts()
   if (!available) return null
 
   return (
@@ -30,8 +32,8 @@ export function FeedbackButton() {
       aria-label="Send feedback: report a problem or suggest an idea"
       aria-haspopup="dialog"
       aria-expanded={phase === 'open'}
-      aria-keyshortcuts="Shift+I"
-      title="Send feedback (Shift+I)"
+      aria-keyshortcuts={singleKeys ? 'Shift+I' : undefined}
+      title={singleKeys ? 'Send feedback (Shift+I)' : 'Send feedback'}
       className="inline-flex items-center rounded-md px-2 py-1.5 text-ink-muted hover:bg-subtle hover:text-ink focus:outline-none focus:ring-2 focus:ring-selected"
     >
       <FeedbackIcon />

@@ -403,9 +403,14 @@ describe('GraphSelector', () => {
       
       render(<GraphSelector />)
       
+      // aria-disabled, not disabled: a switch ends in a load, and the button
+      // holds the focus through both (#170).
       const button = screen.getByRole('button')
-      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
       expect(button).toHaveClass('cursor-not-allowed')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('says it is loading, not "Select a graph", while the list loads', () => {

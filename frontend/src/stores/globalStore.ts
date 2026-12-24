@@ -136,6 +136,7 @@ const initialUserPreferences: UserPreferences = {
     highContrast: false,
     reducedMotion: false,
     screenReaderOptimized: false,
+    singleKeyShortcuts: true,
   },
 }
 

@@ -5,12 +5,14 @@ import { renderWithProviders } from '../../test/utils'
 import { MainLayout } from '@/components/layout/MainLayout'
 import { HelpDialog } from './HelpDialog'
 import { useHelpShortcut, isTypingTarget } from './useHelpShortcut'
+import { useGlobalStore } from '@/stores/globalStore'
 import { useHelpStore } from './helpStore'
 import { SHORTCUTS, SHORTCUT_SCOPES, LAYOUT_LABELS, formatCombo } from './shortcuts'
 import { GLOSSARY, filterGlossary } from './glossary'
 import { LAYOUT_SHORTCUTS, ACTION_SHORTCUTS } from '@/utils/layoutManagerUtils'
 import { VIEW_SHORTCUT_CONFIGS } from '@/hooks/useViewShortcuts'
 import { answerShellReads } from '@/test/apiStubs'
+import { stubPhone } from '@/test/touchScreen'
 
 /** The dialog plus the `?` listener, without the rest of the layout. */
 function HelpHarness() {
@@ -168,6 +170,42 @@ describe('Help & reference', () => {
 
       fireEvent.keyDown(shortcutsTab, { key: 'End' })
       expect(glossaryTab).toHaveAttribute('aria-selected', 'true')
+    })
+
+    it('says how to switch single-key shortcuts off, and which ones are off', () => {
+      const preferences = useGlobalStore.getState().userPreferences
+      renderWithProviders(<HelpHarness />)
+      act(() => useHelpStore.getState().openHelp())
+      expect(getHelpDialog()).toHaveTextContent('switch single-key shortcuts off in Settings')
+      const row = (text: string) => screen.getByText(text).closest('li')
+      expect(row('Create an event')).toHaveTextContent('E')
+
+      act(() => useGlobalStore.setState({ userPreferences: { ...preferences, accessibility: { ...preferences.accessibility, singleKeyShortcuts: false } } }))
+      expect(getHelpDialog()).toHaveTextContent('Single-key shortcuts are off')
+      expect(row('Create an event')).toHaveTextContent('Create an eventOff')
+      expect(row('Switch to the Causal Graph view')?.querySelectorAll('[data-combo]')).toHaveLength(1)
+      expect(row('Redo')?.querySelectorAll('[data-combo]')).toHaveLength(3)
+      // Only while the canvas has the focus, so it is not switched off.
+      expect(row('Reset the zoom')).not.toHaveTextContent('Off')
+      act(() => useGlobalStore.setState({ userPreferences: preferences }))
+      // And `?` itself does nothing while they are off (keyboardShortcuts.test.ts).
+    })
+
+    it('puts what a finger does first on a touch screen, and nowhere else (#182)', () => {
+      renderWithProviders(<HelpHarness />)
+      act(() => useHelpStore.getState().openHelp())
+      expect(screen.queryByRole('region', { name: 'Touch' })).not.toBeInTheDocument()
+      act(() => useHelpStore.getState().closeHelp())
+
+      stubPhone()
+      try {
+        act(() => useHelpStore.getState().openHelp())
+        const headings = within(screen.getByRole('tabpanel')).getAllByRole('heading').map((heading) => heading.textContent)
+        expect(headings[0]).toBe('Touch')
+        expect(screen.getByRole('region', { name: 'Touch' })).toHaveTextContent('Scroll the pageSwipe up or down, also over the timeline')
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('lists shortcuts grouped by scope, with keys as <kbd>', () => {

@@ -29,7 +29,8 @@ or confidence. It starts closed so the view has the full width; *Show Filters*
 either way. The **?** button
 beside the graph selector (or the `?` key) opens *Help & reference*: every
 keyboard shortcut, grouped by the view it works in, and a glossary of the
-terms used here.
+terms used here. Shortcuts of a single key can be switched off in *Settings*,
+under Accessibility, which helps with dictation.
 
 ## 2. The timeline
 

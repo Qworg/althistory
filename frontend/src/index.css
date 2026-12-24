@@ -6,6 +6,14 @@
  * otherwise an explicit "Light" choice on a dark OS would still get dark: styles.
  */
 @custom-variant dark (&:where(.dark, .dark *));
+/*
+ * Below `lg` the selection inspector is a sheet over the foot of the page, but
+ * on a phone held sideways (`docked`) that sheet left nothing of the canvas, so
+ * there it stands beside it. `useInspectorIsSheet` (hooks/useMediaQuery.ts) asks
+ * the same question.
+ */
+@custom-variant sheet (@media (width < 40rem), (width < 64rem) and (min-height: 500.02px));
+@custom-variant docked (@media (width >= 40rem) and (width < 64rem) and (max-height: 500px));
 
 /* Chromatic tints (badges, pills) in dark mode: see the file for why per class. */
 @import './styles/dark-tints.css';
@@ -235,7 +243,7 @@ body {
 }
 
 /* Touch optimization for mobile devices */
-@media (max-width: 1023px) {
+@media (max-width: 1023px), (pointer: coarse) {
   * {
     -webkit-tap-highlight-color: transparent;
   }
@@ -439,6 +447,93 @@ html.high-contrast.dark svg text {
 
   html:not(.dark) :is(.border-gray-200, .border-gray-300) {
     border-color: #000000;
+  }
+}
+
+/*
+ * Forced colours (Windows contrast themes). The system replaces every colour
+ * and drops box-shadows, which is what our focus rings are, and backgrounds,
+ * which is how menus and the navigation showed the current item (#170). Focus
+ * is an outline here, and what is chosen is filled with the system's own
+ * selection colours, words included. `forced-colors.test.ts` keeps both.
+ */
+@media (forced-colors: active) {
+  :focus-visible,
+  [role^='menuitem']:focus,
+  [role='option']:focus {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+
+  [aria-current]:not([aria-current='false']),
+  [aria-pressed='true'],
+  [aria-checked='true'],
+  [role='tab'][aria-selected='true'],
+  [role='option'][aria-selected='true'],
+  [data-chosen='true'] {
+    forced-color-adjust: none;
+    background-color: SelectedItem !important;
+    border-color: SelectedItem !important;
+    color: SelectedItemText !important;
+  }
+
+  :is(
+    [aria-current]:not([aria-current='false']),
+    [aria-pressed='true'],
+    [aria-checked='true'],
+    [role='tab'][aria-selected='true'],
+    [role='option'][aria-selected='true'],
+    [data-chosen='true']
+  ) * {
+    background-color: transparent !important;
+    border-color: currentColor !important;
+    color: inherit !important;
+  }
+
+  /* The thumb of a switch says on or off by where it is. */
+  [data-switch-thumb] {
+    background-color: currentColor !important;
+    forced-color-adjust: none;
+  }
+
+  :disabled,
+  [aria-disabled='true']:not([aria-checked='true'], [aria-pressed='true']) {
+    color: GrayText !important;
+  }
+
+  /* The system leaves drawings alone, so theirs are mapped here. */
+  svg {
+    --surface-canvas: Canvas;
+    --surface-card: Canvas;
+    --surface-subtle: Canvas;
+    --border-subtle: GrayText;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: CanvasText;
+    --accent-baseline: LinkText;
+    --accent-divergence: CanvasText;
+    --accent-selected: Highlight;
+    --role-actor: LinkText;
+    --role-target: CanvasText;
+    --link-direct: LinkText;
+    --link-indirect: CanvasText;
+    --link-contributory: CanvasText;
+    --arc-fill: Canvas;
+    --arc-fill-selected: Canvas;
+    --arc-stroke: CanvasText;
+    --arc-grip: CanvasText;
+  }
+
+  html svg text,
+  html.high-contrast:not(.dark) svg text,
+  html.high-contrast.dark svg text {
+    fill: CanvasText !important;
+  }
+
+  /* The causal graph is painted on a canvas the system cannot recolour. It
+     keeps the app's own high-contrast palette, on its own ground. */
+  [data-graph-canvas] {
+    forced-color-adjust: none;
   }
 }
 

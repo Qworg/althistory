@@ -55,7 +55,10 @@ function unlayered(css: string): string {
 describe('focus indicators', () => {
   it('keeps the global focus outline in a layer, where utilities can replace it', () => {
     expect(indexCss).toMatch(/\*:focus-visible\s*\{/)
-    expect(unlayered(indexCss)).not.toMatch(/:focus(-visible)?[^{]*\{/)
+    // Forced colours drop every control's own ring, so there the outline must win.
+    const forced = indexCss.indexOf('@media (forced-colors: active) {')
+    const css = indexCss.slice(0, forced) + indexCss.slice(indexCss.indexOf('\n}', forced))
+    expect(unlayered(css)).not.toMatch(/:focus(-visible)?[^{]*\{/)
   })
 
   it('gives every control that turns the outline off another indicator', () => {

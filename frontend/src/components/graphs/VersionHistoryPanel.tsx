@@ -64,6 +64,13 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RestoreOutcome | null>(null)
+  // The Restore button pressed goes with the list it was in, and took the focus
+  // out of the drawer with it (#170). The status line says the outcome, so the
+  // panel is focused by name only.
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (outcome) panelRef.current?.focus({ preventScroll: true })
+  }, [outcome])
   const [query, setQuery] = useState('')
   const [openSessions, setOpenSessions] = useState<Set<string>>(() => new Set())
   const filterId = useId()
@@ -169,7 +176,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   }
 
   return (
-    <div className={`${hideHeader ? '' : 'bg-card border border-line rounded-lg'} overflow-hidden ${className}`}>
+    <div ref={panelRef} role="group" aria-label="Version history" tabIndex={-1} className={`${hideHeader ? '' : 'bg-card border border-line rounded-lg'} overflow-hidden focus:outline-none ${className}`}>
       {/* Header */}
       {hideHeader ? (
         headVersion !== null && (
