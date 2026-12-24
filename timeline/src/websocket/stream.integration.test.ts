@@ -100,6 +100,7 @@ import {
   streamGraphExists,
 } from '@/websocket';
 import type { StreamWriteDeps } from '@/websocket';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 
 function rawToString(data: RawData): string {
   if (typeof data === 'string') {
@@ -968,6 +969,33 @@ describe('WebSocket streaming (requirement 16)', () => {
       }
     });
 
+    it('waits for another change of its graph, and writes and answers after it', async () => {
+      const harness = await connectAccepted(await requestToken(writerKey));
+      const { eventRepository } = await container.graphScopedRepositories(graphId);
+      const held = async () => (await eventRepository.findAll()).some((event) => event.description === 'in its turn');
+      let release!: () => void;
+      const other = withGraphWrite(graphId, () => new Promise<void>((resolve) => (release = resolve)));
+      try {
+        let answered = false;
+        sendJson(harness, {
+          type: 'event',
+          requestId: 'req-turn',
+          data: { description: 'in its turn', actor: 'a', target: 'b', timestamp: '1440-01-01T00:00:00.000Z' },
+        });
+        const ack = harness.next().finally(() => (answered = true));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const during = [answered, await held()];
+        release();
+        expect(await ack).toMatchObject({ type: 'ack', requestId: 'req-turn', success: true });
+        expect(during).toEqual([false, false]);
+        expect(await held()).toBe(true);
+      } finally {
+        release();
+        await other;
+        await harness.close();
+      }
+    });
+
     it('reads a date as the HTTP routes do: a month is recorded as one, and a non-date is refused', async () => {
       const token = await requestToken(writerKey);
       const harness = await connectAccepted(token);
@@ -1126,6 +1154,35 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect(
           (await send('bad-level', { name: 'Odd', ...within, level: 1.5, parent_arc_id: parent.entityId })).success
         ).toBe(false);
+      } finally {
+        await harness.close();
+      }
+    });
+
+    it('holds an event to its arc, metadata to an object and a score to a number, as the routes do (#159)', async () => {
+      const harness = await connectAccepted(await requestToken(writerKey));
+      try {
+        const send = async (type: string, data: Record<string, unknown>): Promise<Record<string, unknown>> => {
+          sendJson(harness, { type, requestId: 'r', data });
+          return harness.next();
+        };
+        const arc = await send('arc', { name: 'Victorian', start_time: '1850', end_time: '1900', level: 0 });
+        expect(arc.success).toBe(true);
+        const event = { description: 'x', actor: 'a', target: 'b' };
+        const metadata = { arcId: arc.entityId };
+        const outside = await send('event', { ...event, timestamp: '1200-01-01', metadata });
+        expect(outside.success).toBe(false);
+        expect(JSON.stringify(outside)).toMatch(/falls outside arc/);
+        const text = await send('event', { ...event, timestamp: '1860-01-01', metadata: 'x' });
+        expect(text.success).toBe(false);
+        expect(JSON.stringify(text)).toMatch(/metadata must be an object/);
+        const inside = await send('event', { ...event, timestamp: '1860-01-01', metadata });
+        expect(inside.success).toBe(true);
+        const later = await send('event', { ...event, timestamp: '1870-01-01' });
+        const link = { causeEventId: inside.entityId, effectEventId: later.entityId, reasoning: 'r' };
+        const banana = await send('relationship', { ...link, weight: 'banana', confidence: 0.9 });
+        expect(banana.success).toBe(false);
+        expect(JSON.stringify(banana)).toMatch(/weight must be a number between 0 and 1/);
       } finally {
         await harness.close();
       }

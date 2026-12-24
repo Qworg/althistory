@@ -245,6 +245,7 @@ describe('merging random histories', () => {
         return;
       }
       count(preview.body.conflicts.length > 0 ? 'merges with choices' : 'merges without');
+      expect(await container.exportService.problemsOf({ id: target }, after), at).toEqual([]);
 
       const listed = (changes: MergeChange[]): string[] =>
         changes.map((each) => `${each.change} ${each.entityType}:${each.entityId}`).sort();

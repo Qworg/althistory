@@ -6,6 +6,7 @@ import type { UnreadText } from '@/services/ingestion/unread';
 import type { SimulationDomain } from '@/services/SimulationService';
 import type { WorldCalendarSet } from '@althistory/calendar';
 import type { DroppedRows } from '@/services/ingestion/types';
+import type { ExportAdjustments } from '@/services/exportable';
 
 export type OutputFormat = 'json' | 'ndjson' | 'markdown' | 'plain';
 
@@ -186,6 +187,11 @@ export interface ExportResultDto {
   content?: string;
   outputPath?: string;
   bytesWritten?: number;
+  /**
+   * How many records the export changed or left out so that it can be imported
+   * (`metadata.adjustments` of the JSON format has them in full); absent when none.
+   */
+  adjustments?: ExportAdjustments['counts'];
 }
 
 export interface ImportResultDto {

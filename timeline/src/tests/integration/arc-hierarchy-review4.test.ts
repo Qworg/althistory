@@ -15,6 +15,7 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { errorHandler, injectContainer } from '@/api/middleware';
+import { placeInStore } from '@/test/redateInStore';
 import { ImportService } from '@/services/ImportService';
 import { ArcHierarchyService } from '@/services/ArcHierarchyService';
 import { ArcRepository } from '@/repositories/ArcRepository';
@@ -298,17 +299,11 @@ describe('the arc hierarchy, fourth review', () => {
         it('leaves an event that named the arc id before the batch, whichever kind of batch', async () => {
           for (const atomic of [false, true]) {
             const graphId = await graphOf(kind, [arcSpec('G', 0, 1700, 1950)]);
-            // Planned before its arc exists.
+            // Planned before its arc exists: refused now, so as an older graph holds it.
             await asKey(request(app).post('/api/events'), graphId)
-              .send({
-                id: 'planned',
-                description: 'planned',
-                actor: 'A',
-                target: 'B',
-                timestamp: iso(1850),
-                metadata: { arcId: 'future-arc' },
-              })
+              .send({ id: 'planned', description: 'planned', actor: 'A', target: 'B', timestamp: iso(1850) })
               .expect(201);
+            await placeInStore(graphId, 'planned', 'future-arc');
             const planned = (await liveEvents(graphId)).planned;
             const response = await transaction(
               graphId,
@@ -341,7 +336,7 @@ describe('the arc hierarchy, fourth review', () => {
             [
               {
                 type: 'create_arc',
-                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1802), level: 0 },
+                data: { id: 'N', name: 'N', start_time: iso(1801), end_time: iso(1899), level: 0 },
               },
               { type: 'update_event', data: { id: 'E7', metadata: { arcId: 'N' } } },
               noSuchEvent,

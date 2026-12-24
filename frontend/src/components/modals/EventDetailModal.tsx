@@ -13,7 +13,7 @@ import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { EventLiveValues } from './EventLiveValues'
 import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
-import { causalOrderRefusal } from './eventDetailModalUtils'
+import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 import { describeWriteFailure } from '@/services/failureText'
 
 /** The fields checked on save, in the order they appear (and are focused). */
@@ -548,6 +548,7 @@ export function EventDetailModal({
       console.error('Failed to save event:', error)
       // A date refused for the event's causal links says why, on the date field (#59).
       const refusal = causalOrderRefusal(error)
+      const outside = outsideArcRefusal(error)
       const status = (error as { status?: unknown } | null)?.status
       if (event && status === 404) {
         // Its notice says so.
@@ -559,9 +560,11 @@ export function EventDetailModal({
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : reason
-            ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
-            : {}
+          : outside
+            ? { submit: 'The event was not saved: its date is outside its arc.', timestamp: outside }
+            : reason
+              ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
+              : {}
       )
     } finally {
       setIsLoading(false)

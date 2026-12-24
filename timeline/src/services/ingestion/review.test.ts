@@ -12,6 +12,7 @@ import {
   IngestionOrchestrator,
 } from './IngestionOrchestrator';
 import { TextExtractor } from './TextExtractor';
+import { forgetGraphWrites, withGraphWrite } from '../../utils/graphWriteLock';
 import type { Extractor, WikidataExtractionInput, WikipediaExtractionInput } from './types';
 
 const dirs: string[] = [];
@@ -185,6 +186,24 @@ describe('saved reviews are bounded', () => {
   });
 });
 
+describe('an approval into a graph that is being written', () => {
+  it('waits its turn, and says what it repeats of what is there by then', async () => {
+    const held: Array<{ description: string; timestamp: string }> = [];
+    const { orchestrator, executeImport } = setUp(undefined, held);
+    const { jobId, extraction } = await orchestrator.ingest(request);
+    let release!: () => void;
+    const busy = withGraphWrite('there', () => new Promise<void>((resolve) => (release = resolve)));
+    const approved = orchestrator.approve(jobId, { targetGraphId: 'there' });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(executeImport).not.toHaveBeenCalled();
+    const [{ description, timestamp }] = extraction.events;
+    held.push({ description, timestamp });
+    release();
+    await busy;
+    expect((await approved).warnings).toMatchObject([{ code: 'ALREADY_IN_GRAPH' }]);
+  });
+});
+
 describe('an approval into a new graph', () => {
   const newGraph = () => ({
     create: vi.fn(async () => 'made'),
@@ -227,6 +246,8 @@ describe('an approval into a new graph', () => {
     else first.executeImport.mockImplementation(never);
     void approve(first.orchestrator, jobId, graph);
     await new Promise((resolve) => setTimeout(resolve, 20));
+    // What the stopped server held goes with it.
+    forgetGraphWrites();
     return { jobs: first.jobs, jobId };
   }
 
@@ -252,6 +273,9 @@ describe('an approval into a new graph', () => {
 });
 
 describe('a saved review after the second review', () => {
+  // An import that never ends holds its graph.
+  afterEach(() => forgetGraphWrites());
+
   it('says an imported job is imported, and keeps a running import when the store is full', async () => {
     const jobs = new InMemoryIngestionJobStore(2);
     const { orchestrator, executeImport } = setUp(jobs);

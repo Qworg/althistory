@@ -303,7 +303,7 @@ describe('Batch Routes', () => {
       expect(mockEventRepository.delete).toHaveBeenCalledTimes(1);
     });
 
-    it('should skip invalid entities with warnings in lenient validation mode', async () => {
+    it('should leave out invalid entities in lenient validation mode, and say so', async () => {
       const response = await request(app)
         .post('/api/batch/events')
         .set('X-API-Key', 'valid-write-key')
@@ -317,15 +317,16 @@ describe('Batch Routes', () => {
             { description: 'Valid 2', actor: 'Actor', target: 'Target', timestamp: '1914-08-28T00:00:00.000Z' },
           ],
         })
-        .expect(201);
+        .expect(207);
 
-      expect(response.body.success).toBe(true);
+      expect(response.body.success).toBe(false);
       expect(response.body.created).toHaveLength(2);
+      expect(response.body.failed).toEqual([{ index: 1, error: 'Validation failed: description is required' }]);
       expect(response.body.validationWarnings).toEqual([{ index: 1, warning: 'description is required' }]);
       expect(mockEventRepository.create).toHaveBeenCalledTimes(2);
     });
 
-    it('should distinguish onError skip vs collect when errors occur', async () => {
+    it('should list a failed item whether onError is skip or collect', async () => {
       const eventsPayload = [
         { description: 'Valid 1', actor: 'Actor', target: 'Target', timestamp: '1914-06-28T00:00:00.000Z' },
         { description: '', actor: 'Actor', target: 'Target', timestamp: '1914-07-28T00:00:00.000Z' }, // Invalid
@@ -341,11 +342,11 @@ describe('Batch Routes', () => {
           onError: 'skip',
           events: eventsPayload,
         })
-        .expect(201);
+        .expect(207);
 
-      expect(skipRes.body.success).toBe(true);
+      expect(skipRes.body.success).toBe(false);
       expect(skipRes.body.created).toHaveLength(1);
-      expect(skipRes.body.failed).toHaveLength(0);
+      expect(skipRes.body.failed).toEqual([{ index: 1, error: 'Validation failed: description is required' }]);
 
       const collectRes = await request(app)
         .post('/api/batch/events')
@@ -363,6 +364,22 @@ describe('Batch Routes', () => {
       expect(collectRes.body.created).toHaveLength(1);
       expect(collectRes.body.failed).toHaveLength(1);
       expect(collectRes.body.failed[0].index).toBe(1);
+    });
+
+    it('should refuse a validation or onError it does not know, on every batch route', async () => {
+      const items = { events: 'events', arcs: 'arcs', relationships: 'relationships' };
+      for (const [route, field] of Object.entries(items)) {
+        for (const wrong of [{ validation: 'loose' }, { onError: 'ignore' }, { onError: 5 }]) {
+          const response = await request(app)
+            .post(`/api/batch/${route}`)
+            .set('X-API-Key', 'valid-write-key')
+            .set('X-Graph-Id', 'test-graph')
+            .send({ ...wrong, [field]: [{ description: 'x' }] })
+            .expect(400);
+          expect(response.body.error.message).toMatch(/must be one of .*; got/);
+        }
+      }
+      expect(mockEventRepository.create).not.toHaveBeenCalled();
     });
   });
 

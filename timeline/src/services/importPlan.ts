@@ -33,6 +33,7 @@ import * as crypto from 'crypto';
 import { type WorldCalendarSet, compareInstants, toInstant } from '@althistory/calendar';
 import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import { type ArcNode, type HierarchyProblem, ArcHierarchyPlan, momentText } from './ArcHierarchyService';
+import { arcsOf } from './entityRules';
 import type {
   AlthistoryExport,
   ExportedArc,
@@ -629,16 +630,6 @@ export function parentOf(arc: Record<string, unknown>): string | null {
   return typeof recorded === 'string' && recorded.trim() !== '' ? recorded.trim() : null;
 }
 
-/** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
-function arcsOf(metadata: unknown): string[] {
-  if (!metadata || typeof metadata !== 'object') return [];
-  const { arcId, arc_ids: arcIds } = metadata as { arcId?: unknown; arc_ids?: unknown };
-  const named = typeof arcId === 'string' && arcId !== '' ? [arcId] : [];
-  if (Array.isArray(arcIds))
-    for (const id of arcIds) if (typeof id === 'string' && id !== '' && !named.includes(id)) named.push(id);
-  return named;
-}
-
 /** A graph's arc as the hierarchy holds it. */
 function storedArcNode(arc: StoredRecord): ArcNode {
   const parent = parentOf(arc);
@@ -815,7 +806,7 @@ function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }:
  * own stack: a long chain must not overflow the call stack), each node to its
  * component's number.
  */
-function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<string, number> {
+export function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<string, number> {
   const order = new Map<string, number>();
   const low = new Map<string, number>();
   const component = new Map<string, number>();
@@ -864,7 +855,7 @@ function stronglyConnected(next: ReadonlyMap<string, readonly string[]>): Map<st
 }
 
 /** A directed graph from its edges, for {@link stronglyConnected}. */
-function successors(edges: Iterable<{ from: string; to: string }>): Map<string, string[]> {
+export function successors(edges: Iterable<{ from: string; to: string }>): Map<string, string[]> {
   const next = new Map<string, string[]>();
   for (const { from, to } of edges) {
     const list = next.get(from);

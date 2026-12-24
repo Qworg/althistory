@@ -142,6 +142,17 @@ class GraphMutex {
 
 const MAX_KEPT_TREES = 8;
 
+/** A graph's head, whole, with each object by its hash (see `readHead`). */
+interface HeadData {
+  hash: string;
+  data: ResolvedGraphData;
+  objects: Map<string, Record<string, unknown>>;
+}
+
+/** How many graphs' heads are kept whole: the one being worked on, and the one before it. */
+const HEADS_KEPT = 2;
+const HEAD_READS_AT_ONCE = 64;
+
 /**
  * A tree whose JSON is shorter than this is stored whole, as plain JSON: it
  * fits the one disk block its difference from another would take as well.
@@ -376,6 +387,8 @@ export class VersionRepository {
   private sharedState: SharedVersionState | undefined;
   /** The tree last read or stored for each graph (see `getTree`), least recently used first, at most `MAX_KEPT_TREES`. */
   private readonly headTrees = new Map<string, LoadedTree>();
+  /** The whole head of the graphs last read with `readHead`. */
+  private readonly headData = new Map<string, HeadData>();
 
   /**
    * Which trees and objects each pack file of a graph holds, by file, with the
@@ -437,6 +450,7 @@ export class VersionRepository {
     this.packIndexes.delete(graphId);
     this.packRanges.delete(graphId);
     this.basesReadBack.delete(graphId);
+    this.headData.delete(graphId);
   }
 
   /** Whether a graph's tree is kept in memory. */
@@ -723,6 +737,60 @@ export class VersionRepository {
   async getHeadTree(graphId: string): Promise<{ hash: string; tree: TreeObject } | null> {
     const hash = await this.getCurrentTree(graphId, { orCurrent: true });
     return hash ? { hash, tree: await this.getTree(graphId, hash) } : null;
+  }
+
+  /**
+   * The head's tree and everything it names, for the reads that judge the whole
+   * graph over and over. An object is named by the hash of its content, so the
+   * ones read last time are still right: after a write only what it changed is
+   * read. Kept for the few graphs last read. Read-only: the data is shared.
+   */
+  async readHead(graphId: string): Promise<{ hash: string; data: ResolvedGraphData } | null> {
+    const head = await this.getHeadTree(graphId);
+    if (!head) return null;
+    const last = this.headData.get(graphId);
+    if (last?.hash === head.hash) {
+      this.keepHeadData(graphId, last);
+      return last;
+    }
+    const known = last?.objects;
+    const objects = new Map<string, Record<string, unknown>>();
+    const data: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
+    const wanted = (['events', 'arcs', 'relationships', 'pressures'] as const).flatMap((kind) =>
+      Object.entries(head.tree[kind] ?? {}).map(([id, hash]) => ({ kind, id, hash: hash as string }))
+    );
+    let complete = true;
+    for (let at = 0; at < wanted.length; at += HEAD_READS_AT_ONCE) {
+      const read = await Promise.all(
+        wanted.slice(at, at + HEAD_READS_AT_ONCE).map(async ({ kind, id, hash }) => ({
+          kind,
+          id,
+          hash,
+          entity: known?.get(hash) ?? (await this.getObject(graphId, hash))?.data,
+        }))
+      );
+      for (const { kind, id, hash, entity } of read) {
+        if (!entity) {
+          complete = false;
+          continue;
+        }
+        objects.set(hash, entity);
+        data[kind][id] = entity;
+      }
+    }
+    const result = { hash: head.hash, data, objects };
+    // One with an object that could not be read is read again next time.
+    if (complete) this.keepHeadData(graphId, result);
+    return result;
+  }
+
+  private keepHeadData(graphId: string, read: HeadData): void {
+    this.headData.delete(graphId);
+    this.headData.set(graphId, read);
+    for (const id of this.headData.keys()) {
+      if (this.headData.size <= HEADS_KEPT) break;
+      this.headData.delete(id);
+    }
   }
 
   /**
@@ -1898,6 +1966,7 @@ export class VersionRepository {
     this.headTrees.delete(graphId);
     this.packIndexes.delete(graphId);
     this.basesReadBack.delete(graphId);
+    this.headData.delete(graphId);
     // A metadata write in flight adds a temporary file after `rm` has listed
     // the directory, so its final rmdir fails ENOTEMPTY; `maxRetries` lists and
     // removes again (#45).

@@ -97,6 +97,14 @@ describe('graph merge', () => {
       /^This is a preview: nothing was merged, and as it is the merge would be refused: 1 /
     );
 
+    // An empty version is a mistake, not a merge without the guard.
+    for (const field of ['expectedTargetVersion', 'expectedSourceVersion']) {
+      const empty = await call({ ...pair, apply: true, strategy: 'keep-source', [field]: '' });
+      expect(empty.isError).toBe(true);
+      expect(empty.content[0].text).toContain(`${field} must be a version`);
+    }
+    expect(await said(target)).toEqual(['baseline’s', 'new']);
+
     // What was shown is what is merged, or nothing is.
     const { targetVersion, sourceVersion } = preview;
     expect([targetVersion, sourceVersion]).toEqual([expect.stringMatching(/^v\d+$/), expect.stringMatching(/^v\d+$/)]);

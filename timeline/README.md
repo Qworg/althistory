@@ -373,9 +373,9 @@ data/
 - **Ids are never overwritten.** Creating an event or arc whose id is already
   taken in the graph, by an event or an arc, is refused with a `400`.
 - **A failed atomic transaction** (`POST /api/batch/transaction` with
-  `atomic: true`) undoes its steps newest first: what it created is deleted
-  before what it deleted is put back, so an id it reused is free again. A step
-  it could not undo is listed in `rollbackFailures`, and `rollbackPerformed` is
+  `atomic: true`) changes nothing: what it created is deleted, and what it
+  updated, moved or deleted is put back as it was, a deleted event's links
+  included. What could not be put back is listed in `rollbackFailures`, and `rollbackPerformed` is
   then `false`.
 
 ## ☁️ Cloud Execution Mode (Production)

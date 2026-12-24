@@ -335,9 +335,8 @@ export function findInvalidManualResolutions(manualResolutions: unknown): string
 export interface MergeGraphRequest {
   sourceGraphId: string;
   /**
-   * How to reconcile entities that differ in both graphs. The HTTP route
-   * requires this field; it is optional in the service contract so that a
-   * caller who omits it gets a defined outcome rather than an undefined one:
+   * How to reconcile entities that differ in both graphs. Optional here and at
+   * the HTTP route (which reads it as `manual`), with a defined outcome:
    * a merge with conflicts is refused (`success: false` plus the conflict
    * list), a merge with no conflicts proceeds (there is nothing to resolve).
    */

@@ -737,6 +737,11 @@ export class GraphRepository {
     return whole;
   }
 
+  /** The head's hash and data, kept between reads (see `VersionRepository.readHead`); null with no version. Read-only. */
+  async readHead(graphId: string): Promise<{ hash: string; data: ResolvedGraphData } | null> {
+    return this.versionRepository.readHead(graphId);
+  }
+
   /** How many entities of each kind the head names (no objects are read). */
   async getHeadCounts(
     graphId: string

@@ -1,4 +1,3 @@
-import { createExportCheck } from './services/mergeExportCheck';
 import * as fs from 'fs';
 import * as path from 'path';
 import { storedCalendarSet } from '@althistory/calendar';
@@ -131,6 +130,8 @@ export interface ServiceContainer {
   // Graph-scoped repositories and the live-store registry they draw from
   graphContextStore: GraphContextStore;
   graphScopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
+  /** The same, refusing (`NotFoundError`) a graph that does not exist or was deleted. */
+  existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories>;
 
   // Phase 1 I/O repositories
   graphRepository: GraphRepository;
@@ -171,7 +172,6 @@ export class Container implements ServiceContainer {
   private readonly _graphScopedRepositories = new Map<string, GraphScopedRepositoryEntry>();
 
   // Phase 1 I/O services
-  private _exportCheck?: ReturnType<typeof createExportCheck>;
   private _graphService?: GraphService;
   private _exportService?: ExportService;
   private _jobService?: JobService;
@@ -348,6 +348,15 @@ export class Container implements ServiceContainer {
       });
     }
     return this._graphContextStore;
+  }
+
+  /**
+   * The repositories of a graph that exists, for a caller that takes a graph's
+   * id from a person or a program and does not go through `graphContext`.
+   */
+  async existingGraphRepositories(graphId: string): Promise<GraphScopedRepositories> {
+    await this.graphService.requireGraph(graphId);
+    return this.graphScopedRepositories(graphId);
   }
 
   /**
@@ -671,10 +680,7 @@ export class Container implements ServiceContainer {
           if (change.operation === 'delete') this.changeFeedService.forget(graphId);
         },
         // A merge never commits a graph whose own export would not import.
-        exportProblems: (graph, data) => {
-          this._exportCheck ??= createExportCheck(this.config.localExecution.dataDirectory);
-          return this._exportCheck(this.exportService.documentOf(graph, data));
-        },
+        exportProblems: (graph, data, everyFault) => this.exportService.problemsOf(graph, data, everyFault),
       });
     }
     return this._graphService;

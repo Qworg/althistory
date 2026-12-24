@@ -929,10 +929,9 @@ graphRoutes.post(
         throw new ValidationError('Source graph ID is required', 'sourceGraphId');
       }
 
-      if (
-        !request.conflictResolution ||
-        !['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)
-      ) {
+      // Without one, a merge that has conflicts is refused with them (409).
+      request.conflictResolution ??= 'manual';
+      if (!['keep-target', 'keep-source', 'manual'].includes(request.conflictResolution)) {
         throw new ValidationError(
           'Conflict resolution must be one of: keep-target, keep-source, manual',
           'conflictResolution'

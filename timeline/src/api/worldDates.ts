@@ -23,6 +23,7 @@ import {
   type WorldCalendarSet,
   type AxisTime,
   calendarIn,
+  compareInstants,
   instantOfAxisTime,
   isoOfAxisTime,
   parseIsoInstant,
@@ -36,6 +37,7 @@ import {
 } from '@althistory/calendar';
 import type { Request } from 'express';
 import { ValidationError } from '../utils/errors';
+import { rangeBound } from '../utils/rangeBound';
 
 /**
  * The world calendars of the graph a request is scoped to, to describe its
@@ -159,15 +161,59 @@ export function newDateMetadata(
 }
 
 /**
- * A time a query or a range filter gives (`?startTime=`, `timeRange.start`):
- * ISO 8601, as the docs say, read in UTC. Text that starts with a digit and is
- * not ISO 8601 ("312", "0") names no instant here (an Invalid Date, which the
- * routes refuse), rather than one in the server's zone; nor does prose
- * ("January 1, 2023").
+ * A bound of the time range a request gives (`?endTime=`, `timeRange.end`),
+ * read by {@link rangeBound} with its graph's calendars: a day, a month or a
+ * year alone is the whole of it. A 400 naming `field` when it names no time.
  */
-export function queryInstant(value: unknown): Date {
-  if (typeof value === 'string' && !parseIsoInstant(value.trim())) return new Date(NaN);
-  return toInstant(value as string);
+export async function requestBound(req: Request, value: unknown, edge: 'start' | 'end', field: string): Promise<Date> {
+  const iso = typeof value === 'string' ? parseIsoInstant(value.trim()) : null;
+  // A date, or a date and time: the same instant in any graph.
+  const plain = typeof value !== 'string' || (iso !== null && iso.precision !== 'year' && iso.precision !== 'month');
+  const calendar = plain ? undefined : await requestCalendar(req);
+  const at = rangeBound(value, edge, calendar);
+  if (Number.isNaN(at.getTime())) {
+    throw new ValidationError(
+      calendar
+        ? `${field}: ${unreadDateReason(calendar, String(value))}`
+        : `Invalid date format for ${field}: give an ISO 8601 date or date and time, such as 1843-11-20 or 1843-11-20T14:30:00Z`,
+      field,
+      value
+    );
+  }
+  return at;
+}
+
+/** A query parameter given once, as text; `undefined` when absent or empty. */
+export function queryText(query: Request['query'], name: string): string | undefined {
+  const value = query[name];
+  if (value === undefined || value === '') return undefined;
+  if (typeof value !== 'string') {
+    throw new ValidationError(`${name} must be given once, as text`, name, value);
+  }
+  return value;
+}
+
+/**
+ * A query's `startTime` and `endTime`, either alone or both, as every route
+ * that takes a range in its query reads them ({@link requestBound}), a start
+ * before the end (or at it, with `allowEqual`: the event list's bounds are
+ * inclusive). One day given as both is that whole day.
+ */
+export async function readTimeBounds(
+  req: Request,
+  options: { allowEqual?: boolean } = {}
+): Promise<{ start?: Date; end?: Date }> {
+  const [startText, endText] = [queryText(req.query, 'startTime'), queryText(req.query, 'endTime')];
+  const start = startText === undefined ? undefined : await requestBound(req, startText, 'start', 'startTime');
+  const end = endText === undefined ? undefined : await requestBound(req, endText, 'end', 'endTime');
+  const order = start && end ? compareInstants(start, end) : -1;
+  if (order > 0 || (order === 0 && !options.allowEqual)) {
+    throw new ValidationError('startTime must be before endTime', 'timeRange', {
+      startTime: req.query.startTime,
+      endTime: req.query.endTime,
+    });
+  }
+  return { ...(start ? { start } : {}), ...(end ? { end } : {}) };
 }
 
 /**
