@@ -63,8 +63,22 @@ export interface CopyJobParams {
   madeCopying?: boolean;
 }
 
+/** The files an export is written to: the export document, or a document to read, as Markdown or as a page. */
+export const EXPORT_FILE_FORMATS = ['json', 'readable', 'html'] as const;
+export type ExportFileFormat = (typeof EXPORT_FILE_FORMATS)[number];
+
+/** How many of each kind of record a file holds. */
+export interface ExportCounts {
+  events: number;
+  arcs: number;
+  relationships: number;
+  pressures: number;
+}
+
 export interface ExportJobParams {
   type: 'export';
+  /** `json` when absent. */
+  format?: ExportFileFormat;
   graphId: string;
   scope: 'full' | 'filtered';
   filters?: ExportFilters;
@@ -365,6 +379,8 @@ export interface CreateJobData {
  */
 export interface CreateExportJobRequest {
   graphId: string;
+  /** `json` when it is left out. */
+  format?: ExportFileFormat;
   scope: 'full' | 'filtered';
   filters?: ExportFilters;
   includeProvenance?: boolean;

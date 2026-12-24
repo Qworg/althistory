@@ -1497,7 +1497,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         '-f, --format <format>',
         'Export format; naming one prints the document itself (without it, or with --json, the JSON envelope)'
       )
-        .choices(['json', 'markdown', 'dot', 'graphml'])
+        .choices(['json', 'markdown', 'readable', 'html', 'dot', 'graphml'])
         .default('json')
     )
     .option('-o, --output <path>', 'Output file path')

@@ -8,6 +8,7 @@ import {
   AsyncJob,
   JobStatus,
   JobResult,
+  ExportCounts,
   ExportJobParams,
   CreateExportJobRequest,
   CreateExportJobResponse,
@@ -344,6 +345,7 @@ export class JobService extends EventEmitter {
     const params: ExportJobParams = {
       type: 'export',
       graphId: request.graphId,
+      ...(request.format ? { format: request.format } : {}),
       scope: request.scope,
       filters: request.filters,
       includeProvenance: request.includeProvenance ?? false,
@@ -551,6 +553,7 @@ export class JobService extends EventEmitter {
 
     const options: ExportOptions = {
       graphId: params.graphId,
+      format: params.format,
       scope: params.scope,
       filters: params.filters,
       includeProvenance: params.includeProvenance,
@@ -603,14 +606,24 @@ export class JobService extends EventEmitter {
     };
 
     let adjustments: ExportAdjustments['counts'] | undefined;
+    let counts: ExportCounts | undefined;
+    let size: number | undefined;
+    // The name the file has in it: the graph may be renamed, or gone, when someone looks for the export.
+    const graphName = (await this.graphRepository.findById(params.graphId))?.name;
     let filePath: string;
     try {
       filePath = await this.exportService.exportToFile(options, undefined, {
         onPhase: (phase) => {
           report(55, phase === 'hashing' ? 'Hashing export...' : 'Writing export...');
         },
-        onAdjusted: (counts) => {
-          adjustments = counts;
+        onAdjusted: (settled) => {
+          adjustments = settled;
+        },
+        onContents: (contents) => {
+          counts = contents;
+        },
+        onWritten: (bytes) => {
+          size = bytes;
         },
         onProgress: (fraction) => {
           const percent = Math.round(60 + fraction * 35);
@@ -637,6 +650,12 @@ export class JobService extends EventEmitter {
       summary: {
         graphId: params.graphId,
         scope: params.scope,
+        // What was asked for and what the file holds, for a list of exports to say.
+        ...(graphName !== undefined ? { graphName } : {}),
+        format: params.format ?? 'json',
+        ...(params.scope === 'filtered' && params.filters ? { filters: params.filters } : {}),
+        ...(counts ? { counts } : {}),
+        ...(size !== undefined ? { size } : {}),
         // What the file changes or leaves out so that it can be imported; the file has it in full.
         ...(adjustments ? { adjustments } : {}),
       },

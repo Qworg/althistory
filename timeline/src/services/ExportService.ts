@@ -19,7 +19,9 @@ import {
   missingGraphs,
   settleGraph,
 } from './exportable';
-import { ExportFilters } from '../models/AsyncJob';
+import type { ExportCounts, ExportFileFormat, ExportFilters } from '../models/AsyncJob';
+import { parseExportDocument } from './exportDocument';
+import { type ReadableFormat, readableChunks } from './readableDocument';
 import type { IGraph } from '../models/Graph';
 import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
@@ -165,8 +167,17 @@ export interface ImportRecord {
   userId?: string;
 }
 
+/** What each kind of file is called and served as. */
+export const EXPORT_FILES: Record<ExportFileFormat, { extension: string; contentType: string }> = {
+  json: { extension: 'json', contentType: 'application/json' },
+  readable: { extension: 'md', contentType: 'text/markdown; charset=utf-8' },
+  html: { extension: 'html', contentType: 'text/html; charset=utf-8' },
+};
+
 export interface ExportOptions {
   graphId: string;
+  /** What `exportToFile` writes: the export document when it is left out. (`exportGraph` is always the document.) */
+  format?: ExportFileFormat;
   scope: 'full' | 'filtered';
   filters?: ExportFilters;
   includeProvenance: boolean;
@@ -212,6 +223,10 @@ export interface ExportHooks {
   onProgress?: (fraction: number) => void;
   /** Told what the document changes or leaves out so that it can be imported; not called when nothing. */
   onAdjusted?: (counts: ExportAdjustments['counts']) => void;
+  /** Told what the file holds, before it is written. */
+  onContents?: (counts: ExportCounts) => void;
+  /** Told the size of the file, in bytes, once it is written. */
+  onWritten?: (bytes: number) => void;
 }
 
 export interface ExportServiceConfig {
@@ -277,6 +292,25 @@ const DEFAULT_ASYNC_EXPORT_ENTITY_THRESHOLD = 10_000;
 interface FilterRange {
   start: AxisTime | null | undefined;
   end: AxisTime | null | undefined;
+}
+
+async function writeChunks(
+  filePath: string,
+  chunks: Iterable<string>,
+  onWritten?: (bytes: number) => void
+): Promise<void> {
+  const file = fs.createWriteStream(filePath, { encoding: 'utf8' });
+  await pipeline(Readable.from(chunks), file);
+  onWritten?.(file.bytesWritten);
+}
+
+function countsOf(data: ResolvedGraphData): ExportCounts {
+  return {
+    events: Object.keys(data.events).length,
+    arcs: Object.keys(data.arcs).length,
+    relationships: Object.keys(data.relationships).length,
+    pressures: Object.keys(data.pressures).length,
+  };
 }
 
 /** An arc's parent: its own field, or the `parentArcId` its metadata records. */
@@ -520,6 +554,22 @@ export class ExportService {
   }
 
   /**
+   * How many of each kind of record a file made with these options would
+   * hold: what the filters take, less what an export has to leave out.
+   */
+  async countContents(options: ExportOptions): Promise<ExportCounts> {
+    const graph = await this.graphRepository.findById(options.graphId);
+    if (!graph || graph.status === 'deleted') {
+      throw new Error(`Graph not found: ${options.graphId}`);
+    }
+    if (options.version !== undefined) await this.resolveVersionRef(options);
+    const data = await this.graphRepository.checkout(options.graphId, options.version);
+    const scoped =
+      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data;
+    return countsOf((await this.settle(scoped, data, options.graphId, graph.calendar)).data);
+  }
+
+  /**
    * Apply the Req 5.4 async rule: more than `asyncExportThreshold` entities
    * must become a job rather than an in-memory response.
    */
@@ -568,9 +618,25 @@ export class ExportService {
     );
 
     if (adjustments) hooks.onAdjusted?.(adjustments.counts);
+    hooks.onContents?.(countsOf(scoped));
 
-    const filePath = outputPath || path.join(this.dataDir, 'exports', `export_${options.graphId}_${Date.now()}.json`);
+    const format = options.format ?? 'json';
+    const fileName = `export_${options.graphId}_${Date.now()}.${EXPORT_FILES[format].extension}`;
+    const filePath = outputPath || path.join(this.dataDir, 'exports', fileName);
     await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+
+    if (format !== 'json') {
+      await this.writeReadable(filePath, format, scoped, hooks, {
+        graphId: graph.id,
+        graphName: graph.name,
+        description: graph.description,
+        exportedAt: new Date().toISOString(),
+        filters: options.scope === 'filtered' ? options.filters : undefined,
+        adjustments,
+        calendar: graph.calendar,
+      });
+      return filePath;
+    }
 
     // Req 4.4: embed the referenced entities. The resolution is asynchronous
     // and a generator cannot await, so it happens before the stream starts and
@@ -609,12 +675,27 @@ export class ExportService {
     const tail = (provenance ? `,"provenance":${JSON.stringify(provenance)}` : '') + '}';
 
     hooks.onPhase?.('writing');
-    await pipeline(
-      Readable.from(this.exportDocumentChunks(head, scoped, tail, hooks.onProgress, embedded)),
-      fs.createWriteStream(filePath, { encoding: 'utf8' })
+    await writeChunks(
+      filePath,
+      this.exportDocumentChunks(head, scoped, tail, hooks.onProgress, embedded),
+      hooks.onWritten
     );
 
     return filePath;
+  }
+
+  /** The graph's data as a document to read, written a piece at a time. */
+  private async writeReadable(
+    filePath: string,
+    format: ReadableFormat,
+    data: ResolvedGraphData,
+    hooks: ExportHooks,
+    metadata: Partial<ExportMetadata>
+  ): Promise<void> {
+    const document = parseExportDocument({ metadata, data: this.convertToExportFormat(data) });
+    hooks.onPhase?.('writing');
+    await writeChunks(filePath, readableChunks(document, format), hooks.onWritten);
+    hooks.onProgress?.(1);
   }
 
   /**

@@ -1033,6 +1033,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
           'The graph to export. It has to agree with the `X-Graph-Id` header; ' + 'a contradiction is a 400.',
       },
       { name: 'scope', type: 'string', description: '`full` or `filtered`.' },
+      {
+        name: 'format',
+        type: 'string',
+        description:
+          '`json` (the default: the export document, which can be imported), `readable` (a document to read, as Markdown) or `html` (the same as a page that prints well).',
+      },
       { name: 'version', type: 'integer', description: 'The version to export; the head by default.' },
       { name: 'includeProvenance', type: 'boolean', description: 'Include the provenance section.' },
       {
@@ -1047,10 +1053,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/export/sync': {
-    summary: 'Export a graph and return the document.',
+    summary:
+      'Export a graph and return the document. With `format` `readable` or `html`, `data` is `{ format, content, adjustments? }`: the text of the file, and how it differs from the graph.',
     request: 'ExportRequest',
     requestRequired: true,
     response: 'ExportDocument',
+    auth: 'required',
+    graphScoped: true,
+  },
+  'POST /api/export/count': {
+    summary: 'How many of each kind of record an export with the same body would hold. Makes no file.',
+    request: 'ExportRequest',
+    requestRequired: true,
+    response: 'ExportCounts',
     auth: 'required',
     graphScoped: true,
   },
