@@ -3,7 +3,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { apiErrorType, isRefusal } from '@/services/rateLimitNotice'
 import { isOnline } from '@/offline/connectivity'
-import type { Arc, CausalRelationship, Event, UpdateArcRequest, UpdateEventRequest } from '@/types'
+import type { Arc, CausalRelationship, Event, InferredPressure, UpdateArcRequest, UpdateEventRequest } from '@/types'
 import type { EditHistoryEntry, EditStepResult } from './useEditHistory'
 import { type EntryNotices, entryNotices } from './undoNotices'
 
@@ -616,4 +616,44 @@ export function linkEdited(ctx: GraphEditContext, before: CausalRelationship, af
         apiClient.causal.updateLink(current.cause_event_id, current.effect_event_id, { ...linkFields(current), ...fields[at(side)] }, current.id, ...inGraph(ctx)),
     }),
   }
+}
+
+// ---------------------------------------------------------------------------
+// Pressures
+
+/** How a pressure is named: by its kind. */
+export const pressureName = ({ pressure_type: type }: Pick<InferredPressure, 'pressure_type'>): string =>
+  `${type.charAt(0).toUpperCase()}${type.slice(1)} pressure`
+
+/** Takes a kept pressure out of the graph, and brings it back. */
+function pressureSteps(ctx: GraphEditContext, pressure: InferredPressure) {
+  const state = entryState(ctx)
+  const name = pressureName(pressure)
+  const isKept = async (): Promise<boolean> => {
+    const kept = await read('pressures', () => apiClient.inference.getPressures({ status: 'kept', limit: 1000 }, ...inGraph(ctx)))
+    return (kept ?? []).some(({ id }) => id === pressure.id)
+  }
+  return {
+    remove: (step: Step) =>
+      attempt(state, step, name, async () => {
+        if (await isKept()) await state.tries.send(() => apiClient.inference.removePressure(pressure.id, ...inGraph(ctx)))
+        else if (!state.tries.mayBeDone) return goneSince(step, name)
+        refresh(ctx.queryClient)
+      }),
+    restore: (step: Step) =>
+      attempt(state, step, name, async () => {
+        await bringBack(step, name, state, () => apiClient.inference.restorePressure(pressure.id, ...inGraph(ctx)))
+        refresh(ctx.queryClient)
+      }),
+  }
+}
+
+export function pressureKept(ctx: GraphEditContext, pressure: InferredPressure): EditHistoryEntry {
+  const steps = pressureSteps(ctx, pressure)
+  return { needs: 'write:events', description: `kept "${pressureName(pressure)}"`, undo: () => steps.remove('undo'), redo: () => steps.restore('redo') }
+}
+
+export function pressureRemoved(ctx: GraphEditContext, pressure: InferredPressure): EditHistoryEntry {
+  const steps = pressureSteps(ctx, pressure)
+  return { needs: 'write:events', description: `removed "${pressureName(pressure)}"`, undo: () => steps.restore('undo'), redo: () => steps.remove('redo') }
 }

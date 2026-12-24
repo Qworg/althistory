@@ -132,6 +132,28 @@ describe('demo server', () => {
     expect(parentEvents.data.data).toHaveLength(20)
   })
 
+  it('keeps a recorded pressure, removes it and brings it back, and a branch has it too (#174)', async () => {
+    const { respond } = await load()
+    const read = async (query = '', graph = 'graph_engine_age') =>
+      (await respond(request('get', `/inference/pressures?limit=500${query}`, undefined, { 'X-Graph-Id': graph }))).data.data as Array<{ id: string; status: string }>
+    const all = await read()
+    const first = all[0]
+    expect(all.map(({ status }) => status)).toEqual(['suggested', 'suggested', 'suggested'])
+
+    expect((await respond(request('post', '/inference/pressures', first))).status).toBe(201)
+    await expect(respond(request('post', '/inference/pressures', first))).rejects.toMatchObject({ response: { status: 409 } })
+    expect(await read('&status=kept')).toMatchObject([{ id: first!.id, status: 'kept' }])
+    expect(await read()).toHaveLength(3)
+
+    const branch = (await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'With it' }))).data.data as { id: string }
+    expect(await read('&status=kept', branch.id)).toHaveLength(1)
+
+    await respond(request('delete', `/inference/pressures/${first!.id}`))
+    expect(await read('&status=kept')).toEqual([])
+    await respond(request('post', `/inference/pressures/${first!.id}/restore`))
+    expect(await read('&status=kept')).toHaveLength(1)
+  })
+
   // #149: the app reads a branch's parent at its branch point (`api.graphs.getEventsAt`).
   it("answers a graph's contents at a version: the recorded branch's parent at its branch point", async () => {
     const { respond } = await load()

@@ -20,10 +20,12 @@ export function processPressuresWithContext(
   highlightedPressures: Set<string> = new Set()
 ): PressureWithContext[] {
   return pressures.map(pressure => {
-    // The arcs the pressure falls in, by the period the backend inferred it
-    // over. The backend reports that period (`time_range`); without it the
-    // pressure could not be placed in time at all.
-    const affectedArcs = pressure.time_range
+    // The arcs it acts on, as the backend names them; from an older one, those
+    // its period (`time_range`) falls in.
+    const actsOn = pressure.affected_arc_ids && new Set(pressure.affected_arc_ids)
+    const affectedArcs = actsOn
+      ? arcs.filter(arc => actsOn.has(arc.id))
+      : pressure.time_range
       ? arcs.filter(arc => {
           // Exact axis times: `new Date(text)` cannot read the expanded-year
           // ISO text the backend writes beyond +-275,760 years.
@@ -64,6 +66,17 @@ export function processPressuresWithContext(
       renderOpacity
     }
   })
+}
+
+/** What a pressure is, in words: kept or only suggested, and whether it is tentative (Req 4.4). */
+export function pressureStatus(pressure: InferredPressure): string {
+  if (!isKept(pressure)) return 'Suggested, tentative'
+  return pressure.tentative ? 'Kept, tentative' : 'Kept'
+}
+
+/** Whether a pressure is a record of the graph; one that is only suggested is tentative. */
+export function isKept(pressure: Pick<InferredPressure, 'status'>): boolean {
+  return pressure.status === 'kept'
 }
 
 /**

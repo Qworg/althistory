@@ -97,6 +97,18 @@ describe('pressureVisualization utils', () => {
       expect(result[0]?.evidenceEvents.map(event => event.id)).toEqual(['event-1'])
     })
 
+    // The server's own answer: a kept pressure stays with the arcs it was kept for.
+    it('takes the arcs the server names before those its period overlaps', () => {
+      const other = { ...mockArcs[0]!, id: 'elsewhere', start_time: '1900-01-01T00:00:00Z', end_time: '1901-01-01T00:00:00Z' }
+      const [named, none] = processPressuresWithContext(
+        [{ ...mockPressures[0]!, affected_arc_ids: ['elsewhere'] }, { ...mockPressures[1]!, affected_arc_ids: [] }],
+        [...mockArcs, other],
+        mockEvents
+      )
+      expect(named?.affectedArcs.map(arc => arc.id)).toEqual(['elsewhere'])
+      expect(none?.affectedArcs).toEqual([])
+    })
+
     it('attaches a pressure beyond a Date\'s range to the arc it overlaps', () => {
       // The backend writes time_range with toISOString: an expanded year
       // here, which `new Date(text)` reads as NaN.

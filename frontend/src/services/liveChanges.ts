@@ -10,8 +10,9 @@
  *     agent added 3 events to The Tide War").
  *   - `freshIdsOf`: which items to highlight for a moment.
  *
- * Pressures are never stored; the server infers them from the events on every
- * read, so a change to events, arcs or links is also a change to pressures.
+ * The pressures a graph suggests are found in its events on every read, so a
+ * change to events, arcs or links is also a change to pressures. Only a kept
+ * pressure is a record that changes by itself.
  */
 
 import type { ChangeActor, ChangedEntityType, LiveChange } from '@/types'
@@ -163,7 +164,8 @@ export function describeChanges(
     }
     if (change.kind === 'entities') {
       for (const entity of change.entities) {
-        if (entity.type === 'pressure') continue
+        // One that only follows its events or arcs is not a change of its own.
+        if (entity.type === 'pressure' && change.entities.some(({ type }) => type !== 'pressure')) continue
         const k = `${change.operation}:${entity.type}`
         line.counts.set(k, (line.counts.get(k) ?? 0) + 1)
       }

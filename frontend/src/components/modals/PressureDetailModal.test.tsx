@@ -1,7 +1,8 @@
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { axe } from 'vitest-axe'
 import PressureDetailModal from './PressureDetailModal'
+import type { KeptPressures } from '@/hooks/useKeptPressures'
 import { PressureWithContext } from '@/types/pressure'
 import { Event, Arc } from '@/types'
 import { getPressureTypeIconPath } from '@/utils/pressureVisualization'
@@ -377,6 +378,48 @@ describe('PressureDetailModal', () => {
       )
 
       expect(await axe(container)).toHaveNoViolations()
+    })
+  })
+
+  describe('keeping it (#174)', () => {
+    const keeping = (over: Partial<KeptPressures> = {}): KeptPressures => ({
+      access: { allowed: true },
+      busy: false,
+      error: null,
+      keep: vi.fn().mockResolvedValue(true),
+      remove: vi.fn().mockResolvedValue(true),
+      clearError: vi.fn(),
+      ...over,
+    })
+
+    it('says a suggestion is one, and keeps it when asked', () => {
+      const api = keeping()
+      render(<PressureDetailModal pressure={mockPressure} isOpen onClose={vi.fn()} keeping={api} />)
+      expect(screen.getByTestId('pressure-status')).toHaveTextContent('Suggested, tentative')
+      expect(screen.getByText(/Not part of your history until you keep it/)).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Keep in history' }))
+      expect(api.keep).toHaveBeenCalledWith(mockPressure)
+    })
+
+    it('says a kept one is, removes it, and closes once it is gone', async () => {
+      const api = keeping()
+      const onClose = vi.fn()
+      render(<PressureDetailModal pressure={{ ...mockPressure, status: 'kept' }} isOpen onClose={onClose} keeping={api} />)
+      expect(screen.getByTestId('pressure-status')).toHaveTextContent(/^Kept$/)
+      fireEvent.click(screen.getByRole('button', { name: 'Remove from history' }))
+      await waitFor(() => expect(onClose).toHaveBeenCalled())
+      expect(api.keep).not.toHaveBeenCalled()
+    })
+
+    it('holds the button back, with the reason, from a key that may not write, and says what failed', () => {
+      const api = keeping({ access: { allowed: false, reason: 'This key cannot change events.' }, error: 'The pressure could not be kept. It is raining.' })
+      render(<PressureDetailModal pressure={mockPressure} isOpen onClose={vi.fn()} keeping={api} />)
+      const button = screen.getByRole('button', { name: 'Keep in history' })
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toHaveAttribute('title', 'This key cannot change events.')
+      fireEvent.click(button)
+      expect(api.keep).not.toHaveBeenCalled()
+      expect(screen.getByRole('alert')).toHaveTextContent('It is raining')
     })
   })
 })

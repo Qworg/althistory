@@ -87,7 +87,7 @@ describe('PressureIndicators', () => {
   })
 
   it('renders its confidence gradient in JSX and references it', () => {
-    const { container } = render(<Harness />)
+    const { container } = render(<Harness pressures={[pressure('p1', { status: 'kept' })]} />)
     const gradient = container.querySelector('linearGradient')
     expect(gradient).not.toBeNull()
     const overlay = container.querySelector('.confidence-indicator')
@@ -175,6 +175,17 @@ describe('PressureIndicators', () => {
     expect(document.querySelector('.pressure-tooltip')).not.toBeNull()
     unmount()
     expect(document.querySelector('.pressure-tooltip')).toBeNull()
+  })
+
+  // Req 4.4: a suggestion is marked in its looks and in words; keeping it takes the mark off.
+  it('draws a suggested pressure dashed and calls it suggested, and a kept one whole', () => {
+    const { container } = render(<Harness pressures={[pressure('p1'), pressure('p2', { status: 'kept' })]} />)
+    const bar = (id: string) => container.querySelector(`[data-pressure-id="${id}"] .pressure-bar`)!
+    expect(bar('p1')).toHaveAttribute('stroke-dasharray')
+    expect(bar('p2')).not.toHaveAttribute('stroke-dasharray')
+    const [suggested, kept] = screen.getAllByRole('button', { name: /Economic pressure/ })
+    expect(suggested).toHaveAccessibleName(/suggested, tentative/)
+    expect(kept).not.toHaveAccessibleName(/suggested|tentative/)
   })
 
   it('draws a top-level arc\'s indicator inside the plot, on the arc\'s own lane', () => {

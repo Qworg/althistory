@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router'
 import { Timeline } from '@/components/timeline/Timeline'
 import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
+import { isKept } from '@/utils/pressureVisualization'
 import { usePressureStore } from '@/stores/pressureStore'
 import { PressureWithContext } from '@/types/pressure'
 import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
@@ -1291,6 +1292,7 @@ export function TimelineView() {
           undoKey={editKeys.undo}
           coverage={timelineEvents.coverage}
           pressureTypes={legendPressureTypes}
+          hasSuggestedPressures={visualConfig.showIndicators && visiblePressures.some((pressure) => !isKept(pressure))}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}
         />

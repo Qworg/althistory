@@ -51,6 +51,11 @@ Lloyd's onto the engines reads as economic pressure, the clerks' protests as
 social pressure, and Parliament's debate and Act as political pressure. The
 confidence threshold hides the weaker inferences.
 
+These are suggestions, drawn dashed on the timeline, and they change as events
+do. Open one and choose **Keep in history** to make it part of the graph: it is
+then saved, versioned, exported and copied like any other record, and can be
+removed or undone.
+
 ## 4. The causal graph
 
 ![The causal graph in the Cause to effect layout](images/causal-graph.png)

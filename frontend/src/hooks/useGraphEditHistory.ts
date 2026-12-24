@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
-import type { Arc, CausalRelationship, Event } from '@/types'
+import type { Arc, CausalRelationship, Event, InferredPressure } from '@/types'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
@@ -16,6 +16,8 @@ export interface GraphEdits {
   linkCreated: (link: CausalRelationship, name: string) => void
   linkEdited: (before: CausalRelationship, after: CausalRelationship, name: string) => void
   linkDeleted: (link: CausalRelationship, name: string) => void
+  pressureKept: (pressure: InferredPressure) => void
+  pressureRemoved: (pressure: InferredPressure) => void
   /** A change queued while offline: it cannot be undone until it is sent, and nor can what came before it. */
   queued: (what: string) => void
 }
@@ -46,6 +48,8 @@ const NOT_KEPT: GraphEdits = {
   linkCreated: nothing,
   linkEdited: nothing,
   linkDeleted: nothing,
+  pressureKept: nothing,
+  pressureRemoved: nothing,
   queued: nothing,
 }
 
@@ -84,6 +88,8 @@ export function useGraphEditHistory(): GraphEditHistory {
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
+      pressureKept: (pressure) => keep(edits.pressureKept(ctx, pressure)),
+      pressureRemoved: (pressure) => keep(edits.pressureRemoved(ctx, pressure)),
       queued: (what) => clear(untilSent(`Queued: ${what}. It is sent when you are back online.`), graphId),
     }
   }, [queryClient, record, clear, graphId])

@@ -87,7 +87,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Inferred pressure',
     aliases: ['pressure', 'economic', 'social', 'political', 'environmental'],
     definition:
-      'An economic, social, political or environmental pressure that the system infers from clusters of related events, shown when it clears an adjustable confidence threshold.',
+      'An economic, social, political or environmental pressure that the system reads from the words of events near each other. It is only suggested, and drawn dashed, until you choose Keep; a kept one is part of the history, saved, exported and copied with it.',
   },
   {
     id: 'point-of-divergence',

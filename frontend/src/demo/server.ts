@@ -97,6 +97,9 @@ interface DemoState {
   /** The same for arcs, with the ids of what each held, and for links. */
   deletedArcs?: Record<string, Record<string, { arc: DemoArc; events: Array<{ id: string; timestamp: string }>; childArcs: string[] }>>
   deletedLinks?: Record<string, Record<string, DemoRelationship>>
+  /** The pressures kept in each graph, and those removed again. */
+  keptPressures?: Record<string, Json[]>
+  removedPressures?: Record<string, Json[]>
   nextId: number
 }
 
@@ -338,6 +341,7 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
     // As the server: the fork point is a version of the parent that holds what the branch copies.
     const branchPoint = forkVersion(id)
     state.graphs[branchId] = structuredClone(state.graphs[id] as GraphState)
+    ;(state.keptPressures ??= {})[branchId] = structuredClone(state.keptPressures[id] ?? [])
     // Its own first version (the one its version list shows) is that copy.
     ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(state.graphs[id] as GraphState) }
     state.madeGraphs[branchId] = {
@@ -413,8 +417,7 @@ function forkVersion(id: string): number {
 /**
  * `GET /graphs/:id/data?version=`: a graph's contents at a version, as the app
  * reads a branch's parent at its branch point. With no version, the graph as
- * it stands. The pressures are the ones recorded for the graph (or the
- * recorded graph a branch made here stands in for), as `/inference` answers.
+ * it stands. The pressures are the ones kept, as the server's are.
  */
 function graphData(method: string, path: string, params: URLSearchParams): Reply | undefined {
   const match = /^\/graphs\/([^/]+)\/data$/.exec(path)
@@ -432,8 +435,7 @@ function graphData(method: string, path: string, params: URLSearchParams): Reply
     // A version the recording does not hold (one before the newest).
     if (!contents) return unsupported(method, path)
   }
-  const recordedPressures = recordedReply('GET', '/inference/pressures', '', recordedAncestor(id))?.body as { data?: unknown[] } | undefined
-  const pressures = recordedPressures?.data ?? []
+  const pressures = state.keptPressures?.[id] ?? []
   return {
     status: 200,
     body: {
@@ -953,6 +955,49 @@ function causalPaths(graph: GraphState, start: string, maxDepth: number) {
   return paths
 }
 
+/* ------------------------------------------------------------- pressures --- */
+
+/** The pressures of a graph: those kept here, then the recorded suggestions that are not, the surest first. */
+function pressuresOf(graphId: string): Json[] {
+  const kept = state.keptPressures?.[graphId] ?? []
+  const recorded = recordedReply('GET', '/inference/pressures', '', recordedAncestor(graphId))?.body as { data?: Json[] } | undefined
+  const suggested: Json[] = (recorded?.data ?? [])
+    .filter((pressure) => !kept.some(({ id }) => id === pressure.id))
+    .map((pressure) => ({ ...pressure, status: 'suggested', tentative: true }))
+  return [...kept, ...suggested].sort((a, b) => Number(b.confidence_score) - Number(a.confidence_score))
+}
+
+/** `/inference/pressures`: what the server suggests is what was recorded; keeping one, and taking that back, is live. */
+function pressures(method: string, path: string, params: URLSearchParams, body: Json, graphId: string): Reply | undefined {
+  if (path === '/inference/pressures' && method === 'GET') {
+    const [status, type] = [params.get('status'), params.get('type')]
+    const data = pressuresOf(graphId).filter((pressure) => (!status || pressure.status === status) && (!type || pressure.pressure_type === type))
+    const limit = Number(params.get('limit') ?? 50)
+    return { status: 200, body: { success: true, data: data.slice(0, limit), pagination: { limit, offset: 0, total: data.length, hasMore: data.length > limit } } }
+  }
+  const kept = ((state.keptPressures ??= {})[graphId] ??= [])
+  const removed = ((state.removedPressures ??= {})[graphId] ??= [])
+  const conflict: Reply = { status: 409, body: { error: 'The pressure is kept already' } }
+  if (path === '/inference/pressures' && method === 'POST') {
+    if (kept.some(({ id }) => id === body.id)) return conflict
+    const suggested = pressuresOf(graphId).find(({ id }) => id === body.id)
+    const pressure = { ...suggested, ...body, status: 'kept', tentative: Number(body.confidence_score) < 0.5 }
+    kept.push(pressure)
+    return ok(pressure, 201)
+  }
+  const one = /^\/inference\/pressures\/([^/]+)(\/restore)?$/.exec(path)
+  if (!one) return undefined
+  const id = decodeURIComponent(one[1] ?? '')
+  const [from, to] = one[2] ? [removed, kept] : [kept, removed]
+  if (method !== (one[2] ? 'POST' : 'DELETE')) return undefined
+  if (one[2] && kept.some((pressure) => pressure.id === id)) return conflict
+  const at = from.findIndex((pressure) => pressure.id === id)
+  if (at < 0) return notFound('Pressure')
+  const [pressure] = from.splice(at, 1)
+  to.push(pressure as Json)
+  return ok({ pressure }, one[2] ? 201 : 200)
+}
+
 /* ---------------------------------------------------------------- router --- */
 
 function route(method: string, path: string, params: URLSearchParams, body: Json, headerGraph: string | undefined): Reply {
@@ -969,19 +1014,17 @@ function route(method: string, path: string, params: URLSearchParams, body: Json
     graphData(method, path, params) ??
     events(method, path, params, body, graph, graphId) ??
     arcs(method, path, params, body, graphId, graph) ??
-    causal(method, path, params, body, graphId, graph)
+    causal(method, path, params, body, graphId, graph) ??
+    pressures(method, path, params, body, graphId)
   if (live) {
     if (method !== 'GET') save()
     return live
   }
 
-  if (method === 'GET' || path.startsWith('/inference/')) {
+  if (method === 'GET') {
     // A branch made here answers with what was recorded for its ancestor.
     const recordedPath = path.replace(graphId, recordedAncestor(graphId))
-    const recorded =
-      method === 'GET' || path === '/inference/pressures'
-        ? recordedReply(method, recordedPath, query, recordedAncestor(graphId))
-        : undefined
+    const recorded = recordedReply(method, recordedPath, query, recordedAncestor(graphId))
     if (recorded) return recorded
   }
   return unsupported(method, path)

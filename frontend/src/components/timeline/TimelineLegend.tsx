@@ -86,6 +86,8 @@ export interface TimelineLegendProps {
   coverage?: TimelineEventsCoverage | null
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
+  /** Some of them are only suggested, and drawn dashed. */
+  hasSuggestedPressures?: boolean
   /** The link types the canvas draws (the key lists only these); all by default. */
   linkTypes?: readonly LinkType[]
   /** The confidence tiers among the marks (the key lists only these); all by default. */
@@ -119,6 +121,7 @@ export const TimelineLegend = memo(function TimelineLegend({
   undoKey,
   coverage,
   pressureTypes = [],
+  hasSuggestedPressures = false,
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
 }: TimelineLegendProps) {
@@ -194,6 +197,7 @@ export const TimelineLegend = memo(function TimelineLegend({
                 {type} pressure
               </li>
             ))}
+            {hasSuggestedPressures && <li>dashed = suggested, not kept</li>}
           </ul>
         )}
         <p className="hidden [@media(pointer:fine)]:block">

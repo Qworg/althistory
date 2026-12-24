@@ -10,7 +10,9 @@ import {
   formatPressureTooltip,
   calculatePressurePositions,
   formatPressureType,
-  getPressureTypeIconPath
+  getPressureTypeIconPath,
+  isKept,
+  pressureStatus
 } from '@/utils/pressureVisualization'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 // The arc bar's height (TimelineArc draws it from `yScale(level)` down). A
@@ -22,13 +24,13 @@ import { ARC_BAR_HEIGHT, arcHandles } from './timelineLayout'
  * (political), diamond (environmental). A shape as well as a colour, so the
  * types read apart without colour; the timeline's Key draws the same marks.
  */
-export function PressureTypeMark({ type, cx, cy, color }: { type: string; cx: number; cy: number; color: string }) {
+export function PressureTypeMark({ type, cx, cy, color, hollow = false }: { type: string; cx: number; cy: number; color: string; hollow?: boolean }) {
   const common = {
     className: 'pressure-type-indicator',
     'data-pressure-type': type,
-    fill: color,
-    stroke: 'var(--surface-card)',
-    strokeWidth: 1,
+    fill: hollow ? 'var(--surface-card)' : color,
+    stroke: hollow ? color : 'var(--surface-card)',
+    strokeWidth: hollow ? 1.5 : 1,
   }
   if (type === 'social') {
     return <rect {...common} x={cx - 3.25} y={cy - 3.25} width={6.5} height={6.5} />
@@ -189,8 +191,10 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
 
       {indicatorData.map(d => {
         const hovered = hoveredId === d.id
+        // Drawn dashed and hollow, and said to be suggested, until it is kept.
+        const kept = isKept(d.pressure)
         const label =
-          `${formatPressureType(d.pressure.pressure_type)} pressure on ${d.arc.name}: ` +
+          `${formatPressureType(d.pressure.pressure_type)} pressure on ${d.arc.name}${pressureStatus(d.pressure) === 'Kept' ? '' : ` (${pressureStatus(d.pressure).toLowerCase()})`}: ` +
           `${d.pressure.description} (confidence ${Math.round(d.pressure.confidence_score * 100)}%)`
         return (
           <g
@@ -246,9 +250,12 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               width={d.width}
               height={d.height}
               fill={d.color}
-              opacity={hovered ? Math.min(d.opacity + 0.2, 1) : d.opacity}
-              stroke={hovered ? 'var(--text-primary)' : d.strokeColor}
-              strokeWidth={hovered ? 2 : d.strokeWidth}
+              fillOpacity={kept ? 1 : 0.2}
+              opacity={!kept || hovered ? Math.min(d.opacity + 0.2, 1) : d.opacity}
+              stroke={hovered ? 'var(--text-primary)' : kept ? d.strokeColor : d.color}
+              strokeWidth={hovered ? 2 : kept ? d.strokeWidth : 1.25}
+              strokeDasharray={kept ? undefined : '4 3'}
+              data-tentative={kept ? undefined : true}
               rx={2}
               style={{ transition: 'opacity 150ms ease, stroke-width 150ms ease' }}
             />
@@ -257,9 +264,9 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
             {/* At the bar's right: its left end holds the arc's own
                 expand/collapse square. Left out where it would reach a handle. */}
             {d.markX - 5 >= d.x && (
-              <PressureTypeMark type={d.pressure.pressure_type} cx={d.markX} cy={d.y + d.height / 2} color={d.color} />
+              <PressureTypeMark type={d.pressure.pressure_type} cx={d.markX} cy={d.y + d.height / 2} color={d.color} hollow={!kept} />
             )}
-            <rect
+            {kept && <rect
               className="confidence-indicator"
               x={d.x}
               y={d.y}
@@ -269,7 +276,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               opacity={0.3}
               rx={2}
               pointerEvents="none"
-            />
+            />}
           </g>
         )
       })}
@@ -286,7 +293,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
             </span>
             <div>
               <div className="font-semibold" style={{ color: tooltip.indicator.color }}>
-                {formatPressureType(tooltipData.pressure.pressure_type)} Pressure
+                {formatPressureType(tooltipData.pressure.pressure_type)} Pressure{pressureStatus(tooltipData.pressure) === 'Kept' ? '' : ` (${pressureStatus(tooltipData.pressure).toLowerCase()})`}
               </div>
               <div className="text-xs text-[#cbd5e1]">
                 {/* 0–1, the scale of the Timeline view's confidence thresholds */}
