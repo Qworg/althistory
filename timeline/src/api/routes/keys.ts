@@ -4,9 +4,9 @@
 
 import { Router, Response, RequestHandler } from 'express';
 import { AuthenticatedRequest, authenticate, requireAuth, authorize, rateLimit, asyncHandler } from '../middleware';
-import { CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError } from '@/models/ApiKey';
+import { ApiKey, CreateApiKeyRequest, UpdateApiKeyRequest, apiKeyRequestError, readKeyExpiry } from '@/models/ApiKey';
 import { createLogger } from '@/utils/logger';
-import { LastAdminKeyError } from '@/repositories/ApiKeyRepository';
+import { KeyRevokedError, LastAdminKeyError } from '@/repositories/ApiKeyRepository';
 import { currentUsageWindow } from '@/services/RateLimitService';
 import { sendError } from '@/api/errorResponse';
 
@@ -19,10 +19,38 @@ const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 
 /**
+ * A key as an answer shows it: never its hash (toJSON leaves it out), and
+ * whether it is the server's own (`ADMIN_API_KEY`), which is not a stored fact.
+ */
+function shownKey(key: ApiKey): Record<string, unknown> {
+  return { ...key.toJSON(), rateLimitExempt: key.rateLimitExempt };
+}
+
+/**
+ * The ids in `allowedGraphs` that name no graph and that the key does not name
+ * already: a mistyped one made a key that could open nothing (#178). A graph
+ * deleted later stays named, and an edit that keeps it is not refused for it.
+ */
+async function unknownGraphs(
+  req: AuthenticatedRequest,
+  allowedGraphs: string[] | '*' | undefined,
+  already: unknown = []
+): Promise<string[]> {
+  if (!Array.isArray(allowedGraphs)) return [];
+  const kept: unknown[] = Array.isArray(already) ? already : [];
+  const added = allowedGraphs.filter((id) => !kept.includes(id));
+  const found = await Promise.all(added.map((id) => req.container.graphRepository.findById(id)));
+  return added.filter((_id, index) => !found[index]);
+}
+
+const noSuchGraphs = (ids: string[]): string =>
+  `allowedGraphs names ${ids.length === 1 ? 'a graph that does' : 'graphs that do'} not exist: ${ids.join(', ')}`;
+
+/**
  * List all API keys with pagination
  * GET /api/keys
  * Query params:
- *   - activeOnly: boolean - filter to active keys only
+ *   - activeOnly: boolean - only the keys that work: neither revoked nor expired
  *   - page: number - page number (1-based, default 1)
  *   - pageSize: number - items per page (default 20, max 100)
  * Requires: admin permission
@@ -55,7 +83,7 @@ keyRoutes.get(
 
       // Return keys without the hash (toJSON removes it)
       res.json({
-        keys: paginatedKeys.map((k) => k.toJSON()),
+        keys: paginatedKeys.map(shownKey),
         pagination: {
           page,
           pageSize,
@@ -87,8 +115,9 @@ keyRoutes.get(
       return sendError(req, res, 401, 'API_KEY_REQUIRED', 'Not authenticated');
     }
 
-    // Return current key info without the hash
-    res.json(req.apiKey.toJSON());
+    // About this key only: which key made it is another key's id.
+    const { createdBy: _another, ...own } = shownKey(req.apiKey);
+    res.json(own);
   })
 );
 
@@ -175,6 +204,15 @@ keyRoutes.get(
   })
 );
 
+/** A checked expiry in the one spelling that is stored; null for none, undefined when not given. */
+function storedExpiry(value: string | null | undefined): string | null | undefined {
+  if (value === undefined || value === null) return value;
+  const expiry = readKeyExpiry(value);
+  // Checked by apiKeyRequestError already; only the clock has moved since.
+  if ('error' in expiry) throw new Error(expiry.error);
+  return expiry.iso;
+}
+
 /**
  * Create a new API key
  * POST /api/keys
@@ -203,21 +241,13 @@ keyRoutes.post(
         permissions: body.permissions,
         rateLimit: body.rateLimit,
         allowedGraphs: body.allowedGraphs,
-        expiresAt: body.expiresAt ?? undefined,
+        expiresAt: storedExpiry(body.expiresAt) ?? undefined,
       };
 
-      // Validate expiration date if provided
-      if (request.expiresAt) {
-        const expirationDate = new Date(request.expiresAt);
-        if (isNaN(expirationDate.getTime())) {
-          return sendError(req, res, 400, 'VALIDATION_ERROR', 'Invalid expiration date format');
-        }
-        if (expirationDate <= new Date()) {
-          return sendError(req, res, 400, 'VALIDATION_ERROR', 'Expiration date must be in the future');
-        }
-      }
+      const missing = await unknownGraphs(req, request.allowedGraphs);
+      if (missing.length > 0) return sendError(req, res, 400, 'VALIDATION_ERROR', noSuchGraphs(missing));
 
-      const response = await authService.createApiKey(request);
+      const response = await authService.createApiKey(request, req.apiKey?.id);
 
       logger.info('Created new API key', { keyPrefix: response.keyPrefix, name: response.name });
 
@@ -252,7 +282,7 @@ keyRoutes.get(
       }
 
       // Return key without the hash
-      res.json(key.toJSON());
+      res.json(shownKey(key));
     } catch (error) {
       logger.error('Error getting key', error);
       sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to get API key');
@@ -288,7 +318,18 @@ keyRoutes.put(
       if (body.permissions !== undefined) updates.permissions = body.permissions;
       if (body.rateLimit !== undefined) updates.rateLimit = body.rateLimit;
       if (body.allowedGraphs !== undefined) updates.allowedGraphs = body.allowedGraphs;
+      if (body.expiresAt !== undefined) updates.expiresAt = storedExpiry(body.expiresAt);
       if (body.isActive !== undefined) updates.isActive = body.isActive;
+
+      // Deactivating is revoking, by another route: the same rules.
+      if (updates.isActive === false && req.apiKey?.id === id) {
+        return sendError(req, res, 400, 'VALIDATION_ERROR', 'Cannot revoke your own API key');
+      }
+      if (Array.isArray(updates.allowedGraphs)) {
+        const before = await authService.getApiKey(id);
+        const missing = before ? await unknownGraphs(req, updates.allowedGraphs, before.allowedGraphs) : [];
+        if (missing.length > 0) return sendError(req, res, 400, 'VALIDATION_ERROR', noSuchGraphs(missing));
+      }
 
       const key = await authService.updateApiKey(id, updates);
 
@@ -296,12 +337,14 @@ keyRoutes.put(
         return sendError(req, res, 404, 'KEY_NOT_FOUND', `API key not found: ${id}`);
       }
 
+      if (updates.isActive === false) stopJobsOf(req, id);
       logger.info('Updated API key', { keyPrefix: key.keyPrefix, name: key.name });
 
       // Return updated key without the hash
-      res.json(key.toJSON());
+      res.json(shownKey(key));
     } catch (error) {
       if (error instanceof LastAdminKeyError) return lastAdminRefusal(req, res, error);
+      if (error instanceof KeyRevokedError) return sendError(req, res, 409, error.code, error.message);
       logger.error('Error updating key', error);
       sendError(req, res, 500, 'INTERNAL_ERROR', 'Failed to update API key');
     }

@@ -363,10 +363,10 @@ export class AuthService {
   // API Key Management Methods (delegated to repository)
 
   /**
-   * Create a new API key
+   * Create a new API key; `createdBy` is the id of the key that asked for it.
    */
-  async createApiKey(request: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
-    return this.apiKeyRepository.create(request);
+  async createApiKey(request: CreateApiKeyRequest, createdBy?: string): Promise<CreateApiKeyResponse> {
+    return this.apiKeyRepository.create(request, createdBy);
   }
 
   /**
@@ -377,11 +377,12 @@ export class AuthService {
   }
 
   /**
-   * List all API keys
+   * List all API keys; with `activeOnly`, those that work now (an expired
+   * key is not active, as the statistics count it).
    */
   async listApiKeys(options?: { activeOnly?: boolean }): Promise<ApiKey[]> {
     return this.apiKeyRepository.findAll({
-      isActive: options?.activeOnly ? true : undefined,
+      usable: options?.activeOnly ? true : undefined,
     });
   }
 

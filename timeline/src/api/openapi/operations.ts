@@ -1202,7 +1202,10 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     response: 'ApiKeyList',
     envelope: 'bare',
     auth: 'required',
-    query: PAGE,
+    query: [
+      { name: 'activeOnly', type: 'boolean', description: 'Only the keys that work: neither revoked nor expired.' },
+      ...PAGE,
+    ],
   },
   'POST /api/keys': {
     summary: 'Create an API key. The secret is returned once, and only once.',
@@ -1238,13 +1241,13 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'PUT /api/keys/:id': {
-    summary: 'Change an API key: its name, its permissions or the graphs it may read.',
+    summary: 'Change an API key: its name, permissions, graphs, limits or expiry; or revoke it.',
     request: 'ApiKeyUpdate',
     response: 'ApiKey',
     envelope: 'bare',
     auth: 'required',
     responses: {
-      409: 'LAST_ADMIN_KEY: the change would leave no active admin key that lasts past the next hour.',
+      409: 'LAST_ADMIN_KEY: the change would leave no active admin key that lasts past the next hour. KEY_REVOKED: a revoked key cannot be made active again.',
     },
   },
   'POST /api/keys/:id/revoke': {

@@ -147,7 +147,30 @@ non-empty list of the permissions below; `allowedGraphs` is `"*"` (the
 default) or a non-empty list of graph ids, matched exactly; each `rateLimit`
 field (`requestsPerMinute`, `requestsPerHour`, `requestsPerDay`,
 `batchSizeLimit`, `concurrentStreams`) is a positive integer; `isActive` (on
-update) is `true` or `false`.
+update) is `true` or `false`; `expiresAt` is described below. A field that is
+not one of a key's, and an update that gives none, are a `400` too, so a
+mistyped `expiresAt` cannot look like an expiry that was set. A graph id in
+`allowedGraphs` has to name a graph that exists; one the key already names may
+stay when the graph has since been deleted.
+
+**Expiry.** `expiresAt` is ISO 8601, a day that exists, in the future, and says
+its time zone: `2030-06-01T12:00:00Z` or `2030-06-01T14:00:00+02:00`. A date
+alone (`2030-06-01`) is the start of that day in UTC. `2030-02-31`, "next
+friday" and a time with no zone are a `400`. It is stored and shown in UTC.
+`PUT /api/keys/:id` changes it, and `"expiresAt": null` takes it away; an
+expired key that is given a later expiry works again.
+
+**Revoking is final.** `POST /api/keys/:id/revoke`, and `PUT` with
+`"isActive": false`, revoke a key and record when (`revokedAt`). A revoked key
+stays in the list with its usage history and cannot be made active again:
+`"isActive": true` answers `409` with code `KEY_REVOKED`. Create a new key
+instead. (The one exception is the server's own `ADMIN_API_KEY` at a start where
+no other admin key works.) `DELETE` removes the key and its history.
+
+`GET /api/keys` shows each key's permissions, `allowedGraphs`, `rateLimit`,
+`expiresAt`, `lastUsedAt`, the id of the key that made it (`createdBy`, absent
+on keys made before it was recorded) and whether it is the server's own
+(`rateLimitExempt`). `?activeOnly=true` leaves out revoked and expired keys.
 
 Earlier versions did not check these, so a stored key may hold other values.
 The server reads a stored key with the meaning it had then, never more
@@ -167,7 +190,8 @@ no id is logged by its position in the file, to be removed by hand. Fields and l
 version does not know (a newer version's) are kept in the file, until an update
 sets `rateLimit`.
 
-`GET /api/keys/me` returns what the current key is and may do.
+`GET /api/keys/me` returns what the current key is and may do: its name, prefix,
+permissions, graphs, limits and expiry. Any key may ask, and only about itself.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent, and
 `history`: its requests in each clock hour (UTC) of the last 24, oldest first,
 kept with the rate-limit counters (the dashboard draws it as a bar per hour).
@@ -946,9 +970,52 @@ terminal state, the server POSTs the result there, in the background:
 - a `4xx` is permanent and not retried — **except** `408` and `429`, which
   are retried along with `5xx` and network failures.
 
-Delivery is recorded separately from the job's own status (`delivered`,
-`failed`, `abandoned`): a webhook that never arrives does not make the job
-failed, and a failed job still attempts delivery.
+Delivery is recorded separately from the job's own status: a webhook that never
+arrives does not make the job failed, and a failed job still attempts delivery.
+`GET /api/export/jobs/:jobId` (and the list) shows it as
+`webhookDeliveryStatus`: `pending` until it has ended, then `delivered`,
+`failed` (every attempt was refused or lost) or `abandoned` (the server stopped
+first), with the reason in `webhookDeliveryError`. A job without a webhook has
+neither field, and neither shows the URL.
+
+**Every webhook is signed**, so that its receiver can tell that this server sent
+it. Each job's webhook has its own secret. Give one as `webhookSecret` (16 to 256
+printable ASCII characters, no spaces), or leave it out and the server makes one
+and returns it as `webhookSecret` in the `202`, **once**. It is never shown
+again, and the server forgets it when the delivery has ended. Each attempt
+carries:
+
+```http
+X-Althistory-Timestamp: 1767225600
+X-Althistory-Signature: v1=5f2b...
+```
+
+The signature is the hex HMAC-SHA256, keyed with the whole secret as text
+(`whsec_` included), of the timestamp, a dot and the raw body. Check it over the
+bytes as they arrived, before parsing them, compare in constant time, and refuse
+a timestamp more than a few minutes old, so that a recorded delivery cannot be
+sent again later:
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto';
+
+// rawBody: the request body as text or a Buffer, not the parsed JSON.
+function isFromAlthistory(headers, rawBody, secret, toleranceSeconds = 300) {
+  const timestamp = headers['x-althistory-timestamp'] ?? '';
+  const signature = headers['x-althistory-signature'] ?? '';
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!/^\d+$/.test(timestamp) || age > toleranceSeconds) return false;
+
+  const expected = 'v1=' + createHmac('sha256', secret).update(`${timestamp}.`).update(rawBody).digest('hex');
+  const given = Buffer.from(signature);
+  const wanted = Buffer.from(expected);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+```
+
+A retry is signed again with its own time. The same job can arrive twice (an
+answer lost on the way back is retried), so treat `jobId` as the key. A job
+created before webhooks were signed is delivered unsigned.
 
 The target is checked before it is POSTed to. A loopback, link-local or
 private address, or a `localhost` name, is refused when the job is created. At

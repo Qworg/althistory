@@ -10,6 +10,7 @@ import * as bcrypt from 'bcrypt';
 import {
   ApiKeyRepository,
   ApiKeyRepositoryConfig,
+  KeyRevokedError,
   LastAdminKeyError,
   LAST_USED_WRITE_INTERVAL_MS,
   VERIFIED_KEY_TTL_MS,
@@ -1125,6 +1126,19 @@ describe('ApiKeyRepository', () => {
       expect(activeKeys.every((k) => k.isActive)).toBe(true);
     });
 
+    it('leaves an expired key out of the usable ones, and a revoked one (#178)', async () => {
+      const past = await repository.create({ name: 'Past', permissions: ['read:events'] });
+      (await repository.findById(past.id))!.expiresAt = '2020-01-01T00:00:00.000Z';
+      const gone = await repository.create({ name: 'Gone', permissions: ['read:events'] });
+      await repository.revoke(gone.id);
+      const live = await repository.create({ name: 'Live', permissions: ['read:events'] });
+
+      const ids = (await repository.findAll({ usable: true })).map((key) => key.id);
+      expect(ids).toContain(live.id);
+      expect(ids).not.toContain(past.id);
+      expect(ids).not.toContain(gone.id);
+    });
+
     it('should filter by permission', async () => {
       await repository.create({ name: 'Reader', permissions: ['read:events'] });
       await repository.create({ name: 'Writer', permissions: ['write:events'] });
@@ -1222,6 +1236,69 @@ describe('ApiKeyRepository', () => {
 
   // Editing your own admin key down to "Full Access" (no admin) used to be
   // stored, and then no key could manage keys until a restart.
+  describe('revoking, expiry and ownership (#178)', () => {
+    beforeEach(async () => {
+      await repository.initialize();
+    });
+    const later = () => new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+
+    it('keeps a revoked key revoked, across a restart too', async () => {
+      const made = await repository.create({ name: 'Leaked', permissions: ['read:events'] });
+      await repository.revoke(made.id);
+      await expect(repository.updateById(made.id, { isActive: true })).rejects.toBeInstanceOf(KeyRevokedError);
+      expect(await repository.validateKey(made.key)).toBeNull();
+
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect((await next.findById(made.id))?.revokedAt).toEqual(expect.any(String));
+      await expect(next.updateById(made.id, { isActive: true })).rejects.toMatchObject({ code: 'KEY_REVOKED' });
+      // It can still be renamed.
+      expect((await next.updateById(made.id, { name: 'Leaked, do not use' }))?.isActive).toBe(false);
+    });
+
+    it('reads a stored key with a revokedAt as revoked whatever its isActive says', async () => {
+      const made = await repository.create({ name: 'Edited', permissions: ['read:events'] });
+      const keysFile = path.join(testDir, 'keys', 'keys.json');
+      const stored = JSON.parse(await fs.promises.readFile(keysFile, 'utf8')) as Array<Record<string, unknown>>;
+      stored.find((key) => key.id === made.id)!.revokedAt = '2026-01-01T00:00:00.000Z';
+      await fs.promises.writeFile(keysFile, JSON.stringify(stored));
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect(await next.validateKey(made.key)).toBeNull();
+    });
+
+    it('records a deactivating update as a revocation', async () => {
+      const made = await repository.create({ name: 'Off', permissions: ['read:events'] });
+      const updated = await repository.updateById(made.id, { isActive: false });
+      expect(updated?.revokedAt).toEqual(expect.any(String));
+    });
+
+    it('changes, extends and clears an expiry', async () => {
+      const made = await repository.create({ name: 'Expiring', permissions: ['read:events'], expiresAt: later() });
+      (await repository.findById(made.id))!.expiresAt = '2020-01-01T00:00:00.000Z';
+      expect(await repository.validateKey(made.key)).toBeNull();
+      const extended = later();
+      await repository.updateById(made.id, { expiresAt: extended });
+      expect((await repository.validateKey(made.key))?.expiresAt).toBe(extended);
+      await repository.updateById(made.id, { expiresAt: null });
+      expect((await repository.validateKey(made.key))?.expiresAt).toBeUndefined();
+    });
+
+    it('does not let the last admin key be given an expiry within the hour', async () => {
+      const [admin] = await repository.findAll({ hasPermission: 'admin' });
+      const soon = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      await expect(repository.updateById(admin!.id, { expiresAt: soon })).rejects.toBeInstanceOf(LastAdminKeyError);
+      expect((await repository.updateById(admin!.id, { expiresAt: later() }))?.expiresAt).toBeDefined();
+    });
+
+    it('stores which key made a key', async () => {
+      const made = await repository.create({ name: 'Child', permissions: ['read:events'] }, 'key_parent');
+      const next = new ApiKeyRepository(config);
+      await next.initialize();
+      expect((await next.findById(made.id))?.createdBy).toBe('key_parent');
+    });
+  });
+
   describe('the last working admin key', () => {
     beforeEach(async () => {
       await repository.initialize();

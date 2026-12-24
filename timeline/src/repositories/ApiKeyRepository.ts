@@ -49,6 +49,20 @@ export class LastAdminKeyError extends Error {
   }
 }
 
+/**
+ * A revoked key was asked to work again. Revoking is final: a key is revoked
+ * because its secret may be known, and that stays so (409 `KEY_REVOKED`).
+ */
+export class KeyRevokedError extends Error {
+  readonly code = 'KEY_REVOKED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('This key was revoked, which cannot be undone. Create a new key instead.');
+    this.name = 'KeyRevokedError';
+  }
+}
+
 export interface ApiKeyRepositoryConfig {
   dataDir: string;
   bcryptRounds?: number;
@@ -57,6 +71,8 @@ export interface ApiKeyRepositoryConfig {
 
 export interface ApiKeyFilter {
   isActive?: boolean;
+  /** Only the keys that work now: neither revoked nor expired. */
+  usable?: boolean;
   hasPermission?: Permission;
   allowedGraph?: string;
 }
@@ -189,9 +205,9 @@ export class ApiKeyRepository {
   }
 
   /**
-   * Create a new API key
+   * Create a new API key; `createdBy` is the id of the key that asked for it.
    */
-  async create(request: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+  async create(request: CreateApiKeyRequest, createdBy?: string): Promise<CreateApiKeyResponse> {
     beginCommit();
     // A prefix names one key. 8 random characters rarely repeat, but when one
     // does the key is drawn again rather than taking the lookup from another.
@@ -210,6 +226,7 @@ export class ApiKeyRepository {
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
       allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
+      createdBy,
     };
 
     const apiKey = new ApiKey(keyData);
@@ -235,7 +252,9 @@ export class ApiKeyRepository {
       name: apiKey.name,
       permissions: apiKey.permissions,
       rateLimit: apiKey.rateLimit,
+      allowedGraphs: apiKey.allowedGraphs,
       createdAt: apiKey.createdAt,
+      expiresAt: apiKey.expiresAt,
     };
   }
 
@@ -417,6 +436,10 @@ export class ApiKeyRepository {
           return false;
         }
 
+        if (filter.usable !== undefined && key.isValid() !== filter.usable) {
+          return false;
+        }
+
         if (filter.hasPermission && !key.hasPermission(filter.hasPermission)) {
           return false;
         }
@@ -454,13 +477,17 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return null;
+    if (updates.isActive === true && !apiKey.isActive) throw new KeyRevokedError();
     const permissionsAfter = updates.permissions ?? apiKey.permissions;
     const activeAfter = updates.isActive ?? apiKey.isActive;
+    // A new expiry within the hour counts as one that has passed, as it does
+    // for the other admin keys (see refuseLosingLastAdmin).
+    const lastsAfter =
+      updates.expiresAt === undefined
+        ? !apiKey.isExpired()
+        : updates.expiresAt === null || new Date(updates.expiresAt).getTime() > Date.now() + LASTING_ADMIN_MARGIN_MS;
     const adminAfter =
-      Boolean(activeAfter) &&
-      !apiKey.isExpired() &&
-      Array.isArray(permissionsAfter) &&
-      permissionsAfter.includes('admin');
+      Boolean(activeAfter) && lastsAfter && Array.isArray(permissionsAfter) && permissionsAfter.includes('admin');
     this.refuseLosingLastAdmin(apiKey, adminAfter, 'update');
     this.forgetVerified(id);
 
@@ -478,9 +505,13 @@ export class ApiKeyRepository {
     if (updates.allowedGraphs !== undefined) {
       apiKey.allowedGraphs = updates.allowedGraphs;
     }
-    if (updates.isActive !== undefined) {
-      apiKey.isActive = updates.isActive;
+    if (updates.expiresAt !== undefined) {
+      apiKey.expiresAt = updates.expiresAt ?? undefined;
+      // An expired key that works again answers for its prefix again.
+      this.indexPrefix(apiKey);
     }
+    // Only ever to inactive: activating a revoked key was refused above.
+    if (updates.isActive === false) apiKey.revoke();
 
     return this.update(apiKey);
   }
@@ -695,6 +726,7 @@ export class ApiKeyRepository {
   private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
     if (apiKey.isValid() || (await this.hasAdminKey())) return;
     apiKey.isActive = true;
+    apiKey.revokedAt = undefined;
     apiKey.expiresAt = undefined;
     this.indexPrefix(apiKey);
     await this.persistKeys();
