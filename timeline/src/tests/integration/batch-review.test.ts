@@ -518,12 +518,30 @@ describe('batch writes after the first review', () => {
       vi.spyOn(container.graphRepository, 'checkoutSelected').mockRejectedValueOnce(new Error('head unreadable'));
       try {
         await batch(graphId, 'transaction', {
+          atomic: false,
           operations: [{ type: 'update_event', data: { id: existing, description: 'Changed' } }],
         }).expect(500);
       } finally {
         stop();
       }
       expect(summaries(heard)).toEqual(['Edited 1 event in a batch (not versioned)']);
+    });
+
+    it('puts an atomic transaction back, with nothing to announce', async () => {
+      const graphId = await newGraph('Head unreadable, atomic');
+      const existing = await addEvent(graphId, 'Existing', '1600-01-01T00:00:00.000Z');
+      const { heard, stop } = listen(graphId);
+      vi.spyOn(container.graphRepository, 'checkoutSelected').mockRejectedValueOnce(new Error('head unreadable'));
+      try {
+        await batch(graphId, 'transaction', {
+          operations: [{ type: 'update_event', data: { id: existing, description: 'Changed' } }],
+        }).expect(500);
+      } finally {
+        stop();
+      }
+      expect(summaries(heard)).toEqual([]);
+      const { eventRepository } = await container.graphScopedRepositories(graphId);
+      expect((await eventRepository.findById(existing))?.description).toBe('Existing');
     });
 
     it('keeps the 400 and its result on an atomic failure', async () => {

@@ -7,6 +7,8 @@ export interface MoreSheetItem {
   icon: ReactNode
   /** One line under the label: touch has no hover, so no tooltip either. */
   description?: string
+  /** Cannot be used now: `description` says why. */
+  disabled?: boolean
   onClick: () => void
 }
 
@@ -81,15 +83,17 @@ export function MoreSheet({ isOpen, onClose, groups, footer }: MoreSheetProps) {
                     <button
                       type="button"
                       data-more-item
+                      aria-disabled={item.disabled || undefined}
                       onClick={() => {
+                        if (item.disabled) return
                         onClose()
                         item.onClick()
                       }}
-                      className="flex min-h-12 w-full items-center gap-3 rounded-md px-2 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:bg-subtle focus-visible:ring-2 focus-visible:ring-selected"
+                      className="flex min-h-12 w-full items-center gap-3 rounded-md px-2 py-2 text-left text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:bg-subtle focus-visible:ring-2 focus-visible:ring-selected aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent"
                     >
                       <span className="shrink-0 text-ink-muted" aria-hidden="true">{item.icon}</span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-sm font-medium text-ink">{item.label}</span>
+                        <span className={`block text-sm font-medium ${item.disabled ? 'text-ink-muted' : 'text-ink'}`}>{item.label}</span>
                         {item.description && (
                           <span className="block text-xs text-ink-muted">{item.description}</span>
                         )}

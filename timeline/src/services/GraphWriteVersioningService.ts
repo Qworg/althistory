@@ -503,6 +503,14 @@ export interface ArcEdit {
   parents?: ReadonlyMap<string, string | null>;
 }
 
+/** A link of the head with an end in the graph, `missing`, that names no event of it. */
+export interface DanglingLink {
+  id: string;
+  cause_event_id: string;
+  effect_event_id: string;
+  missing: string;
+}
+
 export class GraphWriteVersioningService {
   private readonly graphRepository: GraphRepository;
   private readonly logger: ILogger;
@@ -1007,6 +1015,35 @@ export class GraphWriteVersioningService {
         });
       }
     }
+  }
+
+  /**
+   * The head's links with an end in this graph that names no event of it. No
+   * write leaves one now (`withGraphWrite`); a link created while its event
+   * was being deleted did, and the live store, which refuses such a link,
+   * does not hold it: only the head and an export do.
+   */
+  async danglingLinks(graphId: string): Promise<DanglingLink[]> {
+    const { relationships } = this.graphRepository.checkoutSelected
+      ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' })
+      : await this.graphRepository.checkout(graphId);
+    if (Object.keys(relationships).length === 0) return [];
+    const events = new Set(
+      this.graphRepository.getHeadIds
+        ? await this.graphRepository.getHeadIds(graphId, 'event')
+        : Object.keys((await this.graphRepository.checkout(graphId)).events)
+    );
+    return Object.entries(relationships).flatMap(([id, rel]) => {
+      const cause = String(rel.cause_event_id);
+      const effect = String(rel.effect_event_id);
+      const missing =
+        !endElsewhere(rel, 'cause', graphId) && !events.has(cause)
+          ? cause
+          : !endElsewhere(rel, 'effect', graphId) && !events.has(effect)
+            ? effect
+            : undefined;
+      return missing === undefined ? [] : [{ id, cause_event_id: cause, effect_event_id: effect, missing }];
+    });
   }
 
   /**

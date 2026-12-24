@@ -1,8 +1,11 @@
 import { useState, useRef, useEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { useHelpStore } from '@/components/help/helpStore'
 import { LayoutMode } from '@/types'
+import { DEMO_MODE } from '@/demo/flag'
 import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
@@ -21,8 +24,11 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const { userPreferences, setUserPreferences } = useGlobalStore(useShallow((state) => ({ userPreferences: state.userPreferences, setUserPreferences: state.setUserPreferences })))
   const openHelp = useHelpStore((state) => state.openHelp)
+  const managing = useKeyAccess('admin')
+  const setKeyDialogOpen = useBrowserKeyStore((state) => state.setDialogOpen)
 
   const { layoutMode, theme } = userPreferences
 
@@ -53,6 +59,14 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
       return () => document.removeEventListener('keydown', handleEscape)
     }
   }, [isOpen])
+
+  // An item that opens a dialog goes away with the menu. Its focus goes to the
+  // menu's button first, which is then where the dialog gives it back.
+  const leaveFor = (open: () => void) => {
+    triggerRef.current?.focus()
+    setIsOpen(false)
+    open()
+  }
 
   const handleLayoutChange = (newLayout: LayoutMode) => {
     setUserPreferences({ layoutMode: newLayout })
@@ -87,6 +101,7 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
     <div ref={menuRef} className={`relative ${isSidebarVariant ? 'w-full' : ''}`}>
       {/* Trigger button */}
       <button
+        ref={triggerRef}
         onClick={() => setIsOpen(!isOpen)}
         className={`
           ${isRail
@@ -263,25 +278,31 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
 
           {/* Footer actions */}
           <div className="px-4 py-3 border-t border-line bg-subtle space-y-1">
+            {/* The in-browser demo has no server, so no key. */}
+            {!DEMO_MODE && (
+              <button
+                className="w-full text-left text-sm text-ink-secondary hover:text-ink transition-colors"
+                role="menuitem"
+                onClick={() => leaveFor(() => setKeyDialogOpen(true))}
+              >
+                This browser’s key
+              </button>
+            )}
             {/* Req 20: admin-only key management lives with the other account
                 settings rather than in the graph-scoped view chrome. */}
             <button
               className="w-full text-left text-sm text-ink-secondary hover:text-ink transition-colors"
               role="menuitem"
-              onClick={() => {
-                setIsOpen(false)
-                setShowApiKeys(true)
-              }}
+              onClick={() => leaveFor(() => setShowApiKeys(true))}
+              {...gated(managing)}
             >
               API Keys
+              {!managing.allowed && <span className="block text-xs text-ink-muted">Needs a key with Admin</span>}
             </button>
             <button
               className="w-full flex items-center justify-between text-left text-sm text-ink-secondary hover:text-ink transition-colors"
               role="menuitem"
-              onClick={() => {
-                setIsOpen(false)
-                openHelp()
-              }}
+              onClick={() => leaveFor(() => openHelp())}
             >
               <span>Help &amp; keyboard shortcuts</span>
               <kbd className="font-mono-code text-xs text-ink-muted" aria-hidden="true">?</kbd>

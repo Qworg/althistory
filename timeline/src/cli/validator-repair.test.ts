@@ -12,7 +12,7 @@ import { DirectEngine } from './engine/DirectEngine';
 import { GraphValidator, ScopedGraphServices } from './validation/GraphValidator';
 import { Event } from '@/models';
 import { CausalRelationship } from '@/models/relationships';
-import { redateInStore } from '@/test/redateInStore';
+import { placeInStore, redateInStore } from '@/test/redateInStore';
 import { TEXT_LIMITS } from '@/utils/inputLimits';
 
 interface MockRelationship {
@@ -138,13 +138,13 @@ describe('Cross-graph referential integrity', () => {
     });
 
     // The event names an arc that is not in its own graph.
-    await engine.createEvent(graphId, {
+    const event = await engine.createEvent(graphId, {
       description: 'An event that points across graphs',
       timestamp: '1910-01-01T00:00:00Z',
       actor: 'A',
       target: 'B',
-      metadata: { arcId: arcInTheOtherGraph.id },
     });
+    await placeInStore(graphId, event.id, arcInTheOtherGraph.id);
 
     const report = await engine.validateGraph(graphId);
 

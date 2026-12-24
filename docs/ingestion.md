@@ -236,7 +236,7 @@ naming the field (`context.defaultTimeRange.start`).
 | `GET /api/ingest/jobs` | The key's own jobs, newest first. |
 | `GET /api/ingest/jobs/:id` | The job's status. |
 | `GET /api/ingest/jobs/:id/preview` | What was extracted, for review. |
-| `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to the `X-Graph-Id` graph, or to a new one (`graphName`, needs `write:graphs`; hidden until the import succeeds, and removed if it fails or the server stops first). |
+| `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to the `X-Graph-Id` graph, or to a new one (`graphName`, needs `write:graphs` and a key not limited to certain graphs; hidden until the import succeeds, and removed if it fails or the server stops first). |
 | `DELETE /api/ingest/jobs/:id` | Discard it. |
 
 ### Fetching from Wikipedia and Wikidata

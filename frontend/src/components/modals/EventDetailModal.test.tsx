@@ -13,6 +13,7 @@ import {
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 import { formatEventDate } from '@/utils/historicalTime'
+import { setBrowserKey } from '@/test/browserKey'
 
 vi.mock('@/hooks/useAPI', () => ({
   useEvents: vi.fn(() => ({
@@ -388,6 +389,21 @@ describe('EventDetailModal', () => {
       })
     })
 
+    it('says what the key lacks when a save is refused, not "try again" (#178)', async () => {
+      const user = userEvent.setup()
+      const lacks = 'This browser’s key can’t change events (it needs write:events).'
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error(lacks), { status: 403, code: 'PERMISSION_DENIED' }))
+      render(<EventDetailModal {...defaultProps} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), 'New Event')
+      await user.type(screen.getByLabelText(/actor/i), 'New Actor')
+      await user.type(screen.getByLabelText(/target/i), 'New Target')
+      fireEvent.change(screen.getByLabelText(/^date/i), { target: { value: '2023-01-01T12:00' } })
+      await user.click(screen.getByRole('button', { name: 'Create Event' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(lacks)
+      expect(screen.queryByText(/try again/)).not.toBeInTheDocument()
+      expect(screen.getByLabelText(/description/i)).toHaveValue('New Event')
+    })
+
     it('shows a date refused for its causal links on the date field (#59)', async () => {
       const user = userEvent.setup()
       const refusal = Object.assign(
@@ -410,6 +426,20 @@ describe('EventDetailModal', () => {
       expect(dateField).toHaveAttribute('aria-invalid', 'true')
       expect(document.getElementById('timestamp-error')).toHaveTextContent(/would put a cause after its effect\. Causal paradox detected/)
       expect(onSave).toHaveBeenCalledTimes(1)
+    })
+
+    it('says why on the date field when the date is outside the arc of the event (#159)', async () => {
+      const user = userEvent.setup()
+      const message = 'Event "New Event" falls outside arc "Victorian". Give it a date within the arc.'
+      const onSave = vi.fn().mockRejectedValue(Object.assign(new Error(message), { status: 400, code: 'TEMPORAL_CONSTRAINT' }))
+      render(<EventDetailModal {...defaultProps} onSave={onSave} isOpen={true} />)
+      await user.type(screen.getByLabelText(/description/i), 'New Event')
+      await user.type(screen.getByLabelText(/actor/i), 'New Actor')
+      await user.type(screen.getByLabelText(/target/i), 'New Target')
+      fireEvent.change(screen.getByLabelText(/^date/i), { target: { value: '2023-01-01T12:00' } })
+      await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('The event was not saved: its date is outside its arc.')
+      expect(document.getElementById('timestamp-error')).toHaveTextContent(message)
     })
 
     it('closes modal after successful save', async () => {
@@ -726,6 +756,21 @@ describe('EventDetailModal: what the form records', () => {
     await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
     await waitFor(() => expect(onSave).toHaveBeenCalled())
     expect(onSave.mock.calls[0]![1]).toEqual({ cause: { eventId: 'e1', type: 'contributory', evidence: 'The treaty cut its supply' } })
+  })
+
+  it('says a picked cause will not be linked once the key may not link, and saves without it (#178)', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    withClient(<EventDetailModal event={null} isOpen onClose={vi.fn()} onSave={onSave} />)
+    const user = await fillRequired('1866-06-01')
+    await user.selectOptions(screen.getByLabelText(/caused by/i), 'e1')
+    // The key is narrowed while the form is open.
+    act(() => setBrowserKey(['write:events']))
+    expect(screen.queryByLabelText(/caused by/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/saved without the cause you chose\..*write:relationships/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /^(save|create event)$/i }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0]).toHaveLength(1)
+    act(() => setBrowserKey(null))
   })
 
   it('asks for no evidence until a cause is picked, then requires it', async () => {

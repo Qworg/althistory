@@ -1,3 +1,5 @@
+import { reportApiError } from '@/services/rateLimitNotice'
+import { gated, useKeyAccess, withheld } from '@/hooks/useKeyAccess'
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { useSearchParams } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -129,6 +131,9 @@ export function CausalGraphView() {
 
   // Context menu and modal state
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null)
+  // What this browser's key may change here.
+  const editEvents = useKeyAccess('write:events')
+  const editLinks = useKeyAccess('write:relationships')
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState>(null)
   const [editModal, setEditModal] = useState<EditModalState>(null)
 
@@ -408,11 +413,7 @@ export function CausalGraphView() {
       setDeleteConfirm(null)
     } catch (error) {
       console.error('Failed to delete:', error)
-      const addError = useGlobalStore.getState?.()?.addError
-      addError?.({
-        type: 'network',
-        message: `Failed to delete ${deleteConfirm.type}: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      })
+      reportApiError(`Failed to delete ${deleteConfirm.type}`, error)
     }
   }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith, inGraph])
 
@@ -548,6 +549,7 @@ export function CausalGraphView() {
               <button
                 type="button"
                 onClick={() => editLink(selectedRelationshipNow)}
+                {...gated(editLinks)}
                 aria-label="Edit the selected link"
                 className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
@@ -556,6 +558,7 @@ export function CausalGraphView() {
               <button
                 type="button"
                 onClick={() => deleteLink(selectedRelationshipNow)}
+                {...gated(editLinks)}
                 aria-label="Delete the selected link"
                 className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
@@ -659,8 +662,8 @@ export function CausalGraphView() {
           }
           position={contextMenu.position}
           items={[
-            { id: 'edit', label: 'Edit', onClick: handleEdit },
-            { id: 'delete', label: 'Delete', onClick: handleDeleteRequest, danger: true }
+            { id: 'edit', label: 'Edit', onClick: handleEdit, ...withheld(contextMenu.type === 'event' ? editEvents : editLinks) },
+            { id: 'delete', label: 'Delete', onClick: handleDeleteRequest, danger: true, ...withheld(contextMenu.type === 'event' ? editEvents : editLinks) }
           ]}
           onClose={handleContextMenuClose}
         />

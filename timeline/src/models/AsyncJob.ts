@@ -21,6 +21,9 @@ export type JobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'can
  */
 export type WebhookDeliveryStatus = 'delivered' | 'failed' | 'abandoned';
 
+/** A job as its file holds it: what it shows, and the secret its webhook is signed with. */
+export type StoredJob = IAsyncJob & { webhookSecret?: string };
+
 export interface IAsyncJob {
   id: string;
   type: JobType;
@@ -174,6 +177,11 @@ export class AsyncJob implements IAsyncJob {
   public readonly parameters: JobParameters;
   public result?: JobResult;
   public readonly webhookUrl?: string;
+  /**
+   * What the webhook is signed with. In the job's file only ({@link toStorage}),
+   * never in `toJSON`, and forgotten once the delivery has ended.
+   */
+  public webhookSecret?: string;
   public webhookSent: boolean;
   public webhookDeliveryStatus?: WebhookDeliveryStatus;
   public webhookDeliveryError?: string;
@@ -192,6 +200,7 @@ export class AsyncJob implements IAsyncJob {
     // paths, which always pass a concrete JobParameters value.
     this.parameters = data.parameters || ({ type: data.type, metadata: data.metadata } as unknown as JobParameters);
     this.webhookUrl = data.webhookUrl;
+    this.webhookSecret = data.webhookSecret;
     this.webhookSent = false;
   }
 
@@ -230,9 +239,14 @@ export class AsyncJob implements IAsyncJob {
   }
 
   /**
-   * Fail the job
+   * Fail the job. A cancelled job stays cancelled: work that notices the
+   * cancel by an error must not turn it into a failure. (A completed job may
+   * still fail: its result could not be saved.)
    */
   fail(error: string): void {
+    if (this.status === 'cancelled') {
+      throw new Error(`Cannot fail job in ${this.status} status`);
+    }
     this.status = 'failed';
     this.completedAt = new Date().toISOString();
     this.error = error;
@@ -247,6 +261,8 @@ export class AsyncJob implements IAsyncJob {
     }
     this.status = 'cancelled';
     this.completedAt = new Date().toISOString();
+    // A cancelled job sends no webhook.
+    this.webhookSecret = undefined;
   }
 
   /**
@@ -287,15 +303,21 @@ export class AsyncJob implements IAsyncJob {
     };
   }
 
+  /** Convert to the object the job's file holds. */
+  toStorage(): StoredJob {
+    return { ...this.toJSON(), webhookSecret: this.webhookSecret };
+  }
+
   /**
    * Create from plain object
    */
-  static fromJSON(data: IAsyncJob): AsyncJob {
+  static fromJSON(data: StoredJob): AsyncJob {
     const job = new AsyncJob({
       id: data.id,
       type: data.type,
       parameters: data.parameters,
       webhookUrl: data.webhookUrl,
+      webhookSecret: data.webhookSecret,
       expiresAt: data.expiresAt,
       createdAt: data.createdAt,
     });
@@ -332,6 +354,7 @@ export interface CreateJobData {
   /** Generic metadata for jobs that don't fit standard parameters */
   metadata?: Record<string, unknown>;
   webhookUrl?: string;
+  webhookSecret?: string;
   expiresAt?: string;
   /** When a job read back from its file was made; now when absent. */
   createdAt?: string;
@@ -346,6 +369,8 @@ export interface CreateExportJobRequest {
   filters?: ExportFilters;
   includeProvenance?: boolean;
   webhook?: string;
+  /** What to sign the webhook with; the server makes one when it is left out. */
+  webhookSecret?: string;
   /** Pin the export to a committed version; absent means the head. */
   version?: number;
   /**
@@ -366,6 +391,8 @@ export interface CreateExportJobResponse {
   jobId: string;
   estimatedSize?: number;
   estimatedTime?: number;
+  /** The secret the server made to sign this job's webhook. Shown here once, and nowhere else. */
+  webhookSecret?: string;
 }
 
 /**
@@ -391,4 +418,32 @@ export interface JobStatusResponse {
   completedAt?: string;
   result?: PublicJobResult;
   error?: string;
+  /** How the job's webhook went; `pending` until its delivery has ended. Absent when it has none. */
+  webhookDeliveryStatus?: WebhookDeliveryStatus | 'pending';
+  /** Why the webhook was not delivered. */
+  webhookDeliveryError?: string;
+}
+
+/**
+ * A job as a client is shown it. The webhook's URL is left out: it can hold a
+ * token of its own. A cancelled job sends no webhook, so it has no outcome.
+ */
+export function jobStatusResponse(job: AsyncJob): JobStatusResponse {
+  return {
+    id: job.id,
+    type: job.type,
+    status: job.status,
+    progress: job.progress,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    completedAt: job.completedAt,
+    result: publicJobResult(job),
+    error: job.error,
+    ...(job.webhookUrl && (job.webhookDeliveryStatus || job.status !== 'cancelled')
+      ? {
+          webhookDeliveryStatus: job.webhookDeliveryStatus ?? (job.webhookSent ? 'delivered' : 'pending'),
+          webhookDeliveryError: job.webhookDeliveryError,
+        }
+      : {}),
+  };
 }

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { renderHook, act, fireEvent } from '@testing-library/react'
 import { useEditHistory, type EditHistoryEntry } from './useEditHistory'
+import { useGlobalStore } from '@/stores/globalStore'
+import { READS, setBrowserKey } from '@/test/browserKey'
 
 const entry = (description: string, overrides: Partial<EditHistoryEntry> = {}): EditHistoryEntry => ({
   description,
@@ -40,6 +42,25 @@ describe('useEditHistory', () => {
     expect(result.current.lastMessage).toBe('moved "Hastings" to Thaw 4, 312 TC')
     await act(() => result.current.undo())
     expect(result.current.lastMessage).toBe('Undone: moved "Hastings" to Thaw 4, 312 TC')
+  })
+
+  it('holds an undo back, with the reason, from a key that may no longer make its write (#178)', async () => {
+    useGlobalStore.getState().clearErrors()
+    const { result } = renderHook(() => useEditHistory())
+    const edit = entry('deleted "Hastings"', { needs: 'write:events' })
+    act(() => result.current.record(edit))
+    expect(result.current.undoAccess.allowed).toBe(true)
+
+    act(() => setBrowserKey(READS))
+    expect(result.current.undoAccess).toMatchObject({ allowed: false, reason: expect.stringContaining('write:events') })
+    await act(async () => void fireEvent.keyDown(document, { key: 'z', ctrlKey: true }))
+    expect(edit.undo).not.toHaveBeenCalled()
+    expect(useGlobalStore.getState().errors.map((e) => e.message)).toEqual([expect.stringContaining('write:events')])
+
+    act(() => setBrowserKey([...READS, 'write:events']))
+    await act(() => result.current.undo())
+    expect(edit.undo).toHaveBeenCalledTimes(1)
+    act(() => setBrowserKey(null))
   })
 
   it('keeps an edit whose undo was refused, so it can be retried', async () => {

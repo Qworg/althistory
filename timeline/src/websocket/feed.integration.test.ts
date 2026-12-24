@@ -454,7 +454,7 @@ describe('the live change feed over the WebSocket', () => {
       expect(String(change.summary)).toBe('Added 2 events in a batch');
     });
 
-    it('delivers the updates of a failed atomic transaction, which the rollback leaves in place, and not the creates it undid', async () => {
+    it('delivers nothing of a failed atomic transaction, whose updates and creates are all put back', async () => {
       const existing = await agentAddsEvent(graphA, 'Before the transaction');
       const client = await watcher(readerKey, graphA);
       const res = await request(app)
@@ -478,9 +478,6 @@ describe('the live change feed over the WebSocket', () => {
         })
         .expect(400);
       expect(res.body.result.rollbackPerformed).toBe(true);
-      const change = await client.nextOf('change');
-      expect(change).toMatchObject({ kind: 'entities', operation: 'update', graphId: graphA });
-      expect(change.entities).toEqual([{ type: 'event', id: existing }]);
       await settle();
       expect(client.drain().filter((message) => message.type === 'change')).toEqual([]);
     });
@@ -692,6 +689,40 @@ describe('the live change feed over the WebSocket', () => {
       await handler.revalidateFeedSessions();
       expect(await other.nextOf('error')).toMatchObject({ code: 'KEY_INVALID' });
       expect(await other.closed).toBe(1000);
+    });
+  });
+
+  describe('between two sweeps', () => {
+    const ends: Array<[string, (id: string) => Promise<unknown>, Record<string, unknown>]> = [
+      ['revoked', (id) => container.authService.revokeApiKey(id), { type: 'error', code: 'KEY_INVALID' }],
+      ['deleted', (id) => container.authService.deleteApiKey(id), { type: 'error', code: 'KEY_INVALID' }],
+      [
+        'expired',
+        async (id) => {
+          (await container.authService.getApiKey(id))!.expiresAt = '2001-01-01T00:00:00.000Z';
+        },
+        { type: 'error', code: 'KEY_INVALID' },
+      ],
+      [
+        'left without read:events',
+        (id) => container.authService.updateApiKey(id, { permissions: ['read:graphs'] }),
+        { type: 'error', code: 'PERMISSION_DENIED' },
+      ],
+      [
+        'left without the graph',
+        (id) => container.authService.updateApiKey(id, { allowedGraphs: [graphB] }),
+        { type: 'unsubscribed', reason: 'access_revoked' },
+      ],
+    ];
+    it.each(ends)('a key %s hears no further change, and is told at the first one', async (_how, end, told) => {
+      const key = await container.authService.createApiKey({ name: 'Ending', permissions: ['read:events'] });
+      const client = await watcher(key.key, graphA);
+      await end(key.id);
+      await agentAddsEvent(graphA, 'Not for that key');
+      // No sweep ran: the next message is the end, not the change.
+      expect(await client.next()).toMatchObject(told);
+      await settle();
+      expect(client.drain().filter((message) => message.type === 'change')).toEqual([]);
     });
   });
 

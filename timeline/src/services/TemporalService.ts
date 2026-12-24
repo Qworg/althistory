@@ -36,7 +36,7 @@ export class TemporalService {
   validateEventInArc(event: Event, arc: Arc): boolean {
     if (compareInstants(event.timestamp, arc.start_time) < 0 || compareInstants(event.timestamp, arc.end_time) > 0) {
       throw new TemporalConstraintError(
-        `Event ${event.id} at ${event.timestamp} falls outside arc ${arc.id} bounds`,
+        `Event ${event.id} at ${event.timestamp.toISOString()} falls outside arc ${arc.id} bounds`,
         event.id,
         arc.id,
         event.timestamp,

@@ -15,6 +15,7 @@ import { formatTypedDate } from '@/utils/historicalDate';
 import { resolveUserPath } from '../utils/userPath';
 import { ValidationErrorCLI } from '../utils/exitCodes';
 import { parseExportDocument } from './exportDocument';
+import { type ExportAdjustments, adjustmentCounts, describeCounts } from '@/services/exportable';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat };
@@ -99,13 +100,19 @@ export function renderExport(document: string, format: ExportFormat): string {
   }
 }
 
-/** An export as the CLI answers it, written to `outputPath` (read against the caller's directory) when one is given. */
+/**
+ * An export document as the CLI answers it, rendered in the format asked for
+ * and written to `outputPath` (read against the caller's directory) when one
+ * is given.
+ */
 export async function exportResult(
   graphId: string,
   format: ExportFormat,
-  content: string,
+  document: string,
   outputPath?: string
 ): Promise<ExportResultDto> {
+  const content = renderExport(document, format);
+  const adjustments = adjustmentCounts(JSON.parse(document));
   const resolvedPath = outputPath ? resolveUserPath(outputPath) : undefined;
   if (resolvedPath) {
     await fs.promises.mkdir(path.dirname(resolvedPath), { recursive: true });
@@ -117,7 +124,21 @@ export async function exportResult(
     content,
     outputPath: resolvedPath,
     bytesWritten: Buffer.byteLength(content, 'utf8'),
+    ...(adjustments ? { adjustments } : {}),
   };
+}
+
+/** What the CLI says, on stderr, of an export that differs from its graph: what, how many, and what to do. */
+export function adjustmentNotice(counts: ExportAdjustments['counts'], format: ExportFormat): string {
+  return [
+    'Note: the graph holds records that break rules an import checks, so this export differs from it:',
+    ...describeCounts(counts).map((line) => `  - ${line}`),
+    format === 'json'
+      ? 'The file can be imported, and nothing is lost: its metadata.adjustments holds each original record and what is wrong with it.'
+      : 'Export it as JSON to see each original record and what is wrong with it (metadata.adjustments).',
+    'The graph was not changed. To put it right, correct those records and export again.',
+    '',
+  ].join('\n');
 }
 
 /** Line breaks of every kind, which end a Markdown table row or list item. */

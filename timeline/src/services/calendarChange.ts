@@ -24,6 +24,7 @@ import {
 import { arcSpanProblem } from '@/models/Arc';
 import type { EntityChanges, ResolvedGraphData } from '@/repositories/VersionRepository';
 import { newlyInvertedLinks } from '@/utils/causalOrder';
+import { arcsOf } from './entityRules';
 import { parentOf } from './importPlan';
 
 /**
@@ -91,13 +92,6 @@ interface StoredDate extends ShownMoment {
 
 const metadataOf = (entity: Entity): Record<string, unknown> | undefined =>
   entity.metadata && typeof entity.metadata === 'object' ? (entity.metadata as Record<string, unknown>) : undefined;
-
-/** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
-function arcsOf(event: Entity): string[] {
-  const { arcId, arc_ids: arcIds } = metadataOf(event) ?? {};
-  const named = [arcId, ...(Array.isArray(arcIds) ? arcIds : [])];
-  return [...new Set(named.filter((id): id is string => typeof id === 'string' && id !== ''))];
-}
 
 /** Every date of a graph that can be read, with what decides how it is shown. */
 function datesOf({ events, arcs }: Pick<ResolvedGraphData, 'events' | 'arcs'>): StoredDate[] {
@@ -253,7 +247,7 @@ function keepWritten(
     const key = eventKey(id);
     const [stood, moved] = [was(key), is(key)];
     if (stood === undefined || moved === undefined) continue;
-    for (const arc of arcsOf(event)) {
+    for (const arc of arcsOf(metadataOf(event))) {
       if (!outside([moved, moved], span(arc, is)) || outside([stood, stood], span(arc, was))) continue;
       problems.push({
         type: 'event',

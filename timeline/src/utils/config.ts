@@ -104,6 +104,8 @@ export interface AppConfig {
   database: DatabaseConfig;
   performance: {
     queryTimeoutMs: number;
+    /** How long a request waits for its turn to write a graph before it is answered 503 `GRAPH_BUSY`. */
+    graphWriteWaitMs?: number;
     /**
      * Request budget for `/api/ingest`, which fetches up to 50 pages at a
      * pace Wikimedia accepts and may wait out a Retry-After: far beyond the
@@ -215,6 +217,7 @@ export function loadConfig(): AppConfig {
       },
       performance: {
         queryTimeoutMs: parseInt(process.env.QUERY_TIMEOUT_MS || '2000', 10),
+        graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
         ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
         maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
         cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
@@ -439,6 +442,11 @@ function validateConfig(config: AppConfig): void {
   // Validate performance settings
   if (config.performance.queryTimeoutMs < 100) {
     throw new ConfigurationError('Query timeout must be at least 100ms', 'QUERY_TIMEOUT_MS');
+  }
+
+  const waitMs = config.performance.graphWriteWaitMs;
+  if (waitMs !== undefined && !(waitMs >= 100)) {
+    throw new ConfigurationError('The wait for a graph must be at least 100ms', 'GRAPH_WRITE_WAIT_MS');
   }
 
   if (config.performance.maxQueryResults < 1) {

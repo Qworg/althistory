@@ -22,7 +22,7 @@ import {
 /**
  * A change that would leave no working admin key: none active, unexpired and
  * holding `admin`. Keys can then no longer be managed, and the server would
- * stay so until a restart regenerates or re-enables one. Refused instead
+ * stay so until a restart generates or restores one. Refused instead
  * (409 `LAST_ADMIN_KEY`).
  */
 /**
@@ -38,14 +38,28 @@ export class LastAdminKeyError extends Error {
 
   constructor(action: 'update' | 'revoke' | 'delete') {
     const consequence =
-      'and no key could manage keys any more (an admin key that expires within the hour does not count).' +
-      ' Give another key admin, without an expiry that close, first.';
+      'and no key could manage every key any more (an admin key that expires within the hour, or is limited to' +
+      ' certain graphs, does not count). Give another key admin for every graph, without an expiry that close, first.';
     super(
       action === 'update'
         ? `This change would leave no lasting admin key, ${consequence}`
         : `This would ${action} the last lasting admin key, ${consequence}`
     );
     this.name = 'LastAdminKeyError';
+  }
+}
+
+/**
+ * A revoked key was asked to work again. Revoking is final: a key is revoked
+ * because its secret may be known, and that stays so (409 `KEY_REVOKED`).
+ */
+export class KeyRevokedError extends Error {
+  readonly code = 'KEY_REVOKED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('This key was revoked, which cannot be undone. Create a new key instead.');
+    this.name = 'KeyRevokedError';
   }
 }
 
@@ -57,6 +71,8 @@ export interface ApiKeyRepositoryConfig {
 
 export interface ApiKeyFilter {
   isActive?: boolean;
+  /** Only the keys that work now: neither revoked nor expired. */
+  usable?: boolean;
   hasPermission?: Permission;
   allowedGraph?: string;
 }
@@ -189,9 +205,9 @@ export class ApiKeyRepository {
   }
 
   /**
-   * Create a new API key
+   * Create a new API key; `createdBy` is the id of the key that asked for it.
    */
-  async create(request: CreateApiKeyRequest): Promise<CreateApiKeyResponse> {
+  async create(request: CreateApiKeyRequest, createdBy?: string): Promise<CreateApiKeyResponse> {
     beginCommit();
     // A prefix names one key. 8 random characters rarely repeat, but when one
     // does the key is drawn again rather than taking the lookup from another.
@@ -210,6 +226,7 @@ export class ApiKeyRepository {
       rateLimit: { ...DEFAULT_RATE_LIMITS, ...request.rateLimit },
       allowedGraphs: request.allowedGraphs ?? '*',
       expiresAt: request.expiresAt,
+      createdBy,
     };
 
     const apiKey = new ApiKey(keyData);
@@ -235,7 +252,9 @@ export class ApiKeyRepository {
       name: apiKey.name,
       permissions: apiKey.permissions,
       rateLimit: apiKey.rateLimit,
+      allowedGraphs: apiKey.allowedGraphs,
       createdAt: apiKey.createdAt,
+      expiresAt: apiKey.expiresAt,
     };
   }
 
@@ -417,6 +436,10 @@ export class ApiKeyRepository {
           return false;
         }
 
+        if (filter.usable !== undefined && key.isValid() !== filter.usable) {
+          return false;
+        }
+
         if (filter.hasPermission && !key.hasPermission(filter.hasPermission)) {
           return false;
         }
@@ -454,14 +477,19 @@ export class ApiKeyRepository {
     beginCommit();
     const apiKey = await this.findById(id);
     if (!apiKey) return null;
+    if (updates.isActive === true && !apiKey.isActive) throw new KeyRevokedError();
     const permissionsAfter = updates.permissions ?? apiKey.permissions;
     const activeAfter = updates.isActive ?? apiKey.isActive;
+    // A new expiry within the hour counts as one that has passed, as it does
+    // for the other admin keys (see refuseLosingLastAdmin).
+    const lastsAfter =
+      updates.expiresAt === undefined
+        ? !apiKey.isExpired()
+        : updates.expiresAt === null || new Date(updates.expiresAt).getTime() > Date.now() + LASTING_ADMIN_MARGIN_MS;
     const adminAfter =
-      Boolean(activeAfter) &&
-      !apiKey.isExpired() &&
-      Array.isArray(permissionsAfter) &&
-      permissionsAfter.includes('admin');
-    this.refuseLosingLastAdmin(apiKey, adminAfter, 'update');
+      Boolean(activeAfter) && lastsAfter && Array.isArray(permissionsAfter) && permissionsAfter.includes('admin');
+    const everyGraphAfter = (updates.allowedGraphs ?? apiKey.allowedGraphs) === '*';
+    this.refuseLosingLastAdmin(apiKey, adminAfter, 'update', everyGraphAfter);
     this.forgetVerified(id);
 
     if (updates.name !== undefined) {
@@ -478,9 +506,13 @@ export class ApiKeyRepository {
     if (updates.allowedGraphs !== undefined) {
       apiKey.allowedGraphs = updates.allowedGraphs;
     }
-    if (updates.isActive !== undefined) {
-      apiKey.isActive = updates.isActive;
+    if (updates.expiresAt !== undefined) {
+      apiKey.expiresAt = updates.expiresAt ?? undefined;
+      // An expired key that works again answers for its prefix again.
+      this.indexPrefix(apiKey);
     }
+    // Only ever to inactive: activating a revoked key was refused above.
+    if (updates.isActive === false) apiKey.revoke();
 
     return this.update(apiKey);
   }
@@ -510,6 +542,8 @@ export class ApiKeyRepository {
     this.refuseLosingLastAdmin(apiKey, false, 'delete');
 
     this.keys.delete(id);
+    // Whoever still holds the key (an open live feed) sees that it is over.
+    apiKey.revoke();
     this.unindexPrefix(apiKey);
     this.forgetVerified(id);
     this.lastUsedWrittenAt.delete(id);
@@ -557,10 +591,20 @@ export class ApiKeyRepository {
    * that expires in a minute would leave the store with none a minute later.
    * A store with no working admin key to begin with is not made worse, so its
    * other edits go through.)
+   *
+   * An admin key limited to certain graphs cannot manage the keys that reach
+   * further, so it does not stand in for one that may open every graph.
    */
-  private refuseLosingLastAdmin(apiKey: ApiKey, adminAfter: boolean, action: 'update' | 'revoke' | 'delete'): void {
-    const isWorkingAdmin = (key: ApiKey) => key.isValid() && key.hasPermission('admin');
-    if (adminAfter || !isWorkingAdmin(apiKey)) return;
+  private refuseLosingLastAdmin(
+    apiKey: ApiKey,
+    adminAfter: boolean,
+    action: 'update' | 'revoke' | 'delete',
+    everyGraphAfter = apiKey.allowedGraphs === '*'
+  ): void {
+    const everyGraph = apiKey.allowedGraphs === '*';
+    const isWorkingAdmin = (key: ApiKey) =>
+      key.isValid() && key.hasPermission('admin') && (!everyGraph || key.allowedGraphs === '*');
+    if ((adminAfter && (everyGraphAfter || !everyGraph)) || !isWorkingAdmin(apiKey)) return;
     const lastsUntil = Date.now() + LASTING_ADMIN_MARGIN_MS;
     const lasts = (key: ApiKey) => {
       if (!key.expiresAt) return true;
@@ -574,11 +618,17 @@ export class ApiKeyRepository {
   }
 
   /**
-   * Check if any admin key exists
+   * Whether an admin key works that may open every graph. One limited to
+   * certain graphs does not count: it cannot manage the keys that reach further,
+   * so a server left with only such keys has nobody who can.
    */
   async hasAdminKey(): Promise<boolean> {
-    const keys = await this.findAll({ hasPermission: 'admin' });
-    return keys.some((k) => k.isValid());
+    return [...this.keys.values()].some((key) => this.isFullAdmin(key));
+  }
+
+  /** Whether `key` works now, holds `admin` and may open every graph. */
+  private isFullAdmin(key: ApiKey): boolean {
+    return key.isValid() && key.hasPermission('admin') && key.allowedGraphs === '*';
   }
 
   /**
@@ -618,8 +668,9 @@ export class ApiKeyRepository {
     if (envAdminKey) await this.registerEnvAdminKey(envAdminKey);
 
     // Whatever happened to the env key, the server is not left without an
-    // admin key: one is generated, as when none is configured. (So too when
-    // the env key's own record was narrowed below admin: the narrowing stands.)
+    // admin key for every graph: one is generated, as when none is configured.
+    // (So too when the env key's own record was narrowed below admin: the
+    // narrowing stands.)
     const hasAdmin = await this.hasAdminKey();
     if (hasAdmin) return;
 
@@ -656,7 +707,7 @@ export class ApiKeyRepository {
   /**
    * Register `ADMIN_API_KEY` unless the store holds it already (and then
    * {@link restoreEnvAdminKey}). A different stored key with the same prefix
-   * is never clobbered while it works, or while another admin key does; but a
+   * is never clobbered while it works, or while an admin key for every graph does; but a
    * revoked, expired one -- an earlier env key with the same first characters,
    * say, after a rotation -- does not keep the configured key out when no admin
    * key works: the env key takes the prefix, and the old record stays in the
@@ -686,19 +737,28 @@ export class ApiKeyRepository {
   }
 
   /**
-   * `ADMIN_API_KEY` is stored already. If it is revoked or expired while no
-   * other admin key works, make it usable again, as registering it afresh used
-   * to. While another admin key works, a revoked one stays revoked. (A record
-   * of it that could not load is not a key here: the env key is registered
-   * beside it, as it used to be.)
+   * `ADMIN_API_KEY` is stored already. If no admin key for every graph works,
+   * make it one again: whether it was revoked, has expired or was limited to
+   * certain graphs. While another such key works, whatever was done to this one
+   * stands. A key whose `admin` was taken away is not given it back: an admin
+   * key is generated beside it. (A record of it that could not load is not a
+   * key here: the env key is registered beside it, as it used to be.)
    */
   private async restoreEnvAdminKey(apiKey: ApiKey): Promise<void> {
-    if (apiKey.isValid() || (await this.hasAdminKey())) return;
+    if (!apiKey.hasPermission('admin') || (await this.hasAdminKey())) return;
+    const was = [
+      ...(!apiKey.isActive ? ['revoked'] : apiKey.isExpired() ? ['expired'] : []),
+      ...(apiKey.allowedGraphs !== '*' ? ['limited to certain graphs'] : []),
+    ];
     apiKey.isActive = true;
+    apiKey.revokedAt = undefined;
     apiKey.expiresAt = undefined;
+    apiKey.allowedGraphs = '*';
     this.indexPrefix(apiKey);
     await this.persistKeys();
-    console.log(`🔑 Re-enabled ${this.adminKeyEnvVar}: it was revoked or expired, and no other admin key works`);
+    console.log(
+      `🔑 Restored ${this.adminKeyEnvVar} as an admin key for all graphs: it was ${was.join(' and ')}, and no other such key works`
+    );
   }
 
   /**

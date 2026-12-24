@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_AXIS_MS, type WorldCalendarSet, calendarIn, isoOfAxisTime, positionOf } from '@althistory/calendar';
-import { bodyInstant, newDateMetadata, queryInstant, readRequestTime, withReadDates } from './worldDates';
+import { bodyInstant, newDateMetadata, readRequestTime, withReadDates } from './worldDates';
+import { rangeBound } from '../utils/rangeBound';
 import { ValidationError } from '../utils/errors';
 
 /** A Reckoning of twelve months of thirty days and five festival days, in a 30-hour day of 20 hours. */
@@ -169,9 +170,10 @@ describe('ISO 8601 text, the same at every door', () => {
 
 describe('a time a query gives', () => {
   it('is ISO 8601 in UTC, and text that starts with a digit and is not ISO names no instant', () => {
-    expect(queryInstant('1871-03-04T10:00').toISOString()).toBe('1871-03-04T10:00:00.000Z');
-    expect(queryInstant('0312-01-01').toISOString()).toBe('0312-01-01T00:00:00.000Z');
-    for (const text of ['312', '0', '12/25/1870']) expect(Number.isNaN(queryInstant(text).getTime()), text).toBe(true);
+    expect(rangeBound('1871-03-04T10:00', 'start').toISOString()).toBe('1871-03-04T10:00:00.000Z');
+    expect(rangeBound('0312-01-01', 'start').toISOString()).toBe('0312-01-01T00:00:00.000Z');
+    for (const text of ['312', '0', '12/25/1870'])
+      expect(Number.isNaN(rangeBound(text, 'start').getTime()), text).toBe(true);
   });
 });
 
@@ -212,7 +214,7 @@ describe('prose', () => {
       /is not a date/
     );
     expect(Number.isNaN(bodyInstant('January 1, 2023', undefined).getTime())).toBe(true);
-    expect(Number.isNaN(queryInstant('January 1, 2023').getTime())).toBe(true);
-    expect(Number.isNaN(queryInstant('Tue, 01 Jan 2020 00:00:00 GMT').getTime())).toBe(true);
+    expect(Number.isNaN(rangeBound('January 1, 2023', 'start').getTime())).toBe(true);
+    expect(Number.isNaN(rangeBound('Tue, 01 Jan 2020 00:00:00 GMT', 'start').getTime())).toBe(true);
   });
 });

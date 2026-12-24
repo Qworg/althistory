@@ -76,7 +76,36 @@ describe('replay failure classification', () => {
     expect(result.remaining).toBe(1)
   })
 
-  it.each([400, 403, 404, 409, 422])(
+  it('keeps a write refused to the key (403), and its graph’s later ones, and sends the others (#178)', async () => {
+    const held = enqueueMutation({ method: 'POST', url: '/events', graphId: 'g1' })
+    const other = enqueueMutation({ method: 'POST', url: '/events', graphId: 'g2' })
+    const after = enqueueMutation({ method: 'POST', url: '/arcs', graphId: 'g1' })
+    const send = vi.fn<MutationSender>().mockImplementation(async ({ graphId }) => {
+      if (graphId === 'g1') throw new HttpMutationError(403, 'no')
+    })
+    const onRejected = vi.fn()
+
+    const result = await replayMutationQueue(send, { onRejected })
+
+    expect(result).toMatchObject({ replayed: [other.id], rejected: [], held: true, retryable: false, remaining: 2 })
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(onRejected).not.toHaveBeenCalled()
+    expect(readMutationQueue().map(({ id }) => id)).toEqual([held.id, after.id])
+  })
+
+  it('does not send a write discarded while an earlier one was on its way (#178)', async () => {
+    const first = enqueueMutation({ method: 'POST', url: '/events' })
+    enqueueMutation({ method: 'POST', url: '/arcs' })
+    // Discard pressed (in this tab or another) during the first send.
+    const send = vi.fn<MutationSender>().mockImplementation(async () => clearMutationQueue())
+
+    const result = await replayMutationQueue(send)
+
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({ replayed: [first.id], rejected: [], remaining: 0 })
+  })
+
+  it.each([400, 404, 409, 422])(
     'removes a write the server permanently rejected with HTTP %i',
     async (status) => {
       enqueueMutation({ method: 'POST', url: '/events', body: { id: 'e1' } })

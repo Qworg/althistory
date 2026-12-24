@@ -9,7 +9,6 @@ import {
 } from '@/utils/errors';
 import { createLogger } from '@/utils/logger';
 import { compareInstants } from '@althistory/calendar';
-import { readTimeBounds } from './events';
 
 const logger = createLogger('InferenceRoutes');
 import { TimeRange } from '@/models/Event';
@@ -21,7 +20,7 @@ import type { InferredPressure } from '@/models/InferredPressure';
 import { isSimulationDomain, SimulationRequest, SimulationResult, SimulationStep } from '@/services/SimulationService';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import { SUGGESTION_PAIR_BUDGET } from '@/services/InferenceService';
-import { requestCalendar, queryInstant } from '../worldDates';
+import { readTimeBounds, requestBound, requestCalendar } from '../worldDates';
 
 export const inferenceRoutes = Router();
 
@@ -51,23 +50,29 @@ function isPressureType(value: string): value is PressureType {
 
 /**
  * A time range a body gives: `{ startTime, endTime }` (the inference routes'
- * names) or `{ start, end }` (the export and copy routes'), each an ISO 8601
- * instant (#116).
+ * names) or `{ start, end }` (the export and copy routes'), each read as a
+ * query's bound is (`requestBound`): an end without a time is the whole of the
+ * day, month or year it names (#116, #169).
  */
-function bodyRange(value: unknown, field: string): TimeRange {
+async function bodyRange(req: Request, value: unknown, field: string): Promise<TimeRange> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new ValidationError(`${field} must be an object with startTime and endTime (or start and end)`, field, value);
   }
   const range = value as Record<string, unknown>;
-  const start = queryInstant(range.startTime ?? range.start);
-  const end = queryInstant(range.endTime ?? range.end);
-  if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-    throw new ValidationError(
-      `Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`,
-      field,
-      value
-    );
+  for (const [bound, short] of [
+    ['startTime', 'start'],
+    ['endTime', 'end'],
+  ] as const) {
+    if (range[bound] === undefined && range[short] === undefined) {
+      throw new ValidationError(
+        `Invalid date format in ${field}: give ISO 8601 startTime and endTime (or start and end)`,
+        field,
+        value
+      );
+    }
   }
+  const start = await requestBound(req, range.startTime ?? range.start, 'start', `${field}.start`);
+  const end = await requestBound(req, range.endTime ?? range.end, 'end', `${field}.end`);
   // As GET /api/events and the query forms judge a range: the start before the end.
   if (compareInstants(start, end) >= 0) {
     throw new ValidationError(`${field}: startTime must be before endTime`, field, value);
@@ -80,9 +85,10 @@ function bodyRange(value: unknown, field: string): TimeRange {
  * temporal routes take one, or (as before) `?timeRange=` holding a JSON
  * object. `undefined` when it gives none.
  */
-function queryRange(query: Request['query']): { start?: Date; end?: Date } | undefined {
+async function queryRange(req: Request): Promise<{ start?: Date; end?: Date } | undefined> {
+  const { query } = req;
   // Either bound alone, as at GET /api/events, and a reversed range refused.
-  if (query.startTime !== undefined || query.endTime !== undefined) return readTimeBounds(query);
+  if (query.startTime !== undefined || query.endTime !== undefined) return readTimeBounds(req);
   if (query.timeRange === undefined) return undefined;
   let parsed: unknown = query.timeRange;
   if (typeof parsed === 'string') {
@@ -96,7 +102,7 @@ function queryRange(query: Request['query']): { start?: Date; end?: Date } | und
       );
     }
   }
-  return bodyRange(parsed, 'timeRange');
+  return bodyRange(req, parsed, 'timeRange');
 }
 
 /**
@@ -137,7 +143,7 @@ inferenceRoutes.post(
         );
       } else {
         // Get events within time range
-        events = await eventRepository.findByTimeRange(bodyRange(timeRange, 'timeRange'));
+        events = await eventRepository.findByTimeRange(await bodyRange(req, timeRange, 'timeRange'));
       }
 
       // Analyze clusters
@@ -173,7 +179,7 @@ inferenceRoutes.post(
         throw new ValidationError('timeRange (startTime, endTime) is required', 'timeRange', timeRange);
       }
 
-      const parsedTimeRange = bodyRange(timeRange, 'timeRange');
+      const parsedTimeRange = await bodyRange(req, timeRange, 'timeRange');
 
       // Validate parameters
       if (typeof minClusterSize !== 'number' || minClusterSize < 1) {
@@ -377,7 +383,7 @@ inferenceRoutes.get(
 
       // `startTime`/`endTime`, as every other query takes a range (#116), or
       // the legacy `timeRange` JSON object.
-      const parsedTimeRange = queryRange(req.query);
+      const parsedTimeRange = await queryRange(req);
 
       // Only the events in which a listed actor acts or is acted on are read
       // (by actor and by target, within the range), not the whole graph.

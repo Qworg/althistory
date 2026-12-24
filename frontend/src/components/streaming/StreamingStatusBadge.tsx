@@ -30,6 +30,8 @@ export interface StreamingStatusBadgeProps {
   error?: string | null
   /** While `revoked`: the key lost the open graph (the default), or the graph is gone. */
   revokedReason?: 'access' | 'missing' | null
+  /** The key can change nothing, so there are no edits to speak of. */
+  readOnly?: boolean
   onConnect?: () => void
   onDisconnect?: () => void
   className?: string
@@ -52,6 +54,11 @@ const MISSING_MESSAGE = 'This graph no longer exists, so nothing more arrives fo
 const ERROR_MESSAGE =
   "Couldn't start live sync. Your edits still save as you go; retry when the server is reachable."
 
+const OFF_HINT_READ_ONLY =
+  'Turn on live sync to see changes made elsewhere, such as by an agent, as they happen; without it they appear only when the app next refreshes its data.'
+
+const ERROR_MESSAGE_READ_ONLY = "Couldn't start live sync. Retry when the server is reachable."
+
 const actionClass =
   'ml-0.5 rounded-sm text-xs font-medium underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected transition-colors'
 
@@ -59,6 +66,7 @@ export const StreamingStatusBadge: React.FC<StreamingStatusBadgeProps> = ({
   status,
   error,
   revokedReason,
+  readOnly = false,
   onConnect,
   onDisconnect,
   className = '',
@@ -106,7 +114,7 @@ export const StreamingStatusBadge: React.FC<StreamingStatusBadgeProps> = ({
         return {
           bg: 'bg-subtle text-ink-secondary border-line',
           dot: 'border border-ink-muted',
-          label: 'Edits save as you go',
+          label: readOnly ? 'Live sync off' : 'Edits save as you go',
         }
     }
   }
@@ -115,13 +123,14 @@ export const StreamingStatusBadge: React.FC<StreamingStatusBadgeProps> = ({
   // The server's own wording stays out of the badge; it is kept in the tooltip
   // for whoever is debugging the connection.
   const details = error ? ` (Details: ${error})` : ''
+  const errorMessage = readOnly ? ERROR_MESSAGE_READ_ONLY : ERROR_MESSAGE
   const revokedMessage = revokedReason === 'missing' ? MISSING_MESSAGE : REVOKED_MESSAGE
   const title: string | undefined = {
-    error: `${ERROR_MESSAGE}${details}`,
+    error: `${errorMessage}${details}`,
     revoked: `${revokedMessage}${details}`,
     reconnecting: RECONNECTING_HINT,
     waiting: WAITING_HINT,
-    disconnected: OFF_HINT,
+    disconnected: readOnly ? OFF_HINT_READ_ONLY : OFF_HINT,
     connected: ON_HINT,
     connecting: undefined,
   }[status]
@@ -138,14 +147,14 @@ export const StreamingStatusBadge: React.FC<StreamingStatusBadgeProps> = ({
 
       {(status === 'error' || status === 'revoked') && (
         <span className="sr-only" role="alert">
-          {status === 'error' ? ERROR_MESSAGE : revokedMessage}
+          {status === 'error' ? errorMessage : revokedMessage}
         </span>
       )}
 
       {/* The handler is wrapped so the click event never reaches onConnect as an argument. */}
       {status === 'disconnected' && onConnect && (
         <button type="button" onClick={() => onConnect()} className={actionClass}>
-          Live sync
+          {readOnly ? 'Turn on' : 'Live sync'}
         </button>
       )}
 

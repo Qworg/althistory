@@ -1,3 +1,4 @@
+import { nothingChanged } from '@/services/keyRefusals'
 import React, { useState, useCallback, useId } from 'react'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
@@ -126,7 +127,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       setCopyName('')
     } catch (error) {
       const message = error instanceof Error ? error.message.trim() : ''
-      setBranchError(message ? (/[.!?]$/.test(message) ? message : `${message}.`) : 'The server did not say why.')
+      setBranchError(`${message ? (/[.!?]$/.test(message) ? message : `${message}.`) : 'The server did not say why.'} ${nothingChanged(error)}`)
     }
   }, [activeGraph, boundGraphId, branchGraph, copyState.copyName, branchDescription, setCopyName])
 
@@ -332,7 +333,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               role="alert"
               className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
             >
-              Couldn't create the branch: {branchError} Nothing was changed; try again.
+              Couldn't create the branch: {branchError}
             </div>
           )}
 

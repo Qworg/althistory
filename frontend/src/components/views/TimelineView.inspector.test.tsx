@@ -3,7 +3,8 @@
  * about the graph (whether it is a branch, and of what), and how it words a
  * delete.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { READS, setBrowserKey } from '@/test/browserKey'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -468,5 +469,38 @@ describe('TimelineView on a branch', () => {
     renderView()
     expect(screen.queryByTestId('branch-context')).not.toBeInTheDocument()
     expect(timelineProps().ghost).toBeUndefined()
+  })
+})
+
+describe('TimelineView with a key that may only read (#178)', () => {
+  beforeEach(() => {
+    vi.mocked(useEvents).mockReturnValue({ data: events, isLoading: false, error: null } as ReturnType<typeof useEvents>)
+    vi.mocked(useArcs).mockReturnValue({ data: arcs, isLoading: false, error: null } as ReturnType<typeof useArcs>)
+    vi.mocked(useBaselineGhost).mockReturnValue(notABranch)
+    setBrowserKey(READS)
+  })
+  afterEach(() => setBrowserKey(null))
+
+  it('has no gestures that write, and says why the inspector’s and the menu’s actions are held back', async () => {
+    renderView()
+    for (const gesture of ['onEventCreate', 'onArcCreate', 'onEventDrag', 'onArcResize'] as const) {
+      expect(timelineProps()[gesture], gesture).toBeUndefined()
+    }
+    select(wire)
+    const inspector = screen.getByRole('region', { name: 'Selection inspector' })
+    for (const [name, needs] of [['Edit', 'write:events'], [/assign to arc/i, 'write:events'], [/branch from this event/i, 'write:graphs']] as const) {
+      const button = within(inspector).getByRole('button', { name })
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toHaveAttribute('title', expect.stringContaining(needs))
+    }
+    await userEvent.click(within(inspector).getByRole('button', { name: 'Edit' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    act(() => timelineProps().onEventContextMenu?.(wire, { x: 5, y: 5 }))
+    const remove = screen.getByRole('menuitem', { name: /^Delete/ })
+    expect(remove).toBeDisabled()
+    // Each reason once, however many items it holds back.
+    expect(within(screen.getByRole('menu')).getAllByText(/it needs write:events/)).toHaveLength(1)
+    expect(screen.getByRole('menu')).toHaveAccessibleDescription(/it needs write:graphs/)
   })
 })

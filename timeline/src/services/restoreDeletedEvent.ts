@@ -8,12 +8,15 @@
  * choose an id (one that could would collide with, or claim, another graph's
  * history); this only ever gives back an id the graph itself deleted.
  *
+ * Run it as the only write on the graph (`withGraphWrite`): it checks what is
+ * there, then writes.
+ *
  * What the graph no longer allows is left out and said: a link whose other
  * event is gone, or has moved so that it would run backwards, and a place in
  * an arc that is gone or no longer covers the event.
  */
 
-import { compareInstants, toInstant } from '@althistory/calendar';
+import { toInstant } from '@althistory/calendar';
 import type { Event } from '../models/Event';
 import type { CausalRelationship } from '../models/relationships';
 import {
@@ -28,6 +31,7 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { asRecord } from './LiveStoreSyncService';
+import { type ArcSpan, arcSpan, arcsOf, assertIdNotALinks, distanceOutside, withoutArcs } from './entityRules';
 import { arcOfEvent } from './threeWayMerge';
 
 export interface RestoredEvent {
@@ -107,16 +111,21 @@ export async function restoreDeletedEvent(
 
   let record: Entity = { ...stored, id: eventId, metadata: asRecord(stored.metadata) };
   let releasedFromArc: string | undefined;
-  const arcId = arcOfEvent(record);
-  if (arcId) {
+  // The one placement rule, for every arc it was in, whatever field named it.
+  const first = arcOfEvent(record);
+  const lostArcs = new Set<string>();
+  for (const arcId of new Set([...(first ? [first] : []), ...arcsOf(record.metadata)])) {
     const arc = await arcRepository.findById(arcId);
-    if (!arc || compareInstants(timestamp, arc.start_time) < 0 || compareInstants(timestamp, arc.end_time) > 0) {
-      const { arcId: _arc, arc_id: _older, ...metadata } = record.metadata as Entity;
-      record = { ...record, metadata };
-      releasedFromArc = arcId;
-    }
+    const span: ArcSpan | undefined = arc ? arcSpan(arc) : undefined;
+    if (!span || distanceOutside(timestamp, span) !== 0n) lostArcs.add(arcId);
+  }
+  if (lostArcs.size > 0) {
+    record = { ...record, metadata: withoutArcs(record.metadata as Entity, (arcId) => lostArcs.has(arcId)) };
+    [releasedFromArc] = lostArcs;
   }
 
+  // An arc's id is refused by the repository.
+  await assertIdNotALinks(eventId, causalService);
   const event = await eventRepository.create({
     id: eventId,
     description: String(record.description),
@@ -138,6 +147,10 @@ export async function restoreDeletedEvent(
         (causeEventId === eventId && local(link.causeGraphId)) ||
         (effectEventId === eventId && local(link.effectGraphId));
       if (!ours) continue;
+      if ((await eventRepository.findById(id)) || (await arcRepository.findById(id))) {
+        lostLinks.push({ id, causeEventId, effectEventId, reason: 'another record has its id now' });
+        continue;
+      }
       if (!local(link.causeGraphId) || !local(link.effectGraphId)) {
         // The live store does not hold a link to another graph's event.
         elsewhere.set(id, link);

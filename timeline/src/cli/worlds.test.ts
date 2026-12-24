@@ -8,6 +8,7 @@
  * exports an agent reads back.
  */
 
+import { placeInStore } from '@/test/redateInStore';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { formatInWorld, legacyCalendarSet, readWorldTimestamp } from '@althistory/calendar';
 import { PassThrough } from 'stream';
@@ -857,7 +858,10 @@ describe('invented worlds', () => {
 
       // An event outside its age is reported in the world's dates too.
       const arc = await engine.createArc(graph.id, { name: 'The Age of Salt', startTime: '1 AR', endTime: '100 AR' });
-      await engine.assignEventToArc(graph.id, later.id, arc.id).catch(() => undefined);
+      await expect(engine.assignEventToArc(graph.id, later.id, arc.id)).rejects.toThrow(
+        /falls outside arc "The Age of Salt"/
+      );
+      await placeInStore(graph.id, later.id, arc.id);
       const report = await engine.validateGraph(graph.id);
       const outside = report.issues.find((issue) => /falls outside arc/.test(issue.message));
       expect(outside?.message).toMatch(

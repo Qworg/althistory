@@ -516,8 +516,8 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
 
     /**
      * A graph written the way an import writes one: the version head first, with the fields only the
-     * version store keeps (`sourceRef`, `parent_arc_id`, a link at 0/0, a link to another graph's
-     * event), then the live store rebuilt from it.
+     * version store keeps (`sourceRef`, `parent_arc_id`, a link at 0/0, a link to an event of graph B,
+     * which exists: an export leaves out a link into a graph that does not), then the live store rebuilt from it.
      */
     async function importedSource(name: string): Promise<string> {
       const graphId = (await container.graphService.createGraph({ name })).id;
@@ -581,7 +581,7 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
             event('imp-ev-3', 'Third', 1880),
             link('imp-link-zero', 'imp-ev-1', 'imp-ev-2', 0, { sourceRef: 'wiki:Link' }),
             link('imp-link-plain', 'imp-ev-2', 'imp-ev-3', 0.6),
-            link('imp-link-cross', 'elsewhere-ev', 'imp-ev-1', 0.5, { causeGraphId: 'some-other-graph' }),
+            link('imp-link-cross', 'elsewhere-ev', 'imp-ev-1', 0.5, { causeGraphId: graphB }),
           ],
           modified: [],
           deleted: [],
@@ -664,7 +664,7 @@ describe('the live feed, stream tokens and generation jobs in cloud mode', () =>
         confidence: 0,
         sourceRef: 'wiki:Link',
       });
-      expect(fromCopy.links.find((l) => l.id === 'imp-link-cross')?.causeGraphId).toBe('some-other-graph');
+      expect(fromCopy.links.find((l) => l.id === 'imp-link-cross')?.causeGraphId).toBe(graphB);
       expect(fromCopy.arcs.find((a) => a.id === 'imp-arc-inner')?.parent_arc_id).toBe('imp-arc-outer');
 
       // Rolling back an unedited copy changes nothing of what it holds.

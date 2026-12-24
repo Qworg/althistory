@@ -151,12 +151,23 @@ describe('the first review of the CLI fixes', () => {
     const stage = async (engine: RemoteEngine) =>
       (await engine.ingestText(undefined, TEXT, { mode: 'pattern' })).pendingReview!.jobId;
 
-    it('is done by the app, for a key limited to other graphs too, with nothing left empty', async () => {
-      const own = (await direct.createGraph('Own')).id;
-      const limited = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs'], [own]));
-      const result = await limited.approveIngestion(await stage(limited), { graphName: 'Limited approval' });
+    it('is done by the app, with nothing left empty', async () => {
+      const engine = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs']));
+      const result = await engine.approveIngestion(await stage(engine), { graphName: 'Approved' });
       expect(result.imported.events).toBe(2);
       expect(await direct.listEvents(result.graphId)).toHaveLength(2);
+    });
+
+    it('is refused for a key limited to certain graphs, which could not open it (#178)', async () => {
+      const own = (await direct.createGraph('Own')).id;
+      const limited = new RemoteEngine(url, await keyFor(['ingest', 'write:graphs'], [own]));
+      const jobId = await stage(limited);
+      await expect(limited.approveIngestion(jobId, { graphName: 'Limited approval' })).rejects.toThrow(
+        /limited to certain graphs/
+      );
+      expect(await names()).not.toContain('Limited approval');
+      // The review is still there, for a graph the key may open.
+      expect((await limited.approveIngestion(jobId, { graphId: own })).imported.events).toBe(2);
     });
 
     it('takes the permission creating a graph takes, and makes none without it', async () => {

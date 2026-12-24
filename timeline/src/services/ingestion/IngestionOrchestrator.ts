@@ -25,6 +25,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createLogger } from '../../utils/logger';
 import { exportVersionOf } from '../../utils/exportVersion';
+import { withGraphWrite } from '../../utils/graphWriteLock';
 import * as crypto from 'crypto';
 import { AppError, ValidationError } from '../../utils/errors';
 import {
@@ -600,14 +601,19 @@ export class IngestionOrchestrator {
           userId: request.userId,
           now: this.now,
         });
-        // Read before the import, which would otherwise match itself.
-        const repeated = await this.countRepeats(selected, graphId);
-        result = await this.importExecutor.executeImport(exportData, {
-          graphId,
-          mode: request.mode ?? 'merge',
-          conflictResolution: request.conflictResolution ?? 'skip',
-          userId: request.userId,
-        });
+        let repeated = 0;
+        const run = async (): Promise<ImportResult> => {
+          // Read before the import, which would otherwise match itself.
+          repeated = await this.countRepeats(selected, graphId);
+          return this.importExecutor.executeImport(exportData, {
+            graphId,
+            mode: request.mode ?? 'merge',
+            conflictResolution: request.conflictResolution ?? 'skip',
+            userId: request.userId,
+          });
+        };
+        // One turn on the graph, so what it is said to repeat is what the import found there.
+        result = await (graphId ? withGraphWrite(graphId, run) : run());
         if (result.success && repeated > 0) {
           result.warnings = [
             ...(result.warnings ?? []),

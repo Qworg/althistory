@@ -1,6 +1,5 @@
-import { readRequestTime, queryInstant } from '../worldDates';
+import { queryText, readRequestTime, readTimeBounds } from '../worldDates';
 import { Router, Response, NextFunction } from 'express';
-import { compareInstants } from '@althistory/calendar';
 import { CreateArcRequest, UpdateArcRequest } from '@/models/Arc';
 import { ValidationError, NotFoundError, DatabaseError } from '@/utils/errors';
 import { RequestWithContainer, requireGraphId, resolveGraphContext } from '@/api/middleware';
@@ -8,6 +7,8 @@ import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from
 import { createLogger } from '@/utils/logger';
 import { ArcHierarchyService, describeMoves, namedParent } from '@/services/ArcHierarchyService';
 import { checkTextLimits } from '@/utils/inputLimits';
+import { assertUpdateBody, graphWrite } from '../entityWrites';
+import { assertEntityFields, assertIdNotALinks, sameValue } from '@/services/entityRules';
 
 const logger = createLogger('ArcRoutes');
 
@@ -29,13 +30,35 @@ arcRoutes.use(resolveGraphContext());
 // issued for one graph could name any graph in `X-Graph-Id`.
 mountEntityGraphAccess(arcRoutes);
 
+/** The fields of an arc an update can change. */
+const ARC_FIELDS = ['name', 'description', 'start_time', 'end_time', 'level', 'parent_arc_id', 'metadata'];
+
+/**
+ * An arc's parent is named by text, as `parent_arc_id` (or `parentArcId` in
+ * its metadata). One given any other way was ignored without a word.
+ */
+function assertParentField(body: unknown): void {
+  if (typeof body !== 'object' || body === null) return;
+  const { parent_arc_id: parent, parentArcId } = body as { parent_arc_id?: unknown; parentArcId?: unknown };
+  if (parentArcId !== undefined) {
+    throw new ValidationError(
+      'parentArcId is not a field of an arc: name its parent as parent_arc_id',
+      'parentArcId',
+      parentArcId
+    );
+  }
+  if (parent !== undefined && parent !== null && typeof parent !== 'string') {
+    throw new ValidationError('parent_arc_id must be the id of an arc, as text, or null', 'parent_arc_id', parent);
+  }
+}
+
 /**
  * POST /arcs - Create a new arc
  */
 arcRoutes.post(
   '/',
   ...entityPermission('write:arcs'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const arcData: CreateArcRequest = req.body;
 
@@ -50,6 +73,8 @@ arcRoutes.post(
         );
       }
       checkTextLimits(arcData, ['name', 'description']);
+      assertEntityFields(arcData, { isNew: true });
+      assertParentField(req.body);
 
       // ISO 8601, or in a graph with world calendars a date in the world's
       // notation or as fields: a month or a year as an arc's end is its last moment.
@@ -61,9 +86,12 @@ arcRoutes.post(
       }
 
       // Repositories bound to this request's graph; never the global store.
-      const { arcRepository: repository, eventRepository } = await req.container.graphScopedRepositories(
-        requireGraphId(req)
-      );
+      const {
+        arcRepository: repository,
+        eventRepository,
+        causalService,
+      } = await req.container.graphScopedRepositories(requireGraphId(req));
+      await assertIdNotALinks(arcData.id, causalService);
       // A parent that is not an arc, or a level that does not fit it, is a 400
       // before anything is written. A parent named as `parent_arc_id` is recorded
       // where the CLI records one, in `metadata.parentArcId`.
@@ -117,7 +145,7 @@ arcRoutes.post(
         next(error);
       }
     }
-  }
+  })
 );
 
 /**
@@ -131,7 +159,7 @@ arcRoutes.get(
       const { arcRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
 
       // Parse query parameters
-      const { level, startTime, endTime, limit = '50', offset = '0' } = req.query;
+      const { level, limit = '50', offset = '0' } = req.query;
 
       const parsedLimit = parseInt(limit as string, 10);
       const parsedOffset = parseInt(offset as string, 10);
@@ -145,41 +173,26 @@ arcRoutes.get(
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
       }
 
-      let arcs;
-      let totalCount;
-
-      // Handle different query scenarios
+      let parsedLevel: number | undefined;
       if (level !== undefined) {
-        const parsedLevel = parseInt(level as string, 10);
+        parsedLevel = parseInt(level as string, 10);
         if (isNaN(parsedLevel) || parsedLevel < 0) {
           throw new ValidationError('Level must be a non-negative integer', 'level', level);
         }
+      }
+      const { start, end } = await readTimeBounds(req);
 
+      // Every filter given applies, and the total counts what they match.
+      let arcs;
+      let totalCount;
+      if (start || end) {
+        const filter = { ...(parsedLevel === undefined ? {} : { level: parsedLevel }), start, end };
+        arcs = await repository.findMatching(filter, parsedLimit, parsedOffset);
+        totalCount = await repository.countMatching(filter);
+      } else if (parsedLevel !== undefined) {
         arcs = await repository.findByLevel(parsedLevel, parsedLimit, parsedOffset);
         totalCount = await repository.countByLevel(parsedLevel);
-      } else if (startTime && endTime) {
-        // Time range query
-        const timeRange = {
-          start: queryInstant(startTime as string),
-          end: queryInstant(endTime as string),
-        };
-
-        // Validate time range
-        if (isNaN(timeRange.start.getTime()) || isNaN(timeRange.end.getTime())) {
-          throw new ValidationError('Invalid date format for startTime or endTime', 'timeRange', {
-            startTime,
-            endTime,
-          });
-        }
-
-        if (compareInstants(timeRange.start, timeRange.end) >= 0) {
-          throw new ValidationError('startTime must be before endTime', 'timeRange', { startTime, endTime });
-        }
-
-        arcs = await repository.findOverlappingArcs(timeRange, parsedLimit, parsedOffset);
-        totalCount = await repository.count(); // Use general count as approximation
       } else {
-        // Get all arcs
         arcs = await repository.findAll(parsedLimit, parsedOffset);
         totalCount = await repository.count();
       }
@@ -194,8 +207,14 @@ arcRoutes.get(
           hasMore: parsedOffset + parsedLimit < totalCount,
         },
         filters: {
-          level: level ? parseInt(level as string, 10) : null,
-          timeRange: startTime && endTime ? { startTime, endTime } : null,
+          level: parsedLevel ?? null,
+          timeRange:
+            start || end
+              ? {
+                  startTime: queryText(req.query, 'startTime') ?? null,
+                  endTime: queryText(req.query, 'endTime') ?? null,
+                }
+              : null,
         },
         requestId: req.requestId,
       });
@@ -346,7 +365,7 @@ arcRoutes.get(
 arcRoutes.put(
   '/:id',
   ...entityPermission('write:arcs'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
       const updates: UpdateArcRequest = req.body;
@@ -354,7 +373,10 @@ arcRoutes.put(
       if (!id || id.trim().length === 0) {
         throw new ValidationError('Arc ID is required', 'id', id);
       }
+      assertParentField(updates);
+      assertUpdateBody(updates, ARC_FIELDS);
       checkTextLimits(updates, ['name', 'description']);
+      assertEntityFields(updates, { isNew: false });
 
       // Read as on create.
       {
@@ -393,7 +415,9 @@ arcRoutes.put(
       res.json({
         success: true,
         data: updatedArc.toJSON(),
-        message: 'Arc updated successfully',
+        message: sameValue(existingArc.toJSON(), updatedArc.toJSON())
+          ? 'Nothing to change: the arc already holds these values'
+          : 'Arc updated successfully',
         requestId: req.requestId,
       });
     } catch (error) {
@@ -403,7 +427,7 @@ arcRoutes.put(
         next(error);
       }
     }
-  }
+  })
 );
 
 /**
@@ -412,7 +436,7 @@ arcRoutes.put(
 arcRoutes.delete(
   '/:id',
   ...entityPermission('write:arcs'),
-  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+  graphWrite(async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
 
@@ -452,7 +476,7 @@ arcRoutes.delete(
     } catch (error) {
       next(error);
     }
-  }
+  })
 );
 
 /**

@@ -1,6 +1,7 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { PanelBase } from '@/components/modals/ModalBase'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
@@ -706,5 +707,19 @@ describe('VersionHistoryPanel', () => {
       // Version 3 added 5 events, 1 arc and 3 links: restoring 2 removes them.
       expect(preview).toHaveTextContent(/Removes 5 events, 1 arc, 3 links/)
     })
+  })
+
+  it('holds naming and restoring back for a key that may only read (#178)', () => {
+    setBrowserKey(READS)
+    render(<VersionHistoryPanel />)
+    const buttons = screen.getAllByRole('button', { name: /^(Name…|Rename…|Restore version)/ })
+    expect(buttons.length).toBeGreaterThan(1)
+    for (const button of buttons) {
+      expect(button).toHaveAttribute('title', expect.stringContaining('write:graphs'))
+      fireEvent.click(button)
+    }
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText(/^Name version/)).not.toBeInTheDocument()
+    setBrowserKey(null)
   })
 })

@@ -46,6 +46,7 @@ import { syncGraphElements, placeNewNodes, eventPositions } from './causalGraphS
 import { layoutKeyOf, layoutNameOf, savedLayoutOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
 import { useActiveGraphId } from '@/hooks/useGraphs'
 import { useCreateCausalLink } from '@/hooks/useAPI'
+import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -287,6 +288,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   }, [updateSessionData])
   const addError = useGlobalStore(state => state.addError)
   const { mutateAsync: createLink } = useCreateCausalLink()
+  const linking = useKeyAccess('write:relationships')
 
   // Path exploration hook
   const {
@@ -1171,7 +1173,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   // opens the relationship form for that pair; otherwise it toggles the
   // click-the-cause-then-the-effect mode.
   const toggleLinkCreationMode = useCallback(() => {
-    if (readOnly) return
+    if (readOnly || !linking.allowed) return
     // Entering (or leaving) link mode re-renders; ignore a background tap emitted
     // in this same task so it cannot immediately cancel the mode just entered.
     armBackgroundTapGuard()
@@ -1183,7 +1185,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
     setIsCreatingLink(prev => !prev)
     setLinkCreationSource(null)
-  }, [readOnly, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate])
+  }, [readOnly, linking.allowed, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate])
 
   // Cancel link creation
   const cancelLinkCreation = useCallback(() => {
@@ -2039,7 +2041,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
               pressed={isCreatingLink}
               // The label already says which state it is in.
               exposePressed={false}
-              unavailableReason={null}
+              unavailableReason={linking.reason ?? null}
               title={isCreatingLink
                 ? 'Stop drawing a link (Esc)'
                 : selectedPair

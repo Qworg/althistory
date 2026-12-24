@@ -10,6 +10,7 @@ import * as path from 'path';
 import { FileLiveRebuildMarkers } from './liveRebuildMarkers';
 import { LiveStoreSyncService, MAX_REBUILD_ATTEMPTS, RETRY_INTERVAL_MS } from './LiveStoreSyncService';
 import { LiveStoreRebuildPendingError, ValidationError } from '@/utils/errors';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { RequestBudget, checkpoint, runWithBudget } from '@/utils/requestBudget';
 import type { GraphScopedRepositories } from '@/container';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
@@ -209,6 +210,34 @@ describe('live-store rebuild markers (#87)', () => {
       await sync.retryOf('g1');
     } finally {
       budget.dispose();
+    }
+    expect(created).toEqual(['e1']);
+    await sync.ensureLive('g1');
+  });
+
+  it('waits in the background as long as another write holds the graph, past the limit of a request', async () => {
+    let refuse = true;
+    const { sync, created } = service(async () => {
+      if (refuse) throw new Error('refused');
+    });
+    await expect(sync.materialize('g1', 'rollback')).rejects.toThrow(/refused/);
+    refuse = false;
+    let release!: () => void;
+    const held = withGraphWrite('g1', () => new Promise<void>((resolve) => (release = resolve)));
+    vi.stubEnv('GRAPH_WRITE_WAIT_MS', '100');
+    const budget = new RequestBudget(60_000, () => undefined);
+    budget.start();
+    try {
+      await expect(runWithBudget(budget, () => sync.ensureLive('g1'))).rejects.toBeInstanceOf(
+        LiveStoreRebuildPendingError
+      );
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      release();
+      await held;
+      await sync.retryOf('g1');
+    } finally {
+      budget.dispose();
+      vi.unstubAllEnvs();
     }
     expect(created).toEqual(['e1']);
     await sync.ensureLive('g1');

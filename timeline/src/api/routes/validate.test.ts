@@ -49,6 +49,7 @@ vi.mock('@/api/middleware', async () => {
 let app: express.Application;
 let mockEventRepository: any;
 let mockArcRepository: any;
+let mockGetAllRelationships: ReturnType<typeof vi.fn>;
 let mockGraphScopedRepositories: any;
 
 describe('Validate Routes', () => {
@@ -63,9 +64,11 @@ describe('Validate Routes', () => {
       findAll: vi.fn().mockResolvedValue([]),
     };
 
+    mockGetAllRelationships = vi.fn().mockResolvedValue([]);
     mockGraphScopedRepositories = vi.fn().mockResolvedValue({
       eventRepository: mockEventRepository,
       arcRepository: mockArcRepository,
+      causalService: { getAllRelationships: mockGetAllRelationships },
     });
 
     // Create fresh app for each test
@@ -80,6 +83,7 @@ describe('Validate Routes', () => {
         graphScopedRepositories: mockGraphScopedRepositories,
         // One graph keeps a world calendar: its dates are read with it.
         graphRepository: {
+          getHeadIds: async () => [],
           findById: async (id: string) =>
             id === 'vael'
               ? {

@@ -405,6 +405,24 @@ export interface WriteScope {
 /** What names the graph in the API call: nothing when the write names none. */
 const scopeOf = (graphId: GraphKey): [] | [{ graphId: string }] => (graphId ? [{ graphId }] : [])
 const queuedFor = (graphId: GraphKey) => (graphId ? { graphId } : {})
+/**
+ * The name of the event or arc `id`, where any page read so far holds it: a
+ * write to it that has to wait offline is then known by it, not by its id.
+ */
+function labelled(queryClient: QueryClient, root: readonly unknown[], id: string): { label?: string } {
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: [...root] })) {
+    const data = query.state.data as { events?: unknown; pages?: unknown } | unknown[] | undefined
+    const pages = Array.isArray(data) ? [data] : Array.isArray(data?.pages) ? data.pages : [data]
+    for (const page of pages) {
+      const list: unknown = Array.isArray(page) ? page : ((page as { events?: unknown } | undefined)?.events ?? [page])
+      if (!Array.isArray(list)) continue
+      const item = (list as ({ id?: unknown; name?: unknown; description?: unknown } | undefined)[]).find((e) => e?.id === id)
+      const label = item?.name ?? item?.description
+      if (typeof label === 'string' && label) return { label }
+    }
+  }
+  return {}
+}
 /** What a delete takes: an id, or the id and its graph. */
 export type DeleteTarget = string | ({ id: string } & WriteScope)
 /** What a restore takes: the same as a delete. */
@@ -471,6 +489,7 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
             body: data,
             ...(patch ? { metadataPatch: patch } : {}),
             entityKey: `event:${id}`,
+            ...labelled(queryClient, queryKeys.events.all, id),
             ...queuedFor(graphId),
           },
           {
@@ -509,7 +528,7 @@ export function useDeleteEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       const { id, graphId } = targetOf(target)
       return sentTo(graphId, () =>
         submitMutation<void>(
-          { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}`, ...queuedFor(graphId) },
+          { method: 'DELETE', url: `/events/${id}`, entityKey: `event:${id}`, ...labelled(queryClient, queryKeys.events.all, id), ...queuedFor(graphId) },
           { send: () => apiClient.events.delete(id, ...scopeOf(graphId)) },
         ),
       )
@@ -613,7 +632,7 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
   return useMutation({
     mutationFn: ({ id, data, graphId }: { id: string; data: UpdateArcRequest } & WriteScope) =>
       submitMutation<Arc>(
-        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...queuedFor(graphId) },
+        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
         { send: () => apiClient.arcs.update(id, data, ...scopeOf(graphId)) },
       ),
     onSuccess: (outcome) => {
@@ -637,7 +656,7 @@ export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<vo
     mutationFn: (target: DeleteTarget) => {
       const { id, graphId } = targetOf(target)
       return submitMutation<void>(
-        { method: 'DELETE', url: `/arcs/${id}`, entityKey: `arc:${id}`, ...queuedFor(graphId) },
+        { method: 'DELETE', url: `/arcs/${id}`, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
         { send: () => apiClient.arcs.delete(id, ...scopeOf(graphId)) },
       )
     },

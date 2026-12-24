@@ -1,3 +1,4 @@
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { memo, useEffect, useMemo, useRef } from 'react'
 import { GeneratedMarker } from '@/components/timeline/GeneratedMarker'
 import type { CausalRelationship, Event } from '@/types'
@@ -53,6 +54,8 @@ export const CausalEventInspector = memo(function CausalEventInspector({
   linksBeyond = 0,
   onShowBeyond,
 }: CausalEventInspectorProps) {
+  const editEvents = useKeyAccess('write:events')
+  const editLinks = useKeyAccess('write:relationships')
   const neighbours = useMemo(
     () => (event ? causesAndEffects(event.id, relationships, events) : { causes: [], effects: [], hiddenCauseIds: [], hiddenEffectIds: [] }),
     [event, relationships, events]
@@ -130,6 +133,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
           <button
             type="button"
             onClick={() => onEdit(event)}
+            {...gated(editEvents)}
             className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
           >
             Edit
@@ -230,6 +234,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
                         type="button"
                         data-link-action
                         onClick={() => onEditLink(relationship)}
+                        {...gated(editLinks)}
                         aria-label={`Edit ${label}`}
                         className="rounded-md px-2 py-0.5 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                       >
@@ -249,6 +254,7 @@ export const CausalEventInspector = memo(function CausalEventInspector({
                             if (deleted === false && removing.current?.id === relationship.id) removing.current = null
                           })
                         }}
+                        {...gated(editLinks)}
                         aria-label={`Delete ${label}`}
                         className="rounded-md px-2 py-0.5 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                       >

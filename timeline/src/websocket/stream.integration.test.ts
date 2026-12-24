@@ -1131,6 +1131,35 @@ describe('WebSocket streaming (requirement 16)', () => {
       }
     });
 
+    it('holds an event to its arc, metadata to an object and a score to a number, as the routes do (#159)', async () => {
+      const harness = await connectAccepted(await requestToken(writerKey));
+      try {
+        const send = async (type: string, data: Record<string, unknown>): Promise<Record<string, unknown>> => {
+          sendJson(harness, { type, requestId: 'r', data });
+          return harness.next();
+        };
+        const arc = await send('arc', { name: 'Victorian', start_time: '1850', end_time: '1900', level: 0 });
+        expect(arc.success).toBe(true);
+        const event = { description: 'x', actor: 'a', target: 'b' };
+        const metadata = { arcId: arc.entityId };
+        const outside = await send('event', { ...event, timestamp: '1200-01-01', metadata });
+        expect(outside.success).toBe(false);
+        expect(JSON.stringify(outside)).toMatch(/falls outside arc/);
+        const text = await send('event', { ...event, timestamp: '1860-01-01', metadata: 'x' });
+        expect(text.success).toBe(false);
+        expect(JSON.stringify(text)).toMatch(/metadata must be an object/);
+        const inside = await send('event', { ...event, timestamp: '1860-01-01', metadata });
+        expect(inside.success).toBe(true);
+        const later = await send('event', { ...event, timestamp: '1870-01-01' });
+        const link = { causeEventId: inside.entityId, effectEventId: later.entityId, reasoning: 'r' };
+        const banana = await send('relationship', { ...link, weight: 'banana', confidence: 0.9 });
+        expect(banana.success).toBe(false);
+        expect(JSON.stringify(banana)).toMatch(/weight must be a number between 0 and 1/);
+      } finally {
+        await harness.close();
+      }
+    });
+
     it('acks a successful relationship and emits a warning when confidence is low', async () => {
       const scoped = await container.graphScopedRepositories(graphId);
       const cause = await scoped.eventRepository.create({

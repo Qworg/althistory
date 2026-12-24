@@ -1,4 +1,4 @@
-import { compareInstants, msApart } from '@althistory/calendar';
+import { compareInstants, msApart, toInstant } from '@althistory/calendar';
 
 /** -1, 0 or 1, exactly (docs/specs/deep-time.md, Req 3); null when either names no moment. */
 function orderOf(a: Date, b: Date): -1 | 0 | 1 | null {
@@ -9,7 +9,7 @@ function orderOf(a: Date, b: Date): -1 | 0 | 1 | null {
  * Validation API routes for checking data integrity
  */
 
-import { bodyInstant, queryInstant, requestCalendar, withReadDates } from '../worldDates';
+import { bodyInstant, requestCalendar, withReadDates } from '../worldDates';
 import { Router, Response, RequestHandler } from 'express';
 import {
   AuthenticatedRequest,
@@ -29,6 +29,20 @@ import { isTemporalInversion } from '@/utils/causalOrder';
 import { ValidationError } from '@/utils/errors';
 import { sendError } from '@/api/errorResponse';
 import { hasLinkEvidence, LINK_EVIDENCE_REQUIRED } from '@/utils/linkEvidence';
+import { momentText } from '@/services/ArcHierarchyService';
+import {
+  type ArcSpan,
+  arcSpan,
+  distanceOutside,
+  isScore,
+  metadataProblem,
+  placedEvent,
+  placementMessage,
+  placementProblems,
+  suppliedIdProblem,
+} from '@/services/entityRules';
+import { isArcLevel } from '@/models/Arc';
+import { stronglyConnected, successors } from '@/services/importPlan';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 
 export const validateRoutes = Router();
@@ -45,11 +59,13 @@ interface ValidationRequest {
     id?: string;
     cause_event_id: string;
     effect_event_id: string;
+    causeGraphId?: string;
+    effectGraphId?: string;
     weight?: number;
     confidence?: number;
-    relationship_type?: 'direct' | 'indirect' | 'contributory';
+    relationship_type?: unknown;
   }>;
-  checks?: Array<'temporal' | 'causal' | 'referential' | 'all'>;
+  checks?: Array<'temporal' | 'causal' | 'referential' | 'data' | 'all'>;
 }
 
 interface IncrementalValidationRequest {
@@ -57,6 +73,7 @@ interface IncrementalValidationRequest {
     events?: IEvent[];
     arcs?: ValidationArc[];
     relationships?: Array<{
+      id?: string;
       cause_event_id: string;
       effect_event_id: string;
       weight?: number;
@@ -72,9 +89,99 @@ function numberNote(value: unknown): string {
   return typeof value === 'number' ? ' (a number is not read as a date; send text, ISO 8601 such as "1776-07-04")' : '';
 }
 
-/** A score (weight, confidence): a number from 0 to 1. */
-function isScore(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+/** The lists a body gives (`where` names them), each an array of objects: anything else is a 400. */
+function assertLists(body: Record<string, unknown>, where = ''): void {
+  for (const kind of ['events', 'arcs', 'relationships'] as const) {
+    const list = body[kind];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) throw new ValidationError(`${where}${kind} must be an array`, `${where}${kind}`, list);
+    const at = list.findIndex((item) => typeof item !== 'object' || item === null || Array.isArray(item));
+    if (at >= 0) {
+      throw new ValidationError(`${where}${kind}[${at}] must be an object`, `${where}${kind}[${at}]`, list[at]);
+    }
+  }
+}
+
+/** The parent an arc names: `parent_arc_id`, or the `metadata.parentArcId` that `GET /api/arcs` answers with. */
+function parentOf(arc: ValidationArc): string | undefined {
+  const parent: unknown = arc.parent_arc_id ?? arc.metadata?.parentArcId;
+  return typeof parent === 'string' && parent !== '' ? parent : undefined;
+}
+
+/**
+ * What is wrong with an entity's own fields, whatever it is placed in:
+ * `refused` by a write and an import alike, or by a write alone (`writeOnly`).
+ */
+function fieldProblems(
+  entity: IEvent | ValidationArc,
+  required: readonly string[],
+  limited: Parameters<typeof overTextLimits>[1]
+): { refused: string[]; writeOnly: string[] } {
+  const fields = entity as unknown as Record<string, unknown>;
+  const missing = required.filter((field) => !fields[field]);
+  const idProblem = suppliedIdProblem(entity.id);
+  const idIsText = typeof entity.id === 'string' && entity.id !== '';
+  const metadata = metadataProblem(entity.metadata);
+  // An import keeps an `arcId` that is no text, which places the event nowhere.
+  const isObject = typeof entity.metadata === 'object' && !Array.isArray(entity.metadata);
+  const texts = (...problems: Array<string | undefined>) => problems.filter((text) => text !== undefined);
+  return {
+    refused: [
+      ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
+      ...texts(isObject ? undefined : metadata, idIsText ? undefined : idProblem),
+    ],
+    writeOnly: [
+      ...overTextLimits(fields, limited),
+      ...texts(isObject ? metadata : undefined, idIsText ? idProblem : undefined),
+    ],
+  };
+}
+
+/** Why an arc's level, when it gives one, does not fit where it is: the importer's rule. */
+function levelProblem(arc: ValidationArc, parent: { name?: unknown; level?: unknown } | undefined): string | undefined {
+  const level: unknown = arc.level;
+  if (level === undefined || level === null) return undefined;
+  if (!isArcLevel(level)) return 'level must be a whole number, 0 or more';
+  if (parentOf(arc) === undefined) return level === 0 ? undefined : `An arc with no parent is at level 0, not ${level}`;
+  if (!parent || !isArcLevel(parent.level) || level === parent.level + 1) return undefined;
+  return `Level ${level} is not one below its parent "${String(parent.name)}" (level ${parent.level})`;
+}
+
+/** The arcs that are their own ancestors. */
+function arcsInLoops(arcs: readonly ValidationArc[]): Set<string> {
+  const edges = arcs.flatMap((arc) => {
+    const parent = parentOf(arc);
+    return parent === undefined ? [] : [{ from: arc.id, to: parent }];
+  });
+  const component = stronglyConnected(successors(edges));
+  const size = new Map<number, number>();
+  for (const number of component.values()) size.set(number, (size.get(number) ?? 0) + 1);
+  return new Set(
+    edges.filter(({ from, to }) => from === to || (size.get(component.get(from)!) ?? 0) > 1).map(({ from }) => from)
+  );
+}
+
+/** What is wrong with a link's scores, when it gives them. */
+function scoreProblems(link: { weight?: unknown; confidence?: unknown }): string[] {
+  return (['weight', 'confidence'] as const)
+    .filter((field) => link[field] !== undefined && !isScore(link[field]))
+    .map((field) => `${field} must be a number between 0 and 1`);
+}
+
+const KIND_NAMES = { event: 'an event', arc: 'an arc', relationship: 'a link', pressure: 'a pressure' } as const;
+
+/** What is wrong with a link's type, when it gives one. */
+function typeProblems(link: { relationship_type?: unknown }): string[] {
+  const type = link.relationship_type;
+  return type === undefined || type === null || readLinkType(type) !== undefined ? [] : [LINK_TYPE_MESSAGE];
+}
+
+/** An event or an arc whose own fields no write or import takes. */
+interface DataError {
+  type: 'data';
+  entityType: 'event' | 'arc' | 'relationship';
+  entityId: string;
+  message: string;
 }
 
 interface TemporalError {
@@ -134,6 +241,8 @@ interface ValidationResponse {
     temporal: TemporalError[];
     causal: CausalError[];
     referential: ReferentialError[];
+    /** Fields no import takes: missing text, metadata that is no object, an id given twice. */
+    data: DataError[];
   };
   warnings: ValidationWarning[];
   suggestions?: {
@@ -172,8 +281,10 @@ validateRoutes.post(
   // Its dates are read with the calendars of the graph an X-Graph-Id names.
   ...scopeToGraphWhenNamed(),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const body: unknown = req.body;
+    if (typeof body === 'object' && body !== null) assertLists(body as Record<string, unknown>);
     try {
-      const request = req.body as ValidationRequest;
+      const request = (body ?? {}) as ValidationRequest;
       const checks = request.checks || ['all'];
       const runAllChecks = checks.includes('all');
 
@@ -183,6 +294,7 @@ validateRoutes.post(
           temporal: [],
           causal: [],
           referential: [],
+          data: [],
         },
         warnings: [],
         suggestions: {
@@ -203,6 +315,47 @@ validateRoutes.post(
       // Build lookup maps
       const eventMap = new Map(events.map((e) => [e.id, e]));
       const arcMap = new Map(arcs.map((a) => [a.id, a]));
+
+      // The entities' own fields, as every write judges them
+      if (runAllChecks || checks.includes('data')) {
+        const seen = new Set<string>();
+        for (const [entityType, entities, required, limited] of [
+          ['event', events, ['description', 'actor', 'target'], ['description', 'actor', 'target']],
+          ['arc', arcs, ['name'], ['name', 'description']],
+        ] as const) {
+          for (const entity of entities) {
+            const repeated = entity.id !== undefined && entity.id !== null && seen.has(entity.id);
+            seen.add(entity.id);
+            const { refused, writeOnly } = fieldProblems(entity, required, limited);
+            for (const message of [...refused, ...(repeated ? [`The id "${entity.id}" is used more than once`] : [])]) {
+              response.errors.data.push({ type: 'data', entityType, entityId: entity.id, message });
+            }
+            // An import takes these, as an older version stored them.
+            for (const message of writeOnly) {
+              response.warnings.push({ type: 'data', entityType, entityId: entity.id, message });
+            }
+          }
+        }
+        // An import renames a link whose id another link has, but not one an event or an arc has.
+        for (const link of relationships) {
+          if (link.id === undefined || !seen.has(link.id)) continue;
+          response.errors.data.push({
+            type: 'data',
+            entityType: 'relationship',
+            entityId: link.id,
+            message: `The id "${link.id}" is used by an event or an arc`,
+          });
+        }
+      }
+
+      // Where each event does not fit the arcs it names, by the rule of every write
+      const when = momentText(calendar);
+      const misplaced = events.flatMap((event) =>
+        placementProblems(placedEvent(event), (id) => {
+          const arc = arcMap.get(id);
+          return arc && arcSpan(arc);
+        })
+      );
 
       // Temporal validation
       if (runAllChecks || checks.includes('temporal')) {
@@ -229,7 +382,20 @@ validateRoutes.post(
           }
         }
 
+        // An event placed in an arc lies within it
+        for (const problem of misplaced) {
+          if (problem.kind !== 'outside') continue;
+          response.errors.temporal.push({
+            type: 'temporal',
+            entityType: 'event',
+            entityId: problem.event.id,
+            message: placementMessage(problem, when),
+            details: { arcId: problem.arcId },
+          });
+        }
+
         // Validate arc time ranges
+        const looped = arcsInLoops(arcs);
         for (const arc of arcs) {
           const startTime = bodyInstant(arc.start_time, calendar);
           const endTime = bodyInstant(arc.end_time, calendar, 'end');
@@ -263,9 +429,18 @@ validateRoutes.post(
             });
           }
 
-          // Check parent arc containment
-          if (arc.parent_arc_id) {
-            const parentArc = arcMap.get(arc.parent_arc_id);
+          // Check the parents and the levels, by the importer's rules
+          const parentId = parentOf(arc);
+          for (const message of [
+            ...(looped.has(arc.id) ? ['Arc is its own ancestor'] : []),
+            ...[levelProblem(arc, parentId === undefined ? undefined : arcMap.get(parentId))].filter(
+              (text) => text !== undefined
+            ),
+          ]) {
+            response.errors.temporal.push({ type: 'temporal', entityType: 'arc', entityId: arc.id, message });
+          }
+          if (parentId !== undefined) {
+            const parentArc = arcMap.get(parentId);
             if (parentArc) {
               const parentStart = bodyInstant(parentArc.start_time, calendar);
               const parentEnd = bodyInstant(parentArc.end_time, calendar, 'end');
@@ -303,6 +478,16 @@ validateRoutes.post(
               message: 'Event cannot cause itself',
             });
             continue;
+          }
+
+          for (const message of [...scoreProblems(rel), ...typeProblems(rel)]) {
+            response.errors.causal.push({
+              type: 'causal',
+              relationshipId: rel.id,
+              causeEventId: rel.cause_event_id,
+              effectEventId: rel.effect_event_id,
+              message,
+            });
           }
 
           // Temporal causality check (the cause may not follow the effect)
@@ -343,7 +528,8 @@ validateRoutes.post(
       if (runAllChecks || checks.includes('referential')) {
         // Check relationship references
         for (const rel of relationships) {
-          if (!eventMap.has(rel.cause_event_id)) {
+          // An end in another graph is that graph's to answer for
+          if (!rel.causeGraphId && !eventMap.has(rel.cause_event_id)) {
             response.errors.referential.push({
               type: 'referential',
               entityType: 'relationship',
@@ -354,7 +540,7 @@ validateRoutes.post(
             });
           }
 
-          if (!eventMap.has(rel.effect_event_id)) {
+          if (!rel.effectGraphId && !eventMap.has(rel.effect_event_id)) {
             response.errors.referential.push({
               type: 'referential',
               entityType: 'relationship',
@@ -366,16 +552,29 @@ validateRoutes.post(
           }
         }
 
+        // Check the arcs events are placed in: an import takes an event
+        // without an arc that is not there, so it is worth saying, no more
+        for (const problem of misplaced) {
+          if (problem.kind !== 'missing') continue;
+          response.warnings.push({
+            type: 'referential',
+            entityType: 'event',
+            entityId: problem.event.id,
+            message: placementMessage(problem, when),
+          });
+        }
+
         // Check arc parent references
         for (const arc of arcs) {
-          if (arc.parent_arc_id && !arcMap.has(arc.parent_arc_id)) {
+          const parentId = parentOf(arc);
+          if (parentId !== undefined && !arcMap.has(parentId)) {
             response.errors.referential.push({
               type: 'referential',
               entityType: 'arc',
               entityId: arc.id,
-              referencedId: arc.parent_arc_id,
+              referencedId: parentId,
               referencedType: 'arc',
-              message: `Parent arc not found: ${arc.parent_arc_id}`,
+              message: `Parent arc not found: ${parentId}`,
             });
           }
         }
@@ -409,7 +608,8 @@ validateRoutes.post(
       response.valid =
         response.errors.temporal.length === 0 &&
         response.errors.causal.length === 0 &&
-        response.errors.referential.length === 0;
+        response.errors.referential.length === 0 &&
+        response.errors.data.length === 0;
 
       res.json(response);
     } catch (error) {
@@ -443,12 +643,7 @@ validateRoutes.post(
         given
       );
     }
-    for (const kind of ['events', 'arcs', 'relationships'] as const) {
-      const list = (given as Record<string, unknown>)[kind];
-      if (list !== undefined && !Array.isArray(list)) {
-        throw new ValidationError(`additions.${kind} must be an array`, `additions.${kind}`, list);
-      }
-    }
+    assertLists(given as Record<string, unknown>, 'additions.');
     try {
       const request = req.body as IncrementalValidationRequest;
 
@@ -485,7 +680,42 @@ validateRoutes.post(
       // Read and check against the graph this request is scoped to. The scoped
       // repositories are bound to that graph's store, so no lookup can cross a
       // graph boundary even for a duplicate id that exists elsewhere.
-      const { eventRepository, arcRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const { eventRepository, arcRepository, causalService } = await req.container.graphScopedRepositories(
+        requireGraphId(req)
+      );
+      const when = momentText(calendar);
+
+      // The arcs additions name: an added one, else the graph's.
+      const spans = new Map<string, ArcSpan | null>();
+      const named = new Map<string, { name?: unknown; level?: unknown } | null>();
+      const readSpan = async (id: string): Promise<void> => {
+        if (spans.has(id)) return;
+        const arc = additions.arcs?.find((a) => a.id === id) ?? (await arcRepository.findById(id));
+        spans.set(id, arc ? arcSpan(arc) : null);
+        named.set(id, arc);
+      };
+      const givenIds = new Set<string>();
+      const repeatedId = (id: unknown): string[] => {
+        if (typeof id !== 'string' || id === '') return [];
+        const repeated = givenIds.has(id);
+        givenIds.add(id);
+        return repeated ? [`The id "${id}" is used more than once`] : [];
+      };
+      // The ids the graph has for its other kinds: an id is one record's, whatever its kind.
+      const { graphRepository } = req.container;
+      const kinds = ['event', 'arc', 'relationship', 'pressure'] as const;
+      const taken = await Promise.all(
+        kinds.map(async (kind) => ({
+          kind,
+          ids: new Set(await graphRepository.getHeadIds(requireGraphId(req), kind)),
+        }))
+      );
+      const usedByAnother = (id: unknown, own: (typeof kinds)[number]): string[] =>
+        typeof id === 'string'
+          ? taken
+              .filter(({ kind, ids }) => kind !== own && ids.has(id))
+              .map(({ kind }) => `The id "${id}" is already used by ${KIND_NAMES[kind]} of the graph`)
+          : [];
 
       // Check for event conflicts
       if (additions.events) {
@@ -493,11 +723,12 @@ validateRoutes.post(
 
         for (const event of additions.events) {
           // What POST /api/events would refuse: a missing field, or text over its limit.
-          const missing = (['description', 'actor', 'target', 'timestamp'] as const).filter((field) => !event[field]);
-          const problems = [
-            ...(missing.length > 0 ? [`Missing required fields: ${missing.join(', ')}`] : []),
-            ...overTextLimits(event as unknown as Record<string, unknown>, ['description', 'actor', 'target']),
-          ];
+          const { refused, writeOnly } = fieldProblems(
+            event,
+            ['description', 'actor', 'target', 'timestamp'],
+            ['description', 'actor', 'target']
+          );
+          const problems = [...refused, ...writeOnly, ...repeatedId(event.id), ...usedByAnother(event.id, 'event')];
           for (const message of problems) {
             response.conflicts.push({
               type: 'invalid_data',
@@ -536,17 +767,39 @@ validateRoutes.post(
               response.valid = false;
             }
           }
+
+          // The arcs it is placed in hold its date
+          const placed = placedEvent(event);
+          for (const id of placed.arcs) await readSpan(id);
+          for (const problem of placementProblems(placed, (id) => spans.get(id))) {
+            response.conflicts.push({
+              type: problem.kind === 'missing' ? 'missing_reference' : 'temporal_containment',
+              entityType: 'event',
+              entityId: event.id || 'new',
+              message: placementMessage(problem, when),
+            });
+            response.valid = false;
+          }
         }
       }
 
       // Check for arc conflicts
       if (additions.arcs) {
         response.wouldCreate.arcs = additions.arcs.length;
+        const looped = arcsInLoops(additions.arcs);
 
         for (const arc of additions.arcs) {
+          const { refused, writeOnly } = fieldProblems(arc, ['name'], ['name', 'description']);
+          const parent = parentOf(arc);
+          if (parent !== undefined) await readSpan(parent);
+          const level = levelProblem(arc, parent === undefined ? undefined : (named.get(parent) ?? undefined));
           for (const message of [
-            ...(!arc.name ? ['Missing required field: name'] : []),
-            ...overTextLimits(arc as unknown as Record<string, unknown>, ['name', 'description']),
+            ...refused,
+            ...writeOnly,
+            ...repeatedId(arc.id),
+            ...usedByAnother(arc.id, 'arc'),
+            ...(looped.has(arc.id) ? ['Arc is its own ancestor'] : []),
+            ...(level === undefined ? [] : [level]),
           ]) {
             response.conflicts.push({ type: 'invalid_data', entityType: 'arc', entityId: arc.id || 'new', message });
             response.valid = false;
@@ -590,16 +843,26 @@ validateRoutes.post(
           }
 
           // Check parent arc exists
-          if (arc.parent_arc_id) {
-            const parentExists = await arcRepository.findById(arc.parent_arc_id);
-            const parentInAdditions = additions.arcs.some((a) => a.id === arc.parent_arc_id);
+          const parentId = parentOf(arc);
+          if (parentId !== undefined) {
+            await readSpan(parentId);
+            const parent = spans.get(parentId);
+            if (parent && [start, end].some((at) => distanceOutside(at, parent) !== 0n)) {
+              response.conflicts.push({
+                type: 'temporal_containment',
+                entityType: 'arc',
+                entityId: arc.id || 'new',
+                message: `Arc "${arc.name}" (${when(start)} to ${when(end)}) does not lie within its parent "${parent.name}" (${when(parent.start)} to ${when(parent.end)})`,
+              });
+              response.valid = false;
+            }
 
-            if (!parentExists && !parentInAdditions) {
+            if (!parent) {
               response.conflicts.push({
                 type: 'missing_reference',
                 entityType: 'arc',
                 entityId: arc.id || 'new',
-                message: `Parent arc not found: ${arc.parent_arc_id}`,
+                message: `Parent arc not found: ${parentId}`,
               });
               response.valid = false;
             }
@@ -610,6 +873,15 @@ validateRoutes.post(
       // Check for relationship conflicts
       if (additions.relationships) {
         response.wouldCreate.relationships = additions.relationships.length;
+        // Each event's direct effects, in the graph and among the additions so
+        // far: a link back to where it came from closes a loop.
+        const effects = new Map<string, string[]>();
+        const joins = (link: { cause_event_id: string; effect_event_id: string }): void => {
+          const from = effects.get(link.cause_event_id);
+          if (from) from.push(link.effect_event_id);
+          else effects.set(link.cause_event_id, [link.effect_event_id]);
+        };
+        if (additions.relationships.length > 0) (await causalService.getAllRelationships()).forEach(joins);
 
         for (const rel of additions.relationships) {
           // What a write would refuse (#86): no evidence, an unknown type, a
@@ -617,11 +889,11 @@ validateRoutes.post(
           const linkProblems = [
             ...(!hasLinkEvidence(rel.evidence) ? [LINK_EVIDENCE_REQUIRED] : []),
             ...(readLinkType(rel.relationship_type) === undefined ? [LINK_TYPE_MESSAGE] : []),
-            ...(rel.weight !== undefined && !isScore(rel.weight) ? ['weight must be a number between 0 and 1'] : []),
-            ...(rel.confidence !== undefined && !isScore(rel.confidence)
-              ? ['confidence must be a number between 0 and 1']
-              : []),
+            ...scoreProblems(rel),
+            ...(rel.cause_event_id === rel.effect_event_id ? ['An event cannot be causally related to itself'] : []),
             ...overTextLimits(rel as unknown as Record<string, unknown>, ['evidence']),
+            ...repeatedId(rel.id),
+            ...usedByAnother(rel.id, 'relationship'),
           ];
           for (const message of linkProblems) {
             response.conflicts.push({ type: 'invalid_data', entityType: 'relationship', entityId: 'new', message });
@@ -674,7 +946,19 @@ validateRoutes.post(
               message: `Cause event ${rel.cause_event_id} occurs after effect event ${rel.effect_event_id}`,
             });
             response.valid = false;
+          } else if (
+            rel.cause_event_id !== rel.effect_event_id &&
+            leadsTo(effects, rel.effect_event_id, rel.cause_event_id)
+          ) {
+            response.conflicts.push({
+              type: 'causal_cycle',
+              entityType: 'relationship',
+              entityId: 'new',
+              message: `A link from ${rel.cause_event_id} to ${rel.effect_event_id} would close a loop of causes`,
+            });
+            response.valid = false;
           }
+          joins(rel);
         }
       }
 
@@ -687,6 +971,22 @@ validateRoutes.post(
 );
 
 // Helper functions
+
+/** Whether links lead from one event to another. */
+function leadsTo(effects: ReadonlyMap<string, readonly string[]>, from: string, to: string): boolean {
+  const seen = new Set([from]);
+  const next = [from];
+  for (let id = next.pop(); id !== undefined; id = next.pop()) {
+    if (id === to) return true;
+    for (const effect of effects.get(id) ?? []) {
+      if (!seen.has(effect)) {
+        seen.add(effect);
+        next.push(effect);
+      }
+    }
+  }
+  return false;
+}
 
 function detectCircularDependencies(
   relationships: Array<{ cause_event_id: string; effect_event_id: string }>
@@ -763,9 +1063,7 @@ function suggestArcs(events: IEvent[]): SuggestedArc[] {
   if (events.length < 3) return suggestions;
 
   // Sort events by timestamp
-  const sortedEvents = [...events].sort((a, b) =>
-    compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
-  );
+  const sortedEvents = [...events].sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)));
 
   // Simple clustering by time proximity (events within 30 days)
   const clusters: IEvent[][] = [];
@@ -773,8 +1071,7 @@ function suggestArcs(events: IEvent[]): SuggestedArc[] {
 
   for (let i = 1; i < sortedEvents.length; i++) {
     const daysDiff =
-      msApart(queryInstant(sortedEvents[i - 1].timestamp), queryInstant(sortedEvents[i].timestamp)) /
-      (1000 * 60 * 60 * 24);
+      msApart(toInstant(sortedEvents[i - 1].timestamp), toInstant(sortedEvents[i].timestamp)) / (1000 * 60 * 60 * 24);
 
     if (daysDiff <= 30) {
       currentCluster.push(sortedEvents[i]);
@@ -792,8 +1089,8 @@ function suggestArcs(events: IEvent[]): SuggestedArc[] {
 
   // Create arc suggestions for clusters
   for (const cluster of clusters) {
-    const startTime = queryInstant(cluster[0].timestamp).toISOString();
-    const endTime = queryInstant(cluster[cluster.length - 1].timestamp).toISOString();
+    const startTime = toInstant(cluster[0].timestamp).toISOString();
+    const endTime = toInstant(cluster[cluster.length - 1].timestamp).toISOString();
 
     suggestions.push({
       name: `Event cluster (${cluster.length} events)`,
@@ -821,9 +1118,7 @@ function suggestRelationships(
   const existingPairs = new Set(existingRelationships.map((r) => `${r.cause_event_id}->${r.effect_event_id}`));
 
   // Sort events by timestamp
-  const sortedEvents = [...events].sort((a, b) =>
-    compareInstants(queryInstant(a.timestamp), queryInstant(b.timestamp))
-  );
+  const sortedEvents = [...events].sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)));
 
   // Suggest relationships between consecutive events by same actor
   const eventsByActor = new Map<string, IEvent[]>();

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient } from '@/services/api'
 import { useRollbackGraph, useInvalidateGraphData } from '@/hooks/useGraphs'
+import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
 import type {
   GraphCalendar,
@@ -506,6 +507,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     }
   }, [replacedVersion, rollback, targetGraphId, onRestored])
 
+  // The server asks this of a preview too.
+  const merging = useKeyAccess('write:graphs')
   const busy = phase === 'analyzing' || phase === 'committing' || restoreState === 'restoring'
   // A preview writes nothing, so it can be walked away from; a merge or a
   // restore in flight cannot, or its outcome would never be shown.
@@ -541,13 +544,14 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         onClick={analyze}
         disabled={busy || !targetGraphId || !sourceGraphId}
         className={PRIMARY_BUTTON}
+        {...gated(merging)}
       >
         {phase === 'analyzing' ? 'Previewing…' : refused ? 'Try again' : 'Preview merge'}
       </button>
     )
   } else if (phase === 'review' && blockedWithoutConflicts) {
     footerPrimary = (
-      <button type="button" onClick={analyze} className={PRIMARY_BUTTON}>
+      <button type="button" onClick={analyze} className={PRIMARY_BUTTON} {...gated(merging)}>
         Preview again
       </button>
     )
@@ -558,6 +562,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         onClick={commit}
         disabled={unresolvedCount > 0 || busy || anomalies.length > 0}
         className={PRIMARY_BUTTON}
+        {...gated(merging)}
       >
         {phase === 'committing' ? 'Merging…' : 'Merge branch'}
       </button>
@@ -905,6 +910,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                       type="button"
                       onClick={() => setRestoreState('confirming')}
                       className={SECONDARY_BUTTON}
+                      {...gated(merging)}
                     >
                       Restore version {replacedVersion}
                     </button>
@@ -935,6 +941,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                           onClick={restore}
                           disabled={restoreState === 'restoring'}
                           className={PRIMARY_BUTTON}
+                          {...gated(merging)}
                         >
                           {restoreState === 'restoring'
                             ? 'Restoring…'

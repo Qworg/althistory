@@ -16,6 +16,7 @@ import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { ImportService, type ImportMode, type ImportServiceConfig } from '@/services/ImportService';
 import type { AlthistoryExport } from '@/services/ExportService';
 import type { VersionRepository } from '@/repositories/VersionRepository';
+import { forgetGraphWrites } from '@/utils/graphWriteLock';
 
 const MODES: ImportMode[] = ['create-new', 'merge', 'replace'];
 
@@ -49,6 +50,7 @@ describe('an import job that is cancelled, or whose server dies', () => {
     container.jobService.stop();
     container.jobRepository.stop();
     container.rateLimitService.stop();
+    forgetGraphWrites();
     await boot();
     service = await makeService();
   };

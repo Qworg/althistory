@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { UseMutationResult } from '@tanstack/react-query'
+import { setBrowserKey } from '@/test/browserKey'
 import { ImportWizard } from './ImportWizard'
 import {
   useValidateImport,
@@ -444,6 +445,17 @@ describe('ImportWizard', () => {
       // Checked, not yet previewed: the user continues when ready.
       expect(mockPreviewMutation.mutateAsync).not.toHaveBeenCalled()
       expect(screen.getByRole('radio', { name: 'Merged into this graph' })).toBeChecked()
+    })
+
+    it('starts at a merge for a key limited to certain graphs, which could not open a new one (#178)', async () => {
+      setBrowserKey(['import'], { allowedGraphs: ['graph-1'] })
+      renderComponent({ targetGraphId: 'graph-1' })
+      await paste()
+      expect(mockValidateMutation.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ mode: 'merge' }))
+      expect(screen.getByRole('radio', { name: 'Merged into this graph' })).toBeChecked()
+      expect(screen.getByRole('radio', { name: 'As a new graph' })).toBeDisabled()
+      expect(screen.getByText(/is limited to certain graphs/)).toBeInTheDocument()
+      setBrowserKey(null)
     })
 
     it('drops the answer to a check that a later change of mode has replaced', async () => {

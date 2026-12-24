@@ -1,5 +1,6 @@
 import { useCallback, useState, useEffect, useContext, useMemo, useRef } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
+import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'
 import { useEvents } from '@/hooks/useAPI'
 import { type DateEntryRead, type DatePrecision, dateCalendarOf, datePrecisionOf, formatDateEntry, readDateEntry, compareInstants, toAxisTime, toInstant, worldBoundExamples } from '@althistory/calendar'
@@ -12,7 +13,7 @@ import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { EventLiveValues } from './EventLiveValues'
 import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
-import { causalOrderRefusal } from './eventDetailModalUtils'
+import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 import { describeWriteFailure } from '@/services/failureText'
 
 /** The fields checked on save, in the order they appear (and are focused). */
@@ -318,6 +319,8 @@ export function EventDetailModal({
   linkCount,
   className = ''
 }: EventDetailModalProps) {
+  // A new event's cause is a link of its own.
+  const linking = useKeyAccess('write:relationships')
   const openedOn = useBoundGraphId(isOpen)
   const boundGraphId = graphId ?? openedOn
   const [formData, setFormData] = useState<EventFormData>(EMPTY_FORM)
@@ -475,7 +478,7 @@ export function EventDetailModal({
 
     // A cause is a link, and a link says why: refused here, before the event is
     // made, so the event is never created and then its link refused.
-    if (!event && formData.causeId && !formData.causeEvidence.trim()) {
+    if (!event && linking.allowed && formData.causeId && !formData.causeEvidence.trim()) {
       newErrors['cause-evidence'] = 'Evidence is required: say why that event caused this one.'
     }
 
@@ -538,13 +541,14 @@ export function EventDetailModal({
       }
       const extras: EventSaveExtras | undefined = event
         ? metadataChanged ? { metadataPatch: patch } : undefined
-        : formData.causeId ? { cause: { eventId: formData.causeId, type: formData.causeType, evidence: formData.causeEvidence.trim() } } : undefined
+        : formData.causeId && linking.allowed ? { cause: { eventId: formData.causeId, type: formData.causeType, evidence: formData.causeEvidence.trim() } } : undefined
       await (extras ? onSave(eventData, extras) : onSave(eventData))
       onClose()
     } catch (error) {
       console.error('Failed to save event:', error)
       // A date refused for the event's causal links says why, on the date field (#59).
       const refusal = causalOrderRefusal(error)
+      const outside = outsideArcRefusal(error)
       const status = (error as { status?: unknown } | null)?.status
       if (event && status === 404) {
         // Its notice says so.
@@ -556,9 +560,11 @@ export function EventDetailModal({
       setErrors(
         refusal
           ? { submit: 'The event was not saved: its new date conflicts with one of its causal links.', timestamp: refusal }
-          : reason
-            ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
-            : {}
+          : outside
+            ? { submit: 'The event was not saved: its date is outside its arc.', timestamp: outside }
+            : reason
+              ? { submit: `The event could not be saved: ${reason} Your changes are still here.` }
+              : {}
       )
     } finally {
       setIsLoading(false)
@@ -815,7 +821,7 @@ export function EventDetailModal({
           </div>
 
           {/* What caused it: a new event can be linked to its cause as it is made */}
-          {!event && hasQueryClient && (
+          {!event && hasQueryClient && linking.allowed && (
             <CausePicker
               causeId={formData.causeId}
               causeType={formData.causeType}
@@ -828,6 +834,13 @@ export function EventDetailModal({
                 if (errors['cause-evidence'] && causeEvidence.trim()) setErrors((prev) => ({ ...prev, 'cause-evidence': '' }))
               }}
             />
+          )}
+
+          {/* The key lost the right to link while the form was open. */}
+          {!event && !linking.allowed && formData.causeId && (
+            <p role="status" className="rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink-secondary">
+              The event will be saved without the cause you chose. {linking.reason}
+            </p>
           )}
 
           {/* Related Information */}

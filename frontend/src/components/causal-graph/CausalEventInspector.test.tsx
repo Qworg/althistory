@@ -1,3 +1,4 @@
+import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi } from 'vitest'
 import { fireEvent, screen, within } from '@testing-library/react'
 import { renderWithProviders } from '@/test/utils'
@@ -86,5 +87,26 @@ describe('CausalEventInspector', () => {
     expect(screen.getByText('No recorded causes.')).toBeInTheDocument()
     expect(screen.getByText('No recorded effects.')).toBeInTheDocument()
     expect(screen.queryByText(/not shown/)).toBeNull()
+  })
+})
+
+describe('CausalEventInspector with a key that may only read (#178)', () => {
+  it('holds back editing the event and its links', () => {
+    setBrowserKey(READS)
+    const onEdit = vi.fn()
+    const onEditLink = vi.fn()
+    const onDeleteLink = vi.fn()
+    const a = event('a', 'Cause')
+    const b = event('b', 'Effect')
+    renderWithProviders(
+      <CausalEventInspector event={a} events={[a, b]} relationships={[link('l', 'a', 'b')]} onSelectEvent={vi.fn()} onEdit={onEdit} onEditLink={onEditLink} onDeleteLink={onDeleteLink} />
+    )
+    const heldBack = screen.getAllByRole('button').filter((button) => button.getAttribute('aria-disabled') === 'true')
+    expect(heldBack).toHaveLength(3)
+    heldBack.forEach((button) => fireEvent.click(button))
+    expect(onEdit).not.toHaveBeenCalled()
+    expect(onEditLink).not.toHaveBeenCalled()
+    expect(onDeleteLink).not.toHaveBeenCalled()
+    setBrowserKey(null)
   })
 })

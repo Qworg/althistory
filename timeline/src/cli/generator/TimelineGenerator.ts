@@ -8,6 +8,8 @@
  * Pass 5: Integrity verification pass ensuring temporal constraints and DAG acyclicity
  */
 
+import { arcSpan, distanceOutside } from '@/services/entityRules';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -293,6 +295,11 @@ function lowerFirst(text: string): string {
 export function parseTimeWindow(value: string, calendar?: WorldCalendarSet): { start: number; end: number } {
   const { start, end } = parseTimeWindowExact(value, calendar);
   return { start: Number(start), end: Number(end) };
+}
+
+/** The arc a generated event is recorded in: the one made to hold it, when its date is within that arc. */
+function inArc(arc: Arc, timestamp: string): { arcId?: string } {
+  return distanceOutside(toInstant(timestamp), arcSpan(arc)) === 0n ? { arcId: arc.id } : {};
 }
 
 /**
@@ -1044,7 +1051,12 @@ export class TimelineGenerator {
         timestamp: toInstant(e.timestamp),
         actor: e.actor,
         target: e.target,
-        metadata: { ...dateMetadataOf(e), importance: e.importance, generationSource: source, arcId: arc.id },
+        metadata: {
+          ...dateMetadataOf(e),
+          importance: e.importance,
+          generationSource: source,
+          ...inArc(arc, e.timestamp),
+        },
       });
       try {
         await container.graphWriteVersioningService.recordEvent(branchedGraphId, created, 'create');
@@ -1166,7 +1178,11 @@ export class TimelineGenerator {
    * version, so the branch can be rolled back to the full copy. Returns how
    * many events went.
    */
-  private async dropLaterHistory(container: Container, graphId: string, pivot: Event): Promise<number> {
+  private dropLaterHistory(container: Container, graphId: string, pivot: Event): Promise<number> {
+    return withGraphWrite(graphId, () => this.dropLaterHistoryNow(container, graphId, pivot));
+  }
+
+  private async dropLaterHistoryNow(container: Container, graphId: string, pivot: Event): Promise<number> {
     const scoped = await container.graphScopedRepositories(graphId);
     const later = (await scoped.eventRepository.findAll()).filter(
       (e) => compareInstants(e.timestamp, pivot.timestamp) > 0
@@ -1366,59 +1382,82 @@ export class TimelineGenerator {
     run.checkpoint();
     // The expansion lies within the arc it belongs to: a window that spills
     // over it is cut to it, and one that does not meet it stands alone.
-    let expansionStart = instantOfAxisTime(windowStart) ?? new Date(NaN);
-    let expansionEnd = instantOfAxisTime(windowEnd) ?? new Date(NaN);
-    let expansionParent = parentArc;
-    if (expansionParent) {
-      if (compareInstants(expansionStart, expansionParent.start_time) < 0) expansionStart = expansionParent.start_time;
-      if (compareInstants(expansionEnd, expansionParent.end_time) > 0) expansionEnd = expansionParent.end_time;
-      if (compareInstants(expansionStart, expansionEnd) >= 0) {
-        expansionParent = null;
-        expansionStart = instantOfAxisTime(windowStart) ?? new Date(NaN);
-        expansionEnd = instantOfAxisTime(windowEnd) ?? new Date(NaN);
+    const [windowFrom, windowTo] = [windowStart, windowEnd].map((at) => instantOfAxisTime(at) ?? new Date(NaN)) as [
+      Date,
+      Date,
+    ];
+    // A run cancelled while it waits for the graph stops there, not when its turn comes.
+    const inTurn = <T>(write: () => Promise<T>): Promise<T> =>
+      withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+        run.checkpoint();
+        throw error;
+      });
+    const createdArc = await inTurn(async () => {
+      let expansionStart = windowFrom;
+      let expansionEnd = windowTo;
+      // Read again in this turn: another write may have moved or deleted it.
+      let expansionParent = parentArc ? await scoped.arcRepository.findById(parentArc.id) : null;
+      if (parentArc && !expansionParent) {
+        throw new Error(`The arc "${parentArc.name}" was deleted while it was being expanded; nothing was written`);
       }
-    }
-    const createdArc = await scoped.arcRepository.create({
-      name: expansionArcName,
-      description: expansionParent
-        ? `Sub-arc of ${expansionParent.name} holding ${count} interpolated events`
-        : `Arc holding ${count} interpolated events`,
-      start_time: expansionStart,
-      end_time: expansionEnd,
-      level: expansionParent ? expansionParent.level + 1 : 0,
-      metadata: expansionParent ? { parentArcId: expansionParent.id } : {},
+      if (expansionParent) {
+        if (compareInstants(expansionStart, expansionParent.start_time) < 0)
+          expansionStart = expansionParent.start_time;
+        if (compareInstants(expansionEnd, expansionParent.end_time) > 0) expansionEnd = expansionParent.end_time;
+        if (compareInstants(expansionStart, expansionEnd) >= 0) {
+          expansionParent = null;
+          expansionStart = windowFrom;
+          expansionEnd = windowTo;
+        }
+      }
+      const made = await scoped.arcRepository.create({
+        name: expansionArcName,
+        description: expansionParent
+          ? `Sub-arc of ${expansionParent.name} holding ${count} interpolated events`
+          : `Arc holding ${count} interpolated events`,
+        start_time: expansionStart,
+        end_time: expansionEnd,
+        level: expansionParent ? expansionParent.level + 1 : 0,
+        metadata: expansionParent ? { parentArcId: expansionParent.id } : {},
+      });
+      // Recorded in the graph's history, like everything else the generator
+      // writes: a merge or rollback rebuilds the live store from that history,
+      // and an unrecorded expansion vanished from the graph.
+      try {
+        await container.graphWriteVersioningService.recordArc(options.graphId, made, 'create');
+      } catch {
+        // Best effort
+      }
+      return made;
     });
-    // Recorded in the graph's history, like everything else the generator
-    // writes: a merge or rollback rebuilds the live store from that history,
-    // and an unrecorded expansion vanished from the graph.
-    try {
-      await container.graphWriteVersioningService.recordArc(options.graphId, createdArc, 'create');
-    } catch {
-      // Best effort
-    }
     run.written.arcs += 1;
     run.report('arcs', 'Wrote the expansion arc');
 
     const createdEvents: EventDto[] = [];
     for (const e of intermediateEvents) {
       run.checkpoint();
-      const created = await scoped.eventRepository.create({
-        description: e.description,
-        timestamp: toInstant(e.timestamp),
-        actor: e.actor,
-        target: e.target,
-        metadata: {
-          ...dateMetadataOf(e),
-          importance: e.importance,
-          generationSource: 'template',
-          arcId: createdArc.id,
-        },
+      const created = await inTurn(async () => {
+        // The arc as it is now: an event is not put in one that has been deleted or moved away.
+        const arc = await scoped.arcRepository.findById(createdArc.id);
+        const made = await scoped.eventRepository.create({
+          description: e.description,
+          timestamp: toInstant(e.timestamp),
+          actor: e.actor,
+          target: e.target,
+          metadata: {
+            ...dateMetadataOf(e),
+            importance: e.importance,
+            generationSource: 'template',
+            ...(arc ? inArc(arc, e.timestamp) : {}),
+          },
+        });
+        try {
+          await container.graphWriteVersioningService.recordEvent(options.graphId, made, 'create');
+        } catch {
+          // Best effort
+        }
+        return made;
       });
-      try {
-        await container.graphWriteVersioningService.recordEvent(options.graphId, created, 'create');
-      } catch {
-        // Best effort
-      }
       createdEvents.push({
         id: created.id,
         graphId: options.graphId,

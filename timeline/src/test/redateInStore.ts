@@ -17,3 +17,17 @@ export async function redateInStore(graphId: string, eventId: string, iso: strin
   if (!updated) throw new Error(`No event ${eventId} in graph ${graphId}`);
   await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update');
 }
+
+/**
+ * Name an arc for an event in its graph's stores directly, whether or not the
+ * graph holds the arc or the event lies in it: the state a graph written
+ * before that was refused can still hold.
+ */
+export async function placeInStore(graphId: string, eventId: string, arcId: string): Promise<void> {
+  const container = getContainer();
+  const scoped = await container.graphScopedRepositories(graphId);
+  const event = await scoped.eventRepository.findById(eventId);
+  const updated = event && (await scoped.eventRepository.update(eventId, { metadata: { ...event.metadata, arcId } }));
+  if (!updated) throw new Error(`No event ${eventId} in graph ${graphId}`);
+  await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update');
+}

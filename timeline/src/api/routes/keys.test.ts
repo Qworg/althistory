@@ -44,6 +44,7 @@ vi.mock('@/api/middleware', async () => {
           hasPermission: (p: Permission) => permissions.includes(p),
           hasAnyPermission: () => true,
           canAccessGraph: () => true,
+          allowedGraphs: '*',
           rateLimit: { requestsPerMinute: 60, requestsPerHour: 1000, requestsPerDay: 10000 },
           toJSON: () => ({
             id: 'test-key-id',
@@ -148,6 +149,7 @@ describe('Keys Routes', () => {
       req.startTime = Date.now();
       // Inject mock auth service into container
       req.container = {
+        graphRepository: { findById: async (id: string) => ({ id }) },
         authService: mockAuthService,
         rateLimitService: mockRateLimitService,
         generationJobService: { cancelOwnedBy: mockCancelOwnedBy },
@@ -452,14 +454,18 @@ describe('Keys Routes', () => {
       expect(mockAuthService.updateApiKey).not.toHaveBeenCalled();
     });
 
-    it('passes only the fields a key has to the update', async () => {
-      await request(app)
+    it.each([
+      ['another field beside a good one', { allowedGraphs: ['g1'], keyHash: 'chosen', id: 'other' }, /keyHash, id/],
+      ['a mistyped expiry', { expireAt: '2999-01-01T00:00:00Z' }, /expireAt/],
+      ['nothing at all', {}, /at least one/],
+    ])('refuses an update with %s, naming it (#178)', async (_label, fields, message) => {
+      const response = await request(app)
         .put('/api/keys/test-key-id')
         .set('X-API-Key', 'valid-admin-key')
-        .send({ allowedGraphs: ['g1'], keyHash: 'chosen', id: 'other' })
-        .expect(200);
-
-      expect(mockAuthService.updateApiKey).toHaveBeenCalledWith('test-key-id', { allowedGraphs: ['g1'] });
+        .send(fields)
+        .expect(400);
+      expect(response.body.error.message).toMatch(message);
+      expect(mockAuthService.updateApiKey).not.toHaveBeenCalled();
     });
   });
 
