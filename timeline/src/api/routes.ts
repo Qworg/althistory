@@ -22,6 +22,7 @@ import { buildOpenApiDocument } from './openapi/document';
 import { uniqueRoutes } from './openapi/routeInventory';
 import { mountApi } from './openapi/mounts';
 import { attributeChanges } from './changeAttribution';
+import { createLLMClient } from '../services/llm';
 
 /**
  * Main API router
@@ -134,6 +135,8 @@ apiRouter.get('/health', (_req, res) => {
     status: 'ok',
     timestamp: new Date().toISOString(),
     service: 'hierarchical-temporal-graph',
+    // Whether a key for a language model is set, so a client offers only what will work.
+    languageModel: { configured: createLLMClient() !== null },
   });
 });
 

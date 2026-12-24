@@ -16,9 +16,14 @@ Written from the implementation: `timeline/src/services/ingestion/`
 
 The extractor produces *events*, not prose. Each one has a description, an
 actor, a target, a timestamp and a confidence. Nothing is invented: if the
-source does not state a date, no event is produced for it.
+source does not state a date, no event is produced for it (in a graph with
+world calendars, a sentence without one goes to the review undated).
 
 ## Extraction modes
+
+`GET /api/health` answers `languageModel.configured`: whether a provider key
+is set. Without one the app's wizard disables LLM extraction and says the rows
+were read by rules.
 
 `--mode` on the CLI's `ingest text`; `useLLM` over the API. The other ingest
 commands take no `--mode`: `ingest url` reads a Wikipedia page without a model,
@@ -55,6 +60,18 @@ refused key is reported only as refused, and the provider's own text, which
 can quote part of the key, goes to the server's log rather than to the
 result.
 
+### What the patterns read
+
+Dates written in full or as a month or a year, with `BC`, `BCE`, `AD`, `CE`,
+years below 1000 and ordinals (`3rd of March 1871`), and decades. A date that
+does not exist (`31 February 1900`) produces no event: it is listed in
+`extraction.impossibleDates`, never moved to a date that does exist. An actor
+or a target is read only when the sentence plainly names it, and is left empty
+otherwise (the article's title is not the actor of its sentences).
+`context.defaultActors` fills in only where no actor was read. The confidence
+says how sure the reader is of the date, actor and target; a row with one of
+them missing scores at most 0.5 and is not selected.
+
 ### Prose about an invented world
 
 Ingesting text into a graph with world calendars (see
@@ -63,10 +80,10 @@ Ingesting text into a graph with world calendars (see
 a date, and has it write every date that way: "the Tide War began on
 Midyear's Day, 141 AR" is read by the graph's own calendar, a month or a year
 alone ("in Thaw of 141 AR") with that precision. The review step shows and
-takes dates in the world's notation too. The patterns read only Gregorian
-dates, which an invented world does not use: in a graph with world
-calendars they date nothing, and every sentence goes to the review undated,
-for the reviewer to date in the world's notation. For a world, use `llm`.
+takes dates in the world's notation too. Without a model, the patterns read
+only the world's own notation: a sentence with such a date is dated, and any
+other goes to the review undated and unselected, for the reviewer to date
+(the CLI, which has no review, counts it in `unread`).
 
 Both ingestion paths do this. The CLI's in-process ingestion (the CLI and the
 MCP server when no app is running) reads the target graph's calendar, and
@@ -159,7 +176,8 @@ The three extraction routes take an optional `context`: `defaultTimeRange`
 `instructions`. The range's ends are read as every door reads a date, in the
 calendar of the graph the optional `X-Graph-Id` header names, when it has one
 (its notation, then ISO 8601; without one, year-first text such as `1066` or
-`44 BCE` too), and an end is the last moment of what it names. Text that rule
+`44 BCE` too), and an end is the last moment of what it names. For Wikidata
+the range is part of the query, so `limit` counts rows inside it. Text that rule
 cannot read, or a range that ends before it starts, is refused with a 400
 naming the field (`context.defaultTimeRange.start`).
 
@@ -185,7 +203,9 @@ plus `WIKIMEDIA_CONTACT` if you set it, starts at most one request every
 crawl therefore takes upwards of 20 s; ingest routes get a 5-minute budget
 (`INGEST_TIMEOUT_MS`). If Wikimedia is still refusing after the retries, the
 route answers **503** with `details.retryAfterSeconds` when Wikimedia gave one;
-a missing page is **404**.
+a missing page is **404**, an address that is not a Wikipedia article, an
+unsafe `linkFilter` or a Wikidata id that is not a `Q` number is **400**
+naming the field, and a service that cannot be reached is **502**.
 
 ### The review step
 
@@ -205,6 +225,16 @@ Unlike the CLI, the API does **not** write on extraction. It answers with an
   "validationIssues": [ "..." ]
 }
 ```
+
+Jobs are kept in `ingestion-jobs.json` in the data directory, so a review
+survives a restart of the server; they are dropped after a week, and an
+extraction that was still running when the server stopped is lost.
+
+In the approval, `approvedEventIds` (and the arc and relationship lists) says
+what to import: a list that is present is the choice, even when empty, and an
+id the job does not hold is refused. Approving nothing is refused, and the job
+stays in review. Importing an event the graph already holds (same description
+and date) succeeds with an `ALREADY_IN_GRAPH` warning.
 
 Nothing is saved until `POST /api/ingest/jobs/:id/approve`. That is
 deliberate: extraction is lossy and a human should see what the model
@@ -235,7 +265,8 @@ the provenance, use the API door.
 
 ## What ingestion does not do
 
-- It does not invent dates. An undated sentence yields no event.
+- It does not invent dates. An undated sentence yields no event (in a world
+  graph, an undated row that cannot be imported until it is dated).
 - It does not merge into an existing event. Re-ingesting the same source
   produces the same events again; see [conflict handling](#conflicts).
 - It does not run the merge validator. Two graphs combine through

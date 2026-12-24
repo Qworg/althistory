@@ -70,6 +70,21 @@ async function graphScopedCausalService(req: Request): Promise<CausalService> {
   return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
 }
 
+/**
+ * The pairs not to suggest: those the request's graph links already, either way
+ * round, and those rejected.
+ */
+export async function decidedPairs(req: Request): Promise<(causeId: string, effectId: string) => boolean> {
+  const causalService = await graphScopedCausalService(req);
+  const linked = new Set<string>();
+  for (const link of await causalService.getAllRelationships()) {
+    linked.add(pairOf(link.cause_event_id, link.effect_event_id));
+    linked.add(pairOf(link.effect_event_id, link.cause_event_id));
+  }
+  const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(requireGraphId(req));
+  return (causeId, effectId) => linked.has(pairOf(causeId, effectId)) || rejected(causeId, effectId);
+}
+
 /** A score (strength, weight, confidence): a number from 0 to 1. */
 function isScore(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -388,28 +403,20 @@ causalRoutes.get(
         );
       }
 
-      const graphId = requireGraphId(req);
       const eventRepository = await graphScopedEventRepository(req);
       if (eventId !== undefined && !(await eventRepository.findById(eventId))) {
         throw new NotFoundError(`Event with ID ${eventId} not found`, 'Event', eventId);
       }
       const events = await eventRepository.findAll();
 
-      // The pairs to leave out: those the graph links already, and those rejected.
-      const causalService = await graphScopedCausalService(req);
-      const linked = new Set<string>();
-      for (const link of await causalService.getAllRelationships()) {
-        linked.add(pairOf(link.cause_event_id, link.effect_event_id));
-        linked.add(pairOf(link.effect_event_id, link.cause_event_id));
-      }
-      const rejected = await req.container.suggestionFeedbackRepository.rejectedPairs(graphId);
+      const excluded = await decidedPairs(req);
 
       // One event's pairs are as many as the events at most; every pair of the
       // graph can be millions, so that scan has a budget.
       const ranking = req.container.inferenceService.rankCausalLinks(events, await requestCalendar(req), {
         focusEventId: eventId,
         minConfidence: parsedMinConfidence,
-        exclude: (cause, effect) => linked.has(pairOf(cause, effect)) || rejected(cause, effect),
+        exclude: excluded,
         limit: parsedOffset + parsedLimit,
         ...(eventId === undefined ? { maxPairs: SUGGESTION_PAIR_BUDGET } : {}),
       });

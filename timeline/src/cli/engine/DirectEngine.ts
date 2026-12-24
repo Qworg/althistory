@@ -55,6 +55,8 @@ import { WikidataExtractor } from '@/services/ingestion/WikidataExtractor';
 import { WebDocumentExtractor, isWikipediaUrl } from '@/services/ingestion/WebDocumentExtractor';
 import { PublicWebHttpClient } from '@/services/ingestion/publicWebHttp';
 import { mergeExtractionResults } from '@/services/ingestion/mergeExtractions';
+import { describeUnread } from '@/services/ingestion/unread';
+import { extractionMethodOf } from '@/services/ingestion/IngestionOrchestrator';
 import { FetchHttpClient, PoliteHttpClient, HttpClient } from '@/services/ingestion/http';
 import { createLLMClient, describeLLMError } from '@/services/llm';
 import { clusterEventsIntoArcs } from '../generator/arcClustering';
@@ -820,10 +822,13 @@ export class DirectEngine implements IEngine {
   ): Promise<IngestResultDto> {
     const container = await this.getInitializedContainer();
     const minConf = options.minConfidence ?? 0;
-    const events = extracted.events.filter((e) => e.confidence >= minConf);
+    // A row with no date (a world's sentence the patterns cannot date) is for a reviewer; here it is reported.
+    const dated = extracted.events.filter((e) => e.timestamp);
+    const events = dated.filter((e) => e.confidence >= minConf);
+    const unread = describeUnread(extracted);
     // The events --min-confidence removed are part of what was left out, so the report accounts for every result.
     const belowConfidence: DroppedRowCounts = {};
-    for (const e of extracted.events)
+    for (const e of dated)
       if (e.confidence < minConf) countDropped(belowConfidence, 'below-confidence', e.source.wikidataId ?? '');
     const droppedRows = mergeDroppedRows(extracted.droppedRows, describeDroppedRows(belowConfidence));
     let arcs = [...extracted.arcs];
@@ -926,6 +931,7 @@ export class DirectEngine implements IEngine {
         relationshipsCreated: creatableRelationships.length,
         dryRun: true,
         ...(droppedRows ? { droppedRows } : {}),
+        ...(unread ? { unread } : {}),
         ...(extracted.llmError ? { llmError: extracted.llmError } : {}),
         entities: {
           events: events.map((e) => ({
@@ -935,7 +941,10 @@ export class DirectEngine implements IEngine {
             timestamp: e.timestamp,
             actor: e.actor,
             target: e.target,
-            metadata: datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
+            metadata: {
+              ...datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
+              extractionMethod: extractionMethodOf(e.source.type),
+            },
           })),
           arcs: arcs.map((a) => ({
             id: a.tempId,
@@ -971,7 +980,10 @@ export class DirectEngine implements IEngine {
         actor: e.actor || 'Unknown',
         target: e.target || 'None',
         // A month or a year the text gave, and the calendar it was given in (Req 16), as the server's ingestion keeps them.
-        metadata: datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
+        metadata: {
+          ...datePrecisionMetadata({ precision: e.datePrecision ?? 'day', calendar: e.dateCalendar }),
+          extractionMethod: extractionMethodOf(e.source.type),
+        },
       });
       tempIdToRealEvent.set(e.tempId, created);
       try {
@@ -1076,6 +1088,7 @@ export class DirectEngine implements IEngine {
       },
       ...(skippedRelationships.length > 0 ? { skippedRelationships } : {}),
       ...(droppedRows ? { droppedRows } : {}),
+      ...(unread ? { unread } : {}),
       ...(extracted.llmError ? { llmError: extracted.llmError } : {}),
     };
   }
@@ -1169,7 +1182,10 @@ export class DirectEngine implements IEngine {
     }
     const patternResult = await extractor.extract({ text, useLLM: false }, context);
     if (llmError) return { ...patternResult, llmError };
-    return llmResult && llmResult.events.length > 0 ? mergeExtractionResults(patternResult, llmResult) : patternResult;
+    if (!llmResult || llmResult.events.length === 0) return patternResult;
+    // The model dates what the patterns could not: their undated rows would repeat its events.
+    const datedOnly = { ...patternResult, events: patternResult.events.filter((event) => event.timestamp) };
+    return mergeExtractionResults(datedOnly, llmResult);
   }
 
   async ingestText(graphId: string | undefined, text: string, options: IngestTextOptions): Promise<IngestResultDto> {

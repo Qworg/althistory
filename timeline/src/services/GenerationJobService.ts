@@ -401,10 +401,12 @@ export class GenerationJobService {
             arcs: result.arcCount,
             relationships: result.relationshipCount,
           };
+          // Said in the message itself: nothing else tells a person these are not history.
+          const template = record.view.source === 'template' ? ' of template placeholder text (no model was used)' : '';
           this.finish(record, 'completed', {
             message: record.view.dryRun
-              ? `Drafted a preview of ${describeWritten(record.view.written)}; nothing was written`
-              : `Wrote ${describeWritten(record.view.written)}`,
+              ? `Drafted a preview of ${describeWritten(record.view.written)}${template}; nothing was written`
+              : `Wrote ${describeWritten(record.view.written)}${template}`,
           });
         } catch (error) {
           if (error instanceof GenerationCancelledError) {

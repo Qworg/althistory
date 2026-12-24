@@ -1,3 +1,4 @@
+import type { UnreadText } from '@/services/ingestion/unread';
 /**
  * Types and interfaces for the Althistory CLI.
  */
@@ -256,6 +257,8 @@ export interface IngestResultDto {
    * asked for). Absent when every row was kept.
    */
   droppedRows?: DroppedRows;
+  /** Sentences that became no event, and why. Absent when every sentence was read. */
+  unread?: UnreadText;
   /**
    * Why the language model's answer was not used, or not all of it (a refused
    * request, an answer cut off at the token limit): the extraction kept the

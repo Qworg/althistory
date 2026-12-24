@@ -102,6 +102,13 @@ twice.
 `--dry-run` writes nothing at all: not the events, and not the graph it would
 have written to.
 
+Sentences that became no event are counted in the result's `unread`, with the
+reason and any date that does not exist (`31 February 1900`). The patterns
+leave the actor or the target empty when the sentence does not plainly name
+it; an event written with one empty is stored as `Unknown` or `None`. Each
+event's `metadata.extractionMethod` says how it was read (`rules`, `model` or
+`data`).
+
 `ingest url` reads a Wikipedia article through the Wikipedia extractor, and a
 page on any other site as a web document: the page is fetched over HTTPS,
 converted from HTML to text and read by the text extractor -- with the

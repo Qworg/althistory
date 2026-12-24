@@ -1,4 +1,6 @@
 import axios, { AxiosInstance } from 'axios';
+import { describeUnread } from '@/services/ingestion/unread';
+import type { ExtractionResult } from '@/services/ingestion/types';
 import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import {
   MAX_AXIS_MS,
@@ -942,6 +944,7 @@ export class RemoteEngine implements IEngine {
     const arcs = Array.isArray(extraction.arcs) ? extraction.arcs : [];
     const relationships = Array.isArray(extraction.relationships) ? extraction.relationships : [];
     const resolvedGraphId = graphId || 'pending-review';
+    const unread = describeUnread(extraction as Partial<ExtractionResult>);
 
     return {
       graphId: resolvedGraphId,
@@ -959,6 +962,7 @@ export class RemoteEngine implements IEngine {
       ...(isRecord(extraction.droppedRows)
         ? { droppedRows: extraction.droppedRows as unknown as IngestResultDto['droppedRows'] }
         : {}),
+      ...(unread ? { unread } : {}),
       // Why the daemon's model was not used, when it failed.
       ...(llmError ? { llmError } : {}),
       entities: {
