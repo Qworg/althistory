@@ -19,7 +19,10 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { reportApiError } from '@/services/rateLimitNotice'
-import { branchLabel } from './graphTree'
+import { branchLabel, deletedParentText } from './graphTree'
+import { DeleteGraphDialog } from './DeleteGraphDialog'
+import { DeletedGraphsTab } from './DeletedGraphsTab'
+import { quoted } from '@/components/branch/branchUi'
 import { WorldCalendarFields } from './WorldCalendarFields'
 import { type AxisTime, toAxisTime } from '@althistory/calendar'
 import { useCalendarDraft, type CalendarDraftState } from './useCalendarDraft'
@@ -27,7 +30,7 @@ import { useCalendarDraft, type CalendarDraftState } from './useCalendarDraft'
 interface GraphManagerModalProps {
   isOpen: boolean
   onClose: () => void
-  initialTab?: 'graphs' | 'branches'
+  initialTab?: Tab
   /** Open on the New Graph form, with this name in it. */
   newGraph?: { name: string } | null
 }
@@ -37,7 +40,7 @@ interface GraphManagerModalProps {
  * Versions, one panel with the restore confirmation and its outcome. A second,
  * simpler copy here restored on a browser confirm() and drifted from it.
  */
-type Tab = 'graphs' | 'branches'
+type Tab = 'graphs' | 'branches' | 'deleted'
 
 export const GraphManagerModal = memo(function GraphManagerModal({ 
   isOpen, 
@@ -60,6 +63,29 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const [branchSource, setBranchSource] = useState<{ id: string; name: string } | null>(null)
   const [showBranchDialog, setShowBranchDialog] = useState(false)
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
+  /** What a deletion or a restore came to, said over the tabs' contents. */
+  const [outcome, setOutcomeState] = useState<{ text: string } | null>(null)
+  // A new object each time, so the same words twice are said twice.
+  const setOutcome = useCallback((text: string | null) => setOutcomeState(text === null ? null : { text }), [])
+  const outcomeRef = useRef<HTMLDivElement>(null)
+  // The button that asked goes with its row, now or when the list is read
+  // again: focus comes here rather than to the page.
+  useEffect(() => {
+    if (outcome) outcomeRef.current?.focus()
+  }, [outcome])
+  /** The graph being switched to, until the server answers. */
+  const [switchingTo, setSwitchingTo] = useState<string | null>(null)
+  const [switchFailure, setSwitchFailure] = useState<string | null>(null)
+  /** Which opening of the manager this is: a switch asked for in an earlier one does not close this one. */
+  const openingRef = useRef(0)
+  useEffect(() => {
+    if (!isOpen) return
+    return () => {
+      openingRef.current += 1
+      setOutcome(null)
+      setSwitchFailure(null)
+    }
+  }, [isOpen, setOutcome])
   const [branchName, setBranchName] = useState('')
   const [branchDescription, setBranchDescription] = useState('')
   const [branchError, setBranchError] = useState<string | null>(null)
@@ -84,11 +110,11 @@ export const GraphManagerModal = memo(function GraphManagerModal({
     updateGraph,
     deleteGraph,
     branchGraph,
-    switchGraph,
+    switchGraphAsync,
     isCreating,
     isDeleting,
     isBranching,
-  } = useGraphManagement()
+  } = useGraphManagement({ quiet: true })
   // Version-history numbers (Graph.version is an internal change counter)
   const headVersion = useGraphHeadVersion(activeGraph?.id, activeGraph?.version)
 
@@ -170,15 +196,20 @@ export const GraphManagerModal = memo(function GraphManagerModal({
 
   const handleDeleteGraph = useCallback(async () => {
     if (!selectedGraph) return
+    setOutcome(null)
     try {
-      await deleteGraph(selectedGraph.id)
+      const opened = await deleteGraph(selectedGraph.id)
       setSelectedGraph(null)
+      setOutcome(
+        `${quoted(selectedGraph.name)} was deleted. You can restore it from Deleted.` +
+          (opened ? ` ${quoted(opened.name)} is open now.` : opened === null ? ' No graph is open now.' : '')
+      )
     } catch (error) {
       reportApiError(`Couldn't delete "${selectedGraph.name}"`, error)
     } finally {
       setShowDeleteDialog(false)
     }
-  }, [selectedGraph, deleteGraph])
+  }, [selectedGraph, deleteGraph, setOutcome])
 
   const dropBranchDialog = useCallback(() => {
     setShowBranchDialog(false)
@@ -217,10 +248,27 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const handleSwitchAndClose = useCallback((graphId: string) => {
     leavingEdit(() => {
       setEditingGraph(null)
-      switchGraph(graphId)
-      onClose()
+      setOutcome(null)
+      setSwitchFailure(null)
+      setSwitchingTo(graphId)
+      // Closed once the graph is open: a refusal is said here, where it was asked for.
+      const opening = openingRef.current
+      switchGraphAsync(graphId)
+        .then(() => {
+          if (openingRef.current === opening) onClose()
+        })
+        .catch((error: unknown) => {
+          const name = graphs.find((graph) => graph.id === graphId)?.name
+          if (openingRef.current !== opening) {
+            reportApiError(`Couldn’t switch to ${name ? quoted(name) : 'that graph'}`, error)
+            return
+          }
+          const reason = error instanceof Error && error.message ? error.message : 'The server did not say why.'
+          setSwitchFailure(`Couldn’t switch to ${name ? quoted(name) : 'that graph'}: ${reason}`)
+        })
+        .finally(() => setSwitchingTo(null))
     })
-  }, [leavingEdit, switchGraph, onClose])
+  }, [leavingEdit, switchGraphAsync, graphs, onClose, setOutcome])
 
   return (
     <ModalBase
@@ -228,20 +276,22 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       onClose={handleClose}
       title="Graph Manager"
       size="4xl"
+      // The deleted graphs are not the open one: what happens to that stops nothing there.
+      graphNotice={activeTab !== 'deleted'}
     >
       {/* Two tabs across the top. As a 12rem column of their own (with a
           repeat of the open graph under them) they left that column mostly
           empty and took the width the lists needed. */}
       <div className="flex max-h-[70vh] min-h-[24rem] flex-col">
         <div role="tablist" aria-label="Graph Manager sections" className="flex gap-1 border-b border-line">
-          {(['graphs', 'branches'] as Tab[]).map(tab => (
+          {(['graphs', 'branches', 'deleted'] as Tab[]).map(tab => (
             <button
               key={tab}
               type="button"
               role="tab"
               aria-selected={activeTab === tab}
               onClick={() => setActiveTab(tab)}
-              className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium capitalize transition-colors ${
+              className={`-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium capitalize transition-colors ${
                 activeTab === tab ? 'border-selected text-ink' : 'border-transparent text-ink-secondary hover:text-ink'
               }`}
             >
@@ -249,12 +299,27 @@ export const GraphManagerModal = memo(function GraphManagerModal({
             </button>
           ))}
           {activeGraph && (
-            <span className="ml-auto self-center truncate pl-4 text-xs text-ink-muted">
+            <span className="ml-auto min-w-0 self-center truncate pl-4 text-xs text-ink-muted max-sm:hidden">
               Open: <span className="font-medium text-ink-secondary">{activeGraph.name}</span>
               {headVersion !== null && <span> · Version <span className="font-mono-code">{headVersion}</span></span>}
             </span>
           )}
         </div>
+
+        {/* Over the lists, not in them: the row it is about may be scrolled far down. */}
+        <div
+          ref={outcomeRef}
+          role="status"
+          tabIndex={-1}
+          className={outcome ? 'mt-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink focus:outline-none' : 'sr-only'}
+        >
+          {outcome?.text}
+        </div>
+        {switchFailure && (
+          <p role="alert" className="mt-4 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-ink">
+            {switchFailure}
+          </p>
+        )}
 
         {/* Main Content */}
         <div className="flex-1 flex flex-col overflow-hidden">
@@ -283,6 +348,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
                 onEditChange={setEditingGraph}
                 calendarDraft={calendarDraft}
                 onSwitch={handleSwitchAndClose}
+                switchingTo={switchingTo}
                 onDelete={() => setShowDeleteDialog(true)}
                 onBranch={openBranchDialog}
                 onCreate={() => setShowCreateModal(true)}
@@ -304,11 +370,13 @@ export const GraphManagerModal = memo(function GraphManagerModal({
                 activeGraphId={activeGraphId}
                 isLoading={isLoadingBranches}
                 onSwitch={handleSwitchAndClose}
+                switchingTo={switchingTo}
                 onCompare={setComparingBranchId}
                 onCreateBranch={openBranchDialog}
               />
             )}
 
+            {activeTab === 'deleted' && <DeletedGraphsTab graphs={graphs} onDone={setOutcome} />}
           </div>
         </div>
       </div>
@@ -403,16 +471,16 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       )}
 
       {/* Delete Confirmation Dialog */}
-      <ConfirmDialog
-        isOpen={showDeleteDialog && selectedGraph !== null}
-        title="Delete graph"
-        message={`Are you sure you want to delete "${selectedGraph?.name ?? ''}"? This action cannot be undone.`}
-        confirmLabel="Delete"
-        onConfirm={handleDeleteGraph}
-        onCancel={() => setShowDeleteDialog(false)}
-        isLoading={isDeleting}
-        loadingLabel="Deleting..."
-      />
+      {showDeleteDialog && selectedGraph && (
+        <DeleteGraphDialog
+          graph={selectedGraph}
+          graphs={graphs}
+          activeGraphId={activeGraphId}
+          isDeleting={isDeleting}
+          onConfirm={handleDeleteGraph}
+          onCancel={() => setShowDeleteDialog(false)}
+        />
+      )}
 
       {/* Branch Divergence / Comparison Explorer */}
       {comparingBranchId && (
@@ -455,6 +523,8 @@ interface GraphsTabProps {
   /** The edit form's world calendar section. */
   calendarDraft: CalendarDraftState
   onSwitch: (graphId: string) => void
+  /** The graph being switched to, until the server answers. */
+  switchingTo: string | null
   onDelete: () => void
   onBranch: () => void
   onCreate: () => void
@@ -473,6 +543,7 @@ const GraphsTab = memo(function GraphsTab({
   onEditChange,
   calendarDraft,
   onSwitch,
+  switchingTo,
   onDelete,
   onBranch,
   onCreate,
@@ -620,7 +691,9 @@ const GraphsTab = memo(function GraphsTab({
                     </h4>
                     {graph.parentGraphId && (
                       <p className="mt-0.5 text-xs text-ink-secondary">
-                        Branch of {graphs.find(g => g.id === graph.parentGraphId)?.name ?? 'another graph'}
+                        {graph.deletedParent
+                          ? deletedParentText(graph.deletedParent)
+                          : `Branch of ${graphs.find(g => g.id === graph.parentGraphId)?.name ?? 'another graph'}`}
                       </p>
                     )}
                     {graph.description && (
@@ -654,9 +727,10 @@ const GraphsTab = memo(function GraphsTab({
                     {graph.id !== activeGraphId && (
                       <button
                         onClick={() => onSwitch(graph.id)}
-                        className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90"
+                        disabled={switchingTo !== null}
+                        className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
                       >
-                        Switch to Graph
+                        {switchingTo === graph.id ? 'Switching…' : 'Switch to Graph'}
                       </button>
                     )}
                     <button
@@ -692,6 +766,8 @@ interface BranchesTabProps {
   activeGraphId: string | null
   isLoading: boolean
   onSwitch: (graphId: string) => void
+  /** The graph being switched to, until the server answers. */
+  switchingTo: string | null
   onCompare?: (graphId: string) => void
   onCreateBranch: () => void
 }
@@ -702,6 +778,7 @@ const BranchesTab = memo(function BranchesTab({
   activeGraphId,
   isLoading,
   onSwitch,
+  switchingTo,
   onCompare,
   onCreateBranch,
 }: BranchesTabProps) {
@@ -759,9 +836,10 @@ const BranchesTab = memo(function BranchesTab({
                   {branch.id !== activeGraphId && (
                     <button
                       onClick={() => onSwitch(branch.id)}
-                      className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90"
+                      disabled={switchingTo !== null}
+                      className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
                     >
-                      Switch
+                      {switchingTo === branch.id ? 'Switching…' : 'Switch'}
                     </button>
                   )}
                 </div>

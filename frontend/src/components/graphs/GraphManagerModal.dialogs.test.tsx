@@ -57,6 +57,7 @@ function management(overrides: Partial<GraphManagement> = {}): GraphManagement {
     mergeGraph: vi.fn(),
     rollbackGraph: vi.fn(),
     switchGraph: vi.fn(),
+    switchGraphAsync: vi.fn().mockResolvedValue(undefined),
     isCreating: false,
     isUpdating: false,
     isDeleting: false,
@@ -119,10 +120,10 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     const deleteButton = screen.getByRole('button', { name: 'Delete' })
     await user.click(deleteButton)
 
-    const dialog = screen.getByRole('dialog', { name: 'Delete graph' })
+    const dialog = screen.getByRole('dialog', { name: 'Delete “Alternative Branch”?' })
     expect(document.activeElement).toBe(within(dialog).getByRole('button', { name: 'Cancel' }))
     await user.keyboard('{Escape}')
-    expect(screen.queryByRole('dialog', { name: 'Delete graph' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Delete “Alternative Branch”?' })).not.toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Graph Manager' })).toBeInTheDocument()
     expect(document.activeElement).toBe(deleteButton)
   })
@@ -234,7 +235,7 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     await user.click(screen.getByRole('button', { name: 'Open it' }))
     await user.click(screen.getByRole('button', { name: 'Alternative Branch' }))
     await user.click(screen.getByRole('button', { name: 'Delete' }))
-    await user.click(within(screen.getByRole('dialog', { name: 'Delete graph' })).getByRole('button', { name: 'Delete' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete “Alternative Branch”?' })).getByRole('button', { name: 'Delete' }))
 
     await waitFor(() =>
       expect(useGlobalStore.getState().errors.map((e) => e.message)).toContain(

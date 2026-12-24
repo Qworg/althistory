@@ -76,6 +76,13 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'How sure the record is, from 0 to 1. Events, causal links and inferred pressures each carry one; imported and generated material is a hypothesis until reviewed.',
   },
   {
+    id: 'probable-speculative',
+    term: 'Firm, probable and speculative',
+    aliases: ['firm', 'probable', 'speculative', 'hypothesis'],
+    definition:
+      'How an event’s confidence is drawn on the timeline: firm from 0.75 (a filled mark), probable from 0.4 (a ring around a small core), speculative below that (an open, dashed ring). An event with no confidence recorded is drawn as firm.',
+  },
+  {
     id: 'causal-order',
     term: 'Causal-order invariant',
     aliases: ['paradox', 'temporal paradox', 'causal order'],
@@ -88,6 +95,20 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     aliases: ['pressure', 'economic', 'social', 'political', 'environmental'],
     definition:
       'An economic, social, political or environmental pressure that the system infers from clusters of related events, shown when it clears an adjustable confidence threshold.',
+  },
+  {
+    id: 'simulate-forward',
+    term: 'Simulate forward',
+    aliases: ['simulation', 'steps'],
+    definition:
+      'Extending a graph past its last event, in steps, driven by the pressures inferred from its history. What it adds is generated, not recorded: read it as a hypothesis.',
+  },
+  {
+    id: 'counterfactual',
+    term: 'Counterfactual',
+    aliases: ['alternate history', 'what if'],
+    definition:
+      'A history that did not happen but could have: what follows if one event had gone another way. Here it is a branch, set beside the baseline it departs from.',
   },
   {
     id: 'point-of-divergence',
@@ -104,7 +125,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     id: 'branch',
     term: 'Branch',
-    aliases: ['counterfactual', 'fork', 'what if'],
+    aliases: ['fork'],
     definition:
       'A fork of a graph made to explore a counterfactual. It starts as a full copy and remembers the graph it came from (its baseline), so the two can be compared and merged. Changing a branch never changes its baseline.',
   },
@@ -120,7 +141,35 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Version',
     aliases: ['snapshot'],
     definition:
-      'An immutable snapshot of a graph. Versions can be compared, and an earlier one can be restored.',
+      'A snapshot of a graph, saved after every change and numbered from 0. In Graph › Versions you can name one, see what it holds and what differs from now, branch from it, or restore it.',
+  },
+  {
+    id: 'deleted-graph',
+    term: 'Deleted graph',
+    aliases: ['restore', 'undelete', 'delete'],
+    definition:
+      'A graph you deleted keeps its events, arcs, links and versions, but is nowhere in the app except the Graph Manager’s Deleted section. Restore it there, or delete it permanently, with its backups and exports on the server, which cannot be undone.',
+  },
+  {
+    id: 'bring-in-history',
+    term: 'Bring in history',
+    aliases: ['ingest', 'extract', 'extraction', 'review', 'import'],
+    definition:
+      'Adding events from elsewhere: extracted from text or Wikipedia, or imported from an export file. Extracted events are shown for review first, and only those you keep are written to the graph.',
+  },
+  {
+    id: 'world-calendar',
+    term: 'World calendar',
+    aliases: ['world', 'calendar', 'era', 'invented world'],
+    definition:
+      'The calendar of an invented world, with its own months, eras and length of day. A graph can have one or more, set when it is created or edited in the Graph Manager; its dates are then read and shown in them.',
+  },
+  {
+    id: 'live-sync',
+    term: 'Live sync',
+    aliases: ['streaming', 'live'],
+    definition:
+      'A connection over which changes made elsewhere (another tab, a person, an agent) appear in the open graph as they happen. Your own edits are saved whether it is on or off.',
   },
   {
     id: 'merge',
