@@ -94,6 +94,20 @@ describe('World calendars section: creating a graph', () => {
     expect(definition.leapRules.map((rule: { part: number }) => rule.part)).toEqual([0, 0, 0])
   })
 
+  it('says which leap rules went with a removed month (#177)', async () => {
+    await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    const said = () => screen.getByRole('status', { name: 'Leap rules removed' })
+    expect(said()).toBeEmptyDOMElement()
+    // The Gregorian shape's three rules are all February's.
+    await user.click(screen.getByRole('button', { name: 'Remove Feb' }))
+    expect(said()).toHaveTextContent('3 leap rules for Feb were removed with it.')
+    expect(screen.queryByLabelText('Rule 1: every how many years')).toBeNull()
+    // A month without rules says nothing.
+    await user.click(screen.getByRole('button', { name: 'Remove Jan' }))
+    expect(said()).toBeEmptyDOMElement()
+  })
+
   it('refuses what the API would refuse, says why, and sends nothing', async () => {
     const onCreate = await openForm()
     await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
