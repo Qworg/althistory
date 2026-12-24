@@ -219,6 +219,24 @@ export interface ImportOptions {
   userId?: string;
 }
 
+/** What a plan does with each record of its document, counted: the preview's numbers and the result's. */
+function plannedCounts(plan: ImportPlan): Record<'created' | 'updated' | 'skipped', EntityCounts> {
+  const none = (): EntityCounts => ({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+  const counts = { created: none(), updated: none(), skipped: none() };
+  const planned = {
+    events: plan.events,
+    arcs: plan.arcs,
+    relationships: plan.links,
+    pressures: plan.pressures,
+  } as const;
+  for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
+    for (const { action } of planned[kind]) {
+      counts[action === 'skip' ? 'skipped' : action === 'overwrite' ? 'updated' : 'created'][kind]++;
+    }
+  }
+  return counts;
+}
+
 /** A required text field as the models take it: a string with something besides whitespace. */
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -237,7 +255,12 @@ export interface ImportResult {
   success: boolean;
   graphId: string;
   graphVersion: number;
+  /** Everything it wrote: `created` and `updated` together. */
   imported: EntityCounts;
+  /** Of `imported`: what the graph did not hold. */
+  created: EntityCounts;
+  /** Of `imported`: what replaced a record the graph held. */
+  updated: EntityCounts;
   skipped: EntityCounts;
   deleted: EntityCounts;
   errors: ImportError[];
@@ -2547,18 +2570,11 @@ export class ImportService {
     };
     const { plan } = resolved;
     if (!plan) return preview;
-    const planned = {
-      events: plan.events,
-      arcs: plan.arcs,
-      relationships: plan.links,
-      pressures: plan.pressures,
-    } as const;
+    const counts = plannedCounts(plan);
+    preview.toCreate = counts.created;
+    preview.toUpdate = counts.updated;
+    preview.toSkip = counts.skipped;
     for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
-      for (const { action } of planned[kind]) {
-        if (action === 'skip') preview.toSkip[kind]++;
-        else if (action === 'overwrite') preview.toUpdate[kind]++;
-        else preview.toCreate[kind]++;
-      }
       preview.toDelete[kind] = plan.deletes[kind].length;
     }
     return preview;
@@ -2895,6 +2911,8 @@ export class ImportService {
       graphId: options.graphId || '',
       graphVersion: 0,
       imported: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      created: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      updated: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       errors: [],
@@ -2915,6 +2933,7 @@ export class ImportService {
         return { ...emptyResult(), errors: resolved.errors, warnings: resolved.warnings };
       }
       const { plan, document } = resolved;
+      const { created, updated } = plannedCounts(plan);
       this.stopIfAsked(jobId);
 
       let targetGraphId = options.graphId;
@@ -2948,6 +2967,8 @@ export class ImportService {
         graphId: targetGraphId!,
         graphVersion: applied.graphVersion,
         imported: applied.imported,
+        created,
+        updated,
         skipped: applied.skipped,
         deleted: applied.deleted,
         warnings: [...resolved.warnings, ...(applied.warning ? [applied.warning] : [])],
