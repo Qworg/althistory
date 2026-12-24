@@ -287,7 +287,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         name: 'q',
         type: 'string',
         description:
-          'Only the versions with this text (at most 200 characters) in their number (`v12`, `version 12`), name, description or counts (`2 links added`). `pagination.total` then counts those.',
+          'Only the versions with this text (at most 200 characters) in their number (`v12`, `version 12`), name, description (as recorded, or as the app words it: `from a file`) or counts (`2 links added`). `pagination.total` then counts those.',
       },
     ],
   },
