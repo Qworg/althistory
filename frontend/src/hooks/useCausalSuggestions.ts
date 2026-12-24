@@ -87,7 +87,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
   const addError = useGlobalStore(state => state.addError)
   // Accepting saves through the app's mutation, which has the links read again
   const { mutateAsync: createLink } = useCreateCausalLink()
-  const { recorded } = useGraphEditHistory()
+  const { recordedIn } = useGraphEditHistory()
   const { events, causalRelationships } = graph
 
   // Everything held here is about one graph: the tab's open one. A request is
@@ -338,7 +338,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
         relationship: relationshipData,
         ...(madeIn ? { graphId: madeIn } : {})
       })
-      recorded.linkCreated(newRelationship, linkName(causeEvent.description, effectEvent.description))
+      recordedIn(madeIn).linkCreated(newRelationship, linkName(causeEvent.description, effectEvent.description))
 
       pending.delete(suggestion.id)
       accepted.add(suggestion.id)
@@ -367,7 +367,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
 
       throw err
     }
-  }, [addError, createLink, recorded])
+  }, [addError, createLink, recordedIn])
 
   /**
    * Send what the person said to the server, to the graph it was said in.

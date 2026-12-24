@@ -3,9 +3,9 @@ import { useQuery } from '@tanstack/react-query'
 import { compareInstants, msApart, toInstant } from '@althistory/calendar'
 import type { CausalRelationship, CausalRelationshipData, Event } from '@/types'
 import { apiClient } from '@/services/api'
-import { useActiveGraphId } from '@/hooks/useGraphs'
 import { queryKeys, useCreateCausalLink } from '@/hooks/useAPI'
 import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { useDebounce } from '@/hooks/useDebounce'
 import { CausalRelationshipModal } from '@/components/modals/CausalRelationshipModal'
 import { ModalBase } from '@/components/modals/ModalBase'
@@ -67,9 +67,10 @@ function reachedFrom(id: string, relationships: readonly CausalRelationship[], b
  * Link needs a pointer.
  */
 export function AddLinkDialog({ event, direction, events, relationships, searchServer = false, onClose }: AddLinkDialogProps) {
-  const graphId = useActiveGraphId()
+  // The graph the event is in, whatever the tab opens meanwhile.
+  const graphId = useBoundGraphId(true)
   const { mutateAsync: createLink } = useCreateCausalLink()
-  const { recorded } = useGraphEditHistory()
+  const { recordedIn } = useGraphEditHistory()
   const [picked, setPicked] = useState<Event | null>(null)
   const [text, setText] = useState('')
   const [active, setActive] = useState(0)
@@ -138,10 +139,10 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
   const effect = direction === 'cause' ? event : picked
   const handleCreate = useCallback(
     async (causeId: string, effectId: string, data: CausalRelationshipData) => {
-      const link = await createLink({ causeId, effectId, relationship: data })
-      recorded.linkCreated(link, linkName(cause?.description, effect?.description))
+      const link = await createLink({ causeId, effectId, relationship: data, ...(graphId ? { graphId } : {}) })
+      recordedIn(graphId).linkCreated(link, linkName(cause?.description, effect?.description))
     },
-    [createLink, recorded, cause, effect]
+    [createLink, recordedIn, graphId, cause, effect]
   )
 
   if (picked && cause && effect) {
@@ -150,6 +151,7 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
         relationship={null}
         causeEventId={cause.id}
         effectEventId={effect.id}
+        graphId={graphId}
         eventPool={[event, picked]}
         isOpen
         onClose={onClose}

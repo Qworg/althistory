@@ -18,7 +18,7 @@ import { useUndoableEventDelete } from './useUndoableEventDelete'
 
 /** Two graphs that share their ids, as a branch does with what it was made from: a step sent to the wrong one lands. */
 const [HERE, THERE] = ['graph_engine_age', 'graph_clerks_prevail'] as const
-const RUNS = 12
+const RUNS = 25
 const STEPS = 30
 
 interface Held {

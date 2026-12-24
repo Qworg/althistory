@@ -67,7 +67,8 @@ export function sameValue(field: string, a: unknown, b: unknown): boolean {
   if (TIME_FIELDS.has(field) && typeof a === 'string' && typeof b === 'string') {
     return compareInstants(toInstant(a), toInstant(b)) === 0
   }
-  if (a == null && b == null) return true
+  // The server keeps no empty text: an arc made with none reads back with none.
+  if ((a ?? '') === '' && (b ?? '') === '') return true
   return stable(a) === stable(b)
 }
 

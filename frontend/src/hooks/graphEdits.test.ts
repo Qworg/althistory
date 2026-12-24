@@ -314,6 +314,11 @@ describe('an arc', () => {
     expect(arcs.get('made')).toEqual(created)
   })
 
+  it('that was created without a description is still the one created: the server reads that back as none', async () => {
+    arcs.set('bare', { ...arc('bare'), description: undefined } as unknown as Arc)
+    expect(await edits.arcCreated(ctx, arc('bare', { description: '' })).undo()).toBe(true)
+  })
+
   it('that was edited gets its old fields back', async () => {
     const before = arc('named')
     arcs.set('named', { ...before, name: 'Renamed' })
