@@ -505,7 +505,7 @@ export function CausalGraphView() {
             <h2 className="sr-only">Causal Graph</h2>
             {/* One line, for the input in use; the rest is in Help (?). */}
             <p className="text-xs text-ink-secondary">
-              <span className="[@media(pointer:coarse)]:hidden">Click a node to inspect it · right-click it to edit or link it · hover a link for its weight</span>
+              <span className="[@media(pointer:coarse)]:hidden">Click a node to inspect it · arrow keys step through events · right-click one to edit or link it</span>
               <span className="hidden [@media(pointer:coarse)]:inline">Tap a node to inspect it</span>
             </p>
           </div>

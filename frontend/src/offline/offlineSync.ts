@@ -302,14 +302,14 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string): void {
+function addNotification(message: string, type: 'info' | 'request' | 'general' = 'request'): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type: 'network', message })
+  addError({ type, message })
 }
 
 function notifyQueuedWrite(isOffline: boolean): void {
-  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE)
+  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE, 'info')
 }
 
 const REPLAY_UNAUTHORIZED_MESSAGE =
@@ -498,7 +498,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     },
     onStorageError: (error) => {
       // The write was sent but is still on disk, so it may be sent again.
-      addNotification(error.message)
+      addNotification(error.message, 'general')
     },
   })
     .catch((error: unknown) => {
@@ -562,7 +562,7 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
     state.setOnline(online)
 
     if (!online && wasOnline) {
-      addNotification(OFFLINE_TRANSITION_MESSAGE)
+      addNotification(OFFLINE_TRANSITION_MESSAGE, 'info')
       // Nothing can be sent while offline; drop any pending retry.
       cancelScheduledReplay()
     }

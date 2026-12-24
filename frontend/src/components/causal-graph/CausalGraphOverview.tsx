@@ -119,7 +119,8 @@ export function CausalGraphOverview({
       autoungrabify: !enableNavigation,
       autounselectify: true,
       
-      minZoom: 0.1,
+      // As far out as the graph needs: it always shows the whole of it.
+      minZoom: 1e-4,
       maxZoom: 1,
       wheelSensitivity: 0.1
     })
@@ -332,6 +333,22 @@ export function CausalGraphOverview({
       mainCytoscapeInstance.off('dragfree', 'node', handleLayoutChange)
     }
   }, [mainCytoscapeInstance, isInitialized, showMinimap]) // Removed callback deps - using refs instead
+
+  // The map is made while its panel is closed, with no size to fit the graph
+  // to: it is fitted when the panel opens, and again when it is resized.
+  useEffect(() => {
+    const container = containerRef.current
+    if (!isInitialized || !container || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const overview = overviewCyRef.current
+      if (!overview || container.clientWidth === 0 || container.clientHeight === 0) return
+      overview.resize()
+      overview.fit(undefined, 10)
+      drawViewportOverlayRef.current()
+    })
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [isInitialized])
 
   // Follow the theme (.dark / .high-contrast on <html>), like the main graph
   useEffect(() => {

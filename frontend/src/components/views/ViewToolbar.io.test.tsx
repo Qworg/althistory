@@ -148,7 +148,7 @@ describe('ViewToolbar graph data operation entry points', () => {
     await chooseGraphMenuItem(user, 'Export')
 
     const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('Export graph')).toBeInTheDocument()
+    expect(within(dialog).getByRole('heading', { name: 'Export “Alpha Graph”' })).toBeInTheDocument()
 
     // The drawer is the disclosure: its export action is there at once.
     expect(

@@ -50,7 +50,7 @@ export function DateField({ value, onChange, kind, edge = 'start', className, on
           className="mt-1 block text-xs text-ink-muted underline"
           onClick={() => setTyped(true)}
         >
-          Type a year before 1 CE or after 9999
+          For a year before 1 CE or after 9999, write the date as text
         </button>
       </>
     )

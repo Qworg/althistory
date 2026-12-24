@@ -35,6 +35,7 @@ import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 // ChunkLoadBoundary, so one that cannot be fetched says so where it opened.
 const ImportWizard = lazyChunk(() => import('@/components/import/ImportWizard'), (m) => m.ImportWizard)
 const IngestionWizard = lazyChunk(() => import('@/components/ingestion/IngestionWizard'), (m) => m.IngestionWizard)
+const GraphCalendarDialog = lazyChunk(() => import('@/components/graphs/GraphCalendarDialog'), (m) => m.GraphCalendarDialog)
 const ExportPanel = lazyChunk(() => import('@/components/graphs/ExportPanel'), (m) => m.ExportPanel)
 const VersionHistoryPanel = lazyChunk(() => import('@/components/graphs/VersionHistoryPanel'), (m) => m.VersionHistoryPanel)
 const SimulationLauncherPanel = lazyChunk(
@@ -94,11 +95,13 @@ const NEEDS_GRAPH_ACTION_IDS = new Set([
   'copy-graph',
   'export-data',
   'version-history',
-  'simulate-forward'
+  'simulate-forward',
+  'graph-calendar'
 ])
 
 const GRAPH_MENU_ACTION_IDS = new Set([
   'copy-graph',
+  'graph-calendar',
   'simulate-forward',
   'copy-progress',
   'export-data',
@@ -110,7 +113,7 @@ const GRAPH_MENU_ACTION_IDS = new Set([
  * Copies is one item: its panel shows running and recent copies and opens the
  * full Copy history, which used to be a second menu item of its own.
  */
-const GRAPH_MENU_ORDER = ['copy-graph', 'simulate-forward', 'version-history', 'export-data', 'copy-progress']
+const GRAPH_MENU_ORDER = ['copy-graph', 'graph-calendar', 'simulate-forward', 'version-history', 'export-data', 'copy-progress']
 
 /** Graph-level actions shown beside the Graph menu on desktop. */
 const GRAPH_TOOL_ACTION_IDS = new Set(['branch-divergence'])
@@ -152,6 +155,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   const [showImportWizard, setShowImportWizard] = useState(false)
   const [showIngestionWizard, setShowIngestionWizard] = useState(false)
   const [showExportPanel, setShowExportPanel] = useState(false)
+  const [showCalendar, setShowCalendar] = useState(false)
   const [showVersionHistory, setShowVersionHistory] = useState(false)
   const [showSimulation, setShowSimulation] = useState(false)
   const [comparisonData, setComparisonData] = useState<{
@@ -427,6 +431,17 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         ),
         onClick: () => setShowExportPanel(true),
         tooltip: 'Export active graph archive'
+      },
+      {
+        id: 'graph-calendar',
+        label: 'Calendar…',
+        icon: (
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z" />
+          </svg>
+        ),
+        onClick: () => setShowCalendar(true),
+        tooltip: 'Give this graph an invented world’s calendars, or change them'
       },
       {
         // Writes (it extends the graph), so it is here with the graph, not
@@ -850,11 +865,19 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         </ChunkLoadBoundary>
       )}
 
+      {showCalendar && activeGraph && (
+        <ChunkLoadBoundary what="the calendar form">
+          <Suspense fallback={null}>
+            <GraphCalendarDialog graph={activeGraph} onClose={() => setShowCalendar(false)} />
+          </Suspense>
+        </ChunkLoadBoundary>
+      )}
+
       {/* Export Panel (Req 5) */}
       <PanelBase
         isOpen={showExportPanel}
         onClose={() => setShowExportPanel(false)}
-        title="Export graph"
+        title={activeGraph ? `Export “${activeGraph.name}”` : 'Export graph'}
         width="28rem"
       >
         <ChunkLoadBoundary what="the export panel">

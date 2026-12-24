@@ -116,6 +116,13 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'An independent duplicate of a graph, or of part of it (a time range, or the events matching a filter). Unlike a branch it keeps no link to the original and is not listed among its branches.',
   },
   {
+    id: 'world-calendar',
+    term: 'World calendar',
+    aliases: ['invented world', 'fictional calendar', 'month', 'era', 'day length'],
+    definition:
+      'A calendar of an invented world: its own months, festival days, leap years, eras and length of day. Set one when you create a graph, or with Graph > Calendar…; the graph’s dates are then written and read in it.',
+  },
+  {
     id: 'version',
     term: 'Version',
     aliases: ['snapshot'],

@@ -48,7 +48,7 @@ export function useCreateEventWithCause() {
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
         recorded.queued(`create "${data.description}"`)
-        if (linkSkipped) useGlobalStore.getState().addError({ type: 'network', message: SKIPPED_CAUSE_LINK_NOTICE })
+        if (linkSkipped) useGlobalStore.getState().addError({ type: 'info', message: SKIPPED_CAUSE_LINK_NOTICE })
         return { status: 'queued', linkSkipped }
       }
       const event = outcome.value

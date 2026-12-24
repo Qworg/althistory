@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   type CalendarDraftV2,
+  type CalendarShape,
   type LeapRuleDraft,
   type NotationDraft,
   type PartDraft,
@@ -15,7 +16,9 @@ import {
   draftErrorAt,
   formatWorldFields,
   newCalendarDraft,
+  shapeOf,
   trimCalendarSet,
+  withShape,
   type AxisTime,
   type WorldCalendarSet,
   readWorldDraft,
@@ -62,6 +65,11 @@ function move<T>(list: readonly T[], from: number, to: number): T[] {
   next.splice(to, 0, item!)
   return next
 }
+
+const SHAPES: Array<{ shape: CalendarShape; label: string }> = [
+  { shape: 'even', label: 'Twelve months of 30 days' },
+  { shape: 'gregorian', label: 'The Gregorian calendar' },
+]
 
 /** A labelled text field with the problem filed under its key, shown once it has a value or the form was submitted. */
 function Field({
@@ -215,6 +223,27 @@ function CalendarEditor({
         showError={showErrors}
         placeholder="the Reckoning of the Rising"
       />
+
+      {/* Only while its months are still as they started, so a choice here
+          never throws away months typed in. */}
+      {!state.hadCalendar && shapeOf(calendar) !== null && (
+        <fieldset>
+          <legend className="text-xs font-medium text-ink-secondary">Start from</legend>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+            {SHAPES.map(({ shape, label }) => (
+              <label key={shape} className="flex items-center gap-1.5 py-1 text-sm text-ink">
+                <input
+                  type="radio"
+                  name={id('shape')}
+                  checked={shapeOf(calendar) === shape}
+                  onChange={() => change(withShape(calendar, shape))}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
 
       <section aria-labelledby={id('parts-heading')}>
         <h4 id={id('parts-heading')} className="text-xs font-semibold text-ink">
@@ -422,7 +451,7 @@ function CalendarEditor({
           showError={showErrors}
           inputMode="text"
           mono
-          hint="A day of the timeline (day 0 begins at 1970-01-01, UTC), or an ISO date. It places this calendar against the world’s others."
+          hint="A date (year-month-day), or a day number counted from 1970-01-01. Only matters if you compare this calendar with another or with real dates. Leave as it is for a standalone world."
         />
         <ul className="space-y-1.5">
           {calendar.eras.map((era, eraIndex) => (

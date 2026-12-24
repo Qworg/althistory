@@ -218,6 +218,8 @@ interface EventDetailModalProps {
    * point the user chose rather than at an empty field.
    */
   initialTimestamp?: string
+  /** How precisely that point was picked: a year picked on a view of centuries reads as a year. */
+  initialPrecision?: DatePrecision
   className?: string
 }
 
@@ -259,6 +261,7 @@ export function EventDetailModal({
   relatedArcs = [],
   causalRelationships = [],
   initialTimestamp,
+  initialPrecision = 'day',
   className = ''
 }: EventDetailModalProps) {
   const [formData, setFormData] = useState<EventFormData>(EMPTY_FORM)
@@ -338,12 +341,12 @@ export function EventDetailModal({
       shownDate.current = ''
       setFormData({
         ...EMPTY_FORM,
-        timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '',
+        timestamp: initialTimestamp ? toDateField(initialTimestamp, initialPrecision, calendar) : '',
       })
     }
     setErrors({})
     setShowDeleteConfirm(false)
-  }, [event, isOpen, initialTimestamp])
+  }, [event, isOpen, initialTimestamp, initialPrecision])
 
 
   // Focus in and back to the opener, Tab kept inside, and Escape closing

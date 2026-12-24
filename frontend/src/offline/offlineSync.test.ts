@@ -338,7 +338,7 @@ describe('offline sync', () => {
     expect(useGlobalStore.getState().isOnline).toBe(false)
     const errors = useGlobalStore.getState().errors
     const offlineNotice = errors.find(
-      (error) => error.type === 'network' && error.message.includes('offline'),
+      (error) => error.type === 'info' && error.message.includes('offline'),
     )
     expect(offlineNotice).toBeDefined()
     // The claim names the writes the queue actually receives, and says plainly

@@ -91,7 +91,8 @@ beforeEach(() => {
     for (const child of arcs.values()) if (child.parent_arc_id === id) arcs.set(child.id, { ...child, parent_arc_id: lost.parent_arc_id })
     for (const inside of events.values()) {
       if (inside.metadata?.arcId !== id) continue
-      const { arcId: _arcId, ...metadata } = inside.metadata
+      const metadata = { ...inside.metadata }
+      delete metadata.arcId
       events.set(inside.id, { ...inside, metadata })
     }
   })

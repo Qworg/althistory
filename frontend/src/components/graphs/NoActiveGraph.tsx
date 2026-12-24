@@ -1,5 +1,7 @@
 import { memo, useCallback, useState, type FormEvent } from 'react'
 import { useGraphManagement } from '@/hooks/useGraphs'
+import type { CreateGraphRequest } from '@/types'
+import { CreateGraphModal } from './CreateGraphModal'
 
 /**
  * Stands in for the view when no graph is active.
@@ -12,6 +14,7 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
   const { graphs, switchGraph, createGraph, isLoadingGraphs, isCreating, isSwitching } = useGraphManagement()
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [worldFormOpen, setWorldFormOpen] = useState(false)
 
   const handleCreate = useCallback(
     async (event: FormEvent) => {
@@ -30,6 +33,14 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
       }
     },
     [name, createGraph, switchGraph]
+  )
+
+  const handleCreateWorld = useCallback(
+    async (request: CreateGraphRequest) => {
+      const graph = await createGraph(request)
+      switchGraph(graph.id)
+    },
+    [createGraph, switchGraph]
   )
 
   const openable = graphs.filter((graph) => graph.status !== 'deleted')
@@ -99,7 +110,26 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
             {error}
           </p>
         )}
+        <p className="mt-3 text-sm text-ink-secondary">
+          Writing an invented world?{' '}
+          <button
+            type="button"
+            onClick={() => setWorldFormOpen(true)}
+            className="rounded font-medium text-baseline underline underline-offset-2 hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+          >
+            Set up its calendar
+          </button>
+        </p>
       </form>
+
+      <CreateGraphModal
+        isOpen={worldFormOpen}
+        onClose={() => setWorldFormOpen(false)}
+        onCreate={handleCreateWorld}
+        isCreating={isCreating}
+        initialName={name.trim()}
+        withCalendar
+      />
     </section>
   )
 })

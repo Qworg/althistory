@@ -268,7 +268,7 @@ export function TimelineView() {
   // time. Arc expansion is owned entirely by Timeline (it drives which
   // descendants enter the rendered hierarchy), so this view keeps no mirror of
   // it -- a second copy here would be state nothing reads.
-  const [createTimestamp, setCreateTimestamp] = useState<Date | null>(null)
+  const [createAt, setCreateAt] = useState<{ timestamp: Date; precision?: DatePrecision } | null>(null)
   // A span dragged out with Shift on the canvas: the arc form opens on it.
   const [createArcRange, setCreateArcRange] = useState<TimeRange | null>(null)
 
@@ -539,8 +539,8 @@ export function TimelineView() {
     [inspectedEvent, timelineLinks]
   )
 
-  const handleEventCreate = useCallback((timestamp: Date) => {
-    setCreateTimestamp(timestamp)
+  const handleEventCreate = useCallback((timestamp: Date, precision?: DatePrecision) => {
+    setCreateAt({ timestamp, precision })
   }, [])
 
   const handleArcCreateFromRange = useCallback((range: TimeRange) => {
@@ -570,12 +570,12 @@ export function TimelineView() {
           description: eventData.description ?? '',
           actor: eventData.actor ?? '',
           target: eventData.target ?? '',
-          timestamp: eventData.timestamp ?? createTimestamp?.toISOString() ?? new Date().toISOString(),
+          timestamp: eventData.timestamp ?? createAt?.timestamp.toISOString() ?? new Date().toISOString(),
           ...(eventData.metadata && Object.keys(eventData.metadata).length > 0 ? { metadata: eventData.metadata } : {}),
         },
         extras
       )
-      setCreateTimestamp(null)
+      setCreateAt(null)
       // Select the new event: the canvas brings it into view, wherever its date put it.
       if (outcome.status === 'created') {
         setSelectedEvent(outcome.event)
@@ -586,7 +586,7 @@ export function TimelineView() {
       // Re-throw so the modal keeps itself open and shows its inline message.
       throw error
     }
-  }, [createEventWithCause, createTimestamp, setSelectedEvent, setSelectedArc])
+  }, [createEventWithCause, createAt, setSelectedEvent, setSelectedArc])
 
   // Guardrails, read through refs so the drag preview, the commit, and an
   // undo/redo issued later all judge against the current graph -- not the one
@@ -1674,12 +1674,13 @@ export function TimelineView() {
       )}
 
       {/* Create Event Modal (opened by double-clicking the timeline) */}
-      {createTimestamp && (
+      {createAt && (
         <EventDetailModal
           event={null}
           isOpen={true}
-          initialTimestamp={createTimestamp.toISOString()}
-          onClose={() => setCreateTimestamp(null)}
+          initialTimestamp={createAt.timestamp.toISOString()}
+          initialPrecision={createAt.precision}
+          onClose={() => setCreateAt(null)}
           onSave={handleCreateEventSave}
         />
       )}
