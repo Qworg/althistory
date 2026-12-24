@@ -281,6 +281,8 @@ const madeChildren = (parent: string): Json[] =>
     .map((g) => structuredClone(g))
 
 function graphs(method: string, path: string, body: Json): Reply | undefined {
+  // The demo has no server, so no language model.
+  if (path === '/health' && method === 'GET') return { status: 200, body: { status: 'ok', languageModel: { configured: false } } }
   if (path === '/graphs' && method === 'GET') {
     const recorded = recordedReply('GET', '/graphs', '', recording.mainGraphId)
     const list = ((recorded?.body as { data?: Json[] } | undefined)?.data ?? []).concat(Object.values(state.madeGraphs))

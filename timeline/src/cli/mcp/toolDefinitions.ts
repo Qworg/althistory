@@ -325,6 +325,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           description:
             'Automatically infer cause-and-effect relationships among events (on when left out, without the app)',
         },
+        includeAssumedEra: {
+          type: 'boolean',
+          description:
+            'Without the app: also write events whose year has no BC or AD (they are left out and counted otherwise). Ask the author which era they are first',
+        },
         dryRun: {
           type: 'boolean',
           description: 'Preview extracted entities without persisting to graph storage',
@@ -810,6 +815,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: 'array',
           items: { type: 'string' },
           description: 'Only these events from the review (default: those it shows as selected)',
+        },
+        confirmReimport: {
+          type: 'boolean',
+          description:
+            'Only after an approval was refused because a restart cut off an earlier import: write it anyway, once the author has checked the graph',
         },
       },
       required: ['jobId'],

@@ -376,6 +376,8 @@ describe('ViewToolbar', () => {
       expect(screen.queryByRole('dialog', { name: 'Bring in history' })).not.toBeInTheDocument()
 
       fireEvent.click(screen.getByRole('button', { name: 'Bring in history' }))
+      // The wizard asks whether the server has a language model.
+      vi.spyOn(apiClient.system, 'health').mockResolvedValue({})
       fireEvent.click(screen.getByRole('menuitem', { name: /^extract from text/i }))
 
       expect(await screen.findByRole('dialog', { name: 'Bring in history' })).toBeInTheDocument()

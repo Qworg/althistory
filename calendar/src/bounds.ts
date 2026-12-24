@@ -121,13 +121,18 @@ function readHistoricalFields(input: string, edge: DateBoundEdge): { ok: true; t
     monthText = iso[3]
     dayText = iso[4]
   } else {
-    const match = HISTORICAL_DATE_PATTERN.exec(trimmed)
+    // "AD 79" is how the era is written before the year.
+    const anno = /^(?:AD|A\.D\.) ?(?=\d)/i.exec(trimmed)
+    const match = HISTORICAL_DATE_PATTERN.exec(anno ? trimmed.slice(anno[0].length) : trimmed)
     if (!match) {
       return { ok: false, error: 'Write the year first: 1843, 1843-11 or 1843-11-20 (add BCE before 1 CE).' }
     }
     const [, minus, yearText, monthPart, dayPart, era] = match
     const eraUpper = era?.toUpperCase()
     const isBce = eraUpper === 'BCE' || eraUpper === 'BC'
+    if (anno && era) {
+      return { ok: false, error: 'Write AD before the year or the era after it, not both.' }
+    }
     if (minus && era) {
       return { ok: false, error: 'Use a minus sign or an era, not both.' }
     }

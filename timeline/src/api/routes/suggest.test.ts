@@ -60,6 +60,10 @@ let mockCausalService: any;
 let mockInferenceService: any;
 let mockGraphScopedRepositories: any;
 
+// What the graph already linked or turned down (tested with the causal routes).
+const decided = vi.hoisted(() => ({ pairs: vi.fn(async () => () => false as boolean) }));
+vi.mock('./causal', () => ({ decidedPairs: decided.pairs }));
+
 describe('Suggest Routes', () => {
   beforeEach(() => {
     mockEventRepository = {
@@ -184,6 +188,31 @@ describe('Suggest Routes', () => {
 
       expect(response.body.suggestions).toBeDefined();
       expect(response.body.suggestions.length).toBe(1);
+    });
+
+    it('leaves out the pairs the graph already linked or rejected', async () => {
+      const at = (id: string, day: number) => ({
+        id,
+        description: id,
+        actor: 'A',
+        target: 'B',
+        timestamp: new Date(day),
+      });
+      mockEventRepository.findAll.mockResolvedValue([at('e1', 0), at('e2', 86_400_000)]);
+      decided.pairs.mockResolvedValueOnce(() => true);
+      mockInferenceService.rankRelationships.mockImplementationOnce((_events: unknown, options: any) => ({
+        suggestions: options.exclude('e1', 'e2') ? [] : [{ cause_event_id: 'e1' }],
+        truncated: false,
+      }));
+
+      const response = await request(app)
+        .post('/api/suggest/relationships')
+        .set('X-API-Key', 'valid-read-key')
+        .set('X-Graph-Id', 'g')
+        .send({})
+        .expect(200);
+
+      expect(response.body.suggestions).toEqual([]);
     });
 
     it('should pass the request options to the service', async () => {

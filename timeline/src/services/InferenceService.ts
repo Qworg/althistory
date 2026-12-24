@@ -52,6 +52,8 @@ export interface RelationshipSuggestionOptions {
   includeIndirect?: boolean;
   /** The most pairs to evaluate. Defaults to {@link SUGGESTION_PAIR_BUDGET}. */
   maxPairs?: number;
+  /** Pairs to leave out: already linked, or turned down. */
+  exclude?: (causeId: string, effectId: string) => boolean;
 }
 
 /** What {@link InferenceService.suggestCausalLinks} considers and keeps. */
@@ -164,6 +166,18 @@ class BestSuggestions {
       index = worst;
     }
   }
+}
+
+const keywordPatterns = new Map<string, RegExp>();
+
+/** Whether the event uses the word, whole: "tax" is not in "syntax", nor "public" in "Republic". */
+function mentions(event: { description: string; actor: string; target: string }, keyword: string): boolean {
+  let pattern = keywordPatterns.get(keyword);
+  if (!pattern) {
+    pattern = new RegExp(`(?<![\\p{L}\\p{N}])${keyword}(?:s|es|ed|ing)?(?![\\p{L}\\p{N}])`, 'iu');
+    keywordPatterns.set(keyword, pattern);
+  }
+  return pattern.test(`${event.description}\n${event.actor}\n${event.target}`);
 }
 
 export interface ArcClusterEvent {
@@ -370,6 +384,7 @@ export class InferenceService {
       minConfidence,
       include: keep,
       limit: maxSuggestions,
+      exclude: options.exclude,
       maxPairs: options.maxPairs ?? SUGGESTION_PAIR_BUDGET,
     });
     return {
@@ -872,35 +887,11 @@ export class InferenceService {
    * Detect economic pressure patterns in a cluster
    */
   private detectEconomicPressure(cluster: EventCluster): InferredPressure | null {
-    const economicKeywords = [
-      'trade',
-      'market',
-      'economy',
-      'financial',
-      'commerce',
-      'tax',
-      'currency',
-      'debt',
-      'inflation',
-      'recession',
-      'stock',
-      'bank',
-      'unemployment',
-      'industrial',
-      'production',
-    ];
-    const economicEvents = cluster.events.filter((event) =>
-      economicKeywords.some(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      )
-    );
+    const economicEvents = this.filterRelevantEvidence(cluster.events, 'economic');
 
     if (economicEvents.length < 2) return null;
 
-    const confidence = this.calculateConfidenceScore(economicEvents, cluster.events, cluster.density);
+    const confidence = this.calculateConfidenceScore(economicEvents, cluster.events);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
     const evidence = economicEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
@@ -924,30 +915,11 @@ export class InferenceService {
    * Detect social pressure patterns in a cluster
    */
   private detectSocialPressure(cluster: EventCluster): InferredPressure | null {
-    const socialKeywords = [
-      'protest',
-      'movement',
-      'social',
-      'community',
-      'public',
-      'civil',
-      'rights',
-      'demonstration',
-      'uprising',
-      'reform',
-    ];
-    const socialEvents = cluster.events.filter((event) =>
-      socialKeywords.some(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      )
-    );
+    const socialEvents = this.filterRelevantEvidence(cluster.events, 'social');
 
     if (socialEvents.length < 2) return null;
 
-    const confidence = this.calculateConfidenceScore(socialEvents, cluster.events, cluster.density);
+    const confidence = this.calculateConfidenceScore(socialEvents, cluster.events);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
     const evidence = socialEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
@@ -971,30 +943,11 @@ export class InferenceService {
    * Detect political pressure patterns in a cluster
    */
   private detectPoliticalPressure(cluster: EventCluster): InferredPressure | null {
-    const politicalKeywords = [
-      'government',
-      'political',
-      'policy',
-      'law',
-      'election',
-      'parliament',
-      'congress',
-      'minister',
-      'president',
-      'legislation',
-    ];
-    const politicalEvents = cluster.events.filter((event) =>
-      politicalKeywords.some(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      )
-    );
+    const politicalEvents = this.filterRelevantEvidence(cluster.events, 'political');
 
     if (politicalEvents.length < 2) return null;
 
-    const confidence = this.calculateConfidenceScore(politicalEvents, cluster.events, cluster.density);
+    const confidence = this.calculateConfidenceScore(politicalEvents, cluster.events);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
     const evidence = politicalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
@@ -1018,30 +971,11 @@ export class InferenceService {
    * Detect environmental pressure patterns in a cluster
    */
   private detectEnvironmentalPressure(cluster: EventCluster): InferredPressure | null {
-    const environmentalKeywords = [
-      'climate',
-      'environment',
-      'pollution',
-      'natural',
-      'disaster',
-      'weather',
-      'drought',
-      'flood',
-      'earthquake',
-      'resource',
-    ];
-    const environmentalEvents = cluster.events.filter((event) =>
-      environmentalKeywords.some(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      )
-    );
+    const environmentalEvents = this.filterRelevantEvidence(cluster.events, 'environmental');
 
     if (environmentalEvents.length < 2) return null;
 
-    const confidence = this.calculateConfidenceScore(environmentalEvents, cluster.events, cluster.density);
+    const confidence = this.calculateConfidenceScore(environmentalEvents, cluster.events);
     if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
 
     const evidence = environmentalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
@@ -1062,17 +996,13 @@ export class InferenceService {
   }
 
   /**
-   * Calculate confidence score based on event density and relationships
+   * How strongly the words point one way, 0 to 0.9: the share of the cluster's
+   * events that use them and how many do. Not a probability that it is so.
    */
-  private calculateConfidenceScore(relevantEvents: Event[], allEvents: Event[], clusterDensity: number): number {
-    const relevanceRatio = relevantEvents.length / allEvents.length;
-    const densityBonus = clusterDensity * 0.2;
-    const sizeBonus = Math.min(0.3, relevantEvents.length * 0.1);
-
-    // Base confidence starts higher for keyword matches
-    const baseConfidence = 0.4;
-
-    return Math.min(1.0, baseConfidence + relevanceRatio * 0.3 + densityBonus + sizeBonus);
+  private calculateConfidenceScore(relevantEvents: Event[], allEvents: Event[]): number {
+    const share = relevantEvents.length / allEvents.length;
+    const more = 0.05 * Math.min(4, relevantEvents.length - 1);
+    return Math.min(0.9, 0.3 + share * 0.4 + more);
   }
 
   /**
@@ -1099,10 +1029,23 @@ export class InferenceService {
       return null;
     }
 
+    // The same event twice is a duplicate, not a cause.
+    if (
+      timeDiff === 0 &&
+      causeEvent.description === effectEvent.description &&
+      causeEvent.actor === effectEvent.actor &&
+      causeEvent.target === effectEvent.target
+    ) {
+      return null;
+    }
+
     // Calculate relationship strength based on various factors
     const actorTargetMatch = this.calculateActorTargetSimilarity(causeEvent, effectEvent);
     const temporalProximity = this.calculateTemporalProximity(timeDiff);
     const contextualSimilarity = this.calculateContextualSimilarity(causeEvent, effectEvent);
+
+    // Being close in time alone links nothing.
+    if (actorTargetMatch === 0 && contextualSimilarity === 0) return null;
 
     const confidence = actorTargetMatch * 0.4 + temporalProximity * 0.3 + contextualSimilarity * 0.3;
 
@@ -1127,7 +1070,7 @@ export class InferenceService {
         confidence,
         relationship_type: relationshipType,
       },
-      reasoning: `Events show ${relationshipType} causal relationship based on temporal proximity (${Math.round(timeDiff / this.dayMs)} days apart) and actor-target similarity (${Math.round(actorTargetMatch * 100)}% match)`,
+      reasoning: `Suggested by rule, not checked: ${Math.round(timeDiff / this.dayMs)} days apart; actor and target match ${Math.round(actorTargetMatch * 100)}%.`,
     };
   }
 
@@ -1136,12 +1079,14 @@ export class InferenceService {
    */
   private calculateActorTargetSimilarity(event1: Event, event2: Event): number {
     let similarity = 0;
+    // A placeholder names no one, so two of them are not the same party.
+    const same = (a: string, b: string): boolean => a === b && !/^(?:|unknown|none)$/i.test(a.trim());
 
     // Direct actor-target connections
-    if (event1.actor === event2.actor) similarity += 0.3;
-    if (event1.target === event2.target) similarity += 0.3;
-    if (event1.target === event2.actor) similarity += 0.4; // Target becomes actor
-    if (event1.actor === event2.target) similarity += 0.2; // Actor becomes target
+    if (same(event1.actor, event2.actor)) similarity += 0.3;
+    if (same(event1.target, event2.target)) similarity += 0.3;
+    if (same(event1.target, event2.actor)) similarity += 0.4; // Target becomes actor
+    if (same(event1.actor, event2.target)) similarity += 0.2; // Actor becomes target
 
     return Math.min(1.0, similarity);
   }
@@ -1303,14 +1248,7 @@ export class InferenceService {
   private filterRelevantEvidence(events: Event[], pressureType: PressureType): Event[] {
     const keywords = this.getKeywordsForPressureType(pressureType);
 
-    return events.filter((event) =>
-      keywords.some(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      )
-    );
+    return events.filter((event) => keywords.some((keyword) => mentions(event, keyword)));
   }
 
   /**
@@ -1321,19 +1259,38 @@ export class InferenceService {
       case 'economic':
         return [
           'trade',
+          'trading',
           'market',
           'economy',
+          'economies',
+          'economic',
           'financial',
           'commerce',
           'tax',
+          'taxation',
           'currency',
           'debt',
           'inflation',
           'recession',
           'stock',
           'bank',
+          'banking',
+          'banker',
+          'bankrupt',
+          'bankruptcy',
+          'bankruptcies',
+          'trader',
+          'taxpayer',
+          'marketplace',
+          'industrialise',
+          'industrialised',
+          'industrialisation',
+          'industrialize',
+          'industrialized',
+          'industrialization',
           'unemployment',
           'industrial',
+          'industry',
           'production',
         ];
       case 'social':
@@ -1348,12 +1305,19 @@ export class InferenceService {
           'demonstration',
           'uprising',
           'reform',
+          'reformer',
+          'reformation',
+          'protester',
+          'protestor',
+          'civilian',
+          'socialist',
         ];
       case 'political':
         return [
           'government',
           'political',
           'policy',
+          'policies',
           'law',
           'election',
           'parliament',
@@ -1361,11 +1325,17 @@ export class InferenceService {
           'minister',
           'president',
           'legislation',
+          'governmental',
+          'lawmaker',
+          'parliamentary',
+          'congressional',
+          'presidential',
         ];
       case 'environmental':
         return [
           'climate',
           'environment',
+          'environmental',
           'pollution',
           'natural',
           'disaster',
@@ -1388,12 +1358,7 @@ export class InferenceService {
     let totalStrength = 0;
 
     for (const event of events) {
-      const matchingKeywords = keywords.filter(
-        (keyword) =>
-          event.description.toLowerCase().includes(keyword) ||
-          event.actor.toLowerCase().includes(keyword) ||
-          event.target.toLowerCase().includes(keyword)
-      );
+      const matchingKeywords = keywords.filter((keyword) => mentions(event, keyword));
 
       // Strength based on keyword matches and description length
       const keywordStrength = Math.min(1.0, matchingKeywords.length * 0.2);
