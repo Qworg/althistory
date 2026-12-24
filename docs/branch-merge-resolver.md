@@ -84,7 +84,7 @@ the merge may still be running. Ask for a preview with `"afterWrites": true`: it
 answers once the changes to the target that are under way are done, and
 `upToDate` then says whether the merge was made. While they are not done it is a
 `503` `GRAPH_BUSY`; ask again after its `Retry-After`. At most three previews
-run at once; the others wait.
+run at once, two of them for one API key; the others wait.
 
 A preview writes nothing. It answers `200` when the merge could go ahead as it
 is, and `409` (`MERGE_CONFLICTS`) when there are conflicts or anomalies. Every

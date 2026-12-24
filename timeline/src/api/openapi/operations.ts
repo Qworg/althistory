@@ -334,7 +334,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       400: 'The name is missing, the version is not a non-negative integer, or the Idempotency-Key is not one.',
       403: `The key lacks \`write:graphs\` or may not access the graph; or ${NEW_GRAPH_REFUSAL}`,
       404: 'The graph or the version does not exist.',
-      409: 'The Idempotency-Key was sent with another branch, or its branch has been deleted (code `IDEMPOTENCY_KEY_REUSED`).',
+      409: 'The Idempotency-Key was sent with another branch, or its branch has been renamed or deleted (code `IDEMPOTENCY_KEY_REUSED`; `details.branch` says which: `{ id, name, deleted }`).',
       503: 'An earlier request with this Idempotency-Key is still making the branch (code `BRANCH_IN_PROGRESS`): send the same request again after `Retry-After`.',
     },
   },

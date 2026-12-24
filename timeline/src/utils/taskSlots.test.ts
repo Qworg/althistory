@@ -19,6 +19,24 @@ describe('TaskSlots', () => {
     await expect(slots.run(async () => 'free')).resolves.toBe('free');
   });
 
+  it('keeps a place for others beside a caller who asks for many, and lets nobody run twice over', async () => {
+    const slots = new TaskSlots(3, 2);
+    const order: string[] = [];
+    let running = 0;
+    let most = 0;
+    const ask = (caller: string, name: string) =>
+      slots.run(async () => {
+        order.push(name);
+        most = Math.max(most, ++running);
+        await pause(5);
+        running--;
+      }, caller);
+    await Promise.all([...[1, 2, 3, 4, 5].map((n) => ask('many', `many ${n}`)), ask('one', 'one')]);
+    expect(order.slice(0, 3)).toEqual(['many 1', 'many 2', 'one']);
+    expect(order).toHaveLength(6);
+    expect(most).toBe(3);
+  });
+
   it.each(['answered 408', 'left by its client'])(
     'does not start the work of a request that was %s while it waited',
     async (how) => {

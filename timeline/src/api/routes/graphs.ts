@@ -1056,7 +1056,11 @@ graphRoutes.post(
       }
 
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
-      const result = await service.mergeGraph(req.params.id, request);
+      const result = await service.mergeGraph(
+        req.params.id,
+        request,
+        (req as RequestWithContainer & AuthenticatedRequest).apiKey?.id
+      );
 
       // What the merge found and would do, the same in a preview, a refusal and a result.
       const report = {

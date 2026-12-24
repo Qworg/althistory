@@ -169,8 +169,18 @@ describe('requests on a large graph (#171)', () => {
         post(`/graphs/${source}/branch`, { name }, { 'Idempotency-Key': key });
       const made = await send('First').expect(201);
       expect((await send('Second').expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
-      await container.graphService.deleteGraph(made.body.data.id);
-      expect((await send('First').expect(409)).body.error.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      // It names the branch the key made, as it is now.
+      const { id } = made.body.data;
+      await container.graphService.updateGraph(id, { name: 'Renamed' });
+      expect((await send('First').expect(409)).body.error.details.branch).toEqual({
+        id,
+        name: 'Renamed',
+        deleted: false,
+      });
+      await container.graphService.deleteGraph(id);
+      const refused = (await send('First').expect(409)).body.error;
+      expect(refused.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(refused.details.branch).toEqual({ id, name: 'Renamed', deleted: true });
       await send('First', 'short').expect(400);
       expect(await branchesOf(source)).toHaveLength(0);
     });
@@ -276,6 +286,26 @@ describe('requests on a large graph (#171)', () => {
       );
       expect(answers.every((answer) => answer.dryRun)).toBe(true);
       expect(most).toBe(3);
+    });
+
+    it('is previewed two at a time for one key, which leaves room for another', async () => {
+      const target = await worldWithEvent('Previewed by key');
+      const branch = await container.graphService.branchGraph(target, { name: 'Preview source of a key' });
+      const service = container.graphService as unknown as { mergeGraphNow: (...args: unknown[]) => Promise<unknown> };
+      const now = service.mergeGraphNow.bind(service);
+      let running = 0;
+      let most = 0;
+      vi.spyOn(service, 'mergeGraphNow').mockImplementation(async (...args) => {
+        most = Math.max(most, ++running);
+        await pause(20);
+        return now(...args).finally(() => running--);
+      });
+      const preview = { sourceGraphId: branch.id, conflictResolution: 'manual', dryRun: true };
+      const answers = await Promise.all(
+        Array.from({ length: 6 }, () => post(`/graphs/${target}/merge`, preview).then((answer) => answer.status))
+      );
+      expect(answers).toEqual(Array(6).fill(200));
+      expect(most).toBe(2);
     });
 
     it('is answered 408 past that budget, naming it', async () => {

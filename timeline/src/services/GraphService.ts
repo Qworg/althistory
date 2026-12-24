@@ -69,6 +69,8 @@ const MAX_MERGE_ATTEMPTS = 5;
 
 /** A preview holds two or three whole graphs in memory: more at once would starve every other request (#171). */
 const PREVIEWS_AT_ONCE = 3;
+/** Of one API key, so that the others still get theirs. */
+const PREVIEWS_AT_ONCE_PER_KEY = 2;
 
 /** How soon to ask again for a branch that is still being made. */
 const BRANCH_RETRY_SECONDS = 5;
@@ -368,7 +370,7 @@ export class GraphService {
   private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
   private readonly removeLiveData?: GraphServiceConfig['removeLiveData'];
   private readonly logger: ILogger;
-  private readonly previews = new TaskSlots(PREVIEWS_AT_ONCE);
+  private readonly previews = new TaskSlots(PREVIEWS_AT_ONCE, PREVIEWS_AT_ONCE_PER_KEY);
 
   constructor(config: GraphServiceConfig) {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
@@ -848,7 +850,8 @@ export class GraphService {
     if (!made) return this.branchGraph(sourceGraphId, request, id);
     if (made.status === 'deleted') {
       throw new IdempotencyKeyReusedError(
-        'The branch this Idempotency-Key made has been deleted since; send a new key'
+        'The branch this Idempotency-Key made has been deleted since; send a new key',
+        { id, name: made.name, deleted: true }
       );
     }
     const name: unknown = request.name;
@@ -859,7 +862,10 @@ export class GraphService {
       (typeof description === 'string' ? description.trim() : (description ?? '')) !== (made.description ?? '') ||
       (version !== undefined && version !== made.branchPoint)
     ) {
-      throw new IdempotencyKeyReusedError('This Idempotency-Key was sent with another branch; send a new key');
+      throw new IdempotencyKeyReusedError(
+        'This Idempotency-Key was sent with another branch, or its branch has been renamed since; send a new key',
+        { id, name: made.name, deleted: false }
+      );
     }
     if (this.unbuiltBranches.has(id)) await this.buildBranch(id);
     return made.toJSON();
@@ -961,8 +967,10 @@ export class GraphService {
    * target advances between the read and the commit, the commit is refused and
    * the merge recomputed -- or, when the caller named the versions its preview
    * compared, answered as `stale` with a fresh preview.
+   *
+   * `caller` is the API key that asks: a few of its previews run at once.
    */
-  async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
+  async mergeGraph(targetGraphId: string, request: MergeGraphRequest, caller?: string): Promise<MergeResult> {
     if (request.sourceGraphId === targetGraphId) {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
@@ -971,7 +979,7 @@ export class GraphService {
       // what became of a merge that may be running: that is known only once
       // the changes to the target that came before it are done.
       if (request.afterWrites) await withGraphWrite(targetGraphId, async () => undefined);
-      return this.previews.run(() => this.mergeGraphNow(targetGraphId, request));
+      return this.previews.run(() => this.mergeGraphNow(targetGraphId, request), caller);
     }
     // The only write on the target, from the head it is computed against (and
     // held to the versions expected) to the live store it leaves.

@@ -2093,7 +2093,9 @@ describe('Graph routes (request-level)', () => {
           manualResolutions: {
             'event:event-1': { strategy: 'merged', value: mergedValue },
           },
-        })
+        }),
+        // The key that asks.
+        expect.any(String)
       );
       expect(response.body.success).toBe(true);
     });

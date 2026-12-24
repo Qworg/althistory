@@ -288,8 +288,12 @@ and the request can be repeated: the same key answers with the branch it already
 made, or waits for the one still being made, and never makes a second. After a
 minute of waiting it is a `503` `BRANCH_IN_PROGRESS` with a `Retry-After`: send
 the same request again. A `408` says that nothing was made and nothing is being
-made. With another name, description or version it is a `409`
-`IDEMPOTENCY_KEY_REUSED`.
+made. With another name, description or version, or once the branch has been
+renamed or deleted, it is a `409` `IDEMPOTENCY_KEY_REUSED`; its `details.branch`
+is the branch the key made: `{ "id", "name", "deleted" }`. The answer to a
+repeated request is the branch as it was made: if the graph has changed since,
+its `branchPoint` is older than the graph's newest version. Send a new key to
+have a branch with those changes.
 
 ## Permissions
 

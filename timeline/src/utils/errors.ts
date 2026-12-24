@@ -158,6 +158,14 @@ export class GraphBeingCopiedError extends AppError {
 export class IdempotencyKeyReusedError extends AppError {
   readonly statusCode = 409;
   readonly isOperational = true;
+
+  constructor(
+    message: string,
+    /** The branch the key made, as it is now. */
+    public readonly branch: { id: string; name: string; deleted: boolean }
+  ) {
+    super(message);
+  }
 }
 
 /** A restore, or a permanent deletion, asked of a graph that is not deleted. */
@@ -626,6 +634,8 @@ export class ErrorHandler {
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;
       details.retryAfterSeconds = error.retryAfterSeconds;
+    } else if (error instanceof IdempotencyKeyReusedError) {
+      details.branch = error.branch;
     } else if (error instanceof BranchInProgressError) {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
