@@ -97,7 +97,7 @@ const hookSpies = vi.hoisted(() => ({
   rejectSuggestion: vi.fn(),
   undoRejection: vi.fn(),
   // What the suggestions hook answers (each test sets it)
-  suggestions: { list: [] as unknown[], recentlyRejected: null as unknown },
+  suggestions: { list: [] as unknown[], recentlyRejected: null as unknown, error: null as string | null },
   // Whether a chain is being explored (the Explore Paths navigation)
   chain: { isNavigating: false }
 }))
@@ -138,6 +138,7 @@ vi.mock('@/hooks/useCausalSuggestions', () => ({
     return {
       suggestions: hookSpies.suggestions.list,
       isLoading: false,
+      error: hookSpies.suggestions.error,
       loadSuggestions: hookSpies.loadSuggestions,
       acceptSuggestion: hookSpies.acceptSuggestion,
       rejectSuggestion: hookSpies.rejectSuggestion,
@@ -1411,6 +1412,22 @@ describe('CausalGraphComponent', () => {
       } finally {
         hookSpies.suggestions.list = []
         managerProps.last = undefined
+      }
+    })
+
+    it('says the suggestions could not be loaded, with a retry, not that there are none (#161)', async () => {
+      hookSpies.suggestions.error = 'The server reported an error (500).'
+      try {
+        render(<Graph />)
+        await waitFor(() => expect(mockCy.on).toHaveBeenCalledWith('tap', 'node', expect.any(Function)))
+        await tapNode(mockEvents[1]!)
+        fireEvent.click(screen.getByRole('button', { name: 'Suggest Links' }))
+        expect(await screen.findByText(/Couldn’t load the suggested links/)).toBeInTheDocument()
+        expect(screen.queryByText(/No suggested links/)).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+        expect(hookSpies.loadSuggestions).toHaveBeenLastCalledWith('2', true)
+      } finally {
+        hookSpies.suggestions.error = null
       }
     })
 

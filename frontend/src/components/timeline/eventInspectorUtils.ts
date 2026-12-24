@@ -114,27 +114,32 @@ export interface CausalNeighbour {
 
 /**
  * The events that caused `eventId` and the events it caused, each in date
- * order. A link whose other end is not in `events` (deleted, or in another
- * graph) is left out: there is nothing on this timeline to select.
+ * order. A link whose other end is not in `events` (a large graph's part
+ * leaves it out, or it is in another graph) cannot be listed; the ids of those
+ * ends are returned beside them, so that they are counted and said.
  */
 export function causesAndEffects(
   eventId: string,
   relationships: readonly CausalRelationship[],
   events: readonly Event[]
-): { causes: CausalNeighbour[]; effects: CausalNeighbour[] } {
+): { causes: CausalNeighbour[]; effects: CausalNeighbour[]; hiddenCauseIds: string[]; hiddenEffectIds: string[] } {
   const byId = new Map(events.map((event) => [event.id, event]))
   const causes: CausalNeighbour[] = []
   const effects: CausalNeighbour[] = []
+  const hiddenCauseIds: string[] = []
+  const hiddenEffectIds: string[] = []
   for (const relationship of relationships) {
     if (relationship.effect_event_id === eventId) {
       const cause = byId.get(relationship.cause_event_id)
       if (cause) causes.push({ relationship, event: cause })
+      else hiddenCauseIds.push(relationship.cause_event_id)
     } else if (relationship.cause_event_id === eventId) {
       const effect = byId.get(relationship.effect_event_id)
       if (effect) effects.push({ relationship, event: effect })
+      else hiddenEffectIds.push(relationship.effect_event_id)
     }
   }
   const byTime = (a: CausalNeighbour, b: CausalNeighbour) =>
     compareInstants(toInstant(a.event.timestamp), toInstant(b.event.timestamp))
-  return { causes: causes.sort(byTime), effects: effects.sort(byTime) }
+  return { causes: causes.sort(byTime), effects: effects.sort(byTime), hiddenCauseIds, hiddenEffectIds }
 }

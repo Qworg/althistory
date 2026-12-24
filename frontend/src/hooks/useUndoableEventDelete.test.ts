@@ -58,7 +58,7 @@ describe('useUndoableEventDelete', () => {
     const links = [link('l1', 'e0', 'e1'), link('l2', 'e1', 'e2'), link('l3', 'e8', 'e9')]
 
     await act(() => result.current(event, links, []))
-    expect(deleteEvent).toHaveBeenCalledWith('e1')
+    expect(deleteEvent).toHaveBeenCalledWith({ id: 'e1' })
     const entry = record.mock.calls[0]![0]
     expect(entry.description).toBe('deleted "Babbage completes the Engine" and its 2 causal links')
 
@@ -69,7 +69,7 @@ describe('useUndoableEventDelete', () => {
     expect(createLink).toHaveBeenCalledWith(expect.objectContaining({ causeId: 'e1-restored', effectId: 'e2' }))
 
     await expect(entry.redo()).resolves.toBe(true)
-    expect(deleteEvent).toHaveBeenLastCalledWith('e1-restored')
+    expect(deleteEvent).toHaveBeenLastCalledWith({ id: 'e1-restored' })
   })
 
   it('records nothing for a delete queued offline', async () => {
@@ -200,7 +200,7 @@ describe('useUndoableEventDelete', () => {
     const entry = record.mock.calls[0]![0]
     await entry.undo()
     await entry.redo()
-    expect(deleteEvent).toHaveBeenLastCalledWith('e1-restored')
+    expect(deleteEvent).toHaveBeenLastCalledWith({ id: 'e1-restored' })
     createEvent.mockResolvedValue({ delivery: 'sent', value: { ...event, id: 'e1-second' } })
     createLink.mockClear()
     await expect(entry.undo()).resolves.toBe(true)
@@ -209,7 +209,7 @@ describe('useUndoableEventDelete', () => {
     expect(createLink).toHaveBeenCalledWith(expect.objectContaining({ causeId: 'e0', effectId: 'e1-second' }))
     // And a redo removes the live copy.
     await entry.redo()
-    expect(deleteEvent).toHaveBeenLastCalledWith('e1-second')
+    expect(deleteEvent).toHaveBeenLastCalledWith({ id: 'e1-second' })
   })
 
   it('announces a repeated identical failure again instead of staying silent', async () => {

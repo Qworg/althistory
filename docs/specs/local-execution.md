@@ -24,7 +24,7 @@ This feature enables the hierarchical temporal graph system to run entirely loca
 
 1. WHEN the application runs in local mode THEN the system SHALL persist graph data to local files
 2. WHEN the application restarts in local mode THEN the system SHALL restore previously saved graph data
-3. WHEN local data files are corrupted or missing THEN the system SHALL initialize with empty datasets and log appropriate warnings
+3. WHEN local data files are corrupted or missing THEN the system SHALL initialize with empty datasets and log appropriate warnings; a graph index that is damaged, or missing beside its graphs, is not read as empty but rebuilt from the graphs on disk, with a warning
 
 ### Requirement 3
 

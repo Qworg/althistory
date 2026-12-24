@@ -34,6 +34,8 @@ export interface UseApiKeyDashboardResult {
   readonly isLoading: boolean
   /** The error raised while loading the key list, if any. */
   readonly error: Error | null
+  /** Load the key list again. */
+  readonly reload: () => unknown
   /** Whether a create request is in flight. */
   readonly isCreating: boolean
   /** Whether a revoke request is in flight. */
@@ -64,7 +66,7 @@ export interface UseApiKeyDashboardResult {
  * invalidation.
  */
 export function useApiKeyDashboard(): UseApiKeyDashboardResult {
-  const { data, isLoading, error } = useApiKeysQuery()
+  const { data, isLoading, error, refetch: reload } = useApiKeysQuery()
   const { data: stats } = useApiKeyStatsQuery()
   const createMutation = useCreateApiKeyMutation()
   const revokeMutation = useRevokeApiKeyMutation()
@@ -120,6 +122,7 @@ export function useApiKeyDashboard(): UseApiKeyDashboardResult {
     stats,
     isLoading,
     error,
+    reload,
     isCreating: createMutation.isPending,
     isRevoking: revokeMutation.isPending,
     isDeleting: deleteMutation.isPending,

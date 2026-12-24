@@ -104,6 +104,48 @@ describe('ImportExecuteStep', () => {
       expect(screen.getByText(/This action will create a new version/)).toBeInTheDocument()
     })
 
+    it('says what replacing deletes and where the current state is kept (#180)', async () => {
+      renderComponent({
+        replaces: {
+          graphName: 'The Engine Age',
+          deletes: { events: 19, arcs: 4, relationships: 26, pressures: 0 },
+          currentVersion: 50,
+        },
+      })
+      expect(screen.getByRole('heading', { name: 'Replace “The Engine Age”?' })).toBeInTheDocument()
+      expect(screen.getByText('This deletes 19 events, 4 arcs and 26 links that are not in the file.')).toBeInTheDocument()
+      expect(screen.getByText(/The current state stays in Version history \(version 50\)\./)).toBeInTheDocument()
+      expect(screen.queryByText(/All validations passed/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Start Import' })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Replace graph' }))
+      expect(mockOnExecute).toHaveBeenCalledTimes(1)
+    })
+
+    it('warns again after a cancelled replace, which the button would do all the same', () => {
+      renderComponent({
+        isCancelled: true,
+        replaces: {
+          graphName: 'The Engine Age',
+          deletes: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+          currentVersion: 4,
+        },
+      })
+      expect(screen.getByRole('heading', { name: 'Import Cancelled' })).toBeInTheDocument()
+      expect(screen.getByText('This deletes 1 event that is not in the file.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Replace graph' })).toBeInTheDocument()
+    })
+
+    it('names version 0 too: a branch or an imported graph is all in it', () => {
+      renderComponent({
+        replaces: {
+          graphName: 'The Engine Age',
+          deletes: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+          currentVersion: 0,
+        },
+      })
+      expect(screen.getByText(/The current state stays in Version history \(version 0\)\./)).toBeInTheDocument()
+    })
+
     it('should show Start Import button', () => {
       renderComponent()
       

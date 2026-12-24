@@ -212,6 +212,9 @@ const createMockGraphManagement = (
   activeGraph: graphAt(0),
   graphs: mockGraphs,
   totalGraphs: mockGraphs.length,
+  graphsUnavailable: false,
+  reloadGraphs: vi.fn(),
+  isReloadingGraphs: false,
   isLoading: false,
   isLoadingGraphs: false,
   isLoadingActive: false,
@@ -291,7 +294,13 @@ describe('GraphManagerModal', () => {
       expect(screen.getByText(/^Open:/)).toBeInTheDocument()
       // Main Timeline appears in both sidebar and graph list
       expect(screen.getAllByText('Main Timeline').length).toBeGreaterThanOrEqual(2)
-      expect(screen.getByText(/^Open:/)).toHaveTextContent(/v3/)
+      expect(screen.getByText(/^Open:/)).toHaveTextContent(/Version 3/)
+    })
+
+    it('shows version 0, which a branch or an import starts at', () => {
+      vi.mocked(useGraphHeadVersion).mockReturnValue(0)
+      render(<GraphManagerModal isOpen={true} onClose={mockOnClose} />)
+      expect(screen.getByText(/^Open:/)).toHaveTextContent(/Version 0/)
     })
 
     it('should start on specified initial tab', () => {

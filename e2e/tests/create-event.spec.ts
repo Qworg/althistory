@@ -25,7 +25,7 @@ test.describe('create event', () => {
     await dialog.getByLabel(/Target/).fill('Northern England')
     await dialog.getByLabel(/^Date/).fill('1069-01-15 09:00')
 
-    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByRole('button', { name: 'Create Event' }).click()
 
     // The modal closes only after the mutation resolves.
     await expect(dialog).toHaveCount(0)

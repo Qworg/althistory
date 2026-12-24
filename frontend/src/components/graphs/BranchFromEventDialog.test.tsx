@@ -119,6 +119,24 @@ describe('BranchFromEventDialog', () => {
     )
   })
 
+  it('asks before Escape drops what was typed, and closes at once when nothing was (#180)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    render(<BranchFromEventDialog event={event} isOpen onClose={onClose} />)
+    await user.type(screen.getByLabelText('Branch name'), '!')
+    await user.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes at once when nothing was typed', async () => {
+    const onClose = vi.fn()
+    render(<BranchFromEventDialog event={event} isOpen onClose={onClose} />)
+    await userEvent.setup().keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('explains that the baseline is untouched', () => {
     render(<BranchFromEventDialog event={event} isOpen onClose={vi.fn()} />)
 

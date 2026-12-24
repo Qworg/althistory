@@ -94,9 +94,11 @@ Nothing drains the queue while the device is offline.
   no server id, so the new item does not appear in the UI until it syncs; there
   is no client-id/day-one reconciliation. Queued creates therefore carry no
   `entityKey`.
-- **No server conflict resolution.** The server's current state is never read
-  back; a queued update can overwrite a newer server-side change (last write wins
-  by replay order).
+- **No server conflict resolution.** A queued update can overwrite a newer
+  server-side change to the same field (last write wins by replay order). It
+  sends only the fields that were edited, and an edit of some metadata keys is
+  queued as those keys: replay reads the event and lays them over the metadata
+  it has then, so a change made to the other keys meanwhile is kept.
 - **No idempotency keys.** If the server applied a write but the response was
   lost, replay can apply it twice.
 - **`Retry-After` is a floor, not a schedule.** A 429 is retried on the

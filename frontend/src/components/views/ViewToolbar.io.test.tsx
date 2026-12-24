@@ -3,6 +3,7 @@ import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from '../../test/utils'
 import { ViewToolbar } from './ViewToolbar'
+import { setTabGraphId } from '@/services/activeGraph'
 import { answerEmptyGraphContent } from '@/test/apiStubs'
 
 // Entry points added in this phase: the toolbar is where graph data operations
@@ -123,6 +124,8 @@ async function chooseGraphMenuItem(user: ReturnType<typeof userEvent.setup>, nam
 // whatever server happens to be running (see src/test/apiStubs.ts).
 beforeEach(() => {
   answerEmptyGraphContent()
+  // The tab's graph, as the mocked hooks have it.
+  setTabGraphId('graph-1')
 })
 
 describe('ViewToolbar graph data operation entry points', () => {

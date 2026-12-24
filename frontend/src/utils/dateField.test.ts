@@ -27,7 +27,8 @@ describe('a date field without a world calendar', () => {
     expect(dateFieldIso('300000 BCE', { calendar: null, edge: 'end' })).toBe('-299999-12-31T23:59:59.999Z')
     expect(dateFieldIso('500000-06-15 14:30', { calendar: null })).toBe('+500000-06-15T14:30:00.000Z')
     // A free-text field part-way through a native date is still no date.
-    expect(dateFieldIso('1066', { calendar: null })).toBe('')
+    // A year alone, typed, is read as the event form reads it.
+    expect(dateFieldIso('1066', { calendar: null })).toBe('1066-01-01T00:00:00.000Z')
   })
 })
 
