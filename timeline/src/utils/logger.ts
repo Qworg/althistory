@@ -39,7 +39,7 @@ export interface ILogger {
  * Logger configuration options
  */
 export interface LoggerOptions {
-  /** Minimum log level to output */
+  /** Minimum log level to output (default: LOG_LEVEL, then info) */
   minLevel?: LogLevel;
   /** Use JSON format for output (default: based on NODE_ENV) */
   jsonFormat?: boolean;
@@ -56,18 +56,28 @@ const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
   error: 3,
 };
 
+/** `LOG_LEVEL`, in any case. Blank or not a level counts as `info`. */
+function levelFromEnvironment(): LogLevel {
+  const value = process.env.LOG_LEVEL?.trim().toLowerCase() ?? '';
+  return Object.prototype.hasOwnProperty.call(LOG_LEVEL_PRIORITY, value) ? (value as LogLevel) : 'info';
+}
+
 /**
  * Structured Logger implementation
  */
 export class Logger implements ILogger {
-  private readonly minLevel: LogLevel;
-  private readonly jsonFormat: boolean;
+  /**
+   * Undefined follows the environment, read at each entry: loggers are made
+   * while modules load, which can be before `.env.local` has been read.
+   */
+  private readonly minLevel?: LogLevel;
+  private readonly jsonFormat?: boolean;
   private readonly defaultContext: LogContext;
   private readonly output: (entry: LogEntry) => void;
 
   constructor(options: LoggerOptions = {}) {
-    this.minLevel = options.minLevel ?? (process.env.LOG_LEVEL as LogLevel) ?? 'info';
-    this.jsonFormat = options.jsonFormat ?? process.env.NODE_ENV === 'production';
+    this.minLevel = options.minLevel;
+    this.jsonFormat = options.jsonFormat;
     this.defaultContext = options.defaultContext ?? {};
     this.output = options.output ?? this.defaultOutput.bind(this);
   }
@@ -114,7 +124,7 @@ export class Logger implements ILogger {
   }
 
   private log(level: LogLevel, message: string, context?: LogContext, error?: LogEntry['error']): void {
-    if (LOG_LEVEL_PRIORITY[level] < LOG_LEVEL_PRIORITY[this.minLevel]) {
+    if (LOG_LEVEL_PRIORITY[level] < LOG_LEVEL_PRIORITY[this.minLevel ?? levelFromEnvironment()]) {
       return;
     }
 
@@ -166,7 +176,7 @@ export class Logger implements ILogger {
   }
 
   private defaultOutput(entry: LogEntry): void {
-    if (this.jsonFormat) {
+    if (this.jsonFormat ?? process.env.NODE_ENV === 'production') {
       this.outputJson(entry);
     } else {
       this.outputHuman(entry);

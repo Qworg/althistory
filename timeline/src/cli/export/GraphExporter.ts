@@ -2,51 +2,17 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Event, Arc } from '@/models';
 import { ExportFormat, ExportResultDto } from '../types';
-import {
-  type DatePrecision,
-  type WorldCalendarSet,
-  compareInstants,
-  dateCalendarOf,
-  datePrecisionOf,
-  describeCalendarSet,
-  formatDateEntry,
-} from '@althistory/calendar';
+import { type WorldCalendarSet, dateCalendarOf, datePrecisionOf, formatDateEntry } from '@althistory/calendar';
 import { formatTypedDate } from '@/utils/historicalDate';
 import { resolveUserPath } from '../utils/userPath';
 import { ValidationErrorCLI } from '../utils/exitCodes';
-import { parseExportDocument } from './exportDocument';
-import { type ExportAdjustments, adjustmentCounts, describeCounts, unreadableCount } from '@/services/exportable';
+import { type ExportRelationship, parseExportDocument } from '@/services/exportDocument';
+import { contextMarkdown } from '@/services/graphMarkdown';
+import { renderReadable } from '@/services/readableDocument';
+import { type ExportAdjustments, adjustmentCounts, describeCounts } from '@/services/exportable';
 
 /** The formats an export can be rendered in. */
-export type { ExportFormat };
-
-export interface ExportRelationship {
-  id: string;
-  cause_event_id: string;
-  effect_event_id: string;
-  weight: number;
-  confidence: number;
-  evidence: string;
-  relationship_type: string;
-}
-
-/**
- * "1871", "44-03-15 BCE" or "1843-11-20 14:30" as it was typed, at the
- * precision the source gave (an arc's end as the day it ends); in a world
- * "Thaw 4, 312 AR (2358-11-19T06:00:00.000Z)": the world's date, then its
- * place on the timeline, whole: a world's day need not start at a UTC
- * midnight, so the ISO date alone could name another day.
- */
-function markdownDate(
-  date: Date,
-  calendar: WorldCalendarSet | undefined,
-  precision: DatePrecision = 'day',
-  edge: 'start' | 'end' = 'start',
-  calendarId?: string
-): string {
-  if (!calendar) return formatTypedDate(date, precision, edge);
-  return `${formatDateEntry(date, precision, calendar, edge, calendarId)} (${date.toISOString()})`;
-}
+export type { ExportFormat, ExportRelationship };
 
 /**
  * The export document rendered in the format asked for: the document itself
@@ -78,6 +44,9 @@ export function renderExport(document: string, format: ExportFormat): string {
         parsed.calendar,
         parsed.unreadable
       );
+    case 'readable':
+    case 'html':
+      return renderReadable(parsed, format);
     case 'dot':
       return exporter.generateDot(
         parsed.graphId,
@@ -97,7 +66,9 @@ export function renderExport(document: string, format: ExportFormat): string {
         parsed.calendar
       );
     default:
-      throw new ValidationErrorCLI(`Unknown export format: ${String(format)} (json, markdown, dot or graphml)`);
+      throw new ValidationErrorCLI(
+        `Unknown export format: ${String(format)} (json, markdown, readable, html, dot or graphml)`
+      );
   }
 }
 
@@ -131,7 +102,7 @@ export async function exportResult(
 
 /** What the CLI says, on stderr, of an export that differs from its graph: what, how many, and what to do. */
 export function adjustmentNotice(counts: ExportAdjustments['counts'], format: ExportFormat): string {
-  const unreadable = unreadableCount(counts);
+  const { unreadable = 0 } = counts;
   const settled = describeCounts(counts);
   const lost =
     unreadable > 0
@@ -157,43 +128,6 @@ export function adjustmentNotice(counts: ExportAdjustments['counts'], format: Ex
   ].join('\n');
 }
 
-/** Line breaks of every kind, which end a Markdown table row or list item. */
-const LINE_BREAKS = /\r\n|[\r\n\u2028\u2029]/g;
-
-/**
- * Text as one cell of a Markdown table. A `|` would end the cell and a line
- * break the row, so a description, an actor or a name read from a page could
- * shift the columns an agent reads the ids from. The pipe is escaped and line
- * breaks become spaces; a backslash is escaped first, so one the text already
- * holds cannot cancel the pipe's escape.
- */
-export function markdownCell(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(LINE_BREAKS, ' ');
-}
-
-/**
- * An id inside a code span. A backtick in the id would end the span, so the
- * span is fenced with one more backtick than the longest run the id holds. In
- * a table cell a pipe is escaped as in any cell (GFM splits the row before it
- * reads code spans).
- */
-export function markdownCode(text: string, { inTable = true }: { inTable?: boolean } = {}): string {
-  const line = text.replace(LINE_BREAKS, ' ');
-  const cell = inTable ? line.replace(/\|/g, '\\|') : line;
-  const longest = Math.max(0, ...(cell.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = '`'.repeat(longest + 1);
-  const pad = longest > 0 || cell.startsWith('`') || cell.endsWith('`') ? ' ' : '';
-  return `${fence}${pad}${cell}${pad}${fence}`;
-}
-
-/** Text on one line of a Markdown list item: one line, whatever it held. */
-function markdownLine(text: string): string {
-  return text.replace(LINE_BREAKS, ' ');
-}
-
-/** How many unreadable records a Markdown export names. */
-const MAX_UNREADABLE_NAMED = 20;
-
 export class GraphExporter {
   generateMarkdown(
     graphId: string,
@@ -205,97 +139,7 @@ export class GraphExporter {
     calendar?: WorldCalendarSet,
     unreadable: ReadonlyArray<{ type: string; id: string }> = []
   ): string {
-    const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
-    const sortedArcs = [...arcs].sort((a, b) => compareInstants(a.start_time, b.start_time));
-    const eventMap = new Map<string, Event>(events.map((e) => [e.id, e]));
-
-    // Every piece of text below came from a page, a model or a person: it is
-    // kept to its cell or its line, so it cannot add a row, a column or a
-    // heading to what an agent reads.
-    let md = `# Timeline Context: ${markdownLine(graphName || graphId)}\n\n`;
-    md += `> **Graph ID:** ${markdownCode(graphId)} | **Exported:** ${new Date().toISOString()} | **Events:** ${events.length} | **Arcs:** ${arcs.length} | **Causal Links:** ${relationships.length}\n\n`;
-
-    if (calendar) {
-      md += `> **Calendar:** ${markdownLine(describeCalendarSet(calendar).split('\n').join('; '))}. Each date below is the world's date, then its place on the timeline in brackets; `;
-      md += `tools take a date in the world's notation (as written here) or a timeline timestamp.\n\n`;
-    }
-
-    // Whoever reads only this (an agent, through MCP) would take them for records the graph does not have.
-    if (unreadable.length > 0) {
-      const named = unreadable
-        .slice(0, MAX_UNREADABLE_NAMED)
-        .map(({ type, id }) => `${markdownLine(type)} ${markdownCode(id, { inTable: false })}`);
-      if (unreadable.length > named.length) named.push(`${unreadable.length - named.length} more`);
-      md += `> **Incomplete:** ${unreadable.length} ${unreadable.length === 1 ? 'record' : 'records'} of the graph could not be read, because a file is damaged or missing, and ${unreadable.length === 1 ? 'is' : 'are'} not below: ${named.join(', ')}. ${unreadable.length === 1 ? 'It was' : 'They were'} not deleted.\n\n`;
-    }
-
-    if (description) {
-      // Quoted, line by line, so it cannot start a section of its own.
-      md += `### Description\n${description
-        .split(LINE_BREAKS)
-        .map((line) => `> ${line}`)
-        .join('\n')}\n\n`;
-    }
-
-    if (sortedArcs.length > 0) {
-      md += `## Narrative Arcs\n`;
-      md += `| Arc ID | Name | Time Window | Level | Description |\n`;
-      md += `|:---|:---|:---|:---|:---|\n`;
-      for (const a of sortedArcs) {
-        const start = markdownDate(a.start_time, calendar);
-        const end = markdownDate(a.end_time, calendar, 'day', 'end');
-        md += `| ${markdownCode(a.id)} | **${markdownCell(a.name)}** | ${markdownCell(`${start} to ${end}`)} | ${a.level} | ${a.description ? markdownCell(a.description) : '-'} |\n`;
-      }
-      md += `\n`;
-    }
-
-    md += `## Chronological Events\n`;
-    const arcNames = new Map<string, string>(arcs.map((a) => [a.id, a.name]));
-    // Each event's outgoing links, gathered once rather than searched for per event.
-    const leadsTo = new Map<string, ExportRelationship[]>();
-    for (const r of relationships) {
-      const list = leadsTo.get(r.cause_event_id);
-      if (list) list.push(r);
-      else leadsTo.set(r.cause_event_id, [r]);
-    }
-    md += `| Date | Event ID | Actor | Target | Description | Arc | Leads to |\n`;
-    md += `|:---|:---|:---|:---|:---|:---|:---|\n`;
-
-    for (const e of sortedEvents) {
-      const dateStr = markdownDate(
-        e.timestamp,
-        calendar,
-        datePrecisionOf(e.metadata),
-        'start',
-        dateCalendarOf(e.metadata)
-      );
-      const causes = (leadsTo.get(e.id) ?? [])
-        .map((r) => `${markdownCode(r.effect_event_id)} (${markdownCell(r.relationship_type)})`)
-        .join(', ');
-      const arcId = typeof e.metadata?.arcId === 'string' ? e.metadata.arcId : undefined;
-      const arcName = arcId !== undefined ? arcNames.get(arcId) : undefined;
-      const arcCell = arcId === undefined ? '-' : arcName !== undefined ? markdownCell(arcName) : markdownCode(arcId);
-      md += `| ${markdownCell(dateStr)} | ${markdownCode(e.id)} | ${markdownCell(e.actor)} | ${markdownCell(e.target)} | ${markdownCell(e.description)} | ${arcCell} | ${causes || '-'} |\n`;
-    }
-    md += `\n`;
-
-    if (relationships.length > 0) {
-      md += `## Causal Link Details\n`;
-      for (const r of relationships) {
-        const cause = eventMap.get(r.cause_event_id);
-        const effect = eventMap.get(r.effect_event_id);
-        const causeName = cause ? cause.description : r.cause_event_id;
-        const effectName = effect ? effect.description : r.effect_event_id;
-        md += `- **${markdownCode(r.cause_event_id, { inTable: false })}** ("${markdownLine(causeName)}") ➔ **${markdownCode(r.effect_event_id, { inTable: false })}** ("${markdownLine(effectName)}")\n`;
-        md += `  - *Type:* ${markdownLine(r.relationship_type)} | *Weight:* ${r.weight} | *Confidence:* ${r.confidence}\n`;
-        if (r.evidence) {
-          md += `  - *Evidence:* "${markdownLine(r.evidence)}"\n`;
-        }
-      }
-      md += `\n`;
-    }
-
-    return md;
+    return contextMarkdown({ graphId, graphName, description, events, arcs, relationships, calendar, unreadable });
   }
 
   /**

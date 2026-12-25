@@ -363,7 +363,7 @@ describe('TimelineView: the selected event and why it is there', () => {
     expect(timelineCard.contains(inspector)).toBe(false)
     expect(inspector.closest('aside')).toHaveAttribute('aria-label', 'Selection')
     // The actions stay.
-    for (const name of ['Edit', 'Assign to arc', 'Branch from this event']) {
+    for (const name of ['Edit', 'Assign to arc', 'Delete', 'Branch from this event']) {
       expect(within(inspector).getByRole('button', { name })).toBeInTheDocument()
     }
   })

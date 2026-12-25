@@ -10,11 +10,12 @@
  * "Current version v52" over a list whose newest entry was version 48.
  */
 
-import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess, versionAccess } from '@/hooks/useKeyAccess'
 import { nothingChanged, refusalMessage } from '@/services/keyRefusals'
 import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
   useGraphVersions,
+  useVersionsSince,
   useRollbackGraph,
   useSetVersionLabel,
   useActiveGraphId,
@@ -23,6 +24,7 @@ import {
   useGraphContents,
 } from '@/hooks/useGraphs'
 import { useEvents, useArcs, useCausalRelationships } from '@/hooks/useAPI'
+import { useDebounce } from '@/hooks/useDebounce'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { GraphVersion } from '@/types'
@@ -36,6 +38,8 @@ import { BranchFromVersionDialog } from './BranchFromVersionDialog'
 
 /** Sessions longer than this show their newest edits and fold the rest. */
 const SESSION_PREVIEW = 3
+
+const count = (n: number | undefined) => (n ?? 0).toLocaleString('en-US')
 
 interface VersionHistoryPanelProps {
   className?: string
@@ -81,7 +85,15 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
 
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useActiveGraph()
-  const { data: versions, isLoading, error, refetch, isFetching } = useGraphVersions(activeGraphId, maxVersions)
+  const history = useGraphVersions(activeGraphId, maxVersions)
+  const { data: versions, isLoading, error, refetch, isFetching } = history
+  // Versions not read yet are searched on the server (#171).
+  const text = query.trim()
+  const settled = useDebounce(text, 250)
+  const search = useGraphVersions(activeGraphId, maxVersions, history.hasNextPage ? settled : '')
+  const found = history.hasNextPage && settled === text ? search.data : undefined
+  const isSearching = Boolean(text) && Boolean(history.hasNextPage) && !found && !search.error
+  const listRef = useRef<HTMLOListElement>(null)
   const rollbackMutation = useRollbackGraph()
   const historyHead = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   // The list is newest first, so its first entry is the head too; it stands in
@@ -104,25 +116,39 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   // with an edit per version, finding "the one before the strike" by scrolling
   // was the hard part of restoring.
   const summaries = useMemo(
-    () => new Map((versions ?? []).map((v) => [v.version, summarizeVersion(v, lookup)])),
-    [versions, lookup]
+    () => new Map([...(versions ?? []), ...(found ?? [])].map((v) => [v.version, summarizeVersion(v, lookup)])),
+    [versions, found, lookup]
   )
   const needle = query.trim().toLowerCase()
   const shown = useMemo(() => {
     const list = versions ?? []
     if (!needle) return list
-    return list.filter((v) =>
+    const matching = list.filter((v) =>
       [`version ${v.version}`, `v${v.version}`, v.label ?? '', summaries.get(v.version) ?? '', ...describeVersionChanges(v.changes)]
         .join(' ')
         .toLowerCase()
         .includes(needle)
     )
-  }, [versions, needle, summaries])
+    const listed = new Set(matching.map((v) => v.version))
+    return [...matching, ...(found ?? []).filter((v) => !listed.has(v.version))].sort((a, b) => b.version - a.version)
+  }, [versions, found, needle, summaries])
   const sessions = useMemo(() => groupVersionSessions(shown), [shown])
+  // What a restore undoes is every version after it, read or not.
+  const reaches = restoreTarget === null || (versions?.[versions.length - 1]?.version ?? 0) <= restoreTarget.version
+  const since = useVersionsSince(restoreTarget?.graphId, reaches ? 0 : (headVersion ?? 0) - restoreTarget.version)
+  const undone = reaches ? versions : since.data
   const restorePreview = useMemo(
-    () => (restoreTarget === null ? [] : describeRestore(versions ?? [], restoreTarget.version)),
-    [versions, restoreTarget]
+    () => (restoreTarget === null || !undone ? [] : describeRestore(undone, restoreTarget.version)),
+    [undone, restoreTarget]
   )
+
+  // The list that grows: the history, or what the server found.
+  const paged = needle ? search : history
+  const loadOlder = async () => {
+    const { hasNextPage, isError } = await paged.fetchNextPage()
+    // The button is gone with the last page: keep the keyboard's place in the list.
+    if (!hasNextPage && !isError) listRef.current?.focus({ preventScroll: true })
+  }
 
   const saveLabel = useCallback(
     async (version: number, label: string) => {
@@ -248,7 +274,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
               </svg>
               Loading history...
             </div>
-          ) : error ? (
+          ) : error && !versions?.length ? (
             <LoadFailed what="the version history" error={error} onRetry={() => void refetch()} isRetrying={isFetching} className="m-4" />
           ) : !versions || versions.length === 0 ? (
             <div className="p-4 text-center text-ink-muted text-sm">
@@ -266,11 +292,18 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                   placeholder="Find a version: a name, an event, 12…"
                   className="w-full rounded-md border border-line bg-card px-3 py-1.5 text-sm text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
                 />
+                <p aria-live="polite" className="mt-2 text-xs text-ink-muted empty:hidden">
+                  {isSearching
+                    ? `Searching all ${count(history.total)} versions…`
+                    : history.hasNextPage && !needle && `Newest ${count(versions.length)} of ${count(history.total)}`}
+                </p>
               </div>
               {shown.length === 0 ? (
-                <p className="px-4 py-3 text-sm text-ink-muted">No version matches “{query.trim()}”.</p>
+                !isSearching && !search.error && (
+                  <p className="px-4 py-3 text-sm text-ink-muted">No version matches “{text}”.</p>
+                )
               ) : (
-                <ol className="divide-y divide-line" aria-label="Versions, newest first, by working session">
+                <ol ref={listRef} tabIndex={-1} className="divide-y divide-line focus:outline-none" aria-label="Versions, newest first, by working session">
                   {sessions.map((session) => {
                     const key = String(session.versions[0]!.version)
                     const folded = session.versions.length > SESSION_PREVIEW && !openSessions.has(key) && !needle
@@ -313,6 +346,26 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                   })}
                 </ol>
               )}
+              {paged.error ? (
+                <LoadFailed
+                  what="older versions"
+                  error={paged.error}
+                  onRetry={() => void (paged.isFetchNextPageError ? loadOlder() : paged.refetch())}
+                  isRetrying={paged.isFetching}
+                  className="m-4"
+                />
+              ) : (
+                paged.hasNextPage && !isSearching && (
+                  <button
+                    type="button"
+                    onClick={() => void loadOlder()}
+                    aria-disabled={paged.isFetchingNextPage}
+                    className="w-full border-t border-line px-4 py-3 text-sm font-medium text-baseline hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected"
+                  >
+                    {paged.isFetchingNextPage ? 'Loading…' : needle ? 'Load older matches' : 'Load older versions'}
+                  </button>
+                )
+              )}
             </>
           )}
         </div>
@@ -344,6 +397,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
           headVersion={headVersion}
           isRestoring={rollbackMutation.isPending}
           preview={restorePreview}
+          counting={undone ? null : since.isError ? 'failed' : 'running'}
           error={restoreError}
           onConfirm={handleRestore}
           onCancel={closeRestore}
@@ -361,6 +415,8 @@ interface RestoreVersionDialogProps {
   isRestoring: boolean
   /** What the restore brings back and removes, from the versions after it. */
   preview: string[]
+  /** While that is still being added up, or could not be. */
+  counting: 'running' | 'failed' | null
   error: string | null
   onConfirm: () => void
   onCancel: () => void
@@ -377,6 +433,7 @@ function RestoreVersionDialog({
   headVersion,
   isRestoring,
   preview,
+  counting,
   error,
   onConfirm,
   onCancel,
@@ -443,6 +500,10 @@ function RestoreVersionDialog({
             ))}
           </ul>
         )}
+        <p role="status" className="empty:hidden">
+          {counting === 'running' && 'Adding up what this brings back and removes…'}
+          {counting === 'failed' && 'What this brings back and removes could not be added up. You can restore the version all the same.'}
+        </p>
         <p>Earlier versions are kept, so you can switch back.</p>
         {contents && damaged.length > 0 && (
           <DamagedNotice>
@@ -602,6 +663,7 @@ const VersionItem = memo(function VersionItem({
           e.stopPropagation()
           onViewClick()
         }}
+        {...gated(versionAccess(isCurrent))}
         className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
       >
         View
@@ -613,7 +675,7 @@ const VersionItem = memo(function VersionItem({
           e.stopPropagation()
           onBranchClick()
         }}
-        {...gated(making)}
+        {...gated(versionAccess(isCurrent, making))}
         className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
       >
         Branch…

@@ -112,6 +112,11 @@ export interface AppConfig {
      * query budget.
      */
     ingestTimeoutMs?: number;
+    /**
+     * Request budget for a merge and its preview (`POST /api/graphs/:id/merge`),
+     * which read two whole graphs and the version they last shared.
+     */
+    mergeTimeoutMs?: number;
     maxQueryResults: number;
     cacheExpirationMs: number;
   };
@@ -184,9 +189,11 @@ export interface CloudStateConfig {
 }
 
 /**
- * Load and validate configuration from environment variables
+ * Load and validate configuration from environment variables. Only the process
+ * that listens (`listens`) is held to `PORT`: the CLI and the scripts share an
+ * environment with the server, and have no use for it.
  */
-export function loadConfig(): AppConfig {
+export function loadConfig({ listens = false }: { listens?: boolean } = {}): AppConfig {
   try {
     // First, determine if local execution is enabled or if we're in test mode
     const localExecutionEnabled = parseBooleanEnvVar('LOCAL_EXECUTION_ENABLED', false);
@@ -194,7 +201,7 @@ export function loadConfig(): AppConfig {
     const useDefaults = localExecutionEnabled || isTestEnvironment;
 
     const appConfig: AppConfig = {
-      port: parseInt(process.env.PORT || '3000', 10),
+      port: listens ? parseIntegerEnvVar('PORT', 3000, 'stop') : parseInt(numberText('PORT') ?? '', 10) || 3000,
       host: resolveListenHost(localExecutionEnabled),
       trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
       nodeEnv: process.env.NODE_ENV || 'development',
@@ -211,16 +218,18 @@ export function loadConfig(): AppConfig {
         },
         redis: {
           host: process.env.REDIS_HOST || 'localhost',
-          port: parseInt(process.env.REDIS_PORT || '6379', 10),
+          // Local execution uses no Redis, and a container link or Kubernetes may set this to an address.
+          port: localExecutionEnabled ? 6379 : parseIntegerEnvVar('REDIS_PORT', 6379, 'stop'),
           password: process.env.REDIS_PASSWORD,
         },
       },
       performance: {
-        queryTimeoutMs: parseInt(process.env.QUERY_TIMEOUT_MS || '2000', 10),
-        graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
-        ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
-        maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
-        cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
+        queryTimeoutMs: parseIntegerEnvVar('QUERY_TIMEOUT_MS', 2000),
+        graphWriteWaitMs: parseIntegerEnvVar('GRAPH_WRITE_WAIT_MS', 5000),
+        ingestTimeoutMs: parseIntegerEnvVar('INGEST_TIMEOUT_MS', 300000),
+        mergeTimeoutMs: parseIntegerEnvVar('MERGE_TIMEOUT_MS', 60000),
+        maxQueryResults: parseIntegerEnvVar('MAX_QUERY_RESULTS', 10000, 'default'),
+        cacheExpirationMs: parseIntegerEnvVar('CACHE_EXPIRATION_MS', 300000), // 5 minutes
       },
       cloudState: {
         // A deliberately explicit value rather than "on": an operator should
@@ -241,20 +250,24 @@ export function loadConfig(): AppConfig {
         enabled: localExecutionEnabled,
         dataDirectory: getEnvVarWithDefault('LOCAL_DATA_DIR', './data'),
         graphFile: getEnvVarWithDefault('LOCAL_GRAPH_FILE', 'graph.json'),
-        cacheSize: parseInt(getEnvVarWithDefault('LOCAL_CACHE_SIZE', '1000'), 10),
-        persistenceInterval: parseInt(getEnvVarWithDefault('LOCAL_PERSISTENCE_INTERVAL', '30000'), 10), // 30 seconds
+        cacheSize: parseIntegerEnvVar('LOCAL_CACHE_SIZE', 1000),
+        persistenceInterval: parseIntegerEnvVar('LOCAL_PERSISTENCE_INTERVAL', 30000), // 30 seconds
         backupEnabled: parseBooleanEnvVar('LOCAL_BACKUP_ENABLED', true),
-        backupInterval: parseInt(getEnvVarWithDefault('LOCAL_BACKUP_INTERVAL', '300000'), 10), // 5 minutes
-        maxMemoryUsage: parseInt(getEnvVarWithDefault('LOCAL_MAX_MEMORY_MB', '512'), 10), // 512 MB
+        backupInterval: parseIntegerEnvVar('LOCAL_BACKUP_INTERVAL', 300000), // 5 minutes
+        maxMemoryUsage: parseIntegerEnvVar('LOCAL_MAX_MEMORY_MB', 512), // 512 MB
         exportAsyncEntityThreshold: parseOptionalIntegerEnvVar('LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD'),
         exportMaxInMemoryBytes: parseOptionalIntegerEnvVar('LOCAL_EXPORT_MAX_IN_MEMORY_BYTES'),
       },
     };
 
-    validateConfig(appConfig);
+    validateConfig(appConfig, listens);
     return appConfig;
   } catch (error) {
-    throw new ConfigurationError('Failed to load application configuration', undefined, error as Error);
+    throw new ConfigurationError(
+      `Failed to load application configuration: ${describeProblem(error)}`,
+      error instanceof ConfigurationError ? error.configKey : undefined,
+      error as Error
+    );
   }
 }
 
@@ -336,6 +349,86 @@ function parseRequiredBooleanEnvVar(key: string, defaultValue: boolean): boolean
   return parseBooleanEnvVar(key, defaultValue);
 }
 
+/** What is wrong, with the name of the setting and its value unless that is a secret. */
+function describeProblem(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const key = error instanceof ConfigurationError ? error.configKey : undefined;
+  if (!key || message.includes(key)) return message;
+  const value = process.env[key];
+  return value && !/PASSWORD|KEY|URI/.test(key) ? `${message} (${key}=${value})` : `${message} (${key})`;
+}
+
+/** Settings already warned about: the configuration is read many times. */
+const warned = new Set<string>();
+
+function warnOnce(warning: string): void {
+  if (warned.has(warning)) return;
+  warned.add(warning);
+  // To stderr at every LOG_LEVEL, like the other notices of a server that starts.
+  console.warn(`Configuration: ${warning}`);
+}
+
+/** The least and the most each number may be, checked in `validateConfig`. */
+const RANGES: Record<string, { min: number; max?: number }> = {
+  QUERY_TIMEOUT_MS: { min: 100 },
+  GRAPH_WRITE_WAIT_MS: { min: 100 },
+  MERGE_TIMEOUT_MS: { min: 100 },
+  MAX_QUERY_RESULTS: { min: 1 },
+  CACHE_EXPIRATION_MS: { min: 1000 },
+  LOCAL_CACHE_SIZE: { min: 1, max: 100000 },
+  LOCAL_PERSISTENCE_INTERVAL: { min: 1000, max: 3600000 },
+  LOCAL_BACKUP_INTERVAL: { min: 60000, max: 86400000 },
+  LOCAL_MAX_MEMORY_MB: { min: 64, max: 8192 },
+};
+
+const inRange = (key: string, value: number): boolean =>
+  value >= (RANGES[key]?.min ?? -Infinity) && value <= (RANGES[key]?.max ?? Infinity);
+
+/** A setting's text, without the quotes `docker run --env-file` leaves on it. Undefined when blank. */
+function numberText(key: string): string | undefined {
+  const value = process.env[key]?.trim().replace(/^(['"])(.*)\1$/, '$2');
+  return value?.trim() || undefined;
+}
+
+/**
+ * Read an integer setting; blank takes the default. A value that is not a
+ * plain whole number (`5000ms`, `lots`) is warned about, so that an install
+ * that started still starts. What is used is the digits it starts with, as
+ * before, and where there are none (as `NaN` it would pass every range check):
+ *
+ * - `leading`: the default;
+ * - `stop`: nothing, the server stops; it could not have listened, or reached Redis.
+ *
+ * `default` uses the default in both cases: for a setting whose leading digits
+ * were never in effect (`10k` must not become 10).
+ *
+ * A number in quotes used to count as not a number, so one that is out of range
+ * did not stop the server either: it takes the default with a warning.
+ */
+function parseIntegerEnvVar(
+  key: string,
+  defaultValue: number,
+  otherwise: 'leading' | 'default' | 'stop' = 'leading'
+): number {
+  const value = numberText(key);
+  if (value === undefined) return defaultValue;
+  if (/^[+-]?\d+$/.test(value)) {
+    const number = parseInt(value, 10);
+    if (inRange(key, number) || value === process.env[key]?.trim()) return number;
+    warnOnce(`${key}=${value} is out of range; using ${defaultValue} (the default).`);
+    return defaultValue;
+  }
+  const leading = otherwise === 'default' ? NaN : parseInt(value, 10);
+  if (otherwise === 'stop' && Number.isNaN(leading)) {
+    throw new ConfigurationError(`Invalid integer value for ${key}: ${value}`, key);
+  }
+  const used = Number.isNaN(leading) ? defaultValue : leading;
+  warnOnce(
+    `${key}=${value} is not a whole number; using ${used}${Number.isNaN(leading) ? ' (the default)' : ''}. Write it in digits only.`
+  );
+  return used;
+}
+
 /**
  * Read an optional non-negative integer setting.
  *
@@ -344,25 +437,25 @@ function parseRequiredBooleanEnvVar(key: string, defaultValue: boolean): boolean
  * otherwise.
  */
 function parseOptionalIntegerEnvVar(key: string): number | undefined {
-  const value = process.env[key];
-  if (value === undefined || value.trim() === '') {
+  const value = numberText(key);
+  if (value === undefined) {
     return undefined;
   }
 
-  if (!/^\d+$/.test(value.trim())) {
+  if (!/^\d+$/.test(value)) {
     throw new ConfigurationError(`Invalid integer value for ${key}: ${value}`, key);
   }
 
-  return Number.parseInt(value.trim(), 10);
+  return Number.parseInt(value, 10);
 }
 
 /**
  * Validate configuration values
  */
-function validateConfig(config: AppConfig): void {
+function validateConfig(config: AppConfig, listens: boolean): void {
   // Validate port
-  if (config.port < 1 || config.port > 65535) {
-    throw new ConfigurationError('Port must be between 1 and 65535', 'port');
+  if (listens && (config.port < 1 || config.port > 65535)) {
+    throw new ConfigurationError('Port must be between 1 and 65535', 'PORT');
   }
 
   // Skip cloud database validation if local execution is enabled or in test mode
@@ -440,20 +533,25 @@ function validateConfig(config: AppConfig): void {
   }
 
   // Validate performance settings
-  if (config.performance.queryTimeoutMs < 100) {
+  if (!inRange('QUERY_TIMEOUT_MS', config.performance.queryTimeoutMs)) {
     throw new ConfigurationError('Query timeout must be at least 100ms', 'QUERY_TIMEOUT_MS');
   }
 
+  const mergeMs = config.performance.mergeTimeoutMs;
+  if (mergeMs !== undefined && !inRange('MERGE_TIMEOUT_MS', mergeMs)) {
+    throw new ConfigurationError('Merge timeout must be at least 100ms', 'MERGE_TIMEOUT_MS');
+  }
+
   const waitMs = config.performance.graphWriteWaitMs;
-  if (waitMs !== undefined && !(waitMs >= 100)) {
+  if (waitMs !== undefined && !inRange('GRAPH_WRITE_WAIT_MS', waitMs)) {
     throw new ConfigurationError('The wait for a graph must be at least 100ms', 'GRAPH_WRITE_WAIT_MS');
   }
 
-  if (config.performance.maxQueryResults < 1) {
+  if (!inRange('MAX_QUERY_RESULTS', config.performance.maxQueryResults)) {
     throw new ConfigurationError('Max query results must be at least 1', 'MAX_QUERY_RESULTS');
   }
 
-  if (config.performance.cacheExpirationMs < 1000) {
+  if (!inRange('CACHE_EXPIRATION_MS', config.performance.cacheExpirationMs)) {
     throw new ConfigurationError('Cache expiration must be at least 1000ms', 'CACHE_EXPIRATION_MS');
   }
 
@@ -481,23 +579,23 @@ function validateLocalExecutionConfig(config: LocalExecutionConfig): void {
   }
 
   // Validate cache size
-  if (config.cacheSize < 1) {
+  if (config.cacheSize < RANGES.LOCAL_CACHE_SIZE.min) {
     throw new ConfigurationError('Local cache size must be at least 1', 'LOCAL_CACHE_SIZE');
   }
 
-  if (config.cacheSize > 100000) {
+  if (!inRange('LOCAL_CACHE_SIZE', config.cacheSize)) {
     throw new ConfigurationError('Local cache size cannot exceed 100,000 entries', 'LOCAL_CACHE_SIZE');
   }
 
   // Validate persistence interval
-  if (config.persistenceInterval < 1000) {
+  if (config.persistenceInterval < RANGES.LOCAL_PERSISTENCE_INTERVAL.min) {
     throw new ConfigurationError(
       'Local persistence interval must be at least 1000ms (1 second)',
       'LOCAL_PERSISTENCE_INTERVAL'
     );
   }
 
-  if (config.persistenceInterval > 3600000) {
+  if (!inRange('LOCAL_PERSISTENCE_INTERVAL', config.persistenceInterval)) {
     throw new ConfigurationError(
       'Local persistence interval cannot exceed 3600000ms (1 hour)',
       'LOCAL_PERSISTENCE_INTERVAL'
@@ -506,14 +604,14 @@ function validateLocalExecutionConfig(config: LocalExecutionConfig): void {
 
   // Validate backup interval
   if (config.backupEnabled) {
-    if (config.backupInterval < 60000) {
+    if (config.backupInterval < RANGES.LOCAL_BACKUP_INTERVAL.min) {
       throw new ConfigurationError(
         'Local backup interval must be at least 60000ms (1 minute)',
         'LOCAL_BACKUP_INTERVAL'
       );
     }
 
-    if (config.backupInterval > 86400000) {
+    if (!inRange('LOCAL_BACKUP_INTERVAL', config.backupInterval)) {
       throw new ConfigurationError(
         'Local backup interval cannot exceed 86400000ms (24 hours)',
         'LOCAL_BACKUP_INTERVAL'
@@ -522,7 +620,7 @@ function validateLocalExecutionConfig(config: LocalExecutionConfig): void {
   }
 
   // Validate memory usage limit
-  if (config.maxMemoryUsage < 64) {
+  if (config.maxMemoryUsage < RANGES.LOCAL_MAX_MEMORY_MB.min) {
     throw new ConfigurationError('Local max memory usage must be at least 64 MB', 'LOCAL_MAX_MEMORY_MB');
   }
 
@@ -546,7 +644,7 @@ function validateLocalExecutionConfig(config: LocalExecutionConfig): void {
     }
   }
 
-  if (config.maxMemoryUsage > 8192) {
+  if (!inRange('LOCAL_MAX_MEMORY_MB', config.maxMemoryUsage)) {
     throw new ConfigurationError('Local max memory usage cannot exceed 8192 MB (8 GB)', 'LOCAL_MAX_MEMORY_MB');
   }
 

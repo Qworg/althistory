@@ -7,6 +7,7 @@
  * focus handling, Escape behaviour, phone sheet and theme tokens.
  */
 
+import { useQueryClient } from '@tanstack/react-query'
 import { useReducer, useCallback, useMemo, useState, useEffect, useRef } from 'react'
 import {
   useValidateImport,
@@ -15,19 +16,25 @@ import {
   importReducer,
   initialImportState,
 } from '@/hooks/useImport'
+import { graphKeys, useGraphs, useSwitchGraph } from '@/hooks/useGraphs'
 import { ImportUploadStep } from './ImportUploadStep'
 import { ImportValidationStep } from './ImportValidationStep'
 import { ImportPreviewStep } from './ImportPreviewStep'
 import { ImportConflictStep } from './ImportConflictStep'
 import { ImportExecuteStep } from './ImportExecuteStep'
-import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, SyncImportResponse } from '@/types'
+import { AlthistoryExport, ImportMode, ConflictResolution, ImportResult, ExecuteImportResponse, ImportJob, ImportPreview, SyncImportResponse } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient, APIError } from '@/services/api'
-import { MAX_LISTED_IMPORT_ERRORS, jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
+import { quoted } from '@/components/branch/branchUi'
+import { newGraphName } from './newGraphName'
+import { jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
+import { ProblemKinds } from './ImportProblems'
+import { ImportRecordNames, recordNames, type ImportProblem } from './problemWords'
 import { resolutionDependentCheck } from './resolutionDependentCheck'
+import { describeWriteFailure } from '@/services/failureText'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
-import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
+import { useImportAsNewAccess, useKeyAccess } from '@/hooks/useKeyAccess'
 
 /** FIX #19: Default polling interval for async imports (500ms) */
 export const DEFAULT_POLLING_INTERVAL_MS = 500
@@ -61,6 +68,9 @@ const STEP_LABELS: Record<WizardStep, string> = {
 /** Job polls that may fail in a row before the wizard stops polling and says so. */
 const MAX_POLL_FAILURES = 5
 
+/** What a refused import says first; what is wrong is listed under it. */
+const REFUSED = 'The import was refused, so nothing was imported.'
+
 export function ImportWizard({
   isOpen,
   onClose,
@@ -72,6 +82,7 @@ export function ImportWizard({
 }: ImportWizardProps) {
   // A key limited to certain graphs could not open a new one: it starts at a merge.
   const asNew = useImportAsNewAccess()
+  const importing = useKeyAccess('import')
   const firstMode: ImportMode = asNew.allowed || !targetGraphId ? initialImportState.mode : 'merge'
   const [state, dispatch] = useReducer(importReducer, {
     ...initialImportState,
@@ -80,25 +91,35 @@ export function ImportWizard({
   })
 
   const [executeProgress, setExecuteProgress] = useState(0)
+  const [records, setRecords] = useState<ImportJob['records'] | null>(null)
+  const [doing, setDoing] = useState<string | null>(null)
+  const switchGraph = useSwitchGraph({ quiet: true })
+  const [openError, setOpenError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  const { data: graphs } = useGraphs()
+  // Fixed once the import starts: the graph it makes then holds the name itself.
+  const [sentName, setSentName] = useState<string | null>(null)
+  const newName = sentName ?? newGraphName(state.data?.metadata?.graphName, graphs?.graphs.map((graph) => graph.name) ?? [])
   // Each check of the file (on upload, on a change of mode) is numbered; an
   // answer to one that a later check has replaced is dropped.
   const checkSeq = useRef(0)
-  // The mode whose check (and, on the preview step, preview) is on screen:
-  // where a failed check of another mode falls back to.
+  // The mode whose check is on screen: where a failed check of another mode falls back to.
   const shownMode = useRef<ImportMode>(state.mode)
   // FIX #17: Track current async job for cancellation
   const [currentJobId, setCurrentJobId] = useState<string | null>(null)
   /** Each problem of a refused import, shown under the error so none is hidden behind the first. */
   // Belongs to the error on screen: cleared when the step or the mode changes,
   // so a later, different error never shows this list under it.
-  const [refusalErrors, setRefusalErrors] = useState<string[]>([])
+  const [refusalErrors, setRefusalErrors] = useState<ImportProblem[]>([])
   /**
    * The last refused import, kept as a note on the step Back leads to (the
    * choices that made it) until the next attempt, a change of mode or another
    * file: a step starts clean, which took the reasons away as the user went
    * back to act on them.
    */
-  const [lastRefusal, setLastRefusal] = useState<{ message: string; errors: string[] } | null>(null)
+  const [lastRefusal, setLastRefusal] = useState<{ errors: ImportProblem[] } | null>(null)
+  /** What the import does with the choices made at Conflicts; null until they are made, or if it could not be worked out. */
+  const [chosenPreview, setChosenPreview] = useState<ImportPreview | null>(null)
   const [isCancelling, setIsCancelling] = useState(false)
   /** The running import is saving its result: it can no longer be cancelled. */
   const [isTooLate, setIsTooLate] = useState(false)
@@ -219,14 +240,13 @@ export function ImportWizard({
     }
   }, [state.data, state.targetGraphId, state.mode, previewMutation])
 
-  // Handle mode change: check the dates in that mode, then (from the preview
-  // step) preview it. Only the latest change's answers are used: a slower
-  // answer for a mode since left is dropped.
+  // Handle mode change (on the Validate step): check the dates in that mode.
+  // Only the latest change's answer is used: a slower one for a mode since
+  // left is dropped.
   const handleModeChange = useCallback(
-    async (mode: ImportMode, then: 'preview' | 'validate' = 'preview') => {
-      // A check of the new mode that fails puts back the mode whose check
-      // (and preview) is on screen, so the import never runs in a mode that
-      // was not checked and previewed.
+    async (mode: ImportMode) => {
+      // A check of the new mode that fails puts back the mode whose check is
+      // on screen, so the import never runs in a mode that was not checked.
       dispatch({ type: 'SET_MODE', payload: mode })
       dispatch({ type: 'SET_ERROR', payload: null })
       setRefusalErrors([])
@@ -245,24 +265,8 @@ export function ImportWizard({
           mode
         )
         if (seq !== checkSeq.current) return
-        if (!validation.valid || then === 'validate') {
-          dispatch({ type: 'SET_VALIDATION', payload: validation })
-          shownMode.current = mode
-          dispatch({ type: 'SET_STEP', payload: 'validate' })
-          return
-        }
-        const preview = await previewMutation.mutateAsync({
-          data: state.data,
-          targetGraphId: state.targetGraphId,
-          mode,
-        })
-        if (seq !== checkSeq.current) return
-        // The check and the preview of this mode, shown together.
         dispatch({ type: 'SET_VALIDATION', payload: validation })
-        dispatch({ type: 'SET_PREVIEW', payload: preview })
         shownMode.current = mode
-        // Conflicts are the new preview's; choices made for the old one go.
-        dispatch({ type: 'SET_ALL_RESOLUTIONS', payload: {} })
       } catch (error) {
         if (seq !== checkSeq.current) return
         dispatch({ type: 'SET_MODE', payload: shownMode.current })
@@ -272,9 +276,8 @@ export function ImportWizard({
         })
       }
     },
-    [state.data, state.targetGraphId, previewMutation, validateMutation]
+    [state.data, state.targetGraphId, validateMutation]
   )
-  const handleValidationModeChange = useCallback((mode: ImportMode) => handleModeChange(mode, 'validate'), [handleModeChange])
 
   // The conflicts there is something to choose about: a record the graph
   // already holds unchanged is kept, whatever the choice.
@@ -283,6 +286,7 @@ export function ImportWizard({
     [state.preview]
   )
   const hasConflicts = openConflicts.length > 0
+  const names = useMemo(() => recordNames(state.data, state.preview?.conflicts), [state.data, state.preview])
 
   // Handle preview continue
   const handlePreviewContinue = useCallback(() => {
@@ -299,6 +303,8 @@ export function ImportWizard({
   // one is the choice for every conflict of that entity, so the rows agree.
   const handleResolve = useCallback(
     (conflictId: string, resolution: ConflictResolution) => {
+      // An answer still on its way is to the choices before this one.
+      checkSeq.current += 1
       const conflicts = state.preview?.conflicts ?? []
       const chosen = conflicts.find((conflict) => conflict.id === conflictId)
       const sameEntity = chosen
@@ -319,6 +325,7 @@ export function ImportWizard({
   const handleResolveAll = useCallback(
     (resolution: ConflictResolution) => {
       if (!state.preview?.conflicts) return
+      checkSeq.current += 1
       const entityOf = (conflict: { entityType: string; entityId: string }) => `${conflict.entityType}:${conflict.entityId}`
       const open = new Set(openConflicts.map(entityOf))
       const resolutions: Record<string, ConflictResolution> = {}
@@ -330,10 +337,27 @@ export function ImportWizard({
     [state.preview, openConflicts]
   )
 
-  // Handle conflicts continue
-  const handleConflictsContinue = useCallback(() => {
+  // Handle conflicts continue: what the choices come to is worked out for the
+  // last step. The import checks them again itself, so without an answer it
+  // goes on, and that step says it has no counts by showing none.
+  const handleConflictsContinue = useCallback(async () => {
+    if (!state.data) return
+    const seq = ++checkSeq.current
+    setChosenPreview(null)
+    try {
+      const preview = await previewMutation.mutateAsync({
+        data: state.data,
+        targetGraphId: state.targetGraphId,
+        mode: state.mode,
+        manualResolutions: state.resolutions,
+      })
+      if (seq !== checkSeq.current) return
+      setChosenPreview(preview)
+    } catch {
+      if (seq !== checkSeq.current) return
+    }
     dispatch({ type: 'SET_STEP', payload: 'execute' })
-  }, [])
+  }, [state.data, state.targetGraphId, state.mode, state.resolutions, previewMutation])
 
   // Handle execute
   // FIX #2: Properly track and cleanup polling interval
@@ -350,15 +374,24 @@ export function ImportWizard({
     }
 
     setExecuteProgress(0)
+    setRecords(null)
+    setDoing(null)
+    setOpenError(null)
     setWasCancelled(false)
     setIsTooLate(false)
     // A retry starts clean: the last failure is not this attempt's, and while
     // it shows, the step offers Retry rather than reading as busy.
     dispatch({ type: 'SET_ERROR', payload: null })
 
+    const makesNew = state.mode === 'create-new'
+    if (makesNew) setSentName(newName)
     try {
       const response = await executeMutation.mutateAsync({
-        data: state.data,
+        // The checksum is of the records alone, so another name leaves it right.
+        data:
+          makesNew && newName !== state.data.metadata.graphName
+            ? { ...state.data, metadata: { ...state.data.metadata, graphName: newName } }
+            : state.data,
         targetGraphId: state.targetGraphId,
         mode: state.mode,
         conflictResolution:
@@ -398,6 +431,8 @@ export function ImportWizard({
             if (job.progress !== undefined) {
               setExecuteProgress(job.progress)
             }
+            setRecords(job.records ?? null)
+            setDoing(job.progressMessage ?? null)
             setIsTooLate(job.cancellable === false && !job.cancelling)
             if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
               // Clear interval on completion
@@ -415,9 +450,9 @@ export function ImportWizard({
               } else if (job.status === 'failed') {
                 // A refused import lists why, as a refused sync import does.
                 const reasons = jobRefusalErrorsOf(job)
-                const message = job.error || 'Import failed'
+                const message = reasons.length > 0 ? REFUSED : job.error || 'Import failed'
                 setRefusalErrors(reasons)
-                if (reasons.length > 0) setLastRefusal({ message, errors: reasons })
+                if (reasons.length > 0) setLastRefusal({ errors: reasons })
                 dispatch({
                   type: 'SET_ERROR',
                   payload: message,
@@ -485,15 +520,15 @@ export function ImportWizard({
       }
       setExecuteProgress(0)
       const reasons = refusalErrorsOf(error)
-      const message = error instanceof Error ? error.message : 'Import failed'
+      const message = reasons.length > 0 ? REFUSED : error instanceof Error ? error.message : 'Import failed'
       setRefusalErrors(reasons)
-      if (reasons.length > 0) setLastRefusal({ message, errors: reasons })
+      if (reasons.length > 0) setLastRefusal({ errors: reasons })
       dispatch({
         type: 'SET_ERROR',
         payload: message,
       })
     }
-  }, [state.data, state.targetGraphId, state.mode, state.resolutions, executeMutation, pollingIntervalMs])
+  }, [state.data, state.targetGraphId, state.mode, state.resolutions, executeMutation, pollingIntervalMs, newName])
 
   // Handle complete
   const handleComplete = useCallback(() => {
@@ -502,6 +537,25 @@ export function ImportWizard({
     }
     onClose()
   }, [state.result, onImportComplete, onClose])
+
+  // The graph list was read before the import, and a new graph is not in it.
+  const imported = state.result?.success === true
+  useEffect(() => {
+    if (imported) void queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
+  }, [imported, queryClient])
+  // Another file is another graph.
+  useEffect(() => setSentName(null), [state.data])
+
+  const handleOpenGraph = useCallback(async () => {
+    if (!state.result) return
+    setOpenError(null)
+    try {
+      await switchGraph.mutateAsync(state.result.graphId)
+      handleComplete()
+    } catch (error) {
+      setOpenError(`Couldn’t open the imported graph: ${describeWriteFailure(error) || 'too many requests were sent; try again shortly.'}`)
+    }
+  }, [state.result, switchGraph, handleComplete])
 
   // Handle back navigation
   const handleBack = useCallback(() => {
@@ -598,6 +652,7 @@ export function ImportWizard({
       busy={isBusy}
       closeLabel="Close import"
     >
+      <ImportRecordNames.Provider value={names}>
       <div className="space-y-5">
         {targetGraphName && (
           <p className="text-sm text-ink-secondary">
@@ -609,7 +664,8 @@ export function ImportWizard({
               </>
             ) : state.mode === 'create-new' ? (
               <>
-                Makes a new graph; <span className="font-medium text-ink">{targetGraphName}</span> stays as it is.
+                Makes a new graph, <span className="font-medium text-ink">{quoted(newName)}</span>;{' '}
+                <span className="font-medium text-ink">{targetGraphName}</span> stays as it is.
               </>
             ) : (
               <>
@@ -670,14 +726,9 @@ export function ImportWizard({
           >
             {state.error}
             {refusalErrors.length > 0 && (
-              <ul className="mt-2 list-disc space-y-0.5 pl-5" aria-label="Why the import was refused">
-                {refusalErrors.slice(0, MAX_LISTED_IMPORT_ERRORS).map((line, index) => (
-                  <li key={index}>{line}</li>
-                ))}
-                {refusalErrors.length > MAX_LISTED_IMPORT_ERRORS && (
-                  <li>and {refusalErrors.length - MAX_LISTED_IMPORT_ERRORS} more</li>
-                )}
-              </ul>
+              <div className="mt-2">
+                <ProblemKinds problems={refusalErrors} label="Why the import was refused" />
+              </div>
             )}
           </div>
         )}
@@ -689,22 +740,14 @@ export function ImportWizard({
             aria-label="Why the last import was refused"
             className="rounded-md border border-line bg-subtle p-3 text-sm text-ink-secondary"
           >
-            <p>
-              <span className="font-medium text-ink">The last import was refused.</span> {lastRefusal.message}
-            </p>
-            <ul className="mt-2 list-disc space-y-0.5 pl-5">
-              {lastRefusal.errors.slice(0, MAX_LISTED_IMPORT_ERRORS).map((line, index) => (
-                <li key={index}>{line}</li>
-              ))}
-              {lastRefusal.errors.length > MAX_LISTED_IMPORT_ERRORS && (
-                <li>and {lastRefusal.errors.length - MAX_LISTED_IMPORT_ERRORS} more</li>
-              )}
-            </ul>
+            <p className="mb-2 font-medium text-ink">The last import was refused.</p>
+            <ProblemKinds problems={lastRefusal.errors} />
           </section>
         )}
 
         <div ref={stepRef} tabIndex={-1} className="focus:outline-none">
-          {state.step === 'upload' && (
+          {state.step === 'upload' && !importing.allowed && <p className="text-sm text-ink-secondary">{importing.reason}</p>}
+          {state.step === 'upload' && importing.allowed && (
             <ImportUploadStep
               onUpload={handleUpload}
               onError={handleError}
@@ -719,7 +762,7 @@ export function ImportWizard({
               onContinue={handleValidationContinue}
               onBack={handleBack}
               isLoading={previewMutation.isPending || validateMutation.isPending}
-              {...(state.targetGraphId ? { mode: state.mode, onModeChange: handleValidationModeChange } : {})}
+              {...(state.targetGraphId ? { mode: state.mode, onModeChange: handleModeChange } : {})}
             />
           )}
 
@@ -727,7 +770,6 @@ export function ImportWizard({
             <ImportPreviewStep
               preview={state.preview}
               mode={state.mode}
-              onModeChange={handleModeChange}
               onContinue={handlePreviewContinue}
               onBack={handleBack}
               hasConflicts={hasConflicts}
@@ -743,6 +785,7 @@ export function ImportWizard({
               onResolveAll={handleResolveAll}
               onContinue={handleConflictsContinue}
               onBack={handleBack}
+              isLoading={previewMutation.isPending}
             />
           )}
 
@@ -759,6 +802,18 @@ export function ImportWizard({
               isCancelling={isCancelling}
               isTooLateToCancel={isTooLate}
               isCancelled={wasCancelled}
+              records={records}
+              doing={doing}
+              newGraph={
+                state.mode === 'create-new' && state.preview
+                  ? { name: newName, counts: state.preview.toCreate }
+                  : null
+              }
+              targetName={targetGraphName}
+              onOpenGraph={() => void handleOpenGraph()}
+              isOpening={switchGraph.isPending}
+              openError={openError}
+              changes={state.mode === 'create-new' ? null : hasConflicts ? chosenPreview : state.preview}
               replaces={
                 state.mode === 'replace' && state.preview
                   ? {
@@ -772,6 +827,7 @@ export function ImportWizard({
           )}
         </div>
       </div>
+      </ImportRecordNames.Provider>
     </ModalBase>
   )
 }

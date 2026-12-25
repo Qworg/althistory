@@ -4,7 +4,7 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { countNoun, joinList, PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
 import { describeChanges, describeOtherDifferences, describeUnreadable, namesOf, withoutRecords } from '@/components/branch/differences'
 import { useGraphContents } from '@/hooks/useGraphs'
-import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess, versionAccess } from '@/hooks/useKeyAccess'
 import {
   analyzeArcDivergence,
   analyzeEventDivergence,
@@ -335,7 +335,7 @@ export function VersionViewDialog({
       size="4xl"
       footer={
         <div className="flex flex-wrap justify-end gap-3">
-          <button type="button" onClick={onBranch} disabled={damaged.length > 0} className={SECONDARY_BUTTON} {...gated(making)}>
+          <button type="button" onClick={onBranch} disabled={damaged.length > 0} className={SECONDARY_BUTTON} {...gated(versionAccess(isCurrent, making))}>
             Branch from version {version}…
           </button>
           {!isCurrent && (

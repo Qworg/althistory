@@ -99,6 +99,18 @@ const LIMIT_OFFSET = [
   { name: 'offset', type: 'integer', description: 'How many entries to skip.' },
 ];
 
+/** The temporal routes' page: the server's `MAX_QUERY_RESULTS` bounds it too. */
+const temporalPage = (fallback: number, most: number) => [
+  {
+    name: 'limit',
+    type: 'integer',
+    description:
+      `How many to return, from 1 to ${most} (${fallback} by default), and never more than the server's ` +
+      '`MAX_QUERY_RESULTS`: `pagination.limit` says what was used.',
+  },
+  { name: 'offset', type: 'integer', description: 'How many to skip.' },
+];
+
 /** How every route that takes a time range reads a bound (`requestBound`). */
 const BOUND =
   'ISO 8601: a day, a month or a year alone is the whole of it (its first moment as the start, its last as the end). ' +
@@ -282,11 +294,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/versions': {
-    summary: 'The version history of a graph.',
+    summary: 'The version history of a graph, newest first.',
     response: 'GraphVersion',
     responseIsList: true,
     auth: 'required',
-    query: [...LIMIT_OFFSET],
+    query: [
+      ...LIMIT_OFFSET,
+      {
+        name: 'q',
+        type: 'string',
+        description:
+          'Only the versions with this text (at most 200 characters) in their number (`v12`, `version 12`), name, description (as recorded, or as the app words it: `from a file`) or counts (`2 links added`). `pagination.total` then counts those.',
+      },
+    ],
   },
   'PUT /api/graphs/:id/versions/:version/label': {
     summary: 'Name a version, so it can be found again; an empty label clears the name.',
@@ -314,16 +334,27 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/graphs/:id/branch': {
     summary: 'Branch a graph: copy it at its head, or at the `version` given, under a new name.',
+    headers: [
+      {
+        name: 'Idempotency-Key',
+        description:
+          'Optional: 8 to 200 characters, new for each branch (a UUID). Sent again with the same key, the request ' +
+          'answers with the branch it already made, or waits for the one it is making (503 `BRANCH_IN_PROGRESS` past a ' +
+          'minute), instead of making a second.',
+      },
+    ],
     request: 'BranchGraphRequest',
     requestRequired: true,
     response: 'Graph',
     status: 201,
     auth: 'required',
     responses: {
-      400: 'The name is missing, or the version is not a non-negative integer.',
+      400: 'The name is missing, the version is not a non-negative integer, or the Idempotency-Key is not one.',
       403: `The key lacks \`write:graphs\` or may not access the graph; or ${NEW_GRAPH_REFUSAL}`,
       404: 'The graph or the version does not exist.',
+      409: 'The Idempotency-Key was sent with another branch, or its branch has been renamed or deleted (code `IDEMPOTENCY_KEY_REUSED`; `details.branch` says which: `{ id, name, deleted }`).',
       500: 'A record of the graph as it is branched cannot be read (code `DATA_CORRUPTION`, which names it): no branch was made.',
+      503: 'An earlier request with this Idempotency-Key is still making the branch (code `BRANCH_IN_PROGRESS`): send the same request again after `Retry-After`.',
     },
   },
   'GET /api/graphs/:id/branches': {
@@ -842,7 +873,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       ...TIME_RANGE,
       { name: 'includeArcs', type: 'boolean', description: 'Include the arcs.' },
       { name: 'includeEvents', type: 'boolean', description: 'Include the events.' },
-      ...LIMIT_OFFSET,
+      ...temporalPage(100, 1000),
     ],
   },
   'GET /api/temporal/overlaps': {
@@ -854,7 +885,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [
       ...TIME_RANGE,
       { name: 'level', type: 'integer', description: 'Only the arcs at this level.' },
-      ...LIMIT_OFFSET,
+      ...temporalPage(50, 1000),
     ],
   },
   'GET /api/temporal/gaps': {
@@ -873,8 +904,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         type: 'integer',
         description: 'Only the gaps at least this many milliseconds long (3600000, an hour, by default).',
       },
-      { name: 'limit', type: 'integer', description: 'How many to return, from 1 to 100 (20 by default).' },
-      { name: 'offset', type: 'integer', description: 'How many to skip.' },
+      ...temporalPage(20, 100),
     ],
   },
   'GET /api/temporal/density': {
@@ -943,17 +973,61 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/inference/pressures': {
-    summary: 'The pressures inferred over the graph.',
+    summary:
+      'The pressures of the graph, the surest first: those it keeps (`status` `kept`), and those its events suggest ' +
+      '(`suggested`), found by rule in all of its events each time and stored nowhere. A suggestion is always ' +
+      '`tentative`, a kept pressure when its confidence is below 0.5. The time a rule looks at at once follows the ' +
+      "graph's own scale: four times the usual gap between two events.",
     response: 'InferredPressure',
     responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
       { name: 'type', type: 'string', description: 'Only the pressures of this type.' },
+      { name: 'status', type: 'string', description: '`kept` or `suggested`: only those.' },
       { name: 'minStrength', type: 'number', description: 'Only the pressures this strong.' },
-      { name: 'minConfidence', type: 'number', description: 'Only the pressures this sure.' },
+      {
+        name: 'minConfidence',
+        type: 'number',
+        description:
+          'Only the pressures this sure. Left out, suggestions below 0.3 are, and every kept pressure is given.',
+      },
       ...LIMIT_OFFSET,
     ],
+  },
+  'POST /api/inference/pressures': {
+    summary:
+      'Keep a pressure in the graph: one it suggested, sent back as it was given, or one in your own words. It is ' +
+      'versioned, exported, copied and merged like an event, and linked to the events and arcs it names. Without ' +
+      '`affected_arc_ids` those are the arcs its events are placed in, or else the arcs that span all of its time.',
+    request: 'KeepPressureRequest',
+    response: 'InferredPressure',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'An event or an arc it names is not in the graph.',
+      409: 'The pressure is kept already.',
+    },
+  },
+  'DELETE /api/inference/pressures/:id': {
+    summary: 'Take a kept pressure out of the graph. Its events and arcs stay as they are.',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    responses: { 404: 'The graph keeps no pressure with this id.' },
+  },
+  'POST /api/inference/pressures/:id/restore': {
+    summary:
+      'Take back the removal of a kept pressure: it returns under the same id, without the events and arcs that have ' +
+      'left the graph since.',
+    response: 'RestoredPressure',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'The graph’s history has no removal of a pressure with this id.',
+      409: 'The pressure is in the graph already.',
+    },
   },
   'GET /api/inference/actor-relationships': {
     summary:
@@ -1059,6 +1133,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
 
   // --- validate ------------------------------------------------------------
+  'GET /api/validate/graph': {
+    summary:
+      'Check the stored graph as a person would want it checked. `findings` are grouped by `kind` and come in three ' +
+      'levels: `problem` (a rule of `GET /api/temporal/constraints` is broken, or `causal_loop`: causes lead round to ' +
+      'themselves), `thin` (`long_gap`, long beside the usual gap of this history; `no_links`, `event_unlinked`, ' +
+      '`no_arcs`, `event_without_arc`, `arc_empty`, `arc_uneven`) and `idea` (`new_arc`, `arc_same_span`). Each item ' +
+      'names the events and arcs it is about, with their dates; at most 50 of a kind are listed and `total` counts ' +
+      'them all. Needs `read:events`, `read:arcs` and `read:relationships`.',
+    response: 'HistoryCheck',
+    envelope: 'bare',
+    auth: 'required',
+    graphScoped: true,
+  },
   'POST /api/validate/graph': {
     summary:
       'Validate a whole graph given in the body, by the rules an import applies. What an import takes and a write ' +
@@ -1096,6 +1183,12 @@ export const OPERATIONS: Record<string, OperationSpec> = {
           'The graph to export. It has to agree with the `X-Graph-Id` header; ' + 'a contradiction is a 400.',
       },
       { name: 'scope', type: 'string', description: '`full` or `filtered`.' },
+      {
+        name: 'format',
+        type: 'string',
+        description:
+          '`json` (the default: the export document, which can be imported), `readable` (a document to read, as Markdown) or `html` (the same as a page that prints well).',
+      },
       { name: 'version', type: 'integer', description: 'The version to export; the head by default.' },
       { name: 'includeProvenance', type: 'boolean', description: 'Include the provenance section.' },
       {
@@ -1110,10 +1203,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/export/sync': {
-    summary: 'Export a graph and return the document.',
+    summary:
+      'Export a graph and return the document. With `format` `readable` or `html`, `data` is `{ format, content, adjustments? }`: the text of the file, and how it differs from the graph.',
     request: 'ExportRequest',
     requestRequired: true,
     response: 'ExportDocument',
+    auth: 'required',
+    graphScoped: true,
+  },
+  'POST /api/export/count': {
+    summary: 'How many of each kind of record an export with the same body would hold. Makes no file.',
+    request: 'ExportRequest',
+    requestRequired: true,
+    response: 'ExportCounts',
     auth: 'required',
     graphScoped: true,
   },
@@ -1396,7 +1498,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/generate/jobs/:id/cancel': {
     summary:
       'Cancel a generation job. It stops before its next write; what it already wrote stays in the ' +
-      'graph. A job that already finished is returned as it is.',
+      'graph, except a branch that is still being copied, which is removed. `unwinding` is set until ' +
+      'the run has stopped. A job that already finished is returned as it is.',
     response: 'GenerationJob',
     envelope: 'bare',
     auth: 'required',

@@ -122,6 +122,7 @@ services:
       # and Wikidata (Wikimedia asks for a contact).
       WIKIMEDIA_CONTACT: ${WIKIMEDIA_CONTACT:-}
       INGEST_TIMEOUT_MS: ${INGEST_TIMEOUT_MS:-300000}
+      MERGE_TIMEOUT_MS: ${MERGE_TIMEOUT_MS:-60000}
       # Generation-job limits; blank keeps the server's defaults.
       GENERATION_MAX_RUNNING_PER_KEY: ${GENERATION_MAX_RUNNING_PER_KEY:-}
       GENERATION_MAX_RUNNING_TOTAL: ${GENERATION_MAX_RUNNING_TOTAL:-}

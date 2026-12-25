@@ -184,7 +184,7 @@ export interface ValidationReportDto {
 }
 
 /** The formats an export can be rendered in. */
-export type ExportFormat = 'json' | 'markdown' | 'dot' | 'graphml';
+export type ExportFormat = 'json' | 'markdown' | 'readable' | 'html' | 'dot' | 'graphml';
 
 export interface ExportResultDto {
   graphId: string;

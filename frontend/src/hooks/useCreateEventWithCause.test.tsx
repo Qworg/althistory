@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { DEFAULT_LINK_WEIGHT } from '@/utils/linkDefaults'
 import { renderHook } from '@testing-library/react'
 import { SKIPPED_CAUSE_LINK_NOTICE, useCreateEventWithCause } from './useCreateEventWithCause'
 import { useGlobalStore } from '@/stores/globalStore'
@@ -31,6 +32,14 @@ describe('useCreateEventWithCause', () => {
         relationship: expect.objectContaining({ evidence: 'The treaty cut its supply' }),
       })
     )
+  })
+
+  it('gives the link the weight every new link starts with, whatever its type (#181)', async () => {
+    const { result } = renderHook(() => useCreateEventWithCause())
+    for (const type of ['direct', 'indirect', 'contributory'] as const) {
+      await result.current(data, { cause: { eventId: 'e1', type, evidence: 'Seen' } })
+      expect(createLink).toHaveBeenLastCalledWith(expect.objectContaining({ relationship: expect.objectContaining({ relationship_type: type, weight: DEFAULT_LINK_WEIGHT }) }))
+    }
   })
 
   it('says so when, offline, the event is queued without its cause link (#100)', async () => {

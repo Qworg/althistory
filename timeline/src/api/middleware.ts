@@ -5,6 +5,7 @@ import {
   GraphContextError,
   NotFoundError,
   GraphBeingCopiedError,
+  BranchInProgressError,
   GraphBusyError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
@@ -14,6 +15,10 @@ import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
 import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import { errorBody, generateRequestId, requestPath, sendError } from '@/api/errorResponse';
+import { createLogger } from '@/utils/logger';
+
+/** What the server says about requests, held to `LOG_LEVEL`. */
+const logger = createLogger('http');
 
 /**
  * The container-injection and request-timing middleware run before every route,
@@ -319,7 +324,8 @@ export function errorHandler(
   // what was wrong (#86: they answered "Internal server error").
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
-  if (error instanceof GraphBusyError) res.set('Retry-After', String(error.retryAfterSeconds));
+  if (error instanceof GraphBusyError || error instanceof BranchInProgressError)
+    res.set('Retry-After', String(error.retryAfterSeconds));
 
   res
     .status(statusCode)
@@ -396,47 +402,39 @@ export function notFoundHandler(req: Request, res: Response): void {
 export function requestLogger(req: RequestWithContainer, res: Response, next: NextFunction): void {
   const requestId = req.requestId || generateRequestId();
   const startTime = Date.now();
+  // Read now: once a router has taken the request, `req.path` is what is left under its mount.
+  const path = req.path;
 
-  // Log request start
-  const requestLog = {
+  logger.info('Request start', {
     requestId,
-    timestamp: new Date().toISOString(),
+    type: 'request_start',
     request: {
       method: req.method,
       url: req.url,
-      path: req.path,
+      path,
       userAgent: req.get('User-Agent'),
       ip: req.ip,
       contentType: req.get('Content-Type'),
       contentLength: req.get('Content-Length'),
     },
-    level: 'info',
-    type: 'request_start',
-  };
-
-  console.log('Request start:', JSON.stringify(requestLog, null, 2));
+  });
 
   res.on('finish', () => {
-    const duration = Date.now() - startTime;
-
-    // Log request completion
-    const responseLog = {
+    // A refused or failed request is a warning, so `LOG_LEVEL=warn` still shows it.
+    const level = res.statusCode >= 400 ? 'warn' : 'info';
+    logger[level]('Request complete', {
       requestId,
-      timestamp: new Date().toISOString(),
+      type: 'request_complete',
       request: {
         method: req.method,
-        path: req.path,
+        path,
       },
       response: {
         statusCode: res.statusCode,
         contentLength: res.get('Content-Length'),
-        duration,
+        duration: Date.now() - startTime,
       },
-      level: res.statusCode >= 400 ? 'warn' : 'info',
-      type: 'request_complete',
-    };
-
-    console.log('Request complete:', JSON.stringify(responseLog, null, 2));
+    });
   });
 
   next();
@@ -469,19 +467,15 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
       budgetMs,
       () => {
         if (res.headersSent) return;
-        const timeoutLog = {
+        logger.warn('Request timeout', {
           requestId,
-          timestamp: new Date().toISOString(),
+          type: 'request_timeout',
           request: {
             method: req.method,
             path: req.path,
             timeout: budgetMs,
           },
-          level: 'warn',
-          type: 'request_timeout',
-        };
-
-        console.warn('Request timeout:', JSON.stringify(timeoutLog, null, 2));
+        });
 
         sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
         // Whatever still runs for this request (a rate limiter that was waiting,
@@ -491,9 +485,9 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
       },
       () => res.headersSent,
       (budgets) => {
-        console.warn(
+        logger.warn(
           `Request still running after ${budgets} budgets of ${budgetMs} ms: it had begun to commit, so it is not answered 408`,
-          JSON.stringify({ requestId, method: req.method, path: req.path })
+          { requestId, method: req.method, path: req.path }
         );
       }
     );
@@ -558,20 +552,16 @@ export function validateJsonRequest(req: RequestWithContainer, res: Response, ne
     const contentLength = Number(req.headers['content-length'] ?? 0);
     const hasBody = req.headers['transfer-encoding'] !== undefined || contentLength > 0;
     if (hasBody && !req.is('application/json')) {
-      const validationLog = {
+      logger.warn('Validation error', {
         requestId,
-        timestamp: new Date().toISOString(),
+        type: 'validation_error',
+        error: 'Invalid content type',
         request: {
           method: req.method,
           path: req.path,
           contentType: req.get('Content-Type'),
         },
-        error: 'Invalid content type',
-        level: 'warn',
-        type: 'validation_error',
-      };
-
-      console.warn('Validation error:', JSON.stringify(validationLog, null, 2));
+      });
 
       sendError(req, res, 400, 'UNSUPPORTED_CONTENT_TYPE', 'Content-Type must be application/json');
       return;
@@ -657,7 +647,7 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
 
   // If auth service not available, skip authentication
   if (!authService) {
-    console.warn(`[Auth] Auth service not available, skipping authentication for ${req.path}`);
+    logger.warn(`[Auth] Auth service not available, skipping authentication for ${req.path}`);
     next();
     return;
   }
@@ -696,9 +686,9 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
         req.apiKey = result.apiKey;
 
         // Log successful authentication
-        console.log(`[Auth] Key ${result.apiKey.keyPrefix}... authenticated for ${req.method} ${req.path}`);
+        logger.info(`[Auth] Key ${result.apiKey.keyPrefix}... authenticated for ${req.method} ${req.path}`);
       } else if (result.retryAfterSeconds !== undefined) {
-        console.warn(
+        logger.warn(
           `[Auth] Too many failed API key attempts from ${clientAddressOf(req)} for ${req.method} ${req.path}`
         );
         res.setHeader('Retry-After', String(result.retryAfterSeconds));
@@ -707,7 +697,7 @@ export function authenticate(req: AuthenticatedRequest, res: Response, next: Nex
         });
         return;
       } else {
-        console.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
+        logger.warn(`[Auth] Invalid API key attempted for ${req.method} ${req.path}: ${result.error}`);
       }
       next();
     })
@@ -781,7 +771,7 @@ export function authorize(...permissions: Permission[]) {
     const missingPermissions = permissions.filter((p) => !req.apiKey!.hasPermission(p));
 
     if (missingPermissions.length > 0) {
-      console.warn(
+      logger.warn(
         `[Auth] Key ${req.apiKey.keyPrefix}... missing permissions: ${missingPermissions.join(', ')} for ${req.method} ${req.path}`
       );
 
@@ -805,7 +795,7 @@ export function authorizeAny(...permissions: Permission[]) {
 
     // Check if user has any of the required permissions
     if (!req.apiKey.hasAnyPermission(permissions)) {
-      console.warn(
+      logger.warn(
         `[Auth] Key ${req.apiKey.keyPrefix}... requires one of: ${permissions.join(', ')} for ${req.method} ${req.path}`
       );
 
@@ -834,7 +824,7 @@ export function authorizeGraphAccess(getGraphId: (req: AuthenticatedRequest) => 
     }
 
     if (!req.apiKey.canAccessGraph(graphId)) {
-      console.warn(
+      logger.warn(
         `[Auth] Key ${req.apiKey.keyPrefix}... denied access to graph ${graphId} for ${req.method} ${req.path}`
       );
 
@@ -922,7 +912,7 @@ export function rateLimit(customConfig?: Partial<RateLimitConfig>) {
     });
 
     if (!result.allowed) {
-      console.warn(`[RateLimit] Key ${req.apiKey.keyPrefix}... exceeded ${result.limit} for ${req.method} ${req.path}`);
+      logger.warn(`[RateLimit] Key ${req.apiKey.keyPrefix}... exceeded ${result.limit} for ${req.method} ${req.path}`);
 
       sendError(req, res, 429, 'RATE_LIMITED', `Rate limit exceeded: ${result.limit}`, {
         retryAfter: result.retryAfter,

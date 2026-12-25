@@ -97,6 +97,10 @@ export interface TimelineLegendProps {
   confidenceFiltered?: boolean
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
+  /** Some of them are only suggested, and drawn dashed. */
+  hasSuggestedPressures?: boolean
+  /** On touch, some arc has several: each bar is drawn in its own part of the arc. */
+  hasSharedPressures?: boolean
   /** The link types the canvas draws (the key lists only these); all by default. */
   linkTypes?: readonly LinkType[]
   /** The confidence tiers among the marks (the key lists only these); all by default. */
@@ -200,6 +204,8 @@ export const TimelineLegend = memo(function TimelineLegend({
   undoKey,
   coverage,
   pressureTypes = [],
+  hasSuggestedPressures = false,
+  hasSharedPressures = false,
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
   totalLinks,
@@ -253,6 +259,15 @@ export const TimelineLegend = memo(function TimelineLegend({
           {counts.links > 0 && ` · ${countOf(linkCounts[0], linkCounts[1], 'link', 'links')}`}
         </p>
       </div>
+      {/* Outside the key: with it folded, nobody learnt that the canvas can be edited. */}
+      <p className="mt-1.5 hidden [@media(pointer:fine)]:block">
+        {readOnly
+          ? 'Right-click for actions'
+          : `Double-click to add an event · Drag to change a date (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
+      </p>
+      <p className="mt-1.5 hidden [@media(pointer:coarse)]:block">
+        {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
+      </p>
       <div id={keyId} hidden={!open} className="mt-2 space-y-1.5 rounded-md border border-line bg-subtle px-3 py-2">
         {hasLinks && shownLinks.length > 0 && (
           <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Causal links">
@@ -297,16 +312,10 @@ export const TimelineLegend = memo(function TimelineLegend({
                 {type} pressure
               </li>
             ))}
+            {hasSuggestedPressures && <li>dashed = suggested, not kept</li>}
+            {hasSharedPressures && <li>thin line = the whole arc it acts on; tap its thick part, which is no period</li>}
           </ul>
         )}
-        <p className="hidden [@media(pointer:fine)]:block">
-          {readOnly
-            ? 'Right-click for actions'
-            : `Double-click to add an event · Drag to retime (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
-        </p>
-        <p className="hidden [@media(pointer:coarse)]:block">
-          {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
-        </p>
       </div>
       {shown && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">

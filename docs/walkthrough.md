@@ -51,6 +51,11 @@ Lloyd's onto the engines reads as economic pressure, the clerks' protests as
 social pressure, and Parliament's debate and Act as political pressure. The
 confidence threshold hides the weaker inferences.
 
+These are suggestions, drawn dashed on the timeline, and they change as events
+do. Open one and choose **Keep in history** to make it part of the graph: it is
+then saved, versioned, exported and copied like any other record, and can be
+removed or undone.
+
 ## 4. The causal graph
 
 ![The causal graph in the Cause to effect layout](images/causal-graph.png)
@@ -59,9 +64,13 @@ confidence threshold hides the weaker inferences.
 cause-and-effect link with a type (direct, indirect or contributory) and a
 weight, drawn as its thickness. The graph opens in *Time order*, left to right
 by date as on the timeline, with events that have no link yet in rows of their
-own below the linked ones; *Cause to effect* reads top to bottom from causes
+own below the linked ones. A stretch much longer than the usual gap between
+events is drawn shorter than it was, so that a few far-off events do not press
+the rest together; the timeline keeps every distance. *Cause to effect* reads top to bottom from causes
 to effects. Selecting an event keeps its causes and consequences lit and fades
-the rest. *Draw Link* adds a relationship by hand.
+the rest. *Explore Paths* steps through the chains that lead on from it,
+strongest first; closing it gives you back the view you had. *Draw Link* adds
+a relationship by hand.
 
 ## 5. Actor perspective
 
@@ -69,7 +78,8 @@ the rest. *Draw Link* adds a relationship by hand.
 
 **Actor Perspective** follows one actor through the history. Pick an actor to
 see how often they act and how often they are acted upon, and over what span
-of time.
+of time. Select an event to edit it, or to go to it on the timeline or in the
+causal graph.
 
 ## 6. Bringing history in
 
@@ -84,7 +94,8 @@ well; [`ingestion.md`](ingestion.md) describes the modes and what they cost.
 
 Nothing is written straight away. The extraction lands in a **review table**:
 correct an actor, fix a date, untick a row you do not want, then add them
-with the button that names the graph they go into (*Add 3 to The Engine Age*).
+with the button that says what goes into which graph (*Add 3 events to The
+Engine Age*).
 Sentences with no date the reader recognises are counted above the table
 rather than dropped silently.
 
@@ -106,17 +117,37 @@ what an earlier one held and what differs from now, and branches from it or
 restores it. A deleted graph stays under *Deleted* in the Graph Manager until
 you restore it or delete it permanently (with its backups and exports).
 
+*Graph › Export* writes the graph as a file another althistory can import
+(.json), or as something to read: a document (.md) or a page to print (.html).
+
+Two more items of the **Graph** menu help when a history is thin:
+
+- **Generate…** drafts a new history from an idea, a branch from an event, or
+  events to fill a stretch. With a language model set up on the server, the
+  model writes a new history or a branch, and whoever runs the server pays for
+  one request a run, or up to three when it fails. Without a model the events
+  are placeholders to rewrite, and the panel says so before and after. A branch
+  leaves out the original's later events unless you choose to keep them. A run
+  goes on when the panel is closed, and can be cancelled: a branch that is still
+  being copied is then removed, and anything else already written stays.
+- **Check this history…** lists what contradicts itself (an effect dated before
+  its cause, a loop of causes, an event outside its arc), what is thin (long
+  silences, events nothing leads to or follows from, events in no arc) and
+  periods that could be arcs. Each event and arc it names has a button that
+  shows it on the timeline.
+
 ## 8. The same, from a script
 
-Everything in the interface is also a CLI command and an MCP tool, so agents
-and scripts can build histories too:
+Building, generating, branching and exporting histories are also CLI commands
+and MCP tools, so agents and scripts can do them too. *Check this history…* is
+in the app and the API ([`api-integration.md`](api-integration.md#checking-a-history)):
 
 ```bash
 ./bin/althistory graph create "The Engine Age"
 ./bin/althistory ingest url "https://en.wikipedia.org/wiki/Analytical_engine" -g <graphId>
 # With the app running that only stages it; write it with:
 ./bin/althistory ingest approve <jobId> -g <graphId>
-./bin/althistory export <graphId> --format markdown
+./bin/althistory export <graphId> --format readable   # or json, html, ...
 ./bin/althistory mcp          # stdio MCP server for Claude, Cursor and others
 ```
 

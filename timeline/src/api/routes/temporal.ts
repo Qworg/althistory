@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { calendarIn, meanUnitMs, msApart, toAxisTime } from '@althistory/calendar';
+import { calendarIn, meanUnitMs, msApart } from '@althistory/calendar';
 import { ValidationError, NotFoundError } from '@/utils/errors';
 import { TimeRange, IEvent } from '@/models/Event';
 import { IArc, Arc } from '@/models/Arc';
@@ -10,13 +10,10 @@ import { afterBound } from '@/utils/rangeBound';
 import { momentText } from '@/services/ArcHierarchyService';
 import { arcSpan, distanceOutside, placedEvent, placementMessage, placementProblems } from '@/services/entityRules';
 import { arcGaps, eventGaps } from '@/services/temporalGaps';
-import { type GraphProblem, missingGraphs, settleGraph } from '@/services/exportable';
-import type { ResolvedGraphData } from '@/repositories/VersionRepository';
-import type { GraphScopedRepositories } from '@/container';
+import { missingGraphs, settleGraph } from '@/services/exportable';
+import { EMPTY_GRAPH, eachOnce, liveGraph, missingArcWarnings } from '@/services/storedGraph';
 
 export const temporalRoutes = Router();
-
-const EMPTY_GRAPH: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
 
 // Authentication first (it mounts nothing in local execution; see
 // `api/entityAuth.ts`), then the graph scope. Keeping the guard ahead of the
@@ -54,73 +51,6 @@ interface DensityView {
   arcCount?: number;
 }
 
-/** What the live store holds, in the form a version holds it. */
-async function liveGraph({
-  eventRepository,
-  arcRepository,
-  causalService,
-}: Pick<GraphScopedRepositories, 'eventRepository' | 'arcRepository' | 'causalService'>): Promise<ResolvedGraphData> {
-  const [events, arcs, links] = await Promise.all([
-    eventRepository.findAll(),
-    arcRepository.findAll(),
-    causalService.getAllRelationships(),
-  ]);
-  const iso = (moment: Date): string | null => (toAxisTime(moment) === null ? null : moment.toISOString());
-  const byId = <T extends { id: string }>(list: T[], record: (item: T) => Record<string, unknown>) =>
-    Object.fromEntries(list.map((item) => [item.id, record(item)]));
-  return {
-    events: byId(events, ({ id, description, actor, target, timestamp, metadata }) => ({
-      id,
-      description,
-      actor,
-      target,
-      timestamp: iso(timestamp),
-      metadata,
-    })),
-    arcs: byId(arcs, ({ id, name, start_time, end_time, level, metadata }) => ({
-      id,
-      name,
-      start_time: iso(start_time),
-      end_time: iso(end_time),
-      level,
-      metadata,
-    })),
-    relationships: byId(links, (link) => ({ ...link })),
-    pressures: {},
-  };
-}
-
-/** Findings of two readings of one graph, each finding once. */
-function eachOnce<T extends { rule: string; entityId: string; details?: Record<string, unknown> }>(
-  first: T[],
-  second: T[]
-): T[] {
-  const keyOf = ({ rule, entityId, details }: T): string =>
-    JSON.stringify([rule, entityId, details?.arcId ?? details?.field ?? details?.eventId]);
-  const known = new Set(first.map(keyOf));
-  return [...first, ...second.filter((finding) => !known.has(keyOf(finding)))];
-}
-
-/**
- * The events placed in an arc the graph does not hold. An import takes such an
- * event without the arc, so it is a warning and not a violation.
- */
-function missingArcWarnings(
-  data: ResolvedGraphData
-): Array<Omit<GraphProblem, 'rule'> & { rule: 'event_arc_missing' }> {
-  return Object.entries(data.events).flatMap(([id, event]) =>
-    placementProblems(placedEvent({ ...event, id }), (arcId) =>
-      Object.prototype.hasOwnProperty.call(data.arcs, arcId) ? { id: arcId, name: arcId } : undefined
-    ).map((problem) => ({
-      rule: 'event_arc_missing' as const,
-      entityType: 'event' as const,
-      entityId: id,
-      message: placementMessage(problem, String),
-      details: { arcId: problem.arcId },
-    }))
-  );
-}
-
 /**
  * The length of one density unit (`granularity`) in a graph without world
  * calendars. A month is the mean Gregorian month (30.436875 days): a density
@@ -145,6 +75,20 @@ async function requiredRange(req: Request, options: { allowEqual?: boolean } = {
   return { start, end };
 }
 
+/**
+ * A page's `limit`: from 1 to `most`, and then no more than the server's
+ * `MAX_QUERY_RESULTS`. The answer's `pagination.limit` is what was used, so a
+ * client that steps by it misses nothing.
+ */
+function readLimit(req: Request, fallback: number, most: number): number {
+  const { limit = String(fallback) } = req.query;
+  const parsed = parseInt(limit as string, 10);
+  if (isNaN(parsed) || parsed < 1 || parsed > most) {
+    throw new ValidationError(`Limit must be a number between 1 and ${most}`, 'limit', limit);
+  }
+  return Math.min(parsed, req.container.config.performance.maxQueryResults);
+}
+
 /** The first moment after a query's range: past the whole of an end that names a day, a month or a year. */
 async function afterRange(req: Request, range: TimeRange): Promise<Date> {
   return afterBound(queryText(req.query, 'endTime'), range.end, await requestCalendar(req));
@@ -158,23 +102,12 @@ temporalRoutes.get(
   ...entityPermission('read:events', 'read:arcs'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const {
-        startTime,
-        endTime,
-        includeArcs = 'true',
-        includeEvents = 'true',
-        limit = '100',
-        offset = '0',
-      } = req.query;
+      const { startTime, endTime, includeArcs = 'true', includeEvents = 'true', offset = '0' } = req.query;
 
       const timeRange = await requiredRange(req);
 
-      const parsedLimit = parseInt(limit as string, 10);
+      const parsedLimit = readLimit(req, 100, 1000);
       const parsedOffset = parseInt(offset as string, 10);
-
-      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
-        throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
-      }
 
       if (isNaN(parsedOffset) || parsedOffset < 0) {
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
@@ -360,16 +293,12 @@ temporalRoutes.get(
   ...entityPermission('read:events', 'read:arcs'),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { startTime, endTime, level, limit = '50', offset = '0' } = req.query;
+      const { startTime, endTime, level, offset = '0' } = req.query;
 
       const timeRange = await requiredRange(req, { allowEqual: true });
 
-      const parsedLimit = parseInt(limit as string, 10);
+      const parsedLimit = readLimit(req, 50, 1000);
       const parsedOffset = parseInt(offset as string, 10);
-
-      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 1000) {
-        throw new ValidationError('Limit must be a number between 1 and 1000', 'limit', limit);
-      }
 
       if (isNaN(parsedOffset) || parsedOffset < 0) {
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
@@ -425,7 +354,6 @@ temporalRoutes.get(
         endTime,
         minGapDuration = '3600000', // 1 hour in milliseconds
         type = 'events', // 'events' or 'arcs'
-        limit = '20',
         offset = '0',
       } = req.query;
 
@@ -444,12 +372,8 @@ temporalRoutes.get(
         throw new ValidationError('Type must be "events" or "arcs"', 'type', type);
       }
 
-      const parsedLimit = parseInt(limit as string, 10);
+      const parsedLimit = readLimit(req, 20, 100);
       const parsedOffset = parseInt(offset as string, 10);
-
-      if (isNaN(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
-        throw new ValidationError('Limit must be a number between 1 and 100', 'limit', limit);
-      }
 
       if (isNaN(parsedOffset) || parsedOffset < 0) {
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);

@@ -4,7 +4,7 @@
  * Full-featured modal for managing graphs: create, edit, delete, branch, merge.
  */
 
-import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useEmptyGraphAccess, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { 
   useGraphManagement, 
@@ -19,6 +19,9 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { reportApiError } from '@/services/rateLimitNotice'
+import { OpenMadeBranch } from '@/components/branch/BranchOutcome'
+import { branchFailureText, branchToOpen, type BranchMadeBefore } from '@/services/failureText'
+import { StillWorking } from '@/components/ui/Waiting'
 import { branchLabel, deletedParentText } from './graphTree'
 import { DeleteGraphDialog } from './DeleteGraphDialog'
 import { DeletedGraphsTab } from './DeletedGraphsTab'
@@ -89,6 +92,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const [branchName, setBranchName] = useState('')
   const [branchDescription, setBranchDescription] = useState('')
   const [branchError, setBranchError] = useState<string | null>(null)
+  const [madeBefore, setMadeBefore] = useState<BranchMadeBefore | null>(null)
   const [comparingBranchId, setComparingBranchId] = useState<string | null>(null)
   // An edit being saved: the form stays open, with its edits, until the
   // server has it, and a second Save does not send it again.
@@ -224,6 +228,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const openBranchDialog = useCallback(() => {
     if (!activeGraphId) return
     setBranchError(null)
+    setMadeBefore(null)
     setBranchSource({ id: activeGraphId, name: activeGraph?.name ?? 'the active graph' })
     setShowBranchDialog(true)
   }, [activeGraphId, activeGraph?.name])
@@ -231,19 +236,26 @@ export const GraphManagerModal = memo(function GraphManagerModal({
   const handleBranchGraph = useCallback(async () => {
     if (!branchSource || !branchName.trim()) return
     setBranchError(null)
+    setMadeBefore(null)
     try {
       const description = branchDescription.trim()
-      await (description
+      const made = await (description
         ? branchGraph(branchSource.id, branchName.trim(), { description })
         : branchGraph(branchSource.id, branchName.trim()))
       setBranchName('')
       setBranchDescription('')
       setShowBranchDialog(false)
+      if (made?.madeFrom !== undefined) {
+        setOutcome(
+          `Branch ${quoted(made.name)} had been made already, from version ${made.madeFrom} of ${branchSource.name}. ` +
+            `What was changed in ${branchSource.name} since then is not in it; branch again to have that too.`
+        )
+      }
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : 'The server did not say why.'
-      setBranchError(message)
+      setBranchError(branchFailureText(error, branchName))
+      setMadeBefore(branchToOpen(error))
     }
-  }, [branchSource, branchName, branchDescription, branchGraph])
+  }, [branchSource, branchName, branchDescription, branchGraph, setOutcome])
 
   const handleSwitchAndClose = useCallback((graphId: string) => {
     leavingEdit(() => {
@@ -445,10 +457,18 @@ export const GraphManagerModal = memo(function GraphManagerModal({
             rows={2}
             className="w-full px-3 py-2 border border-line bg-card text-ink rounded mb-4 text-sm focus:outline-none focus:ring-2 focus:ring-selected"
           />
+          {isBranching && <StillWorking late="A large graph can take a minute." />}
           {branchError && (
-            <p role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
-              Couldn't create the branch: {branchError}
-            </p>
+            <div role="alert" className="rounded border border-danger/40 bg-danger/10 p-2 text-sm text-ink">
+              {branchError}
+              <OpenMadeBranch
+                branch={madeBefore}
+                onOpen={(id) => {
+                  dropBranchDialog()
+                  handleSwitchAndClose(id)
+                }}
+              />
+            </div>
           )}
         </form>
       </ModalBase>
@@ -550,6 +570,7 @@ const GraphsTab = memo(function GraphsTab({
 }: GraphsTabProps) {
   const changing = useKeyAccess('write:graphs')
   const making = useNewGraphAccess()
+  const makingEmpty = useEmptyGraphAccess()
   // When an edit form closes (saved or cancelled), focus goes back to the
   // row's own button rather than dropping to the page.
   const lastEditedId = useRef<string | null>(null)
@@ -569,7 +590,7 @@ const GraphsTab = memo(function GraphsTab({
         <div className="flex items-center gap-2">
           <button
             onClick={onCreate}
-            {...gated(making)}
+            {...gated(makingEmpty)}
             className="px-3 py-1.5 text-sm bg-baseline text-on-accent rounded hover:bg-baseline/90"
           >
             New Graph
@@ -676,8 +697,9 @@ const GraphsTab = memo(function GraphsTab({
                           e.stopPropagation()
                           onSelect(graph)
                         }}
-                        className="rounded text-left hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                        className="inline-flex items-start gap-1.5 rounded text-left hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                       >
+                        <RowChevron open={selectedGraph?.id === graph.id} />
                         {(() => {
                           const parent = graph.parentGraphId ? graphs.find(g => g.id === graph.parentGraphId) ?? null : null
                           return branchLabel(graph, parent)
@@ -853,6 +875,15 @@ const BranchesTab = memo(function BranchesTab({
 })
 
 export default GraphManagerModal
+
+/** Says that a row opens, and whether it is. */
+function RowChevron({ open }: { open: boolean }) {
+  return (
+    <svg className={`mt-1 h-4 w-4 shrink-0 text-ink-muted transition-transform ${open ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+    </svg>
+  )
+}
 
 /**
  * A graph's number in Version history (its head commit): the same number the

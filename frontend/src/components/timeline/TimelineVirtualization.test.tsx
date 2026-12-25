@@ -206,6 +206,21 @@ describe('timeline virtualisation: bounded node count', () => {
     ).toBeInTheDocument()
   })
 
+  // #174: a pressure on an arc folded away had no mark at all.
+  it('marks a pressure of a collapsed arc on the arc around it, once', () => {
+    scaleControl.domain = 'wide'
+    const around = makeArc('around', '2024-01-01T06:00:00Z', '2024-01-01T18:00:00Z')
+    const [first, second] = ['first', 'second'].map((id) => ({
+      ...makeArc(id, '2024-01-01T08:00:00Z', '2024-01-01T10:00:00Z'),
+      parent_arc_id: 'around',
+      level: 1,
+    }))
+    render(<Timeline events={[]} arcs={[around, first!, second!]} pressures={[makePressure('p', [first!, second!])]} width={800} height={400} />)
+
+    expect(renderedPressureIndicatorCount()).toBe(1)
+    expect(document.querySelector('.pressure-indicator[data-arc-id="around"]')).toBeInTheDocument()
+  })
+
   it('does not mount a pressure whose arcs are all outside the window', () => {
     scaleControl.domain = 'day'
     const offscreenArc = makeArc('out', '2020-01-01T00:00:00Z', '2020-01-02T00:00:00Z')

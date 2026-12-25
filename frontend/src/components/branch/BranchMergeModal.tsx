@@ -3,6 +3,9 @@ import { apiClient } from '@/services/api'
 import { useRollbackGraph, useInvalidateGraphData } from '@/hooks/useGraphs'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { Waiting } from '@/components/ui/Waiting'
+import { announceLateMerge } from '@/services/bulkWrites'
+import { outcomeUnknown } from '@/services/failureText'
 import type {
   GraphCalendar,
   GraphMergeResponse,
@@ -73,6 +76,16 @@ const NO_CALENDARS = {}
 
 /** How long the answers stand still before the summary is read again with them. */
 const SETTLE_MS = 400
+
+/** How long to look for what became of a merge whose answer was lost, while something still runs on its target. */
+const LOST_MERGE_WAIT_MS = 600_000
+
+/** How soon to ask again when the graph is held by another change; null for any other failure. */
+function secondsUntilFree(error: unknown): number | null {
+  const { code, details } = (error ?? {}) as { code?: unknown; details?: { retryAfterSeconds?: unknown } }
+  if (code !== 'GRAPH_BUSY') return null
+  return typeof details?.retryAfterSeconds === 'number' ? details.retryAfterSeconds : 5
+}
 
 /** At most this many changes are listed. */
 const MAX_LISTED = 200
@@ -231,8 +244,15 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   const [settled, setSettled] = useState<{ answers: string; changes: MergeChange[] | null; stale?: boolean } | null>(null)
   /** Counts the times the user asked for that again. */
   const [settleAttempt, setSettleAttempt] = useState(0)
-  /** A merge was refused because a graph had changed, and there is no preview since. */
-  const [refused, setRefused] = useState(false)
+  /**
+   * What became of a merge that has had no preview since: `refused` because a
+   * graph had changed, or `lost`: no answer came, so it may have been made.
+   */
+  const [unsettled, setUnsettled] = useState<'refused' | 'lost' | null>(null)
+  /** The version the last merge asked for was to change, to tell afterwards whether anything did. */
+  const sentVersion = useRef<number | null | undefined>(undefined)
+  /** The preview found that a merge nobody heard back from was made. */
+  const [lateMerge, setLateMerge] = useState(false)
   const [result, setResult] = useState<GraphMergeResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [restoreState, setRestoreState] = useState<RestoreState>('idle')
@@ -247,6 +267,14 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
    */
   const previewRunRef = useRef(0)
 
+  // Nobody waits any more for what became of a merge.
+  useEffect(
+    () => () => {
+      previewRunRef.current++
+    },
+    []
+  )
+
   // A fresh pair of graphs means a fresh merge: drop the previous analysis.
   useEffect(() => {
     previewRunRef.current++
@@ -258,7 +286,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setPreview(null)
       setUnfinished(new Set())
       setSettled(null)
-      setRefused(false)
+      setUnsettled(null)
       setResult(null)
       setError(null)
       setRestoreState('idle')
@@ -282,6 +310,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     const found = next.success ? [] : (next.conflicts ?? [])
     const answered = new Map(before.map(conflict => [conflictKey(conflict), JSON.stringify(conflict)]))
     setPreview(next)
+    setLateMerge(false)
     // It was worked out for the preview before this one.
     setSettled(null)
     setAnomalies(next.anomalies ?? [])
@@ -304,28 +333,68 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   /** What the merge would do now, with no answers: those already given say nothing about the graphs. */
   const readPreview = useCallback(
-    () =>
+    (afterWrites = false) =>
       apiClient.graphs.mergeDetailed(targetGraphId, {
         sourceGraphId,
         conflictResolution: 'manual',
         dryRun: true,
+        ...(afterWrites ? { afterWrites } : {}),
       }),
     [targetGraphId, sourceGraphId]
   )
 
-  /** Preview, keeping the answers that still hold. `afterRefusal` says that a merge was just refused. */
-  const takePreview = useCallback(async (afterRefusal: boolean) => {
+  /** Preview, keeping the answers that still hold. `after` says what became of the merge that was just tried. */
+  const takePreview = useCallback(async (after: 'refused' | 'lost' | null) => {
     const run = ++previewRunRef.current
-    const nothingMerged = `Nothing was merged: ${quoted(targetGraphName)} or ${quoted(sourceGraphName)} changed since the preview.`
+    const whatHappened =
+      after === 'lost'
+        ? 'The server didn’t answer, so it is not known yet whether the merge was made.'
+        : `Nothing was merged: ${quoted(targetGraphName)} or ${quoted(sourceGraphName)} changed since the preview.`
     setPhase('analyzing')
-    setError(afterRefusal ? nothingMerged : null)
+    setError(after ? whatHappened : null)
 
     try {
-      const next = await readPreview()
+      let next: GraphMergeResponse | null = null
+      const giveUpAt = Date.now() + LOST_MERGE_WAIT_MS
+      while (!next) {
+        try {
+          // The merge may still be running: only a look that waits for it can say that it was not made.
+          next = await readPreview(after === 'lost')
+          if (!next) throw new Error('The server’s answer was empty')
+        } catch (err) {
+          const seconds = after === 'lost' ? secondsUntilFree(err) : null
+          if (seconds === null || run !== previewRunRef.current) throw err
+          if (Date.now() >= giveUpAt) throw new Error(`a change to ${quoted(targetGraphName)} is still running`)
+          setError(`The server didn’t answer, and a change to ${quoted(targetGraphName)} is still running: it may be the merge.`)
+          await new Promise(resolve => setTimeout(resolve, seconds * 1000))
+          if (run !== previewRunRef.current) return
+        }
+      }
       if (run !== previewRunRef.current) return
       showPreview(next, resolutions, conflicts)
-      setRefused(false)
-      if (afterRefusal) setError(`${nothingMerged} This is the merge as it would be now; check it and merge again.`)
+      setUnsettled(null)
+      if (after === 'lost') {
+        // A merge records the version it took in, so one that was made leaves nothing to merge.
+        const made = next.upToDate === true
+        const unmoved = next.targetVersion !== undefined && next.targetVersion === sentVersion.current
+        setError(
+          made
+            ? null
+            : `${
+                unmoved
+                  ? 'The server didn’t answer, and the merge has not been made.'
+                  : `The server didn’t answer, and ${quoted(targetGraphName)} has changed since: Version history says whether by the merge.`
+              } This is the merge as it would be now; check it before you merge again.`
+        )
+        setLateMerge(made)
+        if (made) {
+          announceLateMerge(targetGraphId)
+          invalidateGraphData(targetGraphId)
+          onMerged?.(next)
+        }
+      } else if (after) {
+        setError(`${whatHappened} This is the merge as it would be now; check it and merge again.`)
+      }
     } catch (err) {
       if (run !== previewRunRef.current) return
       const why = err instanceof Error ? err.message : 'Could not preview the merge'
@@ -333,18 +402,20 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setPreview(null)
       setSettled(null)
       setError(
-        afterRefusal
-          ? `${nothingMerged} The merge as it would be now could not be loaded (${why}).${Object.keys(resolutions).length > 0 ? ' Your choices are kept.' : ''}`
+        after === 'lost'
+          ? `${whatHappened} Looking did not tell either (${why}). Check again before you merge once more.`
+          : after
+          ? `${whatHappened} The merge as it would be now could not be loaded (${why}).${Object.keys(resolutions).length > 0 ? ' Your choices are kept.' : ''}`
           : why
       )
       setPhase('idle')
     }
-  }, [targetGraphName, sourceGraphName, readPreview, showPreview, resolutions, conflicts])
+  }, [targetGraphId, targetGraphName, sourceGraphName, readPreview, showPreview, resolutions, conflicts, invalidateGraphData, onMerged])
 
   const analyze = useCallback(async () => {
     if (!targetGraphId || !sourceGraphId) return
-    await takePreview(refused)
-  }, [targetGraphId, sourceGraphId, takePreview, refused])
+    await takePreview(unsettled)
+  }, [targetGraphId, sourceGraphId, takePreview, unsettled])
 
   const resolveAll = useCallback(
     (resolution: ManualResolution) => {
@@ -410,6 +481,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
     setPhase('committing')
     setError(null)
+    sentVersion.current = preview?.targetVersion
 
     try {
       const merged = await apiClient.graphs.mergeDetailed(targetGraphId, {
@@ -424,9 +496,9 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         if (merged.stale) {
           // The refusal is worked out with the answers sent, which may not
           // hold any more: what is shown is a preview without them.
-          setRefused(true)
+          setUnsettled('refused')
           onStale?.()
-          await takePreview(true)
+          await takePreview('refused')
           return
         }
         // Anomalies may be blocking, or a conflict was left without an answer.
@@ -446,6 +518,12 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       invalidateGraphData(targetGraphId)
       onMerged?.(merged)
     } catch (err) {
+      if (outcomeUnknown(err)) {
+        // The server may have made it, or be making it: look, rather than say either.
+        setUnsettled('lost')
+        await takePreview('lost')
+        return
+      }
       setError(err instanceof Error ? namedIn(err.message, names) : 'The merge failed')
       setPhase('review')
     }
@@ -546,7 +624,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         className={PRIMARY_BUTTON}
         {...gated(merging)}
       >
-        {phase === 'analyzing' ? 'Previewing…' : refused ? 'Try again' : 'Preview merge'}
+        {phase === 'analyzing' ? 'Previewing…' : unsettled === 'lost' ? 'Check again' : unsettled ? 'Try again' : 'Preview merge'}
       </button>
     )
   } else if (phase === 'review' && blockedWithoutConflicts) {
@@ -555,7 +633,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         Preview again
       </button>
     )
-  } else if ((phase === 'review' && !nothingToMerge) || phase === 'committing') {
+  } else if ((phase === 'review' && !nothingToMerge && !lateMerge) || phase === 'committing') {
     footerPrimary = (
       <button
         type="button"
@@ -612,13 +690,13 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         )}
 
         {phase === 'analyzing' && (
-          <div role="status" className="flex items-center gap-3 py-12 justify-center text-ink-secondary">
-            <svg className="animate-spin h-5 w-5 text-baseline" viewBox="0 0 24 24" aria-hidden="true">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-            </svg>
-            Checking what the merge would change…
-          </div>
+          unsettled === 'lost' ? (
+            <Waiting late="A merge of large graphs can take some minutes.">Finding out whether the merge was made…</Waiting>
+          ) : (
+            <Waiting late="Large graphs can take a minute. Nothing is changed by a preview.">
+              Checking what the merge would change…
+            </Waiting>
+          )
         )}
 
         {(phase === 'review' || phase === 'committing' || (phase !== 'done' && conflicts.length > 0)) && (
@@ -632,10 +710,15 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
               tabIndex={-1}
               className="font-display text-xl font-semibold focus:outline-none"
             >
-              What the merge does
+              {lateMerge ? 'Merged' : 'What the merge does'}
             </h3>
             <div data-testid="merge-summary" role="status" className="space-y-1.5">
-              {nothingToMerge ? (
+              {lateMerge ? (
+                <p>
+                  The merge was made: everything in {source} is in {target} now. The version it replaced is in
+                  Version history and can be restored.
+                </p>
+              ) : nothingToMerge ? (
                 <p>
                   Everything in {source} is already in {target}, so there is nothing to merge.
                 </p>
@@ -849,9 +932,9 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         )}
 
         {phase === 'committing' && (
-          <p role="status" className="py-12 text-center text-ink-secondary">
+          <Waiting late="Large graphs can take a minute. Keep this open to see the result.">
             Merging {source} into {target}…
-          </p>
+          </Waiting>
         )}
 
         {phase === 'done' && result && (

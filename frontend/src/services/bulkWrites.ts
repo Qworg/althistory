@@ -9,6 +9,8 @@ export interface BulkWrite {
   what: string
   /** The graph it changed; null when the request does not say, which means the one open. */
   graphId: string | null
+  /** It added events a few at a time, so in more than one version. */
+  added?: true
 }
 
 interface Response {
@@ -50,7 +52,7 @@ export function bulkWriteOf(request: Request | undefined): BulkWrite | null {
     // With a name, they went into a new graph.
     return body.graphName === undefined ? { what: 'Added the reviewed events', graphId: scoped } : null
   }
-  if (path === '/inference/simulate') return { what: 'Added the simulated events', graphId: scoped }
+  if (path === '/inference/simulate') return { what: 'Added the simulated events', graphId: scoped, added: true }
   const graph = /^\/graphs\/([^/]+)\/(merge|rollback\/[^/]+)$/.exec(path)
   if (graph) return { what: graph[2] === 'merge' ? 'Merged a graph into this one' : 'Restored an earlier version', graphId: graph[1] ?? null }
   return null
@@ -77,8 +79,19 @@ function finishedBulkWrite({ config, data, status }: Response): BulkWrite | null
   return state === 'completed' ? started : null
 }
 
-/** Tells the app of it (see `useKeepGraphEditHistory`). */
+/** Tells the app of one (see `useKeepGraphEditHistory`). */
+export function tellBulkWrite(write: BulkWrite): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: write }))
+}
+
+/** Tells the app of the one a response says is done, if it does. */
 export function announceBulkWrite(response: Response): void {
   const write = finishedBulkWrite(response)
-  if (write && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: write }))
+  if (write) tellBulkWrite(write)
+}
+
+/** The same for a merge whose own answer was lost, once it is known to have been made. */
+export function announceLateMerge(graphId: string): void {
+  const write = bulkWriteOf({ method: 'post', url: `/graphs/${graphId}/merge` })
+  if (write) tellBulkWrite(write)
 }

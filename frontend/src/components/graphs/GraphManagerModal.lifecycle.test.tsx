@@ -295,3 +295,37 @@ describe('switching from the manager (#167)', () => {
     expect(getTabGraphId()).toBe('engine')
   })
 })
+
+describe('a branch whose first request got no answer (#171)', () => {
+  const askFor = async (user: ReturnType<typeof open>, name: string) => {
+    await user.click(await screen.findByRole('button', { name: /Branch this graph/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Create branch' })
+    await user.type(within(dialog).getByLabelText('Branch name'), name)
+    await user.click(within(dialog).getByRole('button', { name: 'Create branch' }))
+    return dialog
+  }
+
+  it('is said to have been made already, from which version, when it lacks later changes', async () => {
+    vi.mocked(apiClient.graphs.getVersions).mockResolvedValue([])
+    const branch = vi.spyOn(apiClient.graphs, 'branch').mockRejectedValueOnce(Object.assign(new Error('no answer'), { status: 0 }))
+    const user = open()
+    const dialog = await askFor(user, 'What if')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('it is not known yet whether the branch was made')
+    vi.mocked(apiClient.graphs.getVersions).mockResolvedValue([{ version: 7 }] as never)
+    branch.mockResolvedValue(graph('b1', 'What if', { parentGraphId: 'engine', branchPoint: 5 }))
+    await user.click(within(dialog).getByRole('button', { name: 'Create branch' }))
+    expect(await screen.findByText(/Branch “What if” had been made already, from version 5 of The Engine Age\./)).toBeInTheDocument()
+    expect(branch.mock.calls[1]![2]).toBe(branch.mock.calls[0]![2])
+  })
+
+  it('is opened under the name it has now', async () => {
+    vi.spyOn(apiClient.graphs, 'branch').mockRejectedValue(
+      Object.assign(new Error('x'), { status: 409, code: 'IDEMPOTENCY_KEY_REUSED', details: { branch: { id: 'vael', name: 'Vael', deleted: false } } })
+    )
+    const user = open()
+    const dialog = await askFor(user, 'Renamed one')
+    await user.click(await within(dialog).findByRole('button', { name: 'Open “Vael”' }))
+    await waitFor(() => expect(getTabGraphId()).toBe('vael'))
+    expect(screen.queryByRole('dialog', { name: 'Create branch' })).not.toBeInTheDocument()
+  })
+})

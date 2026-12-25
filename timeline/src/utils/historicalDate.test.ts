@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar';
-import { formatHistoricalDate, formatHistoricalSpan, formatTypedDate } from './historicalDate';
+import { formatHistoricalDate, formatHistoricalSpan, formatTypedDate, isFormattedSpan } from './historicalDate';
 
 const VAEL: WorldCalendarSet = {
   version: 2,
@@ -70,6 +70,24 @@ describe('a span in a graph with world calendars', () => {
     expect(formatHistoricalSpan(start, end, VAEL)).not.toMatch(
       /CE|BCE|\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/
     );
+  });
+});
+
+describe('isFormattedSpan', () => {
+  const moments = ['1841-03-01', '1843-12-20', '-000043-03-15T00:00:00.000Z', '-200000000-01-01T00:00:00.000Z'];
+
+  it.each([
+    ['no world', undefined],
+    ['a world', VAEL],
+  ])('knows every span it wrote, with %s, and none with words added', (_what, calendar) => {
+    for (const start of moments)
+      for (const end of moments) {
+        const span = formatHistoricalSpan(start, end, calendar);
+        expect(isFormattedSpan(span, calendar), span).toBe(true);
+        for (const more of [`${span}.`, `${span} and the riots after it`, `${span}, twice`, `around then, ${span}`])
+          expect(isFormattedSpan(more, calendar), more).toBe(false);
+      }
+    expect(isFormattedSpan('from the first tax to the last', calendar)).toBe(false);
   });
 });
 

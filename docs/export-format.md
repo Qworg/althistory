@@ -77,7 +77,7 @@ starts without any.
 | `events` | array | See below. |
 | `arcs` | array | See below. |
 | `causalRelationships` | array | The causal links. |
-| `inferredPressures` | array | The pressures **stored** in the graph (those an import brought in). The pressures `GET /api/inference/pressures` reports are computed from the events each time it is asked and are not stored, so they are not here: an export of a graph that has only computed pressures has `inferredPressures: []`. |
+| `inferredPressures` | array | The pressures **kept** in the graph (someone chose Keep, called `POST /api/inference/pressures`, or an import brought them in). The ones `GET /api/inference/pressures` only suggests are found in the events each time it is asked and are stored nowhere, so they are not here: a graph that keeps none has `inferredPressures: []`. |
 | `crossGraphRefs` | array? | References into another graph. Omitted when empty. |
 
 ### `data.events[]`
@@ -190,7 +190,7 @@ its links are judged at the document's dates alone.
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `id` | string | yes | Stable identifier. |
-| `description` | string | yes | The pressure as a sentence. |
+| `description` | string | yes | The pressure as a sentence, as the app shows it. The sentence the detection writes names the time its events span, so it is written for the events the pressure still rests on in this document, not as it was stored; any other wording is as it was given. |
 | `confidence_score` | number | yes | `0..1`. |
 | `pressure_type` | `"economic"` \| `"social"` \| `"environmental"` \| `"political"` | yes | The kind of pressure. |
 | `evidence_event_ids` | string[] | yes | The events it is inferred from. |
@@ -295,8 +295,10 @@ filters would take one is not known.
 
 The export says so when it is made: in the app under the download, on the CLI's
 stderr (and as `adjustments` in its answer), and as `summary.adjustments` of an
-export job. An import of the document names each entry in its warnings
-(`EXPORT_ADJUSTED`), and the originals are not imported: keep the file, which is
+export job. `POST /api/export/count` and a job's `summary.counts` have an
+`unreadable` too, when there are any. An import of the document names each entry in its warnings:
+`EXPORT_UNREADABLE` for a record that could not be read, `EXPORT_ADJUSTED` for
+every other. The originals of those are not imported: keep the file, which is
 the only place that has them, or correct the graph and export it again.
 `GET /api/temporal/constraints` names the same records in the graph itself.
 
@@ -316,13 +318,16 @@ identically: once to hash it, once to write it. Both passes use the same
 generator (`exportDataChunks`), and the JSON is emitted in a fixed key order,
 so the two are byte-identical.
 
-To verify an export:
+To verify an export (save this beside it as `verify.cjs` and run
+`node verify.cjs`; it prints `true`):
 
 ```js
 const { createHash } = require('node:crypto')
+const fs = require('node:fs')
 const doc = JSON.parse(fs.readFileSync('export.json', 'utf8'))
 const data = JSON.stringify(doc.data) // fixed key order, see below
 const ok = createHash('sha256').update(data, 'utf8').digest('hex') === doc.metadata.checksum
+console.log(ok)
 ```
 
 Key order inside `data` is `events`, `arcs`, `causalRelationships`,
@@ -337,6 +342,7 @@ auth and graph scoping. Query parameters:
 
 | Parameter | Values | Default | Meaning |
 | --- | --- | --- | --- |
+| `format` | `json` \| `readable` \| `html` | `json` | The file to make. `json` is the document described here; the others are [for reading](#a-document-to-read). |
 | `scope` | `full` \| `filtered` | `full` | `filtered` applies `filters` and records them in `metadata.filters`. |
 | `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. A `timeRange` bound that is a day, a month or a year alone is the whole of it, at either end. |
 | `version` | number | head | Export a committed version instead of the current graph. |
@@ -358,8 +364,12 @@ events are chosen by actor, target or id, the document holds only those arcs.
 
 A filtered export is a document the importer accepts. It holds the links
 whose two events it holds, each arc's ancestors as well as the arc (an arc's
-parent must be in the document), and the pressures that name an arc it holds,
-each naming only the arcs and events the document holds.
+parent must be in the document), and the pressures that name an arc it holds, or
+that name no arc and rest on an event it holds, each naming only the arcs and
+events the document holds.
+
+`POST /api/export/count` takes the same body and answers how many `events`,
+`arcs`, `relationships` and `pressures` the file would hold, without making it.
 
 A graph above the server's entity threshold (10 000 by default) is exported
 as an **async job**: the route answers `202` with a job id instead of the
@@ -371,7 +381,9 @@ From the CLI:
 ```bash
 althistory export <graph-id> --format json          # the document above
 althistory export <graph-id> -o export.json         # the same, to a file
-althistory export <graph-id> --format markdown      # LLM-friendly context
+althistory export <graph-id> --format markdown      # tables with ids, for a model or a script
+althistory export <graph-id> --format readable      # a document to read, as Markdown
+althistory export <graph-id> --format html          # the same, as a page to print
 althistory export <graph-id> --format dot           # Graphviz
 althistory export <graph-id> --format graphml       # GraphML for graph tools
 ```
@@ -386,6 +398,25 @@ and in direct mode the CLI builds it with the server's own code
 it), so the two differ only in `exportedAt`. Both render the other formats
 from that document. A graph that does not exist is refused with exit code `4`
 in either mode.
+
+### A document to read
+
+`format` `readable` (Markdown, `.md`) and `html` (a page that prints well)
+write the graph for people: its arcs as sections, one inside another, each
+event with its date (in the graph's own calendar, if it has one) and what
+caused it and what it led to, then its pressures and its sources. It has no
+ids, and text that Markdown or HTML would read as markup is escaped. An event
+in several arcs is told under the first, and the others name it and say where.
+It is not a backup: it says less than the JSON, and cannot be imported.
+
+A filtered document says which part of the graph it is. One of a graph whose
+records an export has to settle says how many it changed or left out, and one
+of a graph with records that could not be read says so first.
+
+`POST /api/export/sync` answers `{ format, content, adjustments? }` for these,
+`GET /api/export` and a job's download the file itself. `includeProvenance`
+and `embedReferences` are for `json` alone, and are a `400` with another
+format.
 
 ## Importing
 

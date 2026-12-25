@@ -28,6 +28,16 @@ async function load() {
 }
 
 describe('demo server', () => {
+  it.each([
+    ['post', '/generate/timeline', 'Generating history'],
+    ['get', '/validate/graph', 'Checking a history'],
+  ])('says that %s %s needs the server', async (method, url, what) => {
+    const { respond } = await load()
+    await expect(respond(request(method, url, method === 'post' ? {} : undefined))).rejects.toMatchObject({
+      response: { status: 405, data: { error: { code: 'DEMO_UNSUPPORTED', message: expect.stringContaining(`${what} needs the althistory server`) } } },
+    })
+  })
+
   beforeEach(() => sessionStorage.clear())
 
   it('serves the seeded history', async () => {
@@ -130,6 +140,50 @@ describe('demo server', () => {
     await respond(request('post', '/events', { description: 'Only in the branch', actor: 'x', target: 'y', timestamp: '1855-01-01T00:00:00.000Z' }))
     const parentEvents = await respond(request('get', '/events', undefined, { 'X-Graph-Id': 'graph_engine_age' }))
     expect(parentEvents.data.data).toHaveLength(20)
+  })
+
+  it('keeps a recorded pressure, removes it and brings it back, and a branch has it too (#174)', async () => {
+    const { respond } = await load()
+    const read = async (query = '', graph = 'graph_engine_age') =>
+      (await respond(request('get', `/inference/pressures?limit=500${query}`, undefined, { 'X-Graph-Id': graph }))).data.data as Array<{ id: string; status: string }>
+    const all = await read()
+    const first = all[0]
+    expect(all.map(({ status }) => status)).toEqual(['suggested', 'suggested', 'suggested'])
+
+    expect((await respond(request('post', '/inference/pressures', first))).status).toBe(201)
+    await expect(respond(request('post', '/inference/pressures', first))).rejects.toMatchObject({ response: { status: 409 } })
+    expect(await read('&status=kept')).toMatchObject([{ id: first!.id, status: 'kept' }])
+    expect(await read()).toHaveLength(3)
+
+    const branch = (await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'With it' }))).data.data as { id: string }
+    expect(await read('&status=kept', branch.id)).toHaveLength(1)
+
+    await respond(request('delete', `/inference/pressures/${first!.id}`))
+    expect(await read('&status=kept')).toEqual([])
+    await respond(request('post', `/inference/pressures/${first!.id}/restore`))
+    expect(await read('&status=kept')).toHaveLength(1)
+  })
+
+  it('says of a kept pressure what is left of its events, and shares its id with no suggestion', async () => {
+    const { respond } = await load()
+    type Pressure = { id: string; status: string; tentative: boolean; description: string; pressure_type: string; evidence_event_ids: string[] }
+    const read = async (query = '') => (await respond(request('get', `/inference/pressures?limit=500${query}`))).data.data as Pressure[]
+    const [first] = await read()
+    await respond(request('post', '/inference/pressures', { ...first, pressure_type: 'environmental' }))
+    const both = await read()
+    expect(both).toHaveLength(4)
+    expect(new Set(both.map(({ id }) => id)).size).toBe(4)
+
+    const [gone, ...left] = first!.evidence_event_ids
+    await respond(request('delete', `/events/${gone}`))
+    const [less] = await read('&status=kept')
+    expect(less!.evidence_event_ids).toEqual(left)
+    expect(less!.description).toMatch(/pressure detected in cluster (on|from) /)
+    const own = `${less!.description} and what came of it`
+    await respond(request('post', '/inference/pressures', { ...less, id: 'own', description: own }))
+    for (const id of left) await respond(request('delete', `/events/${id}`))
+    expect((await read('&status=kept')).find(({ id }) => id === 'own')!.description).toBe(own)
+    expect((await read('&status=kept')).find(({ id }) => id === first!.id)).toMatchObject({ evidence_event_ids: [], tentative: true, description: expect.stringMatching(/none of the events it was found in is left/) })
   })
 
   // #149: the app reads a branch's parent at its branch point (`api.graphs.getEventsAt`).

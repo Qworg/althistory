@@ -60,4 +60,17 @@ describe('CausalChainNavigationControls', () => {
     )
     expect(screen.getByRole('button', { name: 'Auto-advance' })).toHaveAttribute('aria-pressed', 'true')
   })
+
+  // #181: 60% for one link and 74% for three, sorted the other way round.
+  it('shows the strength the paths are ordered by, which falls as a path gets longer', () => {
+    const relationship = { weight: 0.8, evidence: 'e', confidence: 0.9, relationship_type: 'direct' as const }
+    const longer: CausalPath = { ...path, events: ['a', 'b', 'c'], relationships: [relationship, relationship], total_strength: 0.8, depth: 2 }
+    const { unmount } = renderControls({ availablePaths: [path, longer] })
+    expect(screen.getByText('cumulative strength 0.72')).toBeInTheDocument()
+    unmount()
+    renderControls({ availablePaths: [path, longer], currentPathIndex: 1, currentStepIndex: 1 })
+    expect(screen.getByText('cumulative strength 0.52')).toBeInTheDocument()
+    expect(screen.getByText('weight 0.80')).toBeInTheDocument()
+    expect(screen.getByText('confidence 0.90')).toBeInTheDocument()
+  })
 })

@@ -1061,6 +1061,7 @@ causalRoutes.delete(
 
       // Delete the causal link from the request's graph.
       const causalService = await graphScopedCausalService(req);
+      await req.container.graphWriteVersioningService.requireHead(requireGraphId(req));
       const deletedRelationshipId = await causalService.deleteCausalLink(causeEventId, effectEventId, linkId);
 
       await req.container.graphWriteVersioningService.recordDeletion(

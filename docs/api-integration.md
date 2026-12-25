@@ -292,6 +292,20 @@ first moment.
 starts from the graph as it was at that version, and a merge between the two
 counts from there.
 
+A branch of thousands of events takes some seconds. If the answer gets lost on
+the way (a proxy that gave up, a dropped connection), the branch may have been
+made all the same. Send an `Idempotency-Key` header, a new UUID for each branch,
+and the request can be repeated: the same key answers with the branch it already
+made, or waits for the one still being made, and never makes a second. After a
+minute of waiting it is a `503` `BRANCH_IN_PROGRESS` with a `Retry-After`: send
+the same request again. A `408` says that nothing was made and nothing is being
+made. With another name, description or version, or once the branch has been
+renamed or deleted, it is a `409` `IDEMPOTENCY_KEY_REUSED`; its `details.branch`
+is the branch the key made: `{ "id", "name", "deleted" }`. The answer to a
+repeated request is the branch as it was made: if the graph has changed since,
+its `branchPoint` is older than the graph's newest version. Send a new key to
+have a branch with those changes.
+
 `GET /api/graphs/:id/divergence` says where a branch departs from the graph it
 was made from, over every event of both: `first` holds the earliest event the
 branch tells otherwise (another description, actor, target or time), as it was
@@ -419,6 +433,11 @@ A preview takes the import's own body, `conflictResolution` and
 `toSkip` counts what the graph keeps. Its `errors` say why the import would be
 refused (a wrong checksum, say). A record the graph already holds unchanged is
 listed with `identical: true` and severity `warning`, and needs no choice.
+
+The answers of `/api/import/validate`, `/api/import/preview` and the import
+itself (and its job's `result`) list every warning in `warnings`, and beside it
+`warningGroups`: the same warnings by `code`, each with its `count` and the
+`first` five. Read the groups when a file has thousands of records.
 A `targetGraphId` that does not exist is a `404`, from every import route.
 
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
@@ -891,6 +910,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
@@ -913,12 +933,12 @@ still gets a `requestId`.
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
-| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), or one of the repair codes above. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
@@ -1060,6 +1080,11 @@ reached at behind a proxy, so join it to the base URL you call the API at
 second**: the status route counts against your rate limit like any other, and
 a tight loop will be turned away before a large export finishes.
 
+A completed export's `result.summary` says what its file is: the graph's id and
+its name then (`graphName`), the `format`, the `scope` and `filters` asked for,
+the `counts` of records in it and its `size` in bytes. The file's type follows
+the format: `application/json`, `text/markdown` or `text/html`.
+
 Cancel a job you no longer want; an abandoned job keeps working and keeps its
 file.
 
@@ -1074,9 +1099,12 @@ entities, in which case only an `admin` key sees it.
 An import of more than 100 entities (or one sent with `"async": true`) is a job:
 
 ```http
-GET /api/import/jobs/:id            # status, progress, cancellable
+GET /api/import/jobs/:id            # status, progress, records { done, total }, cancellable
 POST /api/import/jobs/:id/cancel    # 200: it will stop; 409: too late
 ```
+
+The `result` counts what the import `created`, `updated` (the two together are
+`imported`), `skipped` and `deleted`, for each kind of record.
 
 A job that reads `completed` wrote what its `result` says; one that reads
 `failed` or `cancelled` wrote nothing: a merge or a replace left its target as
@@ -1243,9 +1271,9 @@ Every start also takes `provider` (`openai` | `anthropic`), `model` and
 key.
 
 **A job** reports `status` (`running`, `completed`, `failed`, `cancelled`),
-`progress` (0 to 100), `phase` (`planning`, `drafting`, `graph`, `arcs`,
-`events`, `links`, `done`), a `message`, the `graphId` once the graph exists, what
-it has `written`, and, once completed, its `result`: the graph, arcs, events and
+`progress` (0 to 100), `phase` (`planning`, `drafting`, `copying` for a
+branch, `graph`, `arcs`, `events`, `links`, `done`), a `message`, the `graphId` once
+the graph can be opened, what it has `written`, and, once completed, its `result`: the graph, arcs, events and
 links, as the CLI prints them. The result's `source` says who wrote the events:
 `"model"`, or `"template"` when the app has no model key or the model's answer
 could not be used, which is a skeleton to rewrite, not a history. A
@@ -1259,7 +1287,12 @@ feed](#watching-a-graph-live), so a person with the graph open sees it fill in.
 A job is not a transaction. **Cancelling** stops it before its next write (a
 model call already in flight finishes first, and its answer is not written), and
 what it had written **stays**: the job's `written` and message say how much, and
-the half-written graph is an ordinary graph to finish, edit or delete.
+the half-written graph is an ordinary graph to finish, edit or delete. The one
+exception is a branch that is still copying its source: it is not listed until it
+is whole, and a cancel or a failure then removes it. A cancelled job carries
+`"unwinding": true` until its run has stopped. Read on until it is gone: only then
+are `written`, `graphId` and `message` final, and until then the job counts as
+running toward the limits below.
 
 **Who may.** `generate`, or every write permission the run uses: `write:graphs`,
 `write:events`, `write:arcs` and `write:relationships` for a timeline or branch;
@@ -1268,7 +1301,8 @@ access to its graph (`allowedGraphs`). A timeline or branch makes a new graph, a
 `POST /api/graphs` does, so a key limited to certain graphs may only try one out
 (`dryRun`).
 
-**Cost.** A job spends the app's model key, so on top of the key's request rate
+**Cost.** A job spends the app's model key: one request, and up to two more when
+it fails with an error that may pass. So on top of the key's request rate
 limit a start is refused with `429` and `Retry-After` when the key already has 2
 jobs running, has started 30 in the last hour, or the app is running 4 jobs
 (`GENERATION_MAX_RUNNING_PER_KEY`, `GENERATION_MAX_PER_KEY_PER_HOUR` and
@@ -1280,7 +1314,60 @@ limit, so polling once a second is fine.
 
 **A job belongs to the key that started it**: another key's job is a `404`. Jobs
 are kept in memory for 24 hours (200 at most); a restart forgets them, and
-whatever a running job had written stays.
+whatever a running job had written stays, except a branch not yet whole, which is
+removed.
+
+In the web app this is **Graph › Generate…**. It starts, follows and cancels the
+same jobs, and finds a run again after a reload of the page.
+
+## Checking a history
+
+`GET /api/validate/graph` checks the graph named in `X-Graph-Id` and changes
+nothing. It needs `read:events`, `read:arcs` and `read:relationships`. In the web
+app it is **Graph › Check this history…**.
+
+```bash
+curl -s -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH" http://localhost:3000/api/validate/graph
+# { "graphId": "…", "checked": { "events": 19, "arcs": 4, "relationships": 24 },
+#   "totals": { "problem": 0, "thin": 2, "idea": 0 },
+#   "findings": [ { "kind": "long_gap", "level": "thin", "total": 2, "items": [ … ] } ],
+#   "notJudged": [] }
+```
+
+| `level` | Kinds |
+| --- | --- |
+| `problem` | The rules an import holds a document to (`causal_order`, `event_within_arc`, `arc_within_parent`, `link_event_missing` and the rest), `event_arc_missing`, and `causal_loop`: one for each group of events that cause each other, with the shortest way round. |
+| `thin` | `long_gap` (at least five times the usual time between one date with an event and the next, and a twentieth of the history), `no_links` or `event_unlinked`, `no_arcs` or `event_without_arc`, `arc_empty`, and `arc_uneven` (half of an arc or more without an event, and more than events placed by chance would leave). |
+| `idea` | `new_arc` (events close together and in no arc) and `arc_same_span`. |
+
+`total` counts everything found; `items` holds the first 50 of a kind, and an item
+names at most 12 events or arcs, each with its description or name and its dates.
+`notJudged` names the checks there was too little for (`long_gap` under 6 events,
+`arc_uneven` with the number of arcs under 6 events): that they found nothing says
+nothing. An event dated to a day, a month or a year fills it.
+Gaps and groups are measured against the graph's own events, so the same rules
+serve a history of a week and one of 250 million years. `POST /api/validate/graph`
+is another thing: it judges the document in its body.
+
+## Only through the API
+
+These have no place in the web app, for the reason given:
+
+| Route | Why |
+| --- | --- |
+| `POST /api/validate/graph`, `POST /api/validate/incremental` | They judge data in the request before it is stored. The app's own forms and import do so as they go. |
+| `POST /api/suggest/arcs` | It groups events that lie within 30 days of each other and does not look at the arcs there are. The check above suggests arcs at the history's own scale. |
+| `POST /api/suggest/completeness` | Its gaps are 90 and 180 days, and its score follows from them, so a history of centuries is always "incomplete". The check above says what is missing instead. |
+| `POST /api/suggest/relationships`, `POST /api/suggest/pressures` | They judge events in the request. The causal graph has suggestions for the stored ones. |
+| `GET /api/temporal/overlaps`, `GET /api/temporal/density` | Arcs overlap in most histories, and density is a count per period: input for a program, not a finding. |
+| `GET /api/temporal/gaps`, `GET /api/temporal/constraints` | The check above says the same by name and date. |
+| `POST /api/inference/analyze-clusters`, `/detect-patterns`, `/similarity`, `GET /api/inference/actor-relationships` | Scores from counting words, dates and actors, for a program to weigh. |
+| `GET /api/inference/anomalies`, `POST /api/inference/predict` | Not built: they answer `501`. |
+| References to another graph | They come only with an imported document that has them, and an export keeps them ([export-format.md](export-format.md)). The causal graph draws a link into another graph; nothing makes one. |
+
+A page that is not on Wikipedia is read by no route: the server does not open
+arbitrary addresses for a caller. Send its text to `POST /api/ingest/text`, or
+stop the app and run `althistory --direct ingest url`.
 
 ## Writing over a WebSocket
 
@@ -1345,14 +1432,14 @@ the key is revoked or deleted.
 
 | `kind` | When | Fields |
 | --- | --- | --- |
-| `entities` | Events, arcs or links were created, updated or deleted. | `operation`, `entities: [{type, id}]`, `summary` ("Added event “Census of 1851”"). A deleted event's links are listed with it. |
+| `entities` | Events, arcs, links or kept pressures were created, updated or deleted. | `operation`, `entities: [{type, id}]`, `summary` ("Added event “Census of 1851”"). A deleted event's links are listed with it. |
 | `replaced` | A branch, rollback, merge or import replaced the graph as a whole, once the app serves the new head. | `reason`, `counts`, `summary`. Refetch everything. |
 | `graph` | A graph was made, renamed, given or stripped of a calendar, deleted, or restored (`operation` `update`, `fields` `["status"]`). | `operation`, `fields`, `name`, `summary`. |
 | `generation` | A generation job moved. | `jobId`, `status`, `phase`, `progress`, `message`, `source`, `written`. |
 
-Pressures are not stored: the app infers them from the events on every read, so a
-pressure's change is the change of the events, arcs and links behind it, and a
-reader refetches the pressures when it hears one of those.
+A pressure that is kept is announced like any other record (`type` `pressure`).
+One that is only suggested is found in the events on every read, so a reader
+refetches the pressures when it hears of a change to the events or arcs too.
 
 **Who.** `actor` is `{kind, name, keyId}`: `person` (the web app), `agent` (an MCP
 server), `cli`, `api`, `generation` (a job, named after the key that started it)

@@ -101,7 +101,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Inferred pressure',
     aliases: ['pressure', 'economic', 'social', 'political', 'environmental'],
     definition:
-      'An economic, social, political or environmental pressure that the system infers from clusters of related events, shown when it clears an adjustable confidence threshold.',
+      'An economic, social, political or environmental pressure that the system reads from the words of events near each other. It is only suggested, and drawn dashed, until you choose Keep; a kept one is part of the history, saved, exported and copied with it.',
   },
   {
     id: 'simulate-forward',
@@ -186,6 +186,12 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'Combining a branch into another graph. What only one of them changed or deleted since they last matched is taken as it is. Where both changed the same event, arc, link or pressure, or one deleted what the other changed, you choose which to keep before the merge is committed.',
   },
 ]
+
+/** The first sentence of a term's definition, to explain a field where it is asked for. */
+export function briefDefinition(id: string): string {
+  const definition = GLOSSARY.find((entry) => entry.id === id)?.definition ?? ''
+  return /^.*?\.(?=\s|$)/.exec(definition)?.[0] ?? definition
+}
 
 /** Case-insensitive match against the term, its aliases and its definition. */
 export function filterGlossary(query: string, entries: readonly GlossaryEntry[] = GLOSSARY): GlossaryEntry[] {

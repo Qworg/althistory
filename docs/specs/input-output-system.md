@@ -185,6 +185,8 @@ document; it is then kept, drawn apart in the causal graph (2), and exported (4)
 4. WHEN validation passes THEN the system SHALL return suggestions for missing arcs or relationships
 5. WHEN validating THEN the system SHALL not modify any data
 
+These are API only. In the web app *Check this history* (`GET /api/validate/graph`) checks the stored graph.
+
 ### Requirement 15: Suggestion Endpoint
 
 **User Story:** As a researcher, I want AI-powered suggestions for relationships and structure, so that I can discover patterns I might have missed.
@@ -196,6 +198,8 @@ document; it is then kept, drawn apart in the causal graph (2), and exported (4)
 3. WHEN completeness analysis is requested THEN the system SHALL identify temporal gaps, actor gaps, and missing causal links
 4. WHEN returning suggestions THEN the system SHALL include confidence scores and reasoning
 5. WHEN suggestions are based on existing InferenceService THEN the system SHALL expose its capabilities via API
+
+`POST /api/suggest/arcs` and `/completeness` are API only; [api-integration.md](../api-integration.md#only-through-the-api) says why, and what the web app does instead.
 
 ### Requirement 16: WebSocket Streaming
 

@@ -9,6 +9,7 @@ import {
   AsyncJob,
   JobStatus,
   JobResult,
+  ExportCounts,
   ExportJobParams,
   CreateExportJobRequest,
   CreateExportJobResponse,
@@ -23,6 +24,7 @@ import { assertWebhookTarget, assertWebhookTargetResolved, WebhookResolver } fro
 import { assertWebhookSecret, createWebhookSecret, webhookSignatureHeaders } from '../utils/webhookSignature';
 import { NotFoundError, ValidationError } from '../utils/errors';
 import { withGraphRead } from '../utils/graphReaders';
+import { detachedFromRequest } from '../utils/requestBudget';
 import { createLogger, ILogger } from '../utils/logger';
 
 export interface JobServiceConfig {
@@ -346,6 +348,7 @@ export class JobService extends EventEmitter {
     const params: ExportJobParams = {
       type: 'export',
       graphId: request.graphId,
+      ...(request.format ? { format: request.format } : {}),
       scope: request.scope,
       filters: request.filters,
       includeProvenance: request.includeProvenance ?? false,
@@ -378,6 +381,9 @@ export class JobService extends EventEmitter {
     const estimatedTime = Math.ceil(estimatedSize / (1024 * 1024)) + 1;
 
     this.emit('jobCreated', { jobId: job.id, type: 'export' });
+    // Someone may be waiting for the file: it is begun now, not at the next poll (which still finds what this does not).
+    // Not on this request's time, nor for its client only: either may be gone before the file is written.
+    detachedFromRequest(() => this.processNextJobs()).catch((err) => this.logger.error('Job processing failed', err));
 
     return {
       jobId: job.id,
@@ -509,10 +515,13 @@ export class JobService extends EventEmitter {
       const promise = this.processJob(job);
       this.activeJobs.set(job.id, promise);
 
-      // Clean up when done
-      promise.finally(() => {
-        this.activeJobs.delete(job.id);
-      });
+      // Clean up when done. A job rejects only when its end could not be
+      // written (a full disk): unhandled, that would stop the whole server.
+      void promise
+        .catch((err) => this.logger.error('Could not record the end of an export job', err, { jobId: job.id }))
+        .finally(() => {
+          this.activeJobs.delete(job.id);
+        });
     }
   }
 
@@ -581,6 +590,7 @@ export class JobService extends EventEmitter {
 
     const options: ExportOptions = {
       graphId: params.graphId,
+      format: params.format,
       scope: params.scope,
       filters: params.filters,
       includeProvenance: params.includeProvenance,
@@ -633,14 +643,24 @@ export class JobService extends EventEmitter {
     };
 
     let adjustments: ExportAdjustments['counts'] | undefined;
+    let counts: ExportCounts | undefined;
+    let size: number | undefined;
+    // The name the file has in it: the graph may be renamed, or gone, when someone looks for the export.
+    const graphName = (await this.graphRepository.findById(params.graphId))?.name;
     let filePath: string;
     try {
       filePath = await this.exportService.exportToFile(options, undefined, {
         onPhase: (phase) => {
           report(55, phase === 'hashing' ? 'Hashing export...' : 'Writing export...');
         },
-        onAdjusted: (counts) => {
-          adjustments = counts;
+        onAdjusted: (settled) => {
+          adjustments = settled;
+        },
+        onContents: (contents) => {
+          counts = contents;
+        },
+        onWritten: (bytes) => {
+          size = bytes;
         },
         onProgress: (fraction) => {
           const percent = Math.round(60 + fraction * 35);
@@ -667,6 +687,12 @@ export class JobService extends EventEmitter {
       summary: {
         graphId: params.graphId,
         scope: params.scope,
+        // What was asked for and what the file holds, for a list of exports to say.
+        ...(graphName !== undefined ? { graphName } : {}),
+        format: params.format ?? 'json',
+        ...(params.scope === 'filtered' && params.filters ? { filters: params.filters } : {}),
+        ...(counts ? { counts } : {}),
+        ...(size !== undefined ? { size } : {}),
         // What the file changes or leaves out so that it can be imported; the file has it in full.
         ...(adjustments ? { adjustments } : {}),
       },

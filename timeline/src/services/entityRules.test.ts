@@ -28,7 +28,22 @@ describe('the rules of an entity', () => {
   it('an id is text a URL can name', () => {
     for (const id of [undefined, null, 'a', 'évènement 1', 'a.b', 'x'.repeat(MAX_ID_LENGTH)])
       expect(suppliedIdProblem(id), String(id)).toBeUndefined();
-    for (const id of [5, true, {}, [], '', ' ', 'a ', 'a/b', 'a\\b', 'a\nb', '.', '..', 'x'.repeat(MAX_ID_LENGTH + 1)])
+    for (const id of [
+      5,
+      true,
+      {},
+      [],
+      '',
+      ' ',
+      'a ',
+      'a/b',
+      'a\\b',
+      'a\nb',
+      '.',
+      '..',
+      '__proto__',
+      'x'.repeat(MAX_ID_LENGTH + 1),
+    ])
       expect(suppliedIdProblem(id), JSON.stringify(id)).toBeDefined();
   });
 

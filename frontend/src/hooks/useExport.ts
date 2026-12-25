@@ -6,12 +6,13 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState, useEffect } from 'react'
-import { apiClient } from '@/services/api'
+import { apiClient, type TransferProgress } from '@/services/api'
 import {
   ExportJob,
   CreateExportJobRequest,
   AlthistoryExport,
-  ExportFilters
+  ExportFilters,
+  ExportFormat,
 } from '@/types'
 
 // Query keys
@@ -21,6 +22,7 @@ export const exportKeys = {
   jobsList: (filters?: { status?: string }) => [...exportKeys.jobs(), filters] as const,
   job: (id: string) => [...exportKeys.jobs(), id] as const,
   stats: () => [...exportKeys.all, 'stats'] as const,
+  count: (graphId: string, filters: ExportFilters | 'all' | null) => [...exportKeys.all, 'count', graphId, filters] as const,
 }
 
 /**
@@ -45,16 +47,27 @@ export function useExportJobs(options?: { status?: string; limit?: number; offse
  * Hook to get a single export job with polling for active jobs
  */
 export function useExportJob(jobId: string | null | undefined) {
-  return useQuery({
+  const queryClient = useQueryClient()
+  const job = useQuery({
     queryKey: exportKeys.job(jobId!),
     queryFn: () => apiClient.export.getJob(jobId!),
     enabled: !!jobId,
     refetchInterval: (query) => {
       const data = query.state.data as ExportJob | undefined
-      const isActive = data?.status === 'pending' || data?.status === 'processing'
+      // One not read yet, or not once because the server was busy, is asked for again.
+      const isActive = !data || data.status === 'pending' || data.status === 'processing'
       return isActive ? 2000 : false // Poll every 2 seconds while active
     },
   })
+  // The list and its counts were read while it ran, and may have stopped asking.
+  const status = job.data?.status
+  const ended = status !== undefined && status !== 'pending' && status !== 'processing'
+  useEffect(() => {
+    if (!ended) return
+    void queryClient.invalidateQueries({ queryKey: exportKeys.jobs() })
+    void queryClient.invalidateQueries({ queryKey: exportKeys.stats() })
+  }, [ended, jobId, queryClient])
+  return job
 }
 
 /**
@@ -103,9 +116,11 @@ export function useCancelExportJob() {
  * Hook to download an export file
  */
 export function useDownloadExport() {
-  return useMutation({
+  // How far the download under way is; null when there is none, or nothing of it has come.
+  const [progress, setProgress] = useState<TransferProgress | null>(null)
+  const download = useMutation({
     mutationFn: async ({ jobId, filename }: { jobId: string; filename?: string }) => {
-      const blob = await apiClient.export.downloadJob(jobId)
+      const blob = await apiClient.export.downloadJob(jobId, setProgress).finally(() => setProgress(null))
       
       // Create download link
       const url = window.URL.createObjectURL(blob)
@@ -120,6 +135,7 @@ export function useDownloadExport() {
       return blob
     },
   })
+  return { ...download, progress }
 }
 
 /**
@@ -128,6 +144,30 @@ export function useDownloadExport() {
 export function useSyncExport() {
   return useMutation({
     mutationFn: (data: CreateExportJobRequest) => apiClient.export.exportSync(data),
+  })
+}
+
+/** The same, as a document to read. */
+export function useSyncDocument() {
+  return useMutation({
+    mutationFn: (data: Parameters<typeof apiClient.export.documentSync>[0]) => apiClient.export.documentSync(data),
+  })
+}
+
+/**
+ * How many records an export of these events, or of the whole graph (`'all'`),
+ * would hold; asks nothing for null. Always asked again: the graph may have
+ * changed since.
+ */
+export function useExportCount(graphId: string | null, filters: ExportFilters | 'all' | null) {
+  return useQuery({
+    queryKey: exportKeys.count(graphId ?? '', filters),
+    queryFn: ({ signal }) => 
+      apiClient.export.count(filters === 'all' ? { graphId: graphId!, scope: 'full' } : { graphId: graphId!, scope: 'filtered', filters: filters! }, signal),
+    enabled: graphId !== null && filters !== null,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
   })
 }
 
@@ -159,7 +199,9 @@ export function useExportManagement(graphId?: string) {
   const createJob = useCreateExportJob()
   const cancelJob = useCancelExportJob()
   const downloadExport = useDownloadExport()
+  const { mutateAsync: download } = downloadExport
   const syncExport = useSyncExport()
+  const syncDocument = useSyncDocument()
   const validateExport = useValidateExport()
 
   // Handle export creation
@@ -167,6 +209,7 @@ export function useExportManagement(graphId?: string) {
     scope: 'full' | 'filtered'
     filters?: ExportFilters
     includeProvenance?: boolean
+    format?: ExportFormat
   }) => {
     if (!graphId) {
       throw new Error('No graph selected')
@@ -177,6 +220,7 @@ export function useExportManagement(graphId?: string) {
       scope: options.scope,
       filters: options.filters,
       includeProvenance: options.includeProvenance,
+      ...(options.format && options.format !== 'json' ? { format: options.format } : {}),
     })
     
     setActiveJobId(result.jobId)
@@ -201,10 +245,20 @@ export function useExportManagement(graphId?: string) {
     })
   }, [graphId, syncExport])
 
+  /** The whole graph as a document to read, in one request. */
+  const { mutateAsync: readDocument } = syncDocument
+  const handleSyncDocument = useCallback(async (format: Exclude<ExportFormat, 'json'>) => {
+    if (!graphId) {
+      throw new Error('No graph selected')
+    }
+
+    return readDocument({ graphId, scope: 'full', format })
+  }, [graphId, readDocument])
+
   // Handle download
   const handleDownload = useCallback(async (jobId: string, filename?: string) => {
-    return downloadExport.mutateAsync({ jobId, filename })
-  }, [downloadExport])
+    return download({ jobId, filename })
+  }, [download])
 
   // Handle cancel
   const handleCancel = useCallback(async (jobId: string) => {
@@ -246,13 +300,15 @@ export function useExportManagement(graphId?: string) {
     isReloadingJobs: isFetchingJobs,
     isCreating: createJob.isPending,
     isDownloading: downloadExport.isPending,
+    downloadProgress: downloadExport.progress,
     isCancelling: cancelJob.isPending,
     isValidating: validateExport.isPending,
-    isSyncExporting: syncExport.isPending,
+    isSyncExporting: syncExport.isPending || syncDocument.isPending,
     
     // Actions
     createExport: handleCreateExport,
     syncExport: handleSyncExport,
+    syncDocument: handleSyncDocument,
     downloadExport: handleDownload,
     cancelExport: handleCancel,
     validateExport: handleValidate,

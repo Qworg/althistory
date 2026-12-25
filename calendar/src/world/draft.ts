@@ -84,7 +84,7 @@ const text = (value: number | undefined) => (value === undefined ? '' : String(v
 function epochText(epoch: number, dayLength: number): string {
   const time = axisTimeOf(epoch * dayLength * 1000)
   const iso = time === null ? '' : isoOfAxisTime(time)
-  const date = /^(\d{4}-\d\d-\d\d)T00:00:00\.000Z$/.exec(iso)?.[1]
+  const date = /^((?!0000)\d{4}-\d\d-\d\d)T00:00:00\.000Z$/.exec(iso)?.[1]
   return date !== undefined && epochOf(date, dayLength) === epoch ? date : String(epoch)
 }
 

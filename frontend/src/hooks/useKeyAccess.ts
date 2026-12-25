@@ -12,8 +12,10 @@
 import { useMemo, type MouseEvent } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { DEMO_MODE, NOT_IN_DEMO, VERSION_NOT_IN_DEMO } from '@/demo/flag'
 import { keyHolds, lacksText, LIMITED_TO_GRAPHS } from '@/services/keyRefusals'
 import type { ApiKey, Permission } from '@/types'
+import type { GenerationKind } from '@/types/generation'
 
 export interface KeyAccess {
   readonly allowed: boolean
@@ -30,11 +32,22 @@ export function keyAccess(info: ApiKey | null, ...permissions: Permission[]): Ke
   return missing.length === 0 ? ALLOWED : { allowed: false, reason: lacksText(missing) }
 }
 
+/**
+ * What the demo's in-browser API does not do: change a graph's own record
+ * (edit, delete, restore, name a version, merge) or manage keys. Branching it
+ * does, which is why {@link useNewGraphAccess} does not ask.
+ */
+const NOT_IN_DEMO_PERMISSIONS: readonly string[] = ['write:graphs', 'admin']
+
 /** {@link keyAccess} for this browser's key; needs every permission given. */
 export function useKeyAccess(...permissions: Permission[]): KeyAccess {
   const info = useBrowserKeyStore((state) => state.info)
   const asked = permissions.join(' ')
-  return useMemo(() => keyAccess(info, ...(asked.split(' ').filter(Boolean) as Permission[])), [info, asked])
+  return useMemo(() => {
+    const wanted = asked.split(' ').filter(Boolean) as Permission[]
+    if (DEMO_MODE && wanted.some((permission) => NOT_IN_DEMO_PERMISSIONS.includes(permission))) return NOT_IN_DEMO
+    return keyAccess(info, ...wanted)
+  }, [info, asked])
 }
 
 /** Whether a key may open every graph: one limited to some could not open a graph it made. */
@@ -59,10 +72,44 @@ export function useNewGraphAccess(): KeyAccess {
   return useMemo(() => newGraphAccess(info, 'write:graphs'), [info])
 }
 
+/** {@link useNewGraphAccess} for a graph that starts empty, which the demo cannot make. */
+export function useEmptyGraphAccess(): KeyAccess {
+  const access = useNewGraphAccess()
+  return DEMO_MODE ? NOT_IN_DEMO : access
+}
+
+/** `access`, for something that reads a graph as it stood at a version: the demo holds only the newest. */
+export function versionAccess(isCurrent: boolean, access: KeyAccess = ALLOWED): KeyAccess {
+  return DEMO_MODE && !isCurrent ? VERSION_NOT_IN_DEMO : access
+}
+
 /** {@link newGraphAccess} for this browser's key, importing a file as a new graph. */
 export function useImportAsNewAccess(): KeyAccess {
   const info = useBrowserKeyStore((state) => state.info)
   return useMemo(() => newGraphAccess(info), [info])
+}
+
+/** What each kind of generation writes, for a key without `generate` (as `routes/generate.ts` has it). */
+const GENERATION_WRITES: Record<GenerationKind, readonly Permission[]> = {
+  timeline: ['write:graphs', 'write:events', 'write:arcs', 'write:relationships'],
+  branch: ['write:graphs', 'write:events', 'write:arcs', 'write:relationships'],
+  expand: ['write:events', 'write:arcs'],
+}
+
+/**
+ * Whether a key may start a kind of generation: it needs `generate`, or every
+ * write the run makes. A new timeline and a branch are new graphs.
+ */
+export function generationAccess(info: ApiKey | null, kind: GenerationKind): KeyAccess {
+  const makesGraph = kind !== 'expand'
+  if (keyAccess(info, ...GENERATION_WRITES[kind]).allowed) return makesGraph ? newGraphAccess(info) : ALLOWED
+  return makesGraph ? newGraphAccess(info, 'generate') : keyAccess(info, 'generate')
+}
+
+/** {@link generationAccess} to any kind at all: whether the panel is worth opening. */
+export function anyGenerationAccess(info: ApiKey | null): KeyAccess {
+  const kinds = (['timeline', 'branch', 'expand'] as const).map((kind) => generationAccess(info, kind))
+  return kinds.find((access) => access.allowed) ?? kinds[0]!
 }
 
 /** The permissions that change a graph's contents. */

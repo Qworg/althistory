@@ -26,9 +26,9 @@ export const FOOTER_ACTIONS = 'flex flex-col gap-2 sm:flex-row sm:items-center s
 export const FIELD =
   'border border-line rounded-md px-2 py-1.5 text-sm bg-card text-ink focus:outline-none focus:ring-2 focus:ring-selected/40 focus:border-selected disabled:opacity-60'
 
-/** "1 event", "2 events". */
+/** "1 event", "2,041 events". */
 export function countNoun(count: number, singular: string, plural = `${singular}s`): string {
-  return `${count} ${count === 1 ? singular : plural}`
+  return `${count.toLocaleString('en-US')} ${count === 1 ? singular : plural}`
 }
 
 /** "a", "a and b", "a, b and c". */
