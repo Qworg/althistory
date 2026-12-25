@@ -120,6 +120,71 @@ mode is **one replica with a persistent volume** and refuses to start without
 `CLOUD_SINGLE_REPLICA_STATE=true`. See
 [`docs/production-deployment.md`](docs/production-deployment.md#4-state-and-persistence).
 
+## Back up, restore and upgrade
+
+This is for local mode. The container stack has its own steps in
+[`docs/production-deployment.md`](docs/production-deployment.md#back-up-restore-and-upgrade).
+
+Everything you make is in `timeline/data`, or the folder `LOCAL_DATA_DIR`
+names: graphs, all their versions, calendars, API keys and extractions waiting
+for review. The admin key is in the two `.env.local` files.
+
+**Back up.** Stop the app (Ctrl+C) and wait for "All services stopped", since it
+still saves while it shuts down. Then, in the repository root:
+
+```bash
+(umask 077; tar -czf ~/althistory-$(date +%F).tar.gz timeline/data timeline/.env.local frontend/.env.local)
+```
+
+Keep the file private: it holds your admin key, and a model key if
+`timeline/.env.local` has one. If `LOCAL_DATA_DIR` is set, archive that folder
+instead of `timeline/data`.
+
+Do not copy the folder while the app runs. The copy can miss a file that a
+version names, and a graph in that state can no longer be branched, copied or
+merged; `tar` does not always warn. If the app cannot stop, export each graph
+instead (`./bin/althistory export <graphId> -o <file>`). An export holds the
+graph and its calendars, without its versions, the API keys, or which graph a
+branch came from.
+
+**Restore.** Install the same release or a newer one, start nothing, and:
+
+```bash
+mv timeline/data ~/althistory-data-aside   # only if there is one
+tar -xzf ~/althistory-<date>.tar.gz
+./start-local.sh
+```
+
+Do not unpack over existing data. The app would find the newer versions still
+there and carry on from those. Without the two `.env.local` files the start
+script makes a new admin key; the keys in the backup go on working, the old
+admin key too, so revoke that one if you no longer have it.
+
+**Upgrade.** Back up first, then:
+
+```bash
+git pull
+npm install
+./start-local.sh
+```
+
+**Going back to an older release is not supported.** An older release cannot
+read the versions a newer one wrote: it answers `500` to edits, and a deletion
+takes the record out of the graph with no version of it. The way back is the
+backup made before the upgrade: check out the older release, run `npm install`,
+and restore. What you did since is not in it. To keep that, export those graphs
+with the newer release first and import the files after going back.
+
+Two things to know about copies of the folder:
+
+- A branch shares unchanged files with its original through hard links. `tar`,
+  `cp -a` and `rsync -aH` keep them. `cp -r` and `rsync -a` give a copy that
+  works as well and is larger (32 MB instead of 27 MB in one install with
+  several branches; as a `.tar.gz` it was 2 MB).
+- `timeline/data/backups/` is not a backup of the install. The app copies each
+  changed graph's current events, arcs and links there every five minutes and
+  keeps ten. They hold no versions and no keys, and are on the same disk.
+
 ## Agent CLI & MCP Server
 
 `./bin/althistory` is a scriptable CLI, and `./bin/althistory mcp` a stdio

@@ -181,8 +181,8 @@ except the connection settings compose fixes itself (`NEO4J_URI`,
 
 | State | Where | Shared between replicas? |
 | :--- | :--- | :--- |
-| Entities (events, arcs, relationships, pressures) | Neo4j | yes |
-| Graph metadata, export/import jobs, graph versions | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
+| Entities (events, arcs, relationships) as they stand now | Neo4j | yes |
+| Graph metadata, export/import jobs, graph versions (every past state of the entities, and the pressures a graph keeps) | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
 | Rate-limit counters | in-memory, snapshotted to Redis every 30 s | **no** — each process counts separately |
 | API keys | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
 | Suggestion feedback (rejected and rated causal-link suggestions, `suggestion-feedback/<graphId>.json`) | `LOCAL_DATA_DIR` (`/data`) | **no** — files on the node |
@@ -208,12 +208,10 @@ Every edit records a version, and versions are kept for good, so `/data` grows
 with use. Plan for about 7 KB for each edit of a graph of a few thousand
 entities (about 12 KB while it is among the last 100 to 200), and about 4 KB
 for each entity a graph holds. `GET /api/graphs/:id/storage` says what a graph
-takes. Take a copy of `/data` (with the app stopped) before an upgrade: a
-release that stores version trees as differences reads all that older ones
-wrote, but an older one cannot open versions it records. The ways back are
-that copy, or an export of each graph made with the newer release. See "What
-the history takes on disk" and "Going back to an older release is not
-supported" in [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
+takes. Back up before an upgrade: see
+[Back up, restore and upgrade](#back-up-restore-and-upgrade). What the history
+takes on disk is explained in
+[`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
 In cloud mode a rollback, merge, import or branch commits its version and then
 rebuilds the graph's Neo4j data from it: the graph's `Event`, `Arc` and
@@ -264,6 +262,85 @@ Indexes an older release made that no query uses -- the three fulltext indexes
 (description search is `CONTAINS`), the composite event and arc indexes that
 repeated a kept one or each other, and the link-weight and pressure-field ones
 -- are dropped at startup (`RETIRED_INDEXES`), since each costs every write.
+
+### Back up, restore and upgrade
+
+A deployment is two halves that must be copied at the same moment: Neo4j holds
+each graph as it stands now, and `/data` holds its versions, the kept
+pressures, the calendars, the graph list and the API keys. `.env` has the
+secrets. Redis needs no backup (a rate-limit snapshot and a cache).
+
+**Back up.** Neo4j Community makes a dump only of a stopped database, and
+`/data` copied while the API writes can miss a file that a version names, which
+leaves a graph that can no longer be branched, copied or merged. So stop both.
+From the directory of `docker-compose.yml`:
+
+```bash
+BACKUP=~/althistory-$(date +%F); (umask 077; mkdir -p "$BACKUP")
+docker compose stop -t 120 web api neo4j
+docker compose run --rm --no-deps -T -e NEO4J_PLUGINS= neo4j \
+  neo4j-admin database dump neo4j --to-stdout > "$BACKUP/neo4j.dump"
+docker compose run --rm --no-deps -T api tar -czf - -C /data . > "$BACKUP/data.tar.gz"
+cp .env "$BACKUP/env"
+docker compose up -d
+```
+
+- `-t 120` gives Neo4j time to close its files. Docker otherwise kills it after
+  10 seconds, and the dump then fails with "please start database and perform
+  clean shutdown". If you see that, `docker compose up -d --wait neo4j` and stop
+  it again.
+- `-e NEO4J_PLUGINS=` is needed. With the plugin setting on, the image prints
+  "Installing Plugin 'apoc'" into the dump, and the file cannot be loaded.
+- Check that both commands succeeded and neither file is empty. The files hold
+  your secrets and your data: keep them private, and off this machine.
+
+**Restore**, on the same release or a newer one, with the backup's `env` as
+`.env` (`NEO4J_PASSWORD` may be a new one on a new install):
+
+```bash
+docker compose stop -t 120 web api neo4j      # nothing to stop on a new install
+docker compose build api
+docker compose run --rm --no-deps -T -e NEO4J_PLUGINS= neo4j \
+  neo4j-admin database load neo4j --from-stdin --overwrite-destination=true < "$BACKUP/neo4j.dump"
+docker compose run --rm --no-deps -T api \
+  sh -c 'find /data -mindepth 1 -delete && tar -xzf - -C /data' < "$BACKUP/data.tar.gz"
+docker compose up -d --build
+```
+
+This **replaces** what the install holds: back that up first if you may want it.
+The old files are deleted because unpacking over newer versions leaves them in
+place, and the app goes on from those.
+
+**If only `/data` survives**, the content of every graph can be made again from
+its versions. Start the stack with an empty Neo4j and roll each graph back to
+the version it is at. That records one more version, and writes the graph to
+Neo4j:
+
+```bash
+docker compose exec api althistory graph list                     # "currentVersion": "v201"
+docker compose exec api althistory graph rollback <graphId> 201
+```
+
+A deleted graph needs the same once you restore it. The app does not notice the
+mismatch by itself: until then `/health` says healthy, and the graph looks empty
+or old while its version list is complete. This is also the remedy if a Neo4j
+dump and a `/data` archive of different days were restored together and `/data`
+is the newer. When Neo4j is the newer, there is no remedy: what only it holds is
+in no version, and a rollback drops it.
+
+**Upgrade.** Back up, then `git pull` and `docker compose up -d --build`. The
+schema is brought up to date as the API starts. For databases of older releases
+see also the two upgrade sections below.
+
+**Going back to an older release is not supported.** It reads the graphs, but
+cannot open the versions a newer one wrote, and answers `500` to edits; a
+deletion takes the record out of Neo4j with no version of it. The way back is the
+backup made before the upgrade: check out the older release and restore as above.
+To keep what was done since, export those graphs with the newer release first,
+and import the files afterwards. An export holds a graph and its calendars,
+without its versions, the API keys, or which graph a branch came from.
+
+`docker compose down` keeps the volumes. `docker compose down -v` deletes them.
 
 ### Container hardening
 
@@ -381,10 +458,12 @@ link to another graph's event). Where copies differ:
   queries do not read. A full copy takes the source's whole head as its version; a
   time-range or filtered copy selects from the source's live store and takes the head
   limited to that selection. Either way the copy's live store is then built from its
-  version. A local partial copy copies no inferred pressures (they are not versioned,
-  and inference recomputes them); a cloud time-range copy copies every pressure of the
-  source, and a cloud filtered copy copies them only when its filter is `minConfidence`
-  alone.
+  version.
+- The pressures the source keeps are in its version, in both modes, and go along under
+  the same ids: all of them into a full copy; into a time-range or filtered one, those on
+  an arc it has, or that name no arc and rest on an event it has, each naming only the
+  arcs and events the copy holds. Pressures that are only suggested are stored nowhere,
+  and are found again in the copy's events.
 - A copy whose live store is built from its version is checked against it, in either
   mode. Entities the rebuild refuses (data the source's history holds that no write
   accepts, which a branch also leaves out) are named in the copy's status as `skipped`,
@@ -414,8 +493,7 @@ graph and its live nodes) and its status is `failed` with a plain reason (the st
 own message goes to the server log); no empty graph is left. A copy the server was
 running when it stopped is removed when it starts again, and its status is `failed`,
 saying so: copy the graph again. The app keeps its list of copies in the browser's
-storage, so a page reload mid-copy goes on showing its progress. An `InferredPressure` is the one entity given a new id (its
-constraint is still database-wide); the inference recomputes pressures.
+storage, so a page reload mid-copy goes on showing its progress.
 
 Rolling back to an older release needs the old constraints again, which fail if
 any branch now holds an id its parent holds; take a Neo4j backup before upgrading.
