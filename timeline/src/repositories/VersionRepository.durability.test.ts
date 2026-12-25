@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { VersionRepository, UnreadableVersionError } from './VersionRepository';
+import { RequestBudget, runWithBudget } from '../utils/requestBudget';
 import { openPack, readPackEnvelope, type PackContent, type PackEnvelope } from './treeStorage';
 
 /**
@@ -152,6 +153,112 @@ describe('VersionRepository durability', () => {
       await repository.gc('g1');
       repository = new VersionRepository({ dataDir: dir });
       expect((await repository.getHeadTree('g1'))?.hash).toBe(before?.hash);
+    });
+
+    describe('while the graph is written to (a large one takes seconds)', () => {
+      type Private = {
+        loadTree(graphId: string, hash: string, options?: object): Promise<unknown>;
+        collect(graphId: string): Promise<unknown>;
+      };
+      /** Hold a collection once it has listed the files and the versions, and is reading what those name. */
+      const holdCollection = () => {
+        const proto = VersionRepository.prototype as unknown as Private;
+        const original = proto.loadTree;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        const reading = vi.fn();
+        vi.spyOn(proto, 'loadTree').mockImplementation(async function (this: Private, ...args) {
+          // Only what reads the trees one after another names the one before.
+          if (args[2] && 'near' in args[2]) {
+            reading();
+            await gate;
+          }
+          return original.apply(this, args);
+        });
+        return { release, reached: () => vi.waitFor(() => expect(reading).toHaveBeenCalled()) };
+      };
+      /** The object of an event no version names, as an undone or a refused write leaves it. */
+      const orphan = (id: string) =>
+        repository.storeObject('g1', { type: 'event', data: { id, description: `Event ${id}` } });
+      const objects = async () => (await fs.promises.readdir(path.join(graphDir, 'objects'))).length;
+      const headEvents = async () => {
+        const fresh = new VersionRepository({ dataDir: dir });
+        const { version } = (await fresh.getLatestVersion('g1'))!;
+        return Object.keys((await fresh.checkout('g1', version, { strict: true })).events).sort();
+      };
+
+      it('holds no write up while it reads, and keeps an unused object that a write takes up meanwhile', async () => {
+        await addEvent('e0');
+        await orphan('late');
+        await orphan('unused');
+        const { release, reached } = holdCollection();
+        const collected = repository.gc('g1');
+        await reached();
+        await addEvent('late');
+        await addEvent('later');
+        release();
+        expect((await collected).removedObjects).toBeGreaterThan(0);
+        expect(await headEvents()).toEqual(['e0', 'late', 'later']);
+        expect(fs.existsSync(path.join(graphDir, 'objects', `${await orphan('unused')}.json`))).toBe(true);
+        expect((await repository.gc('g1')).removedObjects).toBe(1);
+      });
+
+      it('lets a write in between two steps of the removal', async () => {
+        await addEvent('e0');
+        const ids = Array.from({ length: 40 }, (_, i) => `x${i}`);
+        for (const id of ids) await orphan(id);
+        const before = await objects();
+        const unlink = fs.promises.unlink.bind(fs.promises);
+        const removed = vi.spyOn(fs.promises, 'unlink').mockImplementation(async (file) => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return unlink(file);
+        });
+        const collected = repository.gc('g1');
+        await vi.waitFor(() => expect(removed).toHaveBeenCalled());
+        for (const id of ids.slice(-3)) await addEvent(id);
+        expect(removed.mock.calls.length).toBeLessThan(ids.length - 3);
+        await collected;
+        expect(await headEvents()).toEqual(['e0', ...ids.slice(-3)].sort());
+        expect(await objects()).toBeLessThan(before);
+      });
+
+      it('runs once for all who ask meanwhile, to its end though the first of them gave up', async () => {
+        await addEvent('e0');
+        await orphan('unused');
+        const collect = vi.spyOn(VersionRepository.prototype as unknown as Private, 'collect');
+        const { release, reached } = holdCollection();
+        const budget = new RequestBudget(60_000, () => undefined);
+        const first = runWithBudget(budget, () => repository.gc('g1'));
+        await reached();
+        budget.expireNow();
+        budget.abandon();
+        const second = new VersionRepository({ dataDir: dir }).gc('g1');
+        release();
+        expect(await second).toEqual(await first);
+        expect(collect).toHaveBeenCalledTimes(1);
+        await repository.gc('g1');
+        expect(collect).toHaveBeenCalledTimes(2);
+      });
+
+      it('packs the versions due only once it is done, and they are not forgotten', async () => {
+        repository = new VersionRepository({ dataDir: dir, packThreshold: 5 });
+        for (let i = 0; i < 9; i++) await addEvent(`e${i}`);
+        await repository.waitForPacking('g1');
+        const packs = async () => (await fs.promises.readdir(path.join(graphDir, 'packs'))).length;
+        const already = await packs();
+        const { release, reached } = holdCollection();
+        const collected = repository.gc('g1');
+        await reached();
+        await addEvent('e9');
+        await addEvent('e10');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(await packs()).toBe(already);
+        release();
+        await collected;
+        await vi.waitFor(async () => expect(await packs()).toBe(already + 1));
+        await repository.waitForPacking('g1');
+        expect(await headEvents()).toHaveLength(11);
+      });
     });
 
     it('refuses to collect when a version cannot be read', async () => {

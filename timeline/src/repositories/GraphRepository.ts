@@ -33,6 +33,7 @@ import {
   ResolvedGraphData,
   ResolveOptions,
   TreeSelection,
+  type LostRecord,
 } from './VersionRepository';
 import { NotFoundError } from '../utils/errors';
 import { removeSuggestionFeedback } from './SuggestionFeedbackRepository';
@@ -580,9 +581,14 @@ export class GraphRepository {
     graphId: string,
     type: EntityType,
     ids: string[],
-    options: { strict?: boolean } = {}
+    options: { strict?: boolean; lost?: string[] } = {}
   ): Promise<Record<string, Record<string, unknown>>> {
     return this.versionRepository.getHeadEntities(graphId, type, ids, options);
+  }
+
+  /** What the history has of records whose object at the head is lost (`VersionRepository.findOlderRecords`). */
+  async findOlderRecords(graphId: string, type: EntityType, ids: string[]): Promise<Map<string, LostRecord>> {
+    return this.versionRepository.findOlderRecords(graphId, type, ids);
   }
 
   /**

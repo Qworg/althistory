@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
+import { processorMs } from '../test/processorMs'
 import * as warb from '../test/worldArbitraries'
 import type { WorldCalendarSet } from './definition'
 import { calendarIn, compileCalendar, dateAt, daysBeforeYear, formatWorldFields, gregorianDefinition, gregorianTicks, meanUnitMs, positionOf, splitPosition, worldAxisDays, worldBound, worldBoundExamples, worldLabelsDistinct, worldTicks } from './index'
@@ -91,9 +92,7 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     const day = worldTicks(calendar, [0, calendar.dayMs], 10)
     expect(day.length).toBeGreaterThanOrEqual(5)
     expect(day.length).toBeLessThanOrEqual(10)
-    const started = performance.now()
-    worldTicks(calendar, [calendar.dayMs * 3, calendar.dayMs * 3 + 1000], 10)
-    expect(performance.now() - started).toBeLessThan(100)
+    expect(processorMs(() => worldTicks(calendar, [calendar.dayMs * 3, calendar.dayMs * 3 + 1000], 10))).toBeLessThan(100)
   })
 
   it("keeps Earth's even steps in a Gregorian-shaped calendar", () => {
@@ -208,9 +207,8 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     }
     const calendar = calendarIn(set)
     const middle = BigInt(calendar.dayMs) * 3n + 500_000_000n
-    const started = performance.now()
-    const ticks = worldTicks(calendar, [middle, middle + 10n], 6)
-    expect(performance.now() - started).toBeLessThan(100)
+    let ticks: ReturnType<typeof worldTicks> = []
+    expect(processorMs(() => (ticks = worldTicks(calendar, [middle, middle + 10n], 6)))).toBeLessThan(100)
     expect(ticks.map((tick) => tick.position - middle)).toEqual([0n, 2n, 4n, 6n, 8n, 10n])
     expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
   })

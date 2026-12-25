@@ -6,6 +6,7 @@ import {
   NotFoundError,
   GraphBeingCopiedError,
   BranchInProgressError,
+  CollectionInProgressError,
   GraphBusyError,
 } from '@/utils/errors';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
@@ -324,7 +325,11 @@ export function errorHandler(
   // what was wrong (#86: they answered "Internal server error").
   const bodyError = bodyParserError(error);
   const statusCode = bodyError?.status ?? errorResponse.statusCode;
-  if (error instanceof GraphBusyError || error instanceof BranchInProgressError)
+  if (
+    error instanceof GraphBusyError ||
+    error instanceof BranchInProgressError ||
+    error instanceof CollectionInProgressError
+  )
     res.set('Retry-After', String(error.retryAfterSeconds));
 
   res

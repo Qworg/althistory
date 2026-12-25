@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { Container, initializeContainer, cleanupContainer } from '@/container';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { Event } from '@/models/Event';
@@ -226,33 +227,31 @@ describe('Service Integration Tests', () => {
 
   describe('Performance Integration', () => {
     it('should maintain performance across service calls', async () => {
-      const startTime = Date.now();
+      const duration = await processorMs(() => {
+        // Perform multiple service operations
+        const temporalService = container.temporalService;
+        const validationService = container.validationService;
 
-      // Perform multiple service operations
-      const temporalService = container.temporalService;
-      const validationService = container.validationService;
+        // These operations should complete quickly
+        const event = new Event({
+          id: 'perf-test-event',
+          description: 'Performance test event',
+          actor: 'Test Actor',
+          target: 'Test Target',
+          timestamp: new Date(),
+        });
 
-      // These operations should complete quickly
-      const event = new Event({
-        id: 'perf-test-event',
-        description: 'Performance test event',
-        actor: 'Test Actor',
-        target: 'Test Target',
-        timestamp: new Date(),
+        validationService.validateEvent(event);
+
+        const arc = new Arc({
+          id: 'perf-test-arc',
+          name: 'Performance test arc',
+          start_time: new Date(event.timestamp.getTime() - 3600000),
+          end_time: new Date(event.timestamp.getTime() + 3600000),
+          level: 0,
+        });
+        temporalService.validateEventInArc(event, arc);
       });
-
-      validationService.validateEvent(event);
-
-      const arc = new Arc({
-        id: 'perf-test-arc',
-        name: 'Performance test arc',
-        start_time: new Date(event.timestamp.getTime() - 3600000),
-        end_time: new Date(event.timestamp.getTime() + 3600000),
-        level: 0,
-      });
-      temporalService.validateEventInArc(event, arc);
-
-      const duration = Date.now() - startTime;
 
       // Service operations should be fast (under 100ms for basic operations)
       expect(duration).toBeLessThan(100);

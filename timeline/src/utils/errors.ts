@@ -192,7 +192,7 @@ export class GraphInUseError extends AppError {
 
   constructor(
     public readonly graphId: string,
-    public readonly use: 'copy' | 'export' | 'branch' | 'merge' | 'read'
+    public readonly use: 'copy' | 'export' | 'branch' | 'merge' | 'read' | 'collection'
   ) {
     super(
       {
@@ -201,6 +201,7 @@ export class GraphInUseError extends AppError {
         branch: 'A branch of the graph is being made.',
         merge: 'The graph is being merged or compared.',
         read: 'The graph is being read.',
+        collection: 'Files of the graph that nothing uses are being removed.',
       }[use] + ' It can be permanently deleted once that is done. Nothing was removed.'
     );
   }
@@ -293,6 +294,23 @@ export class BranchInProgressError extends AppError {
     public readonly retryAfterSeconds: number
   ) {
     super('The branch is still being made. Send the same request again to get it; no second one is made.');
+  }
+}
+
+/** A collection of a graph's unused objects takes longer than a request waits for it. It goes on. */
+export class CollectionInProgressError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'COLLECTION_IN_PROGRESS';
+
+  constructor(
+    /** Sent as `Retry-After`. */
+    public readonly retryAfterSeconds: number
+  ) {
+    super(
+      'The collection is still running, and the graph can be used meanwhile. Send the same request again to wait for ' +
+        'its result; no second one is started while it runs.'
+    );
   }
 }
 
@@ -495,18 +513,31 @@ const NAMED_RECORDS = 20;
  */
 export class UnreadableRecordsError extends DataCorruptionError {
   readonly code = 'DATA_CORRUPTION';
+  readonly passing: boolean;
 
   constructor(
     public readonly graphId: string,
-    public readonly records: ReadonlyArray<{ type: string; id: string }>
+    public readonly records: ReadonlyArray<{ type: string; id: string }>,
+    {
+      wayOut,
+      passing = false,
+    }: {
+      /** What gets the graph out of it, as a sentence. */
+      wayOut?: string;
+      /** Reading failed for a reason that may pass (too many open files): nothing says that a file is damaged. */
+      passing?: boolean;
+    } = {}
   ) {
     const [first] = records;
-    super(
-      records.length === 1
-        ? `A record of the graph cannot be read: ${first.type} ${first.id}. Its file is missing or damaged.`
-        : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}). ` +
-            'Their files are missing or damaged.'
-    );
+    const one = records.length === 1;
+    const which = one
+      ? `A record of the graph cannot be read: ${first.type} ${first.id}.`
+      : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}).`;
+    const why = passing
+      ? `${one ? 'Its file' : 'A file of theirs'} could not be read just now: try again.`
+      : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
+    super([which, why, ...(wayOut ? [wayOut] : [])].join(' '));
+    this.passing = passing;
   }
 }
 
@@ -689,7 +720,7 @@ export class ErrorHandler {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof IdempotencyKeyReusedError) {
       details.branch = error.branch;
-    } else if (error instanceof BranchInProgressError) {
+    } else if (error instanceof BranchInProgressError || error instanceof CollectionInProgressError) {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;

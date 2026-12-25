@@ -310,7 +310,7 @@ describe("an arc's parent when a subtree moves", () => {
   // Third review, finding 2: the batch read the head leniently, so a tree
   // entry whose object is missing was taken for an arc the head never had,
   // and the edit was versioned as the bare projection, announced as ordinary.
-  it('fails a batch edit, as a PUT fails, when the head names an arc whose object is missing', async () => {
+  it('fails a batch edit when the head names an arc whose object is missing, until a PUT of that arc writes it anew', async () => {
     const graphId = await graphOf('imported', demoteArcs);
     const versions = (
       container.graphRepository as unknown as {
@@ -324,23 +324,26 @@ describe("an arc's parent when a subtree moves", () => {
     const history = async (): Promise<number> => (await container.graphRepository.getVersionHistory(graphId)).total;
     const before = await history();
 
-    await put(graphId, 'C', { name: 'Renamed by PUT' }).expect(500);
-
     const heard: ChangeRecord[] = [];
     const stop = container.changeFeedService.subscribe((record) => {
       if (record.graphId === graphId) heard.push(record);
     });
+    const edit = [{ type: 'update_arc', data: { id: 'C', name: 'Renamed by a batch' } }];
     try {
-      await transaction(graphId, [{ type: 'update_arc', data: { id: 'C', name: 'Renamed by a batch' } }]).expect(500);
+      const { body } = await transaction(graphId, edit).expect(500);
+      expect(JSON.stringify(body)).toContain('Edit or delete that record on its own first');
     } finally {
       stop();
     }
-    // The batch reads the arc's head copy before it writes anything (as the PUT
-    // does), so it fails first: nothing is written, nothing is announced.
+    // Undone, so nothing is announced.
     expect(heard).toEqual([]);
     const { arcRepository } = await container.graphScopedRepositories(graphId);
     expect((await arcRepository.findById('C'))?.name).toBe('C');
     expect(await history()).toBe(before);
+
+    await put(graphId, 'C', { name: 'Renamed by PUT' }).expect(200);
+    expect((await exported(graphId)).arcs.C).toEqual([1, 'P']);
+    await transaction(graphId, edit).expect(200);
   });
 
   /** Remove the object a head entry points at, as a damaged store would have lost it. */

@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import express from 'express';
 import * as http from 'http';
 import { AddressInfo } from 'net';
@@ -309,11 +310,9 @@ describe('the first review of the CLI fixes', () => {
     expect(findPaths(links, 'c0', 'c900', 900)).toMatchObject({ count: 0, truncated: true });
   });
 
-  it("collects one event's many links in linear time (finding 13)", () => {
+  it("collects one event's many links in linear time (finding 13)", async () => {
     const links = Array.from({ length: 100_000 }, (_, i) => ({ causeId: 's', effectId: `dead${i}` }));
-    const start = Date.now();
-    findPaths(links, 's', 't');
-    expect(Date.now() - start).toBeLessThan(5000);
+    expect(await processorMs(() => findPaths(links, 's', 't'))).toBeLessThan(5000);
   }, 120_000);
 
   it('writes all of a long answer into a pipe before exiting (finding 14)', () => {
