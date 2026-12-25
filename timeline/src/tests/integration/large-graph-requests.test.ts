@@ -418,6 +418,38 @@ describe('requests on a large graph (#171)', () => {
       expect(most).toBe(2);
     });
 
+    it.each([
+      ['runs out of time while it reads the first graph', 1],
+      ['is left by its client while it waits to read the common version', 3],
+    ])('that %s is cancelled: not called damaged, and nothing is merged', async (_how, at) => {
+      const target = await worldWithEvent('Cut short');
+      const branch = await container.graphService.branchGraph(target, { name: 'Cut short source' });
+      const extra = { description: 'The relief', actor: 'Arden', target: 'Lune', timestamp: '1421-01-01T00:00:00Z' };
+      expect((await post('/events', extra, { 'X-Graph-Id': branch.id })).status).toBe(201);
+      const { graphRepository: repository } = container.graphService as unknown as {
+        graphRepository: { checkoutSharing(...args: unknown[]): Promise<unknown> };
+      };
+      const checkout = repository.checkoutSharing.bind(repository);
+      const budget = new RequestBudget(60_000, () => undefined);
+      let reads = 0;
+      vi.spyOn(repository, 'checkoutSharing').mockImplementation(async (...args) => {
+        if (++reads === at) {
+          if (at === 1) budget.expireNow();
+          else budget.abandon();
+          budget.signal.throwIfAborted();
+          budget.abandoned.throwIfAborted();
+        }
+        return checkout(...args);
+      });
+      const before = await container.graphRepository.getLatestVersion(target);
+      const merge = runWithBudget(budget, () =>
+        container.graphService.mergeGraph(target, { sourceGraphId: branch.id, conflictResolution: 'keep-source' })
+      );
+      await expect(merge).rejects.toBeInstanceOf(RequestCancelledError);
+      expect(reads).toBe(at);
+      expect(await container.graphRepository.getLatestVersion(target)).toEqual(before);
+    });
+
     it('is answered 408 past that budget, naming it', async () => {
       const target = await worldWithEvent('Slow target');
       const branch = await container.graphService.branchGraph(target, { name: 'Slow source' });

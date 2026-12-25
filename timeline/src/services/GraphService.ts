@@ -1235,6 +1235,7 @@ export class GraphService {
       try {
         return await this.graphRepository.checkoutSharing(graphId, version, held);
       } catch (error) {
+        if (isCancellation(error)) throw error;
         throw new DataCorruptionError(
           `The merge was refused: ${error instanceof Error ? error.message : String(error)}`
         );
@@ -1262,7 +1263,8 @@ export class GraphService {
               : await read(readFrom.graphId, readFrom.version)
           );
         }
-      } catch {
+      } catch (error) {
+        if (isCancellation(error)) throw error;
         // The common version is damaged: nobody can say who changed what.
         bases = null;
         reason = 'unreadable';
