@@ -342,6 +342,14 @@ export const ExportPanel = memo(function ExportPanel({
     ? `${contains} ${describeUnreadable(matching.unreadable)} The file will not have ${matching.unreadable === 1 ? 'it' : 'them'}.`
     : contains
 
+  const advice = rangeUnread
+    ? 'A date in the range is not one this graph can read: fix it, or clear it, to export.'
+    : filtersEmpty
+      ? 'Choose a date or an actor to export only some events.'
+      : scope === 'filtered' && !counting
+        ? contents
+        : ''
+
   if (!activeGraphId) {
     return (
       <div className={`p-4 ${className}`}>
@@ -583,17 +591,9 @@ export const ExportPanel = memo(function ExportPanel({
             {/* One place says what the choice made comes to, there before it has
                 anything to say. What everything comes to, and that it is being
                 counted, are only shown. */}
-            <div aria-live="polite" className="text-xs empty:hidden">
-              {rangeUnread ? (
-                <p className="text-red-700 dark:text-red-300">
-                  A date in the range is not one this graph can read: fix it, or clear it, to export.
-                </p>
-              ) : filtersEmpty ? (
-                <p className="text-ink-muted">Choose a date or an actor to export only some events.</p>
-              ) : scope === 'filtered' && !counting && contents ? (
-                <p className="text-ink-secondary">{contents}</p>
-              ) : null}
-            </div>
+            <p aria-live="polite" className={advice ? `text-xs ${rangeUnread ? 'text-red-700 dark:text-red-300' : 'text-ink-secondary'}` : 'sr-only'}>
+              {advice}
+            </p>
             {(scope === 'full' || counting) && contents && <p className="text-xs text-ink-secondary">{contents}</p>}
             <button
               ref={prepare}

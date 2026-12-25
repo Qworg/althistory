@@ -27,6 +27,7 @@ import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useInspectorIsSheet, usePhoneLayout } from '@/hooks/useMediaQuery'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { announce } from '@/components/a11y/announcer'
 import { lostFocusFrom, useFocusAfterSelection } from '@/components/a11y/lostFocus'
 import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
@@ -244,6 +245,23 @@ export function CausalGraphView() {
     pending: isLoading || searchingServer,
     saidByView: capped,
   })
+
+  // What the notice says, aloud too when it changes; not while what it counts
+  // is still the last part's, which is drawn until the next one has come.
+  const partNotice = !part
+    ? null
+    : liveFilterKey !== serverFilterKey
+      ? 'Updating the part drawn for the filters as they now stand…'
+      : filteredByServer && matches
+        ? describeMatches(filteredEvents.length, matchIds.length, matches.total)
+        : describePart(part, anchors.length)
+  const settledNotice = liveFilterKey !== serverFilterKey || partQuery.isPlaceholderData || isLoading ? null : partNotice
+  const lastNotice = useRef<string | null>(null)
+  useEffect(() => {
+    if (settledNotice === null || settledNotice === lastNotice.current) return
+    if (lastNotice.current !== null) announce(settledNotice)
+    lastNotice.current = settledNotice
+  }, [settledNotice])
 
   // The links drawn: those whose two events are both shown. The canvas is
   // given these alone: a link to an event a filter hides was drawn as a
@@ -622,12 +640,8 @@ export function CausalGraphView() {
         {/* A large graph is drawn a part at a time: say which, and how to see more (#106). */}
         {part && (
           <div className="mt-3 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-            <p role="status" data-testid="causal-part-notice">
-              {liveFilterKey !== serverFilterKey
-                ? 'Updating the part drawn for the filters as they now stand…'
-                : filteredByServer && matches
-                ? describeMatches(filteredEvents.length, matchIds.length, matches.total)
-                : describePart(part, anchors.length)}
+            <p data-testid="causal-part-notice">
+              {partNotice}
               {partQuery.isPlaceholderData && ' Loading more…'}
             </p>
             <span className="flex gap-1">

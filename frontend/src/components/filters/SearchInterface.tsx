@@ -293,6 +293,10 @@ export function SearchInterface({
             ref={listRef}
             id={listId}
             role="listbox"
+            // What scrolls is a Tab stop of its own in Chromium: Tab goes past
+            // the list. And a press leaves the field its focus.
+            tabIndex={-1}
+            onMouseDown={(event) => event.preventDefault()}
             aria-label="Search suggestions"
             className="max-h-60 overflow-auto py-1"
           >

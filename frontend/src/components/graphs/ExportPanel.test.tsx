@@ -558,12 +558,15 @@ describe('ExportPanel', () => {
       resetAnnouncements()
       render(<ExportPanel collapsible={false} />)
       await user.click(screen.getByRole('radio', { name: 'Only some events' }))
-      const place = screen.getByText('Choose a date or an actor to export only some events.').parentElement!
+      const place = screen.getByText('Choose a date or an actor to export only some events.')
       expect(place).toHaveAttribute('aria-live', 'polite')
       await user.click(screen.getByRole('button', { name: 'Choose which events' }))
       vi.mocked(useExportCount).mockReturnValue({ data: undefined, isError: false } as unknown as ReturnType<typeof useExportCount>)
       await user.type(screen.getByLabelText(/Actors/), 'Blücher{Enter}')
       expect(place).toBeEmptyDOMElement()
+      // Still there: one that comes with its words is not read out.
+      expect(place).toHaveClass('sr-only')
+      expect(screen.getByLabelText(/Actors/)).toHaveAttribute('aria-expanded', 'false')
       expect(screen.getByText('Counting what matches…')).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Remove Blücher' }))
       expect(screen.getByLabelText(/Actors/)).toHaveFocus()

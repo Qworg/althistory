@@ -11,6 +11,7 @@ import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
 import { useEvents, useCausalRelationships } from '@/hooks/useAPI'
 import { apiClient, type CausalGraphPart } from '@/services/api'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Event, CausalRelationship } from '@/types'
 import type { CausalGraphComponentProps } from '@/components/causal-graph'
@@ -155,6 +156,22 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
     press('Show the overview')
     await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
     await waitFor(() => expect(canvas()).toHaveFocus())
+  })
+
+  it('says which part is drawn once it is, not the last one’s count while the next is read', async () => {
+    resetAnnouncements()
+    const said = () => currentAnnouncements().map((line) => line.text)
+    let answer: (part: CausalGraphPart) => void = () => {}
+    vi.mocked(apiClient.causal.getNeighbourhood).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev3001'))
+    fireEvent.click(screen.getByTestId('node-ev3001'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show its neighbourhood' }))
+    await waitFor(() => expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('Loading more…'))
+    expect(screen.getByTestId('causal-part-notice')).not.toHaveAttribute('role')
+    expect(said()).toEqual([])
+    await act(async () => answer(around3001))
+    await waitFor(() => expect(said()).toEqual([expect.stringMatching(/^Showing 4 of the graph’s 5,000 events/)]))
   })
 
   it('offers it in the sheet on a phone, where the sheet covers the notice', async () => {

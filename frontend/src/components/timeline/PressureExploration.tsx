@@ -5,6 +5,7 @@ import { PressureWithContext } from '@/types/pressure'
 import { usePressures } from '@/hooks/usePressures'
 import PressureDetailModal from '@/components/modals/PressureDetailModal'
 import PressureConfidenceTracker from './PressureConfidenceTracker'
+import { focusTimelineMark } from '@/components/a11y/focusTimelineMark'
 import { lostFocusFrom } from '@/components/a11y/lostFocus'
 import { useKeptPressures } from '@/hooks/useKeptPressures'
 import { formatPressureType, getPressureTypeIconPath, isKept, pressureStatus, saysTheSame } from '@/utils/pressureVisualization'
@@ -158,9 +159,12 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
   }, [onEventHighlight, clearPressureHighlight])
 
   // Handle evidence event clicks
+  // (on the timeline, over which the dialog lies: it closes, and the focus goes there)
   const handleEvidenceEventClick = useCallback((event: Event) => {
+    hideEvidenceModal()
     onEventSelect?.(event)
-  }, [onEventSelect])
+    focusTimelineMark(`event:${event.id}`, `Showing “${event.description}” on the timeline`)
+  }, [onEventSelect, hideEvidenceModal])
 
   // Handle confidence updates
   const handleConfidenceUpdate = useCallback((pressureId: string, newConfidence: number) => {

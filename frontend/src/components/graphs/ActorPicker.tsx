@@ -2,7 +2,8 @@
  * Picks any number of the graph's actors: a search field over a list of them
  * (WAI-ARIA combobox with a listbox), and the ones picked beside it, each with
  * a button that takes it out. The arrow keys move through the list, Enter picks
- * (or takes out) the highlighted actor or the only match, Escape closes it.
+ * (or takes out) the highlighted actor or the only match and closes the list,
+ * Escape closes it.
  */
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
@@ -46,6 +47,10 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
     if (active >= 0) list.current?.children[active]?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
 
+  const close = () => {
+    setOpen(false)
+    setActive(-1)
+  }
   // Said: the field keeps the focus, and is empty again.
   const pick = (name: string) => {
     onChange([...picked, name])
@@ -59,11 +64,8 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
     if (picked.includes(name)) drop(name)
     else pick(name)
     setText('')
-    setActive(-1)
-  }
-  const close = () => {
-    setOpen(false)
-    setActive(-1)
+    // It covers what is under the field; typing, an arrow or a click opens it again.
+    close()
   }
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -145,7 +147,7 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
           }}
           onKeyDown={onKeyDown}
           placeholder={picked.length > 0 ? 'Add another actor' : 'Search the graph’s actors'}
-          className={`${FIELD} w-full [@media(pointer:coarse)]:min-h-11`}
+          className={`${FIELD} w-full`}
         />
         {open && !summary.isError && (
           <div className="absolute z-10 mt-1 w-full rounded-md border border-line bg-card shadow-lg">
@@ -153,6 +155,10 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
               ref={list}
               id={`${id}-list`}
               role="listbox"
+              // What scrolls is a Tab stop of its own in Chromium: Tab goes past the list.
+              tabIndex={-1}
+              // The search field keeps focus; a press must not take it.
+              onMouseDown={(event) => event.preventDefault()}
               aria-label="Matching actors"
               aria-multiselectable="true"
               className="max-h-48 overflow-y-auto text-sm"
@@ -163,8 +169,6 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
                   id={optionId(index)}
                   role="option"
                   aria-selected={picked.includes(name)}
-                  // The search field keeps focus; a press must not take it.
-                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => toggle(name)}
                   onMouseMove={() => setActive(index)}
                   className={`flex cursor-pointer items-center gap-2 px-3 py-2 [@media(pointer:coarse)]:py-3 text-ink ${

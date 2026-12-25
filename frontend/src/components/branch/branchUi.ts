@@ -24,7 +24,7 @@ export const FOOTER_ROW = 'flex flex-col gap-3 sm:flex-row sm:items-center sm:ju
 export const FOOTER_ACTIONS = 'flex flex-col gap-2 sm:flex-row sm:items-center sm:ml-auto'
 
 export const FIELD =
-  'border border-line rounded-md px-2 py-1.5 text-sm bg-card text-ink focus:outline-none focus:ring-2 focus:ring-selected/40 focus:border-selected disabled:opacity-60'
+  'border border-line rounded-md px-2 py-1.5 text-sm bg-card text-ink focus:outline-none focus:ring-2 focus:ring-selected/40 focus:border-selected disabled:opacity-60 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'
 
 /** "1 event", "2,041 events". */
 export function countNoun(count: number, singular: string, plural = `${singular}s`): string {

@@ -1967,7 +1967,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                 id={chainDepthId}
                 value={chainDepth}
                 onChange={(e) => updateExplorationOptions({ maxDepth: Number(e.target.value) })}
-                className="rounded border border-line bg-card px-2 py-1 text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                className="rounded border border-line bg-card px-2 py-1 text-ink max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
                 {CHAIN_DEPTHS.map(depth => (
                   <option key={depth} value={depth}>
