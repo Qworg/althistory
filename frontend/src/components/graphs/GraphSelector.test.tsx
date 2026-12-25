@@ -366,6 +366,17 @@ describe('GraphSelector', () => {
       expect(mockGraphManagement.switchGraph).toHaveBeenCalledWith('graph2')
     })
 
+    it('gives its button the focus before the Graph Manager opens, which gives it back there', async () => {
+      const user = userEvent.setup()
+      const focused: Array<Element | null> = []
+      const onOpenManager = vi.fn(() => void focused.push(document.activeElement))
+      render(<GraphSelector onOpenManager={onOpenManager} />)
+      const button = screen.getByRole('button', { name: /Main Timeline/ })
+      await user.click(button)
+      await user.click(screen.getByRole('button', { name: 'Manage' }))
+      expect(focused).toEqual([button])
+    })
+
     it('should not call switchGraph when clicking the already active graph', async () => {
       render(<GraphSelector />)
       

@@ -193,7 +193,9 @@ export const GraphSelector = memo(function GraphSelector({
     }
   }, [isCreating])
 
+  /** For the dialog opened from the panel: the button takes the focus first, and so has it back when the dialog closes. */
   const closePanel = useCallback(() => {
+    triggerRef.current?.focus()
     setIsOpen(false)
     setIsCreating(false)
   }, [])
@@ -482,7 +484,7 @@ export const GraphSelector = memo(function GraphSelector({
                 {onOpenManager && (
                   <button
                     onClick={() => {
-                      setIsOpen(false)
+                      closePanel()
                       onOpenManager()
                     }}
                     className="flex items-center gap-2 px-3 py-2 text-sm text-ink-secondary hover:bg-subtle rounded transition-colors"

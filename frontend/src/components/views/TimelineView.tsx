@@ -50,6 +50,7 @@ import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { useFocusAfterSelection } from '@/components/a11y/lostFocus'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -527,6 +528,12 @@ export function TimelineView() {
   const hasInspectorSelection = Boolean(selectedEvent || selectedArc)
   // Where the inspector is a bottom sheet, bring the selected mark above it.
   useRevealSelectionAboveSheet(selectedEvent?.id ?? null)
+  // What had the focus may go with the selection: it goes to the mark then, or to the canvas.
+  useFocusAfterSelection(
+    selectedEvent ? `event:${selectedEvent.id}` : selectedArc ? `arc:${selectedArc.id}` : null,
+    (key) => [...document.querySelectorAll('[data-timeline-canvas] [data-mark-key]')].find((mark) => mark.getAttribute('data-mark-key') === key) ?? null,
+    () => document.querySelector('[data-timeline-canvas]')
+  )
   const inspectorIsSheet = useInspectorIsSheet()
   useEffect(() => {
     if (!hasInspectorSelection) return
@@ -1387,7 +1394,7 @@ export function TimelineView() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
-          {statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
+          {statusInSheet && <EditStatusBar history={editHistory} inSheet className="mb-4" />}
       <section aria-label="Selection inspector" className="text-ink [overflow-wrap:anywhere]">
         {inspectedEvent && inspector && (
           <div className="space-y-4">

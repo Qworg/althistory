@@ -116,6 +116,36 @@ describe('dialog keyboard contract (#101)', () => {
     expect(document.activeElement).toBe(deleteButton)
   })
 
+  it('with its opener gone, gives the focus to the dialog beneath, or to the view', async () => {
+    const user = userEvent.setup()
+    function Stack() {
+      const [step, setStep] = useState(0)
+      return (
+        <main id="main-view" tabIndex={-1}>
+          {step === 0 && <button onClick={() => setStep(1)}>Open the first</button>}
+          {step > 0 && step < 4 && (
+            <ModalBase isOpen onClose={() => setStep(4)} title="First">
+              {step === 1 && <button onClick={() => setStep(2)}>Open the second</button>}
+              {step === 3 && <button>Still here</button>}
+            </ModalBase>
+          )}
+          {step === 2 && (
+            <ModalBase isOpen onClose={() => setStep(3)} title="Second">
+              <button>Inside</button>
+            </ModalBase>
+          )}
+        </main>
+      )
+    }
+    render(<Stack />)
+    await user.click(screen.getByRole('button', { name: 'Open the first' }))
+    await user.click(screen.getByRole('button', { name: 'Open the second' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Still here' })).toHaveFocus())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus())
+  })
+
   it('ArcDetailPanel: focus in, trapped, Escape, focus restored', async () => {
     render(
       <Harness>{(close) => <ArcDetailPanel arc={createMockArc()} isOpen onClose={close} onSave={vi.fn()} />}</Harness>

@@ -70,6 +70,8 @@ export interface CausalGraphComponentProps {
    */
   canvasMinHeight?: number
   focusEventId?: string
+  /** The selected link, where it is shown in a sheet over the canvas: kept in view above it. */
+  focusLinkId?: string
   maxDepth?: number
   /**
    * The graph's events and links, as the caller read them (the open graph's
@@ -167,6 +169,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   canvasClassName = 'h-full',
   canvasMinHeight = 400,
   focusEventId,
+  focusLinkId,
   maxDepth = 3,
   events,
   causalRelationships,
@@ -1486,7 +1489,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
   }, [focusEventId, focusOnEvent, isInitialized])
 
-  useNodeAboveSheet(cyRef, containerRef, isInitialized ? focusEventId : undefined)
+  useNodeAboveSheet(cyRef, containerRef, isInitialized ? focusEventId ?? focusLinkId : undefined)
 
   // Re-applied when the graph's elements are rebuilt, so the trace survives
   // a data refresh.
@@ -1888,7 +1891,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {/* Path Navigation panel (Explore Paths). On a phone it is a sheet over
             the inspector's, so its steps and the graph are both in view. */}
         {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
-          <div ref={toolPanelRef} role="group" aria-label="Causal paths" className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2 sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
+          <div ref={toolPanelRef} data-tool-panel role="group" aria-label="Causal paths" tabIndex={0} className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2 sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
             {/* Mounted while the paths load, so the choice keeps its focus. */}
             <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
               <label htmlFor={chainDepthId} className="text-ink-secondary">
@@ -1939,7 +1942,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
         {/* Suggestion Manager panel (Suggest Links) */}
         {enableSuggestions && showSuggestionManager && activeTool === 'suggestions' && toolTargetEventId && !suggestionsLoading && (
-          <div ref={toolPanelRef} role="group" aria-label="Suggestions for the selected event" className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
+          <div ref={toolPanelRef} data-tool-panel role="group" aria-label="Suggestions for the selected event" tabIndex={0} className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-96 max-w-[calc(100%-2rem)] max-h-[calc(100%-4.5rem)] overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
             {suggestions.length > 0 || recentlyRejected ? (
               <CausalSuggestionManager
                 suggestions={suggestions}

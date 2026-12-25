@@ -7,6 +7,7 @@ import { CausalGraphView } from '@/components/views/CausalGraphView'
 import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateCausalLink } from '@/hooks/useAPI'
 import { apiClient } from '@/services/api'
 import type { Event, CausalRelationship } from '@/types'
+import { stubPhone } from '@/test/touchScreen'
 import type { CausalGraphComponentProps } from '@/components/causal-graph'
 
 const updateMutate = vi.fn().mockResolvedValue({})
@@ -193,6 +194,25 @@ describe('Causal graph view acts on the link the user picked', () => {
     const confirm = await screen.findByRole('dialog', { name: 'Delete link' })
     fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(deleteMutate).toHaveBeenCalledWith({ causeEventId: 'e1', effectEventId: 'e2', linkId: 'link_new' }))
+  })
+
+  // On a phone the bar above the canvas was off the screen or under the header.
+  it('shows the selected link in the inspector’s place on a phone, and closes it from there', async () => {
+    stubPhone()
+    try {
+      renderView()
+      fireEvent.click(screen.getByTestId('pick-link_new'))
+      const panel = screen.getByRole('region', { name: 'Selected link' })
+      expect(panel).toHaveAttribute('data-inspector-sheet')
+      expect(screen.getAllByText('Selected link:')).toHaveLength(1)
+      expect(panel).toHaveTextContent('Selected link: One → Two · direct · weight 0.90')
+      expect(within(panel).getByRole('button', { name: 'Edit the selected link' })).toBeInTheDocument()
+      expect(within(panel).getByRole('button', { name: 'Delete the selected link' })).toBeInTheDocument()
+      fireEvent.click(within(panel).getByRole('button', { name: /^Close the selected link/ }))
+      expect(screen.queryByRole('region', { name: 'Selected link' })).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('the selected-link bar reads the link as it is now, so a second edit starts from the first (review)', async () => {

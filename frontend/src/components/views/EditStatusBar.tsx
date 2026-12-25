@@ -64,13 +64,22 @@ function useFocusKept(shown: boolean) {
  * On a phone its place under the canvas is below the fold or behind the tab
  * bar, and it is the only Undo there. So there each new line is first pinned to
  * the edge of the screen it is nearest to, clear of the bars and the notices.
+ * In the inspector's sheet (`inSheet`) it is the first thing instead, and the
+ * sheet scrolls to it: pinned there, it lay over the sheet's own buttons.
  */
-export function EditStatusBar({ history, className = '' }: { history: EditHistory; className?: string }) {
+export function EditStatusBar({ history, className = '', inSheet = false }: { history: EditHistory; className?: string; inSheet?: boolean }) {
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
   const keys = useMemo(() => editShortcutLabels(), [])
   const message = history.lastMessage
   const { bar, line } = useFocusKept(message !== null)
-  const pinned = useJustSaid(message)
+  const pinned = useJustSaid(message) && !inSheet
+  const before = useRef(message)
+  useLayoutEffect(() => {
+    if (before.current === message) return
+    before.current = message
+    const sheet = inSheet && message !== null ? bar.current?.parentElement : null
+    if (sheet) sheet.scrollTop = 0
+  }, [message, inSheet, bar])
   if (!message) return null
   return (
     <div ref={bar} className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary ${pinned ? PINNED : ''} ${className}`}>

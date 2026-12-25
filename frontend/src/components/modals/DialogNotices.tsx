@@ -16,8 +16,8 @@ const READ_AFTER_MS = 2000
  *
  * Drawn under the dialog's title, over none of its controls. What was raised
  * before the dialog opened is not its business. A notice read here goes when
- * the dialog closes; one raised as it closes stays in the stack. The stack's
- * live region announces them, so this repeats nothing to assistive technology.
+ * the dialog closes; one raised as it closes stays in the stack. The stack
+ * has them said (announcer.ts), so this repeats nothing to assistive technology.
  */
 export function DialogNotices({ className = '' }: { className?: string }) {
   const stored = useGlobalStore((state) => state.errors)

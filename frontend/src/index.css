@@ -12,7 +12,13 @@
  * there it stands beside it. `useInspectorIsSheet` (hooks/useMediaQuery.ts) asks
  * the same question.
  */
-@custom-variant sheet (@media (width < 40rem), (width < 64rem) and (min-height: 500.02px));
+/* In the block form: the short one, `(@media a, b)`, is split at the comma and
+   its second half dropped from the built CSS (variants.test.ts). */
+@custom-variant sheet {
+  @media (width < 40rem), (width < 64rem) and (min-height: 500.02px) {
+    @slot;
+  }
+}
 @custom-variant docked (@media (width >= 40rem) and (width < 64rem) and (max-height: 500px));
 
 /* Chromatic tints (badges, pills) in dark mode: see the file for why per class. */
@@ -495,8 +501,10 @@ html.high-contrast.dark svg text {
     border: 1px solid currentColor !important;
   }
 
-  /* The thumb of a switch says on or off by where it is. */
-  [data-switch-thumb] {
+  /* The thumb of a switch says on or off by where it is. Named with its state
+     too: the rule above, for what is in a chosen item, cleared it when on. */
+  [data-switch-thumb],
+  [role='menuitemcheckbox'][aria-checked='true'] [data-switch-thumb] {
     background-color: currentColor !important;
     forced-color-adjust: none;
   }

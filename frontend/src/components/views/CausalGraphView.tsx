@@ -24,9 +24,10 @@ import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, CausalRelationshipModal } from '@/components/modals'
 import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
 import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
-import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
+import { useInspectorIsSheet, usePhoneLayout } from '@/hooks/useMediaQuery'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { useFocusAfterSelection } from '@/components/a11y/lostFocus'
 import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { CausalEventInspector } from '@/components/causal-graph/CausalEventInspector'
@@ -122,6 +123,10 @@ function describePart(part: CausalGraphPart, anchors: number): string {
   const cut = part.complete ? '' : ', as many as fit'
   return `Showing ${drawn} of the graph’s ${total} events: those within ${CAUSAL_PART_DEPTH} links of ${around}${cut}.${reach}`
 }
+
+/** The place of what is selected: a rail beside the canvas from `xl`, a sheet over the page on a phone, beside the canvas on one held sideways. */
+const INSPECTOR_PANEL =
+  'bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-30 sheet:max-h-[42dvh] sheet:overflow-y-auto sheet:rounded-b-none sheet:shadow-xl docked:sticky docked:top-2 docked:mt-0 docked:max-h-[calc(100dvh-4.5rem)] docked:overflow-y-auto docked:p-3'
 
 export function CausalGraphView() {
   // The selected event is the app's (the store's selectedEvents), shared with
@@ -253,9 +258,6 @@ export function CausalGraphView() {
     () => (selectedEventId ? filteredEvents.find((e) => e.id === selectedEventId) ?? null : null),
     [selectedEventId, filteredEvents]
   )
-  // The sheet covers the status line, and its Undo: it shows them then.
-  const inspectorIsSheet = useInspectorIsSheet()
-  const statusInSheet = selectedEventNow !== null && inspectorIsSheet
   const selectedEvent = selectedEventNow
 
   // A link can name the event to open on (`?event=<id>`), as on the timeline.
@@ -301,6 +303,20 @@ export function CausalGraphView() {
     () =>
       selectedRelationship ? drawnRelationships.find((r) => r.id === selectedRelationship.id) ?? null : null,
     [selectedRelationship, drawnRelationships]
+  )
+
+  // Below `lg` a selected link is shown where a selected event is, in the sheet
+  // or beside the canvas: the bar above the canvas was off the screen there.
+  const phone = usePhoneLayout()
+  const linkInPanel = phone ? selectedRelationshipNow : null
+  // The sheet covers the status line, and its Undo: it shows them then.
+  const inspectorIsSheet = useInspectorIsSheet()
+  const statusInSheet = inspectorIsSheet && (selectedEventNow !== null || linkInPanel !== null)
+  // What had the focus may go with the selection: the canvas takes it then.
+  useFocusAfterSelection(
+    selectedEventNow?.id ?? selectedRelationshipNow?.id ?? null,
+    () => null,
+    () => document.querySelector('[data-graph-canvas]')
   )
 
   // The graph this view shows, which every write made in it names, whatever
@@ -522,6 +538,39 @@ export function CausalGraphView() {
     setEditModal(null)
   }, [])
 
+  /** The selected link in words: a finger has no hover to read them from. */
+  const linkFacts = (link: CausalRelationship) => (
+    <span className="text-ink">
+      <span className="font-medium text-selected">Selected link:</span>{' '}
+      <span className="[overflow-wrap:anywhere]">{nameOfLink(link)}</span>
+      <span className="text-ink-secondary"> · {link.relationship_type}</span>
+      <span className="text-ink-secondary"> · weight </span>
+      <span className="font-mono-code">{link.weight.toFixed(2)}</span>
+    </span>
+  )
+  const linkActions = (link: CausalRelationship) => (
+    <span className="flex gap-1">
+      <button
+        type="button"
+        onClick={() => editLink(link)}
+        {...gated(editLinks)}
+        aria-label="Edit the selected link"
+        className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        Edit
+      </button>
+      <button
+        type="button"
+        onClick={() => deleteLink(link)}
+        {...gated(editLinks)}
+        aria-label="Delete the selected link"
+        className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+      >
+        Delete
+      </button>
+    </span>
+  )
+
   return (
     <div className="flex flex-col h-full space-y-4 max-lg:pb-[var(--inspector-sheet-h,0px)]">
       {/* Header with stats */}
@@ -581,36 +630,10 @@ export function CausalGraphView() {
         )}
 
         {/* A selected link (a selected event is described in the inspector) */}
-        {selectedRelationshipNow && (
+        {selectedRelationshipNow && !linkInPanel && (
           <div className="mt-3 pt-3 border-t border-line text-sm flex flex-wrap items-center justify-between gap-2">
-            <span className="text-ink">
-              <span className="font-medium text-selected">Selected link:</span>{' '}
-              {/* Named here: a finger has no hover to read them from. */}
-              <span className="[overflow-wrap:anywhere]">{nameOfLink(selectedRelationshipNow)}</span>
-              <span className="text-ink-secondary"> · {selectedRelationshipNow.relationship_type}</span>
-              <span className="text-ink-secondary"> · weight </span>
-              <span className="font-mono-code">{selectedRelationshipNow.weight.toFixed(2)}</span>
-            </span>
-            <span className="flex gap-1">
-              <button
-                type="button"
-                onClick={() => editLink(selectedRelationshipNow)}
-                {...gated(editLinks)}
-                aria-label="Edit the selected link"
-                className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-              >
-                Edit
-              </button>
-              <button
-                type="button"
-                onClick={() => deleteLink(selectedRelationshipNow)}
-                {...gated(editLinks)}
-                aria-label="Delete the selected link"
-                className="rounded-md border border-danger/40 bg-card px-2.5 py-1 text-xs font-medium text-danger hover:bg-danger/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-              >
-                Delete
-              </button>
-            </span>
+            {linkFacts(selectedRelationshipNow)}
+            {linkActions(selectedRelationshipNow)}
           </div>
         )}
       </div>
@@ -625,7 +648,7 @@ export function CausalGraphView() {
       {/* The same placement as the timeline's: a rail beside the canvas from
           xl, always there at that width (so selecting never resizes the
           canvas), with the inspector in it once an event is selected. */}
-      <div className={`flex-1 grid grid-cols-1 gap-4 xl:items-start ${selectedEventNow || !filterPanelOpen ? 'xl:grid-cols-[minmax(0,1fr)_20rem]' : ''} ${selectedEventNow ? 'docked:grid-cols-[minmax(0,1fr)_16rem] docked:items-start' : ''}`}>
+      <div className={`flex-1 grid grid-cols-1 gap-4 xl:items-start ${selectedEventNow || !filterPanelOpen ? 'xl:grid-cols-[minmax(0,1fr)_20rem]' : ''} ${selectedEventNow || linkInPanel ? 'docked:grid-cols-[minmax(0,1fr)_16rem] docked:items-start' : ''}`}>
       <div className="bg-card border border-line rounded-lg shadow-sm p-4 min-w-0">
         {shownFailure && !isLoading ? (
           <ViewLoadError
@@ -661,6 +684,7 @@ export function CausalGraphView() {
             events={filteredEvents}
             causalRelationships={drawnRelationships}
             focusEventId={selectedEventNow?.id}
+            focusLinkId={linkInPanel?.id}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
             onNodeContextMenu={handleNodeContextMenu}
@@ -678,9 +702,27 @@ export function CausalGraphView() {
             </p>
           </aside>
         )}
+        {linkInPanel && !selectedEventNow && (
+          <section data-inspector-sheet aria-label="Selected link" className={`${INSPECTOR_PANEL} text-sm`}>
+            {statusInSheet && <EditStatusBar history={editHistory} inSheet className="mb-3" />}
+            <button
+              type="button"
+              onClick={clearSelection}
+              aria-label="Close the selected link (Esc)"
+              title="Close (Esc)"
+              className="float-right -mr-1 -mt-1 inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-muted hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+            <p>{linkFacts(linkInPanel)}</p>
+            <p className="mt-3">{linkActions(linkInPanel)}</p>
+          </section>
+        )}
         {selectedEventNow && (
-          <div data-inspector-sheet className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-30 sheet:max-h-[42dvh] sheet:overflow-y-auto sheet:rounded-b-none sheet:shadow-xl docked:sticky docked:top-2 docked:mt-0 docked:max-h-[calc(100dvh-4.5rem)] docked:overflow-y-auto docked:p-3">
-            {statusInSheet && <EditStatusBar history={editHistory} className="mb-3" />}
+          <div data-inspector-sheet className={INSPECTOR_PANEL}>
+            {statusInSheet && <EditStatusBar history={editHistory} inSheet className="mb-3" />}
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}

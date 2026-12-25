@@ -1,4 +1,4 @@
-import { useId, useState, useRef, useEffect, Suspense } from 'react'
+import { useId, useState, useRef, useEffect, useLayoutEffect, Suspense } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
@@ -66,6 +66,9 @@ function SwitchItem({ label, note, checked, disabled = false, onToggle }: Switch
   )
 }
 
+/** The other layout was chosen in a menu that has just gone with its place: the one drawn in the new place takes the focus. */
+let focusHandedOn = false
+
 export function UserProfileMenu({ variant = 'header', compact = false, touch = false }: UserProfileMenuProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [showApiKeys, setShowApiKeys] = useState(false)
@@ -93,19 +96,24 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
     }
   }, [isOpen])
 
-  // Close menu on Escape key
+  // Escape closes the menu, and that alone: in the capture phase and marked
+  // handled, so the view's own Escape does not clear the selection as well.
   useEffect(() => {
+    if (!isOpen) return
     function handleEscape(event: KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setIsOpen(false)
-      }
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      triggerRef.current?.focus()
+      setIsOpen(false)
     }
-
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape)
-      return () => document.removeEventListener('keydown', handleEscape)
-    }
+    document.addEventListener('keydown', handleEscape, true)
+    return () => document.removeEventListener('keydown', handleEscape, true)
   }, [isOpen])
+
+  useLayoutEffect(() => {
+    if (focusHandedOn) triggerRef.current?.focus()
+    focusHandedOn = false
+  }, [])
 
   // An item that opens a dialog goes away with the menu. Its focus goes to the
   // menu's button first, which is then where the dialog gives it back.
@@ -116,7 +124,11 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
   }
 
   const handleLayoutChange = (newLayout: LayoutMode) => {
+    if (newLayout === layoutMode) return
+    focusHandedOn = true
     setUserPreferences({ layoutMode: newLayout })
+    // Where the menu stays (a phone has one layout), it keeps the focus itself.
+    setTimeout(() => (focusHandedOn = false), 0)
   }
 
   const handleThemeChange = (newTheme: 'light' | 'dark' | 'system') => {

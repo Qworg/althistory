@@ -1,5 +1,5 @@
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
-import { SayOnce } from '@/components/a11y/Announcer'
+import { useSayGathered } from './useSayGathered'
 
 /**
  * Says, for a few seconds, who changed what: "An agent (Claude) added 3 events
@@ -16,6 +16,8 @@ export function LiveChangeNotices() {
   const notices = useLiveChangesStore((state) => state.notices)
   const dismiss = useLiveChangesStore((state) => state.dismissNotice)
 
+  useSayGathered(notices)
+
   if (notices.length === 0) return null
 
   return (
@@ -30,7 +32,6 @@ export function LiveChangeNotices() {
           data-testid="live-change-notice"
           className="pointer-events-auto flex items-start gap-3 rounded-lg border border-line bg-card px-4 py-3 text-ink shadow-lg"
         >
-          <SayOnce text={notice.message} />
           <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${notice.warning ? 'bg-warning' : 'bg-success'}`} />
           <p className="min-w-0 flex-1 text-sm break-words">{notice.message}</p>
           <button

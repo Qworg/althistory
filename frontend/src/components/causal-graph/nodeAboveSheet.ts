@@ -1,5 +1,5 @@
 import { useEffect, type RefObject } from 'react'
-import type { Core } from 'cytoscape'
+import type { Core, EdgeSingular } from 'cytoscape'
 import { motionMs, scrollBehavior } from '@/utils/motion'
 
 /** Marks the inspector's box, which is a sheet over the page on a phone. */
@@ -25,12 +25,24 @@ function bandAboveSheet(canvas: HTMLElement, canvasTop: number): { from: number;
   return { from, to: Math.min(canvas.clientHeight || Infinity, sheet.getBoundingClientRect().top - canvasTop) }
 }
 
-/** The pan that puts a node, at a zoom, in the middle of what a sheet leaves; null where the middle of the canvas will do. */
-export function panAboveSheet(cy: Core, at: { x: number; y: number }, zoom: number): { x: number; y: number } | null {
+/** How wide the canvas is up to a tool's panel lying over its right side, where that panel covers the middle; its whole width otherwise. */
+function widthBesidePanel(canvas: HTMLElement): number {
+  const width = canvas.clientWidth
+  const panel = canvas.parentElement?.querySelector('[data-tool-panel]')
+  if (!panel || getComputedStyle(panel).position !== 'absolute') return width
+  const free = panel.getBoundingClientRect().left - canvas.getBoundingClientRect().left
+  return free > NODE_ROOM_PX && free < width / 2 + NODE_ROOM_PX ? free : width
+}
+
+/** The pan that puts a node, at a zoom, in the middle of what a sheet or a tool's panel leaves; null where the middle of the canvas will do. */
+export function panIntoView(cy: Core, at: { x: number; y: number }, zoom: number): { x: number; y: number } | null {
   const canvas = cy.container?.()
-  const band = canvas ? bandAboveSheet(canvas, canvas.getBoundingClientRect().top) : null
-  if (!canvas || !band || band.to <= band.from) return null
-  return { x: canvas.clientWidth / 2 - at.x * zoom, y: (band.from + band.to) / 2 - at.y * zoom }
+  if (!canvas) return null
+  const sheet = bandAboveSheet(canvas, canvas.getBoundingClientRect().top)
+  const band = sheet && sheet.to > sheet.from ? sheet : { from: 0, to: canvas.clientHeight }
+  const width = widthBesidePanel(canvas)
+  if (band !== sheet && width === canvas.clientWidth) return null
+  return { x: width / 2 - at.x * zoom, y: (band.from + band.to) / 2 - at.y * zoom }
 }
 
 /**
@@ -38,12 +50,12 @@ export function panAboveSheet(cy: Core, at: { x: number; y: number }, zoom: numb
  * page, and it covered the node just tapped and all its links (#182). Once the
  * sheet is up, the page scrolls the graph under the header and the drawing is
  * panned until the node is in what is left. Where the panel is beside the
- * graph, nothing happens.
+ * graph, nothing happens. The same for a selected link and its middle.
  */
-export function useNodeAboveSheet(cyRef: RefObject<Core | null>, canvasRef: RefObject<HTMLElement | null>, eventId: string | undefined): void {
+export function useNodeAboveSheet(cyRef: RefObject<Core | null>, canvasRef: RefObject<HTMLElement | null>, selectedId: string | undefined): void {
   useEffect(() => {
     const root = document.documentElement
-    if (!eventId) return
+    if (!selectedId) return
     // The sheet is drawn by the view around the graph, after this effect.
     const frame = requestAnimationFrame(() => {
       const sheet = document.querySelector(`[${SHEET_ATTRIBUTE}]`)
@@ -59,11 +71,13 @@ export function useNodeAboveSheet(cyRef: RefObject<Core | null>, canvasRef: RefO
       const scroll = canvas.getBoundingClientRect().top - (headerBottom + EDGE_PX)
       if (Math.abs(scroll) > 1) window.scrollBy({ top: scroll, behavior: scrollBehavior() })
 
-      const node = cy.getElementById(eventId)
+      const node = cy.getElementById(selectedId)
       if (node.length === 0) return
       const band = bandAboveSheet(canvas, headerBottom + EDGE_PX)
       if (!band) return
-      const at = node.renderedPosition()
+      // A link by its middle, where it was tapped or near it.
+      const isLink: boolean = node.isEdge()
+      const at = isLink ? (node as unknown as EdgeSingular).renderedMidpoint() : node.renderedPosition()
       const y = shiftIntoBand(at.y, band.from, band.to)
       const x = shiftIntoBand(at.x, 0, canvas.clientWidth)
       if (x !== 0 || y !== 0) {
@@ -76,5 +90,5 @@ export function useNodeAboveSheet(cyRef: RefObject<Core | null>, canvasRef: RefO
       cancelAnimationFrame(frame)
       root.style.removeProperty('--inspector-sheet-h')
     }
-  }, [cyRef, canvasRef, eventId])
+  }, [cyRef, canvasRef, selectedId])
 }

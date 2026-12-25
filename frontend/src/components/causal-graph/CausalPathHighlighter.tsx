@@ -2,7 +2,7 @@ import React, { useEffect, useCallback, useRef } from 'react'
 import type { Core, Css } from 'cytoscape'
 import { CausalPath } from '@/types'
 import { motionMs } from '@/utils/motion'
-import { panAboveSheet } from './nodeAboveSheet'
+import { panIntoView } from './nodeAboveSheet'
 import { readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
 
 export interface CausalPathHighlighterProps {
@@ -393,8 +393,8 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
       
       if (currentNode.length > 0) {
         const zoom = Math.min(cytoscapeInstance.zoom() * 1.2, 2.0)
-        // On a phone the panel is a sheet over the canvas: the middle of what it leaves.
-        const pan = panAboveSheet(cytoscapeInstance, currentNode.position(), zoom)
+        // On a phone the panel is a sheet over the canvas, or lies over its middle: the middle of what it leaves.
+        const pan = panIntoView(cytoscapeInstance, currentNode.position(), zoom)
         cytoscapeInstance.animate(pan ? { pan, zoom } : { center: { eles: currentNode }, zoom }, {
           duration: motionMs(animationDuration),
           complete: onPathAnimationComplete

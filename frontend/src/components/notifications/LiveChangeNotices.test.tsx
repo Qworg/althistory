@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { act, render, screen, fireEvent } from '@testing-library/react'
 import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { LiveChangeNotices } from './LiveChangeNotices'
+import { GATHER_MS } from './useSayGathered'
 import { NOTICE_MS, resetLiveChangesStore, useLiveChangesStore } from '@/stores/liveChangesStore'
 
 describe('LiveChangeNotices', () => {
@@ -34,6 +35,34 @@ describe('LiveChangeNotices', () => {
       vi.advanceTimersByTime(NOTICE_MS + 200)
     })
     expect(screen.queryByTestId('live-change-notice')).not.toBeInTheDocument()
+  })
+
+  // An agent at work was one announcement a second.
+  it('says the first of a run of changes at once, and those that keep coming together', () => {
+    render(<LiveChangeNotices />)
+    const said = () => currentAnnouncements().map((line) => line.text)
+    const heard: string[] = []
+    for (let i = 1; i <= 12; i++) {
+      act(() => useLiveChangesStore.getState().addNotices([`An agent added event ${i}`]))
+      heard.push(...said().filter((line) => !heard.includes(line)))
+      act(() => void vi.advanceTimersByTime(1000))
+    }
+    heard.push(...said().filter((line) => !heard.includes(line)))
+    expect(heard).toEqual(['An agent added event 1', '9 more changes. The latest: An agent added event 10'])
+    act(() => void vi.advanceTimersByTime(GATHER_MS))
+    expect(said()).toEqual(['2 more changes. The latest: An agent added event 12'])
+    // Quiet for a while: the next is said at once again.
+    act(() => void vi.advanceTimersByTime(GATHER_MS))
+    act(() => useLiveChangesStore.getState().addNotices(['An agent added event 13']))
+    expect(said()).toEqual(['An agent added event 13'])
+  })
+
+  it('says a warning at once, whatever is being gathered', () => {
+    render(<LiveChangeNotices />)
+    act(() => useLiveChangesStore.getState().addNotices(['One']))
+    act(() => useLiveChangesStore.getState().addNotices(['Two']))
+    act(() => useLiveChangesStore.getState().setNotice('rebuild:g1', 'Rebuilt without an arc'))
+    expect(currentAnnouncements().map((line) => line.text)).toEqual(['One', 'Rebuilt without an arc'])
   })
 
   it('can be dismissed, and uses the theme tokens rather than raw colours', () => {

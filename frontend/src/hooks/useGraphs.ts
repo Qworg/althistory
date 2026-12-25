@@ -21,6 +21,7 @@ import { graphKeys } from './graphKeys'
 import { announce } from '@/components/a11y/announcer'
 import { releaseGraphWrites } from '@/offline/offlineSync'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
+import { hasActiveFilters } from '@/components/filters/filterUtils'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
   CreateGraphRequest,
@@ -604,7 +605,7 @@ export function useSwitchGraph(options?: { quiet?: boolean; /** What asked for i
   })
 }
 
-/** Says which graph is open now, once its name and size are read. */
+/** Says which graph is open now, once its name and size are read. With filters on, the view says how much of it they leave. */
 async function announceGraph(queryClient: QueryClient, id: string): Promise<void> {
   try {
     const graph = await queryClient.fetchQuery({
@@ -612,7 +613,7 @@ async function announceGraph(queryClient: QueryClient, id: string): Promise<void
       queryFn: () => apiClient.graphs.getById(id),
       staleTime: 30_000,
     })
-    const count = graph.metadata?.eventCount
+    const count = hasActiveFilters(useGlobalStore.getState().activeFilters) ? null : graph.metadata?.eventCount
     const size = typeof count === 'number' ? `, ${count.toLocaleString('en')} event${count === 1 ? '' : 's'}` : ''
     if (getTabGraphId() === id && graph.name) announce(`Now showing ${graph.name}${size}`)
   } catch {

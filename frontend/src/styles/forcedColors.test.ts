@@ -22,6 +22,11 @@ describe('forced colours', () => {
     expect(block).toContain('background-color: SelectedItem !important')
   })
 
+  // The rule for what is in a chosen item cleared it, being the more specific.
+  it('keeps the thumb of a switch that is on', () => {
+    expect(block).toMatch(/\[role='menuitemcheckbox'\]\[aria-checked='true'\] \[data-switch-thumb\] \{\s*background-color: currentColor !important/)
+  })
+
   it('draws an edge around a filled button, whose fill the system drops', () => {
     expect(block).toMatch(/:is\(button, a\)\.text-on-accent \{\s*border: 1px solid currentColor !important/)
   })

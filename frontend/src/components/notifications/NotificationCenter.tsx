@@ -1,5 +1,5 @@
 import { useGlobalStore } from '@/stores/globalStore'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { SayOnce } from '@/components/a11y/Announcer'
 import { usePhoneLayout } from '@/hooks/useMediaQuery'
 import { ErrorState } from '@/types'
@@ -8,6 +8,7 @@ import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import { RetryCountdown } from './RetryCountdown'
+import { spokenRetryWait } from './retryWait'
 
 type ErrorType = ErrorState['type']
 
@@ -109,6 +110,14 @@ function PassingTimer({ onDone, held }: { onDone: () => void; held: boolean }) {
   return null
 }
 
+/** Says a failure with its kind and, for a refusal, its wait: again only if it is refused again. */
+function SayFailure({ error }: { error: ErrorState }) {
+  const { message, retryAt } = error
+  const refused = error.refusal !== undefined
+  const wait = useMemo(() => (refused ? ` ${spokenRetryWait(retryAt)}` : ''), [refused, retryAt])
+  return <SayOnce text={`${STYLES[error.type].label}: ${message}${wait}`} urgent />
+}
+
 /**
  * Non-blocking feedback surface. Renders the global store's `errors` (written
  * by `addError` from every API/validation failure handler) and any in-flight
@@ -150,8 +159,11 @@ export function NotificationCenter() {
       // sits above the bottom navigation bar, and above the inspector's sheet
       // where one is up: it covered the sheet's Edit button. Beside a docked
       // inspector it keeps to the canvas's side.
-      className="pointer-events-none fixed bottom-4 right-4 z-[var(--z-notices)] flex w-full max-w-md flex-col gap-2 max-lg:inset-x-4 docked:right-[18.5rem] max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px)+var(--inspector-sheet-h,0px))] max-lg:w-auto max-h-[calc(100dvh-var(--app-header-h,7rem)-5rem)] overflow-y-auto max-lg:max-h-[max(6rem,calc(100dvh-var(--app-header-h,7rem)-7rem-env(safe-area-inset-bottom,0px)-var(--inspector-sheet-h,0px)))]"
+      className="pointer-events-none fixed bottom-4 right-4 z-[var(--z-notices)] flex w-full max-w-md flex-col gap-2 max-lg:inset-x-4 docked:right-[18.5rem] max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px)+var(--inspector-sheet-h,0px))] max-lg:w-auto max-h-[calc(100dvh-var(--app-header-h,7rem)-5rem)] max-lg:max-h-[max(6rem,calc(100dvh-var(--app-header-h,7rem)-5rem-env(safe-area-inset-bottom,0px)-var(--inspector-sheet-h,0px)))]"
     >
+      {/* The notices scroll where there is little room (a phone with a sheet
+          up); the buttons under them stay in view. */}
+      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
       {/* Always on the page, so what appears in it is said. Not around the
           notices below, which are each said by themselves. */}
       <div aria-live="polite" className="flex flex-col gap-2">
@@ -179,10 +191,11 @@ export function NotificationCenter() {
         </div>
       )}
 
-      {/* Folded or not, a notice is said when it comes and passes in its time. */}
+      {/* Folded or not, a notice is said when it comes, once, and passes in its
+          time. Said here and not by what is drawn below, which comes and goes. */}
       {errors.map((error) => (
         <Fragment key={error.id}>
-          {error.type === 'info' && <SayOnce text={error.message} />}
+          {error.type === 'info' ? <SayOnce text={error.message} /> : <SayFailure error={error} />}
           {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
         </Fragment>
       ))}
@@ -192,7 +205,6 @@ export function NotificationCenter() {
         return (
           <div
             key={error.id}
-            role={error.type === 'info' ? undefined : 'alert'}
             data-testid={`notification-${error.type}`}
             onMouseEnter={() => setHeldId(error.id)}
             onMouseLeave={() => setHeldId(null)}
@@ -229,8 +241,10 @@ export function NotificationCenter() {
         )
       })}
 
+      </div>
+
       {errors.length > 1 && (
-        <div className="flex justify-end gap-2">
+        <div className="flex shrink-0 justify-end gap-2">
           {phone && (
             <button type="button" onClick={() => setShowAll((all) => !all)} aria-expanded={showAll} className={STACK_BUTTON}>
               {showAll ? 'Show one' : `Show ${errors.length - shown.length} more`}

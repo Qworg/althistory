@@ -73,6 +73,19 @@ describe('keeping one’s place', () => {
     expect(said()).toHaveLength(1)
   })
 
+  it('leaves the count out with a filter on, which the view then says of the new graph', async () => {
+    const user = userEvent.setup()
+    const { activeFilters } = useGlobalStore.getState()
+    useGlobalStore.setState({ activeFilters: { ...activeFilters, searchQuery: 'clerks' } })
+    try {
+      renderShell()
+      await user.click(await screen.findByRole('button', { name: 'Open Vael from the view' }))
+      await waitFor(() => expect(said()).toEqual(['Now showing Vael']))
+    } finally {
+      useGlobalStore.setState({ activeFilters })
+    }
+  })
+
   it('moves to the main region, named after the view, when what had the focus went with the old graph', async () => {
     const user = userEvent.setup()
     renderShell()

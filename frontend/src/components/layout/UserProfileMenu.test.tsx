@@ -84,6 +84,34 @@ describe('UserProfileMenu accessibility settings', () => {
     expect(useGlobalStore.getState().userPreferences.accessibility.highContrast).toBe(false)
   })
 
+  it('closes on Escape with the focus on its button, and leaves the key to nobody else', () => {
+    const view = vi.fn((event: KeyboardEvent) => event.defaultPrevented)
+    document.addEventListener('keydown', view)
+    openMenu()
+    const item = screen.getByRole('menuitemcheckbox', { name: 'High contrast' })
+    item.focus()
+    fireEvent.keyDown(item, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus()
+    // The view's own Escape, which clears the selection, stands aside for a handled key.
+    expect(view).toHaveReturnedWith(true)
+    document.removeEventListener('keydown', view)
+  })
+
+  it('hands the focus to the menu in its new place when the other layout is chosen', () => {
+    function Shell() {
+      const { layoutMode } = useGlobalStore((state) => state.userPreferences)
+      return layoutMode === 'topbar' ? <header><UserProfileMenu /></header> : <aside><UserProfileMenu variant="sidebar" /></aside>
+    }
+    renderWithProviders(<Shell />)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    const other = screen.getByRole('menuitemradio', { name: 'Top Bar' })
+    other.focus()
+    fireEvent.click(other)
+    expect(screen.getByRole('banner')).toContainElement(document.activeElement as HTMLElement)
+    expect(screen.getByRole('button', { name: 'Settings' })).toHaveFocus()
+  })
+
   it('says which layout and theme are chosen', () => {
     openMenu()
     expect(screen.getAllByRole('menuitemradio', { checked: true }).map((item) => item.textContent?.trim())).toEqual(['Sidebar', expect.any(String)])

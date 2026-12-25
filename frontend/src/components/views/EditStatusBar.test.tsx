@@ -79,6 +79,23 @@ describe('EditStatusBar on a phone', () => {
     expect(bar()).toHaveClass('max-lg:sticky')
   })
 
+  // Pinned there, it lay over the sheet's buttons, with Undo where Edit was.
+  it('is not pinned in the inspector’s sheet, which scrolls to each new line instead', () => {
+    const sheet = (lastMessage: string) => (
+      <aside data-testid="sheet">
+        <EditStatusBar inSheet history={history({ lastMessage })} />
+      </aside>
+    )
+    const { rerender } = render(sheet('created "A"'))
+    expect(bar().className).not.toMatch(/sticky|bottom-/)
+    screen.getByTestId('sheet').scrollTop = 120
+    rerender(sheet('created "A"'))
+    expect(screen.getByTestId('sheet').scrollTop).toBe(120)
+    rerender(sheet('changed "A"'))
+    expect(screen.getByTestId('sheet').scrollTop).toBe(0)
+    expect(bar().className).not.toMatch(/sticky|bottom-/)
+  })
+
   it('gives the words a row of their own, and no keys to a finger', () => {
     render(<EditStatusBar history={history()} />)
     expect(screen.getByTestId('edit-status')).toHaveClass('basis-full')

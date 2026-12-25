@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { render } from '@testing-library/react'
 import type { Core } from 'cytoscape'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { panAboveSheet, shiftIntoBand, useNodeAboveSheet } from './nodeAboveSheet'
+import { panIntoView, shiftIntoBand, useNodeAboveSheet } from './nodeAboveSheet'
 
 const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 390, width: 390 }) as DOMRect
 
@@ -29,7 +29,7 @@ function Page({ cy, eventId, sheet }: { cy: Core; eventId?: string; sheet: 'fixe
 
 describe('the selected node and the sheet over the page (#182)', () => {
   const animate = vi.fn()
-  const node = { length: 1, renderedPosition: () => ({ x: 160, y: 420 }) }
+  const node = { length: 1, isEdge: () => false, renderedPosition: () => ({ x: 160, y: 420 }) }
   const cy = { getElementById: () => node, animate, stop: vi.fn() } as unknown as Core
   const scrollBy = vi.fn()
   beforeEach(() => {
@@ -61,9 +61,34 @@ describe('the selected node and the sheet over the page (#182)', () => {
     const canvas = container.querySelector('[data-graph-tools]')!.nextElementSibling
     const drawn = { ...cy, container: () => canvas } as unknown as Core
     // Here the page is not scrolled: the tools end 106 px down the canvas, the sheet starts at 134.
-    expect(panAboveSheet(drawn, { x: 100, y: 50 }, 2)).toEqual({ x: 163 - 200, y: 120 - 100 })
+    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toEqual({ x: 163 - 200, y: 120 - 100 })
     unmount()
-    expect(panAboveSheet(drawn, { x: 100, y: 50 }, 2)).toBeNull()
+    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toBeNull()
+  })
+
+  // At 844 by 390 the open panel lay over the middle, where the followed event was put.
+  it('centres it beside a tool’s panel that lies over the middle, and in the canvas beside a smaller one', () => {
+    const canvas = document.createElement('div')
+    const panel = document.createElement('div')
+    panel.setAttribute('data-tool-panel', '')
+    panel.style.position = 'absolute'
+    document.body.append(document.createElement('div'))
+    document.body.lastElementChild!.append(canvas, panel)
+    Object.defineProperty(canvas, 'clientWidth', { value: 500 })
+    Object.defineProperty(canvas, 'clientHeight', { value: 300 })
+    canvas.getBoundingClientRect = () => ({ ...box(0, 300), left: 30 })
+    const drawn = { container: () => canvas } as unknown as Core
+    panel.getBoundingClientRect = () => ({ ...box(60, 200), left: 190 })
+    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toEqual({ x: 80 - 200, y: 150 - 100 })
+    panel.getBoundingClientRect = () => ({ ...box(60, 200), left: 430 })
+    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toBeNull()
+    canvas.parentElement!.remove()
+  })
+
+  it('brings a selected link’s middle above the sheet', () => {
+    const link = { length: 1, isEdge: () => true, renderedMidpoint: () => ({ x: 160, y: 420 }) }
+    render(<Page cy={{ ...cy, getElementById: () => link } as unknown as Core} sheet="fixed" eventId="link" />)
+    expect(animate).toHaveBeenCalledWith({ panBy: { x: 0, y: 266 - 420 } }, expect.anything())
   })
 
   it('does not move a node that already shows', () => {

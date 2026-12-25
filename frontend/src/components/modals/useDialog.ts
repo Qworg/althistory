@@ -1,6 +1,8 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { useStackedDialogKeys } from './useStackedDialogKeys'
 import { holdGraphSwitch } from '@/services/dialogHold'
+import { announceInside } from '@/components/a11y/announcer'
+import { focusMainView } from '@/components/a11y/lostFocus'
 
 const FOCUSABLE_SELECTOR = [
   'button:not([disabled])',
@@ -91,6 +93,14 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
       // opened the dialog is gone by now; focusing a detached node would
       // drop focus to <body> instead of leaving it where it is).
       restoreFocus(previouslyFocused)
+      // With no opener to go back to, a moment later (what opened or closed the
+      // dialog may have a better place): the dialog beneath, or the view.
+      setTimeout(() => {
+        if (document.activeElement && document.activeElement !== document.body) return
+        const beneath = Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"]')).pop()
+        if (beneath) focusStart(beneath)
+        else focusMainView()
+      }, 0)
     }
   }, [isOpen])
 
@@ -166,6 +176,9 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(
   // The tab does not follow a switch of the active graph made elsewhere while
   // a dialog is open: it would replace the view the dialog belongs to.
   useEffect(() => (isOpen ? holdGraphSwitch() : undefined), [isOpen])
+
+  // What the app says meanwhile is said in the dialog (see announcer.ts).
+  useEffect(() => (isOpen && ref.current ? announceInside(ref.current) : undefined), [isOpen, ref])
 
   return ref
 }

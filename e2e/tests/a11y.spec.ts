@@ -102,6 +102,62 @@ test('forced colours draw an edge around a filled button', async ({ page }) => {
   expect(await filled.evaluate((button) => `${getComputedStyle(button).borderTopStyle} ${getComputedStyle(button).borderTopWidth}`)).toBe('solid 1px')
 })
 
+test('forced colours keep the thumb of a switch that is on', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' })
+  await open(page, views[0]!)
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const item = page.getByRole('menuitemcheckbox', { name: 'Single-key shortcuts', checked: true })
+  const fill = (selector: string) => item.locator(selector).evaluate((part) => getComputedStyle(part).backgroundColor)
+  expect(await fill('[data-switch-thumb]')).not.toBe('rgba(0, 0, 0, 0)')
+})
+
+// The class was there and its rule was not: only the built CSS could tell.
+for (const [width, height] of [[768, 1024], [900, 800]] as const) {
+  test(`the inspector is a sheet over the page at ${width} by ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await open(page, views[0]!)
+    await page.locator('.event-hit-area').first().click({ force: true })
+    const inspector = page.getByRole('complementary', { name: 'Selection' })
+    await expect(inspector).toHaveCSS('position', 'fixed')
+    await expect(inspector.getByRole('button', { name: 'Edit', exact: true })).toBeInViewport()
+    const box = (await inspector.boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(height)
+  })
+}
+
+test('Escape closes Settings alone, and what loses the focus with a selection gives it to the mark', async ({ page }) => {
+  await open(page, views[0]!)
+  const mark = page.locator('[data-timeline-mark="event"]').first()
+  await mark.focus()
+  await page.keyboard.press('Enter')
+  const inspector = page.getByRole('complementary', { name: 'Selection' })
+  await expect(inspector.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+
+  const settings = page.getByRole('button', { name: 'Settings' })
+  await settings.focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Escape')
+  await expect(settings).toBeFocused()
+  await expect(inspector.getByRole('button', { name: 'Edit', exact: true })).toBeVisible()
+
+  await inspector.getByRole('button', { name: 'Edit', exact: true }).focus()
+  await page.keyboard.press('Escape')
+  await expect(mark).toBeFocused()
+})
+
+test('closing the Graph Manager gives the focus back to the graph button', async ({ page }) => {
+  await open(page, views[0]!)
+  const picker = page.getByRole('button', { name: /Main Timeline/ }).first()
+  await picker.focus()
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'Manage' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Graph Manager' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(picker).toBeFocused()
+})
+
 test('switching graph by keyboard keeps the focus and says which graph is open', async ({ page }) => {
   await open(page, views[0]!)
   const picker = page.getByRole('button', { name: /Main Timeline/ }).first()
