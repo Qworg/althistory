@@ -4,7 +4,7 @@
  */
 
 import type { GraphRepository } from '../repositories/GraphRepository';
-import type { EntityType } from '../models/Graph';
+import type { EntityType, VersionRef } from '../models/Graph';
 import { DataCorruptionError, NotFoundError } from '../utils/errors';
 
 export interface Deletion {
@@ -12,6 +12,8 @@ export interface Deletion {
   version: number;
   /** The version before it: the last to hold it. */
   from: number;
+  /** Every version of the graph, newest first. */
+  versions: VersionRef[];
 }
 
 /**
@@ -35,7 +37,7 @@ export async function findDeletion(
       id
     );
   }
-  return { version: deletion.version, from: deletion.version - 1 };
+  return { version: deletion.version, from: deletion.version - 1, versions };
 }
 
 /** The deletion can be named but not taken back: never answered with an older state. */

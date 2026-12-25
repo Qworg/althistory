@@ -12,11 +12,14 @@ import {
   analyzeEventDivergence,
   analyzeRelationshipDivergence,
   changesBetween,
+  comparisonCalendar,
+  type ComparisonCalendars,
   type EventComparisonItem,
 } from '@/utils/divergenceAnalysis'
 import { formatEventDate, formatHistoricalEnd, formatHistoricalRange } from '@/utils/historicalTime'
-import { compareInstants, toInstant } from '@althistory/calendar'
-import type { GraphContents, InferredPressure } from '@/types'
+import { useViewOfCalendars } from '@/stores/worldCalendarStore'
+import { compareInstants, sameCalendarSet, toInstant } from '@althistory/calendar'
+import type { GraphCalendar, GraphContents, InferredPressure } from '@/types'
 
 /** Rows drawn at a time: a list of thousands is read by filtering it, not by scrolling. */
 const PAGE = 200
@@ -77,15 +80,17 @@ function pressureRows(
 /**
  * What differs between the version and the graph now, as rows: events by date,
  * then arcs, links and pressures. A record that cannot be read on one side is
- * left out of both, rather than shown as added or deleted.
+ * left out of both, rather than shown as added or deleted. Each side's dates
+ * are in its own calendars: a date both write the same is no difference.
  */
-function differenceRows(thenRead: GraphContents, nowRead: GraphContents): Row[] {
+function differenceRows(thenRead: GraphContents, nowRead: GraphContents, calendars: ComparisonCalendars): Row[] {
   const unreadable = [...(thenRead.unreadable ?? []), ...(nowRead.unreadable ?? [])]
   const names = namesOf(thenRead, nowRead)
   const [then, now] = [withoutRecords(thenRead, unreadable), withoutRecords(nowRead, unreadable)]
-  const events = analyzeEventDivergence(then.events, now.events)
+  const events = analyzeEventDivergence(then.events, now.events, calendars)
     .items.filter((item): item is EventComparisonItem & { status: Since } => item.status !== 'shared')
-    .sort(byTime)
+    // On one timeline, the version's: a new calendar may have moved the rest.
+    .sort((a, b) => byTime({ timestamp: a.place ?? a.timestamp }, { timestamp: b.place ?? b.timestamp }))
     .map((item): Row => {
       const event = item.counterfactualEvent ?? item.baselineEvent
       const reworded = item.changes?.some((change) => change.field === 'description')
@@ -94,11 +99,11 @@ function differenceRows(thenRead: GraphContents, nowRead: GraphContents): Row[] 
         item.baselineEvent,
         item.counterfactualEvent,
         names,
-        {}
+        calendars
       )
       return {
         key: `event:${item.id}`,
-        date: formatEventDate(event ?? item),
+        date: formatEventDate(event ?? item, undefined, comparisonCalendar(item.counterfactualEvent ? 'counterfactual' : 'baseline', calendars)),
         status: item.status,
         title: event?.description ?? item.id,
         note: event ? `${event.actor} → ${event.target}` : undefined,
@@ -106,31 +111,31 @@ function differenceRows(thenRead: GraphContents, nowRead: GraphContents): Row[] 
       }
     })
   const others = describeOtherDifferences(
-    analyzeArcDivergence(then.arcs, now.arcs),
+    analyzeArcDivergence(then.arcs, now.arcs, calendars),
     analyzeRelationshipDivergence(then.relationships, now.relationships),
     names,
-    {}
+    calendars
   ).map(({ key, status, label, kind, changes }): Row => ({ key, status, title: label, note: kind.toLowerCase(), detail: changes }))
   return [...events, ...others, ...pressureRows(then.pressures ?? [], now.pressures ?? [], names)]
 }
 
-function eventRows({ events }: GraphContents): Row[] {
+function eventRows({ events }: GraphContents, calendar?: GraphCalendar | null): Row[] {
   return [...events].sort(byTime).map((event) => ({
     key: event.id,
-    date: formatEventDate(event),
+    date: formatEventDate(event, undefined, calendar),
     title: event.description,
     note: `${event.actor} → ${event.target}`,
   }))
 }
 
-function arcRows({ arcs }: GraphContents): Row[] {
+function arcRows({ arcs }: GraphContents, calendar?: GraphCalendar | null): Row[] {
   return [...arcs]
     .sort((a, b) => compareInstants(toInstant(a.start_time), toInstant(b.start_time)))
     .map((arc) => ({
       key: arc.id,
       date: arc.end_time
-        ? formatHistoricalRange(arc.start_time, arc.end_time)
-        : `From ${formatHistoricalEnd(arc.start_time)}`,
+        ? formatHistoricalRange(arc.start_time, arc.end_time, undefined, calendar)
+        : `From ${formatHistoricalEnd(arc.start_time, undefined, calendar)}`,
       title: arc.name,
     }))
 }
@@ -247,13 +252,25 @@ export function VersionViewDialog({
   const then = useGraphContents(graphId, version)
   const now = useGraphContents(graphId, isCurrent ? null : headVersion)
 
+  // The calendars each side's dates are in; the open graph's, from a server that does not say.
+  const viewOf = useViewOfCalendars()
+  const [thenIn, nowIn] = [then.data?.calendar, now.data?.calendar]
+  const calendars = useMemo<ComparisonCalendars>(
+    () =>
+      thenIn === undefined || nowIn === undefined
+        ? { baseline: thenIn && viewOf(thenIn), counterfactual: nowIn && viewOf(nowIn) }
+        : { baseline: viewOf(thenIn), counterfactual: viewOf(nowIn), stored: { baseline: thenIn, counterfactual: nowIn } },
+    [thenIn, nowIn, viewOf]
+  )
+  const newCalendar = !isCurrent && thenIn !== undefined && nowIn !== undefined && !sameCalendarSet(thenIn, nowIn)
+
   const differences = useMemo(
-    () => (!isCurrent && then.data && now.data ? differenceRows(then.data, now.data) : null),
-    [isCurrent, then.data, now.data]
+    () => (!isCurrent && then.data && now.data ? differenceRows(then.data, now.data, calendars) : null),
+    [isCurrent, then.data, now.data, calendars]
   )
   const contents = useMemo(
-    () => (then.data ? { events: eventRows(then.data), arcs: arcRows(then.data), links: linkRows(then.data), pressures: heldPressureRows(then.data) } : null),
-    [then.data]
+    () => (then.data ? { events: eventRows(then.data, calendars.baseline), arcs: arcRows(then.data, calendars.baseline), links: linkRows(then.data), pressures: heldPressureRows(then.data) } : null),
+    [then.data, calendars.baseline]
   )
   const damaged = then.data?.unreadable ?? []
   const damagedNow = (!isCurrent && now.data?.unreadable) || []
@@ -299,7 +316,9 @@ export function VersionViewDialog({
             {differences.length === 0
               ? damaged.length + damagedNow.length > 0
                 ? 'Nothing differs in what can be read.'
-                : 'Nothing differs: the graph holds now what it held at this version.'
+                : newCalendar
+                  ? 'Nothing it holds differs, and its dates read the same.'
+                  : 'Nothing differs: the graph holds now what it held at this version.'
               : `Since version ${version}: ${joinList([
                   ...count('divergent_added', 'added'),
                   ...count('modified', 'changed'),
@@ -401,6 +420,11 @@ export function VersionViewDialog({
         <p role="status" className="sr-only">
           {foundLine}
         </p>
+        {newCalendar && (
+          <p className="text-ink-secondary">
+            The graph has another calendar now. Each side’s dates are shown in its own, and restoring the version brings its calendar back.
+          </p>
+        )}
         {isCurrent && <p className="text-ink-secondary">This is the current version of {graphName ? quoted(graphName) : 'this graph'}.</p>}
         {damaged.length > 0 && (
           <DamagedNotice>

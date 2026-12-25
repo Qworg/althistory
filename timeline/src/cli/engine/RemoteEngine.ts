@@ -21,6 +21,8 @@ import { IEngine, type GenerationRunHooks } from './IEngine';
 import {
   HealthInfo,
   GraphSummaryDto,
+  CalendarChangeDto,
+  CalendarChangeOptions,
   EventDto,
   ArcDto,
   CausalRelationshipDto,
@@ -420,10 +422,15 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
+  async setGraphCalendar(
+    id: string,
+    calendar: CalendarInput | null,
+    options: CalendarChangeOptions = {}
+  ): Promise<CalendarChangeDto> {
     try {
-      const res = await this.client.put(`/api/graphs/${graphSegment(id)}`, { calendar });
-      return this.toGraphSummary(unwrap(res.data));
+      const res = await this.client.put(`/api/graphs/${graphSegment(id)}`, { calendar, ...options });
+      const graph = this.toGraphSummary(unwrap(res.data));
+      return options.dryRun ? { ...graph, dryRun: true, calendarChange: res.data.calendarChange } : graph;
     } catch (err) {
       return this.handleError(err, `setting the calendar of graph ${id}`);
     }

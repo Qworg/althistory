@@ -1,10 +1,11 @@
 import type { ReactNode } from 'react'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import { apiClient } from '@/services/api'
 import type { ExportJob } from '@/types'
-import { useExportJob, useExportJobs, useExportStats } from './useExport'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { useExportCount, useExportJob, useExportJobs, useExportStats } from './useExport'
 
 it('reads the list of exports again once the job it follows has ended (#171)', async () => {
   const at = (status: string) => ({ id: 'job-1', status, progress: 50 }) as unknown as ExportJob
@@ -40,4 +41,19 @@ it('counts the exports again once the job it follows has ended (#185)', async ()
   await waitFor(() => expect(result.current.stats.data?.export.completed).toBe(0))
   rerender({ id: 'job-2' })
   await waitFor(() => expect(result.current.stats.data?.export.completed).toBe(1))
+})
+
+it('counts what matches again when the graph is given another calendar, which can move its dates (#177)', async () => {
+  const of = (events: number) => ({ events, arcs: 0, relationships: 0, pressures: 0 })
+  vi.spyOn(apiClient.export, 'count').mockResolvedValueOnce(of(1)).mockResolvedValue(of(2))
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  const range = { timeRange: { start: '1312-01-01T00:00:00.000Z' } }
+  const { result } = renderHook(() => useExportCount('g1', range), { wrapper })
+  await waitFor(() => expect(result.current.data?.events).toBe(1))
+  act(() => useWorldCalendarStore.getState().setCalendar({ epochYear: 1000, eraLabel: 'AR' }))
+  await waitFor(() => expect(result.current.data?.events).toBe(2))
+  act(() => useWorldCalendarStore.getState().setCalendar(null))
 })

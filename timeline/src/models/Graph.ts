@@ -194,9 +194,17 @@ export class Graph implements IGraph {
   }
 
   /**
-   * Creates a branch of this graph, with a new id unless one is given
+   * Creates a branch of this graph, with a new id unless one is given. `calendar`
+   * is the one it had at the branch point, where its dates may have moved with
+   * another since.
    */
-  branch(name: string, description?: string, branchPoint?: number | null, id?: string): Graph {
+  branch(
+    name: string,
+    description?: string,
+    branchPoint?: number | null,
+    calendar: WorldCalendarSet | null = this.calendar ?? null,
+    id?: string
+  ): Graph {
     return new Graph({
       ...(id === undefined ? {} : { id }),
       name,
@@ -211,7 +219,7 @@ export class Graph implements IGraph {
       metadata: { ...this.metadata },
       // A branch is the same world, so it counts years the same way. It is a
       // new graph, so it starts from what checks out, as a copy does.
-      calendar: this.calendar,
+      calendar: calendar ?? undefined,
     });
   }
 
@@ -295,6 +303,13 @@ export interface UpdateGraphRequest {
   status?: 'active' | 'archived';
   /** A new calendar, or `null` to remove it. */
   calendar?: CalendarInput | null;
+  /**
+   * With `calendar`: what to keep when the graph's dates would read
+   * differently, the `moments` (the default) or the dates as `written`.
+   */
+  keepDates?: 'moments' | 'written';
+  /** With `calendar`: that dates may read differently. Without it such a change is refused. */
+  confirmDateChanges?: boolean;
 }
 
 export interface BranchGraphRequest {
@@ -464,6 +479,12 @@ export interface MergeParent {
   version: number | null;
 }
 
+/** A graph's calendars before and after a version that changed them. */
+export interface CalendarChange {
+  before: WorldCalendarSet | null;
+  after: WorldCalendarSet | null;
+}
+
 export interface VersionRef {
   graphId: string;
   version: number;
@@ -476,6 +497,12 @@ export interface VersionRef {
    * single-parent commit, so existing version records keep their exact shape.
    */
   mergeParent?: MergeParent;
+  /**
+   * Set when the version changed the graph's calendars: those before and
+   * after (`null`: none). The calendars are the graph's, not its tree's, so
+   * restoring a version from before the change reads them here.
+   */
+  calendarChange?: CalendarChange;
   /**
    * Set only on a `rollback`: the version whose content it restored. A merge
    * made after that version and undone by this one no longer counts as merged

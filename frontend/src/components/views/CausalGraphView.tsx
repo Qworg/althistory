@@ -13,6 +13,7 @@ import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { CausalGraphComponent } from '@/components/causal-graph'
 import { Event, CausalRelationship } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
+import { calendarKey, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { filterCausalRelationships, filterEvents } from '@/components/filters/filterUtils'
 import { VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
 import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
@@ -132,6 +133,7 @@ const INSPECTOR_PANEL =
 export function CausalGraphView() {
   // The selected event is the app's (the store's selectedEvents), shared with
   // the timeline and the actor view; a selected link is this view's own.
+  const drawnIn = calendarKey(useWorldCalendar())
   const selectedEventId = useGlobalStore(state => state.selectedEvents[0] ?? null)
   const setSelectedEvents = useGlobalStore(state => state.setSelectedEvents)
   const setSelectedArcs = useGlobalStore(state => state.setSelectedArcs)
@@ -711,7 +713,8 @@ export function CausalGraphView() {
           </div>
         ) : (
           <CausalGraphComponent
-            key={partKey}
+            // A dialog open here holds back the views' remount for another calendar; the canvas is drawn in it at once.
+            key={`${drawnIn} ${partKey}`}
             persistPositions={partKey === ''}
             canvasClassName={GRAPH_CANVAS_HEIGHT}
             events={filteredEvents}

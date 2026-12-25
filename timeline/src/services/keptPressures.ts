@@ -15,12 +15,13 @@ import { type AxisTime, toAxisTime, type WorldCalendarSet } from '@althistory/ca
 import type { Container } from '../container';
 import type { Arc } from '../models/Arc';
 import type { Event } from '../models/Event';
+import type { EntityChanges, ResolvedGraphData } from '../repositories/VersionRepository';
 import { type IInferredPressure, InferredPressure, type PressureType } from '../models/InferredPressure';
 import { IntegrityError, NotFoundError, ValidationError } from '../utils/errors';
 import { checkTextLimits } from '../utils/inputLimits';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 import { arcsOf, isScore, suppliedIdProblem } from './entityRules';
-import { currentDescription, pressureId, restingOn, surestFirst } from './pressureDetection';
+import { currentDescription, type Dated, pressureId, restingOn, surestFirst } from './pressureDetection';
 
 export const PRESSURE_TYPES: readonly PressureType[] = ['social', 'economic', 'political', 'environmental'];
 
@@ -93,6 +94,28 @@ function arcsActedOn(events: readonly Event[], arcs: readonly Arc[]): string[] {
       return from !== null && to !== null && from <= start && to >= end;
     })
     .map((arc) => arc.id);
+}
+
+/**
+ * The pressures whose description is the detection's sentence, with their time
+ * as `after` writes it, for a graph given that calendar instead of `before`:
+ * once it has it, nobody could tell the old one's dates from a person's words.
+ */
+export function pressuresRedated(
+  { events, pressures }: Pick<ResolvedGraphData, 'events' | 'pressures'>,
+  moved: ReadonlyMap<string, Record<string, unknown>>,
+  before: WorldCalendarSet | null,
+  after: WorldCalendarSet | null
+): EntityChanges['modified'] {
+  return Object.entries(pressures as Record<string, Record<string, unknown>>).flatMap(([id, pressure]) => {
+    const { description, pressure_type: type } = pressure;
+    if (typeof description !== 'string' || !isPressureType(type)) return [];
+    const rests = texts(pressure.evidence_event_ids).flatMap(
+      (event) => (moved.get(event) ?? entry(events, event) ?? []) as Dated | []
+    );
+    const now = currentDescription(description, type, rests, after ?? undefined, before ?? undefined);
+    return now === description ? [] : [{ type: 'pressure' as const, id, data: { ...pressure, description: now } }];
+  });
 }
 
 /** Whether a suggestion says what a kept pressure says: the same kind, on at least half of the same events. */
@@ -342,8 +365,21 @@ export async function restoreRemovedPressure(
     const event = await eventRepository.findById(eventId);
     if (event) events.set(eventId, event);
   }
+  const { description, pressure_type: type } = stored;
   const data = {
     ...stored,
+    // The detection's sentence, in the calendars the graph has now.
+    ...(typeof description === 'string' && isPressureType(type)
+      ? {
+          description: currentDescription(
+            description,
+            type,
+            [...events.values()],
+            calendar,
+            (await graphRepository.calendarAt(graphId, deletion.from)) ?? undefined
+          ),
+        }
+      : {}),
     evidence_event_ids: [...events.keys()],
     affected_arc_ids: texts(stored.affected_arc_ids).filter((arcId) => arcs.some((arc) => arc.id === arcId)),
   };

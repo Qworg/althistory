@@ -32,6 +32,8 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import type { RequestContainer } from '../../container';
 import type { GraphStatus, IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
+import { loadConfig } from '../../utils/config';
+import { currentBudget } from '../../utils/requestBudget';
 
 export const graphRoutes = Router();
 
@@ -680,7 +682,26 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
   try {
     const service = req.container.graphService;
 
-    const request: UpdateGraphRequest = req.body;
+    const { dryRun, ...request }: UpdateGraphRequest & { dryRun?: unknown } = req.body;
+    if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+      throw new ValidationError('dryRun must be true or false', 'dryRun', dryRun);
+    }
+    if (request.calendar !== undefined) {
+      // Every date of the graph is read, and perhaps moved: more than a change of a name is given.
+      currentBudget()?.extendTo(loadConfig().performance.calendarTimeoutMs ?? 60000);
+    }
+    if (dryRun) {
+      const calendarChange = await service.previewCalendarChange(req.params.id, request);
+      res.json({
+        success: true,
+        data: await withHeadVersion(req.container, await service.getGraph(req.params.id)),
+        dryRun: true,
+        calendarChange,
+        message: 'Nothing was changed: this is what the new calendar would do',
+        requestId: req.requestId,
+      });
+      return;
+    }
     const graph = await service.updateGraph(req.params.id, request);
 
     res.json({
@@ -896,6 +917,9 @@ graphRoutes.post(
       const service = req.container.graphService;
 
       const version = parseVersion(req.params.version);
+
+      // It may move every date of the graph back, as a change of calendar moves them.
+      currentBudget()?.extendTo(loadConfig().performance.calendarTimeoutMs ?? 60000);
 
       // A report a rebuild left that nobody collected is not this rollback's.
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
@@ -1138,7 +1162,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
     const { version } = req.query;
     const parsedVersion = version === undefined ? undefined : parseVersion(version);
 
-    const data = await service.getGraphData(req.params.id, parsedVersion);
+    const { data, calendar } = await service.getDatedGraphData(req.params.id, parsedVersion);
 
     res.json({
       success: true,
@@ -1147,6 +1171,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
         arcs: Object.values(data.arcs),
         relationships: Object.values(data.relationships),
         pressures: Object.values(data.pressures),
+        calendar,
       },
       counts: {
         events: Object.keys(data.events).length,

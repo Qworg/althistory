@@ -27,6 +27,7 @@ import {
   useCausalRelationships,
 } from '@/hooks/useAPI'
 import { useGlobalStore } from '@/stores/globalStore'
+import { calendarKey, useWorldCalendar } from '@/stores/worldCalendarStore'
 import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
 import { Event, Arc, type CausalRelationship, type CreateArcRequest, type TimeRange } from '@/types'
@@ -134,6 +135,7 @@ export function TimelineView() {
   // A link can name the event to open on (`?event=<id>`); see the effect below.
   const [searchParams, setSearchParams] = useSearchParams()
   const linkedEventId = searchParams.get('event')
+  const drawnIn = calendarKey(useWorldCalendar())
   const selectedEventId = useGlobalStore((state) => state.selectedEvents[0] ?? null)
   // The events the timeline draws: the first thousand every view shares, and,
   // in a larger graph, a sample over the rest and the events of the window in
@@ -1337,6 +1339,8 @@ export function TimelineView() {
         <>
         <div className="mb-2">
           <Timeline
+            // A dialog open here holds back the views' remount for another calendar; the canvas is drawn in it at once.
+            key={drawnIn}
             events={events}
             arcs={arcs}
             ghost={ghost}

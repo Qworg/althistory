@@ -355,7 +355,11 @@ describe('CLI and MCP bug bash regressions', () => {
     it('takes the calendar example the tool description gives', async () => {
       const described = JSON.stringify(MCP_TOOLS.find((t) => t.name === 'althistory_set_calendar'));
       const example = described.slice(described.indexOf('Example: ') + 9, described.indexOf(' reads \\"Thaw'));
-      const out = await tool('althistory_set_calendar', { graphId, calendar: JSON.parse(JSON.parse(`"${example}"`)) });
+      const out = await tool('althistory_set_calendar', {
+        graphId,
+        calendar: JSON.parse(JSON.parse(`"${example}"`)),
+        confirmDateChanges: true,
+      });
       expect(out.isError).toBe(false);
       const added = await tool('althistory_create_event', { graphId, description: 'd', timestamp: 'Thaw 4, 312 AR' });
       expect(added.text).toContain('Thaw 4, 312 AR');

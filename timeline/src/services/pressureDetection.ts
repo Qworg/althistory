@@ -198,15 +198,17 @@ function isClusterText(text: string, calendar: WorldCalendarSet | undefined): bo
 /**
  * A kept pressure's description, for the events it still rests on. The
  * detection's words name the time its events span, so they are said again of
- * what is left; a person's own words stay.
+ * what is left; a person's own words stay. `writtenIn` are the calendars the
+ * description was written with, when the graph has had others since.
  */
 export function currentDescription(
   description: string,
   type: PressureType,
   events: readonly Dated[],
-  calendar: WorldCalendarSet | undefined
+  calendar: WorldCalendarSet | undefined,
+  writtenIn: WorldCalendarSet | undefined = calendar
 ): string {
-  if (!isClusterText(description, calendar)) return description;
+  if (!isClusterText(description, calendar) && !isClusterText(description, writtenIn)) return description;
   if (events.length === 0) {
     return `${type.charAt(0).toUpperCase()}${type.slice(1)} pressure: none of the events it was found in is left`;
   }

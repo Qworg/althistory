@@ -17,6 +17,7 @@ import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError, NotFoundError, UnreadableRecordsError } from '@/utils/errors';
 import { withWholeReadSlot } from '@/utils/wholeReads';
 import {
+  CalendarChange,
   ContentObject,
   TreeObject,
   VersionRef,
@@ -94,6 +95,8 @@ export interface TreeSelection {
  * leaves the graph exactly as it was.
  */
 export interface CommitControl {
+  /** The change of the graph's calendars that the version is part of, recorded with it. */
+  calendarChange?: CalendarChange;
   /** Called as each change is written, before the version is recorded. */
   onProgress?(done: number, total: number): void;
   /**
@@ -154,6 +157,9 @@ const KINDS = ['events', 'arcs', 'relationships', 'pressures'] as const;
 const KIND_TYPES = { events: 'event', arcs: 'arc', relationships: 'relationship', pressures: 'pressure' } as const;
 
 const MAX_KEPT_TREES = 8;
+
+/** How many object files a commit writes, and flushes to disk, at once. */
+const OBJECT_WRITES_AT_ONCE = 32;
 
 /** How many object files are read at once when a whole graph, or a part of one, is read. */
 const OBJECT_READS_AT_ONCE = 32;
@@ -693,13 +699,15 @@ export class VersionRepository {
     const total = changes.added.length + changes.modified.length + changes.deleted.length;
     let written = 0;
 
+    // Their objects first, several files at a time: each is flushed to disk,
+    // which takes far longer than writing it.
+    const toStore = [...changes.added, ...changes.modified];
+    if (toStore.length > 0) control?.onProgress?.(0, total);
+    const hashes = await this.storeObjects(graphId, toStore, () => control?.onProgress?.(++written, total));
+
     // Handle added entities
-    for (const entity of changes.added) {
-      control?.onProgress?.(written++, total);
-      const hash = await this.storeObject(graphId, {
-        type: entity.type,
-        data: entity.data,
-      });
+    for (const [index, entity] of changes.added.entries()) {
+      const hash = hashes[index]!;
       this.setEntityHash(newTree, entity.type, entity.id, hash);
       versionChanges.added.push({
         type: entity.type,
@@ -709,13 +717,9 @@ export class VersionRepository {
     }
 
     // Handle modified entities
-    for (const entity of changes.modified) {
-      control?.onProgress?.(written++, total);
+    for (const [index, entity] of changes.modified.entries()) {
       const prevHash = this.getEntityHash(currentTree, entity.type, entity.id);
-      const hash = await this.storeObject(graphId, {
-        type: entity.type,
-        data: entity.data,
-      });
+      const hash = hashes[changes.added.length + index]!;
       this.setEntityHash(newTree, entity.type, entity.id, hash);
       versionChanges.modified.push({
         type: entity.type,
@@ -759,6 +763,8 @@ export class VersionRepository {
     if (restoredVersion !== undefined) {
       versionRef.restoredVersion = restoredVersion;
     }
+
+    if (control?.calendarChange) versionRef.calendarChange = control.calendarChange;
 
     // The last point at which a timed-out request can still be refused (the
     // objects and tree written above are content-addressed and unreferenced
@@ -1018,7 +1024,12 @@ export class VersionRepository {
   /**
    * Rollback to a specific version
    */
-  async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
+  async rollback(
+    graphId: string,
+    targetVersion: number,
+    userId?: string,
+    control?: CommitControl
+  ): Promise<VersionRef> {
     const targetVersionRef = await this.findVersionRef(graphId, targetVersion);
 
     // Read whole and strictly, before anything is written: what cannot be read
@@ -1041,7 +1052,7 @@ export class VersionRepository {
       userId,
       undefined,
       undefined,
-      undefined,
+      control,
       targetVersion
     );
   }
@@ -1091,6 +1102,42 @@ export class VersionRepository {
     const hash = hashOf(content);
     await this.storeContent(this.getObjectPath(graphId, hash), content);
     return hash;
+  }
+
+  /**
+   * Store an object for each entity, several at a time, and return their
+   * hashes in order. `onEach` runs once each is stored; an error it throws (a
+   * cancelled job), and a request's time running out, stop the rest. What is
+   * stored by then is named by nothing.
+   */
+  private async storeObjects(
+    graphId: string,
+    entities: ReadonlyArray<Pick<ContentObject, 'type' | 'data'>>,
+    onEach: () => void
+  ): Promise<string[]> {
+    const hashes = new Array<string>(entities.length);
+    let next = 0;
+    let stopped = false;
+    const store = async (): Promise<void> => {
+      while (!stopped && next < entities.length) {
+        const index = next++;
+        const { type, data } = entities[index]!;
+        try {
+          checkpoint();
+          hashes[index] = await this.storeObject(graphId, { type, data });
+          if (!stopped) onEach();
+        } catch (error) {
+          stopped = true;
+          throw error;
+        }
+      }
+    };
+    // Every write has ended before this returns or throws, so none lands after the graph's turn.
+    const ended = await Promise.allSettled(
+      Array.from({ length: Math.min(OBJECT_WRITES_AT_ONCE, entities.length) }, store)
+    );
+    for (const end of ended) if (end.status === 'rejected') throw end.reason;
+    return hashes;
   }
 
   /**

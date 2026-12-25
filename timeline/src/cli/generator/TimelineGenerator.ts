@@ -9,7 +9,7 @@
  */
 
 import { arcSpan, distanceOutside } from '@/services/entityRules';
-import { graphWriteWaits, withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, graphWriteWaits, withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -63,7 +63,7 @@ import {
 } from '@althistory/calendar';
 import { formatHistoricalDate } from '@/utils/historicalDate';
 import { ValidationErrorCLI } from '../utils/exitCodes';
-import { NotFoundError } from '@/utils/errors';
+import { CalendarChangedError, NotFoundError } from '@/utils/errors';
 import { COUNTERFACTUAL_PROMPT_LIMIT, fitText } from '@/utils/inputLimits';
 import { GenerationRun, type GenerationHooks } from './GenerationHooks';
 
@@ -826,6 +826,7 @@ export class TimelineGenerator {
     const run = new GenerationRun(hooks);
     run.report('planning', 'Finding the point of divergence');
     const eventCount = Math.max(3, Math.min(options.eventCount || 6, 20));
+    const datesReadAt = calendarMark(options.sourceGraphId);
     const sourceScoped = await container.graphScopedRepositories(options.sourceGraphId);
     const pivotEvent = await sourceScoped.eventRepository.findById(options.divergeAtEventId);
     if (!pivotEvent) {
@@ -966,6 +967,16 @@ export class TimelineGenerator {
         relationships,
         validation: { ...this.verifyIntegrityPass(intermediateEvents, [arcPreview], chain), graphId: dryGraphId },
       };
+    }
+
+    // The events were dated in the calendars the graph had when the run began;
+    // the branch gets those it has now.
+    if (calendarMark(options.sourceGraphId) !== datesReadAt) {
+      throw new CalendarChangedError(
+        options.sourceGraphId,
+        "The graph's calendar changed while the events were written, so their dates would name other days. " +
+          'No branch was made. Generate it again.'
+      );
     }
 
     // Branch source graph
@@ -1310,6 +1321,7 @@ export class TimelineGenerator {
   ): Promise<GenerationResultDto> {
     const run = new GenerationRun(hooks);
     run.report('planning', 'Reading the graph');
+    const datesReadAt = calendarMark(options.graphId);
     const scoped = await container.graphScopedRepositories(options.graphId);
     const existingEvents = await scoped.eventRepository.findAll();
     const graph = await container.graphRepository.findById(options.graphId).catch(() => null);
@@ -1464,7 +1476,7 @@ export class TimelineGenerator {
           await container.graphService.requireGraph(options.graphId);
           return write();
         },
-        { signal: hooks.signal }
+        { signal: hooks.signal, datesReadAt }
       ).catch((error: unknown) => {
         run.checkpoint();
         throw error;

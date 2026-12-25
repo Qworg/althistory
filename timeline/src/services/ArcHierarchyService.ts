@@ -43,19 +43,14 @@
  * of each, once per request or batch. Never the whole head.
  */
 
-import {
-  type WorldCalendarSet,
-  axisOf,
-  compareInstants,
-  formatInWorld,
-  isoOfAxisTime,
-  toInstant,
-} from '@althistory/calendar';
+import { type WorldCalendarSet, compareInstants, toInstant } from '@althistory/calendar';
 import type { Arc, CreateArcRequest, UpdateArcRequest } from '@/models/Arc';
 import type { Event } from '@/models/Event';
 import type { ArcRepository } from '@/repositories/ArcRepository';
 import type { EventRepository } from '@/repositories/EventRepository';
 import { ValidationError } from '@/utils/errors';
+import { namedMoment } from '@/utils/historicalDate';
+import { shortName } from '@/utils/shortName';
 import {
   type ArcSpan,
   type PlacedEvent,
@@ -142,19 +137,12 @@ function instantOf(value: unknown): Date | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
-/**
- * A moment as a message names it: in a graph with world calendars, in its
- * calendar first and then in ISO 8601 (as `validate` names it); otherwise in
- * ISO 8601, exact past a Date's range (pitfall 8).
- */
-export function momentText(calendar?: WorldCalendarSet): (date: Date | undefined) => string {
-  return (date) => {
-    if (!date) return '?';
-    const at = axisOf(date);
-    if (at === undefined || at === null) return String(date);
-    const iso = isoOfAxisTime(at);
-    return calendar ? `${formatInWorld(calendar, at)} (${iso})` : iso;
-  };
+/** How a message names a moment (`namedMoment`); `metadata` is its event's, for the precision of its date. */
+export type MomentText = (date: Date | undefined, metadata?: unknown) => string;
+
+/** Moments as messages name them: in the graph's world calendar when it has one, else as they are typed. */
+export function momentText(calendar?: WorldCalendarSet): MomentText {
+  return (date, metadata) => (date ? namedMoment(date, calendar, metadata) : '?');
 }
 
 /** One arc step of a batch, as the plan runs it. */
@@ -214,9 +202,9 @@ export class ArcHierarchyPlan {
   private badBelow = new Set<string>();
 
   /** How a message names a moment: in the graph's calendar when it has world calendars. */
-  private readonly when: (date: Date | undefined) => string;
+  private readonly when: MomentText;
 
-  constructor(nodes: ReadonlyMap<string, ArcNode>, when: (date: Date | undefined) => string = momentText()) {
+  constructor(nodes: ReadonlyMap<string, ArcNode>, when: MomentText = momentText()) {
     this.when = when;
     this.state = new Map(nodes);
     for (const node of this.state.values()) if (node) this.adopt(node.id, node.parent);
@@ -499,7 +487,7 @@ export class ArcHierarchyPlan {
     for (const id of this.touched) {
       const node = this.get(id);
       if (!node) continue;
-      const label = `Arc "${node.name}"`;
+      const label = `Arc "${shortName(node.name)}"`;
       if (node.parent === null) {
         if (node.level > 0) {
           problems.push({
@@ -530,14 +518,14 @@ export class ArcHierarchyPlan {
               id,
               kind: 'parent',
               other: parent.id,
-              message: `${label} cannot be placed under "${parent.name}", which is one of its own descendants. Move "${parent.name}" out from under it first, or name another parent.`,
+              message: `${label} cannot be placed under "${shortName(parent.name)}", which is one of its own descendants. Move "${shortName(parent.name)}" out from under it first, or name another parent.`,
             });
           } else if (node.level === 0) {
             problems.push({
               id,
               kind: 'level',
               other: parent.id,
-              message: `${label} is at level 0 (the top) but names parent "${parent.name}". Set its level to ${parent.level + 1}, or clear its parent.`,
+              message: `${label} is at level 0 (the top) but names parent "${shortName(parent.name)}". Set its level to ${parent.level + 1}, or clear its parent.`,
             });
           } else if (node.level !== parent.level + 1) {
             problems.push({
@@ -545,7 +533,7 @@ export class ArcHierarchyPlan {
               kind: 'level',
               other: parent.id,
               message:
-                `${label} is at level ${node.level}, but its parent "${parent.name}" is at level ${parent.level}, so a child must be level ${parent.level + 1}. ` +
+                `${label} is at level ${node.level}, but its parent "${shortName(parent.name)}" is at level ${parent.level}, so a child must be level ${parent.level + 1}. ` +
                 'Name a new parent that fits, or set its level to 0 to make it a top-level arc.',
             });
           }
@@ -555,7 +543,7 @@ export class ArcHierarchyPlan {
               kind: 'time-parent',
               other: parent.id,
               message:
-                `${label} (${this.when(node.start)} to ${this.when(node.end)}) must lie within its parent "${parent.name}" (${this.when(parent.start)} to ${this.when(parent.end)}). ` +
+                `${label} (${this.when(node.start)} to ${this.when(node.end)}) must lie within its parent "${shortName(parent.name)}" (${this.when(parent.start)} to ${this.when(parent.end)}). ` +
                 'Change its dates, or name a parent whose span contains it.',
             });
           }
@@ -569,7 +557,7 @@ export class ArcHierarchyPlan {
             id: childId,
             kind: 'time-child',
             other: id,
-            message: `Arc "${child.name}" (${this.when(child.start)} to ${this.when(child.end)}) must lie within its parent "${node.name}" (${this.when(node.start)} to ${this.when(node.end)}).`,
+            message: `Arc "${shortName(child.name)}" (${this.when(child.start)} to ${this.when(child.end)}) must lie within its parent "${shortName(node.name)}" (${this.when(node.start)} to ${this.when(node.end)}).`,
           });
         }
       }
@@ -668,7 +656,7 @@ export class ArcHierarchySession {
   private calendar?: Promise<WorldCalendarSet | undefined>;
 
   /** How this graph's messages name a moment: in its world calendar, when it has one. */
-  private async when(): Promise<(date: Date | undefined) => string> {
+  private async when(): Promise<MomentText> {
     this.calendar ??= this.versioning.calendarOf?.(this.graphId) ?? Promise.resolve(undefined);
     return momentText(await this.calendar);
   }

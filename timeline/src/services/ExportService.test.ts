@@ -47,6 +47,7 @@ describe('ExportService', () => {
     initialize: ReturnType<typeof vi.fn>;
     findById: ReturnType<typeof vi.fn>;
     checkout: ReturnType<typeof vi.fn>;
+    calendarAt: ReturnType<typeof vi.fn>;
     getVersionHistory: ReturnType<typeof vi.fn>;
     getLatestVersion: ReturnType<typeof vi.fn>;
     getVersion: ReturnType<typeof vi.fn>;
@@ -129,6 +130,7 @@ describe('ExportService', () => {
       initialize: vi.fn().mockResolvedValue(undefined),
       findById: vi.fn(),
       checkout: vi.fn(),
+      calendarAt: vi.fn(async (id: string) => (await mockGraphRepository.findById(id))?.calendar ?? null),
       getVersionHistory: vi.fn().mockResolvedValue({ versions: [], total: 0 }),
       // The fixture graph is on version 1; that is the committed head the
       // export labels itself with.

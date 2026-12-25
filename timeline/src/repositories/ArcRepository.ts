@@ -1,7 +1,9 @@
 import { rethrowCancellation } from '@/utils/requestBudget';
 import { Session, Integer } from 'neo4j-driver';
 import { Arc, CreateArcRequest, UpdateArcRequest } from '../models/Arc';
-import { compareInstants } from '@althistory/calendar';
+import { type WorldCalendarSet, compareInstants } from '@althistory/calendar';
+import { namedMoment } from '../utils/historicalDate';
+import { shortName } from '../utils/shortName';
 import { ValidationError, buildModel } from '../utils/errors';
 import { TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
@@ -196,6 +198,9 @@ export class ArcRepository {
    */
   protected readonly graphId?: string;
 
+  /** The graph's world calendars, if any, for the dates a refusal names; read only when something is refused. */
+  private readonly calendarOf?: () => Promise<WorldCalendarSet | undefined>;
+
   constructor(
     databaseManager: DatabaseManager | LocalDatabaseManager,
     // Kept for the DI container in src/container.ts, which still passes these.
@@ -203,9 +208,10 @@ export class ArcRepository {
     _validationService?: unknown,
     _temporalService?: unknown,
     _cacheService?: unknown,
-    options: GraphScopedRepositoryOptions = {}
+    options: GraphScopedRepositoryOptions & { calendarOf?: () => Promise<WorldCalendarSet | undefined> } = {}
   ) {
     this.databaseManager = databaseManager;
+    this.calendarOf = options.calendarOf;
     this.graphId = databaseManager instanceof LocalDatabaseManager ? undefined : options.graphId;
   }
 
@@ -863,9 +869,9 @@ export class ArcRepository {
         parent &&
         (compareInstants(arc.start_time, parent.start_time) < 0 || compareInstants(arc.end_time, parent.end_time) > 0)
       ) {
+        const span = await this.spanText();
         throw new ValidationError(
-          `Temporal boundary violation: Arc "${arc.name}" (${arc.start_time.toISOString()} to ${arc.end_time.toISOString()}) ` +
-            `must lie within its parent "${parent.name}" (${parent.start_time.toISOString()} to ${parent.end_time.toISOString()})`,
+          `Temporal boundary violation: Arc "${shortName(arc.name)}" (${span(arc)}) must lie within its parent "${shortName(parent.name)}" (${span(parent)})`,
           'start_time'
         );
       }
@@ -881,14 +887,21 @@ export class ArcRepository {
           compareInstants(child.start_time, arc.start_time) < 0 ||
           compareInstants(child.end_time, arc.end_time) > 0
         ) {
+          const span = await this.spanText();
           throw new ValidationError(
-            `Temporal boundary violation: Arc "${arc.name}" would no longer contain its child "${child.name}" ` +
-              `(${child.start_time.toISOString()} to ${child.end_time.toISOString()})`,
+            `Temporal boundary violation: Arc "${shortName(arc.name)}" would no longer contain its child "${shortName(child.name)}" (${span(child)})`,
             'start_time'
           );
         }
       }
     }
+  }
+
+  /** How a refusal writes an arc's span: in the graph's world calendar when it has one, else as it is typed. */
+  private async spanText(): Promise<(arc: Arc) => string> {
+    const calendar = await this.calendarOf?.();
+    const when = (at: Date): string => namedMoment(at, calendar);
+    return (arc) => `${when(arc.start_time)} to ${when(arc.end_time)}`;
   }
 
   /**

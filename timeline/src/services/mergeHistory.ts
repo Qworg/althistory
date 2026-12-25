@@ -25,6 +25,7 @@
  */
 
 import type { IGraph, TreeObject, VersionRef } from '../models/Graph';
+import { type DateMove, type DateMoves, NOT_MOVED, inOneGo, moveOf, movedAlike, movesBetween } from './dateMoves';
 
 /** One version of one graph; version -1 is the graph before its first version, which is empty. */
 export interface HistoryPoint {
@@ -53,10 +54,18 @@ export type MergeBase = (
        * brought in: nobody deleted those.
        */
       lines: Record<'target' | 'source', VersionRef[]>;
+      /** Where both have moved the dates of the common version alike: from where to where. */
+      bothMoved: { from: DateMoves; to: DateMoves } | null;
     }
   /** `unrelated`: no version in common. `unreadable`: there is one, but its content cannot be read. */
   | { found: false; reason: 'unrelated' | 'unreadable' }
 ) & {
+  /**
+   * Which sides have moved their dates since the two had the same history (a
+   * calendar changed with the dates kept as written). Empty where neither
+   * did, and where both moved them alike.
+   */
+  datesMoved: Array<'target' | 'source'>;
   /** Graphs whose history has versions missing: a merge or restore among them would not be known of. */
   gaps: Array<{ graphId: string; missing: number }>;
 };
@@ -216,6 +225,101 @@ class History {
     return { graphId: parentId, version };
   }
 
+  /** Whether any version read so far moved its graph's dates with its calendar. */
+  async anyMoved(): Promise<boolean> {
+    for (const line of this.lines.values()) if ((await line).refs.some((ref) => moveOf(ref))) return true;
+    return false;
+  }
+
+  private readonly moves = new Map<string, Promise<DateMoves>>();
+
+  /** How the dates a version holds have moved with its graph's calendar, those of what it was branched from included. */
+  movesOf(point: HistoryPoint): Promise<DateMoves> {
+    const key = keyOf(point);
+    let moves = this.moves.get(key);
+    if (!moves) {
+      moves = this.findMoves(point);
+      this.moves.set(key, moves);
+    }
+    return moves;
+  }
+
+  private async findMoves({ graphId, version }: HistoryPoint): Promise<DateMoves> {
+    const { refs } = await this.line(graphId);
+    // Back to the last version that says something of its own.
+    let place = placeOf(refs, version);
+    while (place >= 0 && !moveOf(refs[place]) && !refs[place].mergeParent && restoredBy(refs[place]) === undefined)
+      place--;
+    if (place < 0) {
+      const fork = await this.fork(graphId);
+      return fork ? this.movesOf(fork) : NOT_MOVED;
+    }
+    const ref = refs[place];
+    const restored = restoredBy(ref);
+    if (restored !== undefined && restored < ref.version) return this.movesOf({ graphId, version: restored });
+    const before = await this.movesOf({ graphId, version: ref.version - 1 });
+    const move = moveOf(ref);
+    if (move) return [...before, move];
+    const from = mergedIn(ref);
+    if (!from || movedAlike(before, await this.movesOf(from))) return before;
+    // Each side's records where that side had them: no longer all one way.
+    return [`${graphId}@${ref.version}`];
+  }
+
+  /** Whether the dates of `base`, which `head` follows, are elsewhere in `head`; also when that cannot be told. */
+  async movedSince(base: HistoryPoint, head: HistoryPoint): Promise<boolean> {
+    return (await this.movesSince(base, head, new Set()))?.length !== 0;
+  }
+
+  /**
+   * How the dates `base` holds have moved by `head`: since that version, where
+   * it is one of the graph's own line; else since the merge that took it in,
+   * after what they moved on the way to it, in the graph merged and those that
+   * one took in. Null when that cannot be told.
+   */
+  private async movesSince(base: HistoryPoint, head: HistoryPoint, passed: Set<string>): Promise<DateMove[] | null> {
+    const now = await this.movesOf(head);
+    const followed = await this.ancestry(head);
+    /** The merges the graph still holds (not those undone), newest first: each follows all those after it here. */
+    const merges: Array<{ at: HistoryPoint; from: HistoryPoint }> = [];
+    const seen = new Set<string>();
+    let at: HistoryPoint | null = head;
+    while (at && !seen.has(at.graphId)) {
+      if (at.graphId === base.graphId && base.version <= at.version) return movesBetween(await this.movesOf(base), now);
+      seen.add(at.graphId);
+      const { graphId, version }: HistoryPoint = at;
+      const { refs } = await this.line(graphId);
+      for (let place = placeOf(refs, version); place >= 0; place--) {
+        const from = mergedIn(refs[place]);
+        const merge = { graphId, version: refs[place].version };
+        if (from && followed.has(keyOf(merge))) merges.push({ at: merge, from });
+      }
+      at = await this.fork(graphId);
+    }
+    // The oldest that has it is the one that brought it.
+    let [low, high] = [0, merges.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((await this.ancestry(merges[middle].at)).has(keyOf(base))) low = middle + 1;
+      else high = middle;
+    }
+    const brought = merges[low - 1];
+    // Twice through one merge: a damaged history that follows itself.
+    if (!brought || passed.has(keyOf(brought.at))) return null;
+    passed.add(keyOf(brought.at));
+    const before = { graphId: brought.at.graphId, version: brought.at.version - 1 };
+    if (!movedAlike(await this.movesOf(before), await this.movesOf(brought.from))) {
+      // The graph had some of its dates already, and had moved them another way than the one it merged.
+      const had = await this.ancestry(before);
+      for (const point of (await this.ancestry(base)).values()) {
+        if (point.version >= 0 && had.has(keyOf(point))) return null;
+      }
+    }
+    const onTheWay = await this.movesSince(base, brought.from, passed);
+    const since = movesBetween(await this.movesOf(brought.at), now);
+    return onTheWay && since && inOneGo([...onTheWay, ...since]);
+  }
+
   /** The versions one follows directly, in its graph and in others. */
   private async before({ graphId, version }: HistoryPoint): Promise<HistoryPoint[]> {
     const start = { graphId, version: -1 };
@@ -315,19 +419,38 @@ export async function findMergeBase(
   const [ofTarget, ofSource] = [await history.ancestry(target), await history.ancestry(source)];
   const newest = await history.newestOf(new Map([...ofTarget].filter(([key]) => ofSource.has(key))));
   const gaps = await history.gaps();
-  if (newest.length === 0) return { found: false, reason: 'unrelated', gaps };
+  if (newest.length === 0) return { found: false, reason: 'unrelated', datesMoved: [], gaps };
 
+  let unreadable = false;
   const points: Array<HistoryPoint & { readFrom: HistoryPoint }> = [];
   for (const { graphId, version } of newest) {
     const readFrom = await history.readableAt({ graphId, version });
-    if (!readFrom) return { found: false, reason: 'unreadable', gaps };
-    points.push({ graphId, version, readFrom });
+    unreadable ||= !readFrom;
+    points.push({ graphId, version, readFrom: readFrom ?? { graphId, version } });
   }
+  const datesMoved: Array<'target' | 'source'> = [];
+  let bothMoved: { from: DateMoves; to: DateMoves } | null = null;
+  if (await history.anyMoved()) {
+    const [ofTargets, ofSources] = [await history.movesOf(target), await history.movesOf(source)];
+    if (!movedAlike(ofTargets, ofSources)) {
+      for (const [side, head] of [['target', target] as const, ['source', source] as const]) {
+        for (const base of points) {
+          if (!datesMoved.includes(side) && (await history.movedSince(base, head))) datesMoved.push(side);
+        }
+      }
+    } else if (points.length === 1) {
+      const from = await history.movesOf(points[0]);
+      if (!movedAlike(from, ofTargets)) bothMoved = { from, to: ofTargets };
+    }
+  }
+  if (unreadable) return { found: false, reason: 'unreadable', datesMoved, gaps };
   return {
     found: true,
     points,
     upToDate: await history.isIn(ofTarget, source),
     lines: { target: await history.lineBack(target), source: await history.lineBack(source) },
+    bothMoved,
+    datesMoved,
     gaps,
   };
 }

@@ -7,6 +7,7 @@
 import { type GraphCalendar, normalizeCalendar, storedCalendar } from '../calendar'
 import { daysFromCivil } from '../gregorian'
 import { SHORT_MONTHS } from '../years'
+import { sameNameKey } from '../text'
 import {
   type CalendarDefinition,
   DEFAULT_NOTATION,
@@ -143,18 +144,81 @@ function canonicalText(set: WorldCalendarSet | null): string {
   })
 }
 
+/** A calendar set as {@link sameCalendarSet} compares it: whatever form it is stored in, one text for one meaning. */
+function comparedText(value: unknown): string | undefined {
+  // A set is compared as it is (checking it again is the costly part); the earlier form, as the set it stands for.
+  if (!isCalendarSet(value)) return canonicalText(storedCalendarSet(value))
+  try {
+    return canonicalText(trimCalendarSet(value as WorldCalendarSet))
+  } catch {
+    return canonicalText(value as WorldCalendarSet)
+  }
+}
+
 /** Two calendars (in either stored form, or none) that say the same of every position. */
 export function sameCalendarSet(a: unknown, b: unknown): boolean {
-  // A set is compared as it is (checking it again is the costly part); the earlier form, as the set it stands for.
-  const asSet = (value: unknown) => {
-    if (!isCalendarSet(value)) return storedCalendarSet(value)
-    try {
-      return trimCalendarSet(value as WorldCalendarSet)
-    } catch {
-      return value as WorldCalendarSet
-    }
+  return comparedText(a) === comparedText(b)
+}
+
+/** Every name a year can be written with in a set, and the axis years it counts from: `calendar`, then `from`. */
+function eraNames(set: WorldCalendarSet): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const { id, epoch, eras, beforeEra } of set.calendars) {
+    const listed = eras && eras.length > 0 ? eras : [{ label: '', from: 1 }]
+    const add = (label: string, from: string): void => void names.set(sameNameKey(label), `${id} ${epoch} ${from}`)
+    for (const { label, from } of listed) add(label, String(from))
+    add(beforeEra ?? `before ${listed[0]!.label}`, `before ${listed[0]!.from}`)
   }
-  return canonicalText(asSet(a)) === canonicalText(asSet(b))
+  return names
+}
+
+/**
+ * Whether a date of one set still says the same in the other: each has the
+ * same calendars, laid out alike on the timeline (the day, the months and leap
+ * years, the first year, the hours), and a month or an era both name is the
+ * same one. Only names, the notation, the week or the calendar shown first
+ * can then differ, so a moment read off a date with one of them is that date
+ * in the other. Neither having a calendar is agreeing too.
+ */
+export function calendarsAgree(a: WorldCalendarSet | null, b: WorldCalendarSet | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.dayLength !== b.dayLength || a.calendars.length !== b.calendars.length) return false
+  for (const one of a.calendars) {
+    const other = b.calendars.find(({ id }) => id === one.id)
+    if (!other || other.epoch !== one.epoch || other.parts.length !== one.parts.length) return false
+    const layout = ({ parts, leapRules, time }: CalendarDefinition): string =>
+      JSON.stringify([
+        parts.map(({ days }) => days),
+        (leapRules ?? []).map(({ every, offset, part, days }) => [every, offset ?? 0, part, days]),
+        { ...DEFAULT_TIME, ...time },
+      ])
+    if (layout(one) !== layout(other)) return false
+    const places = new Map(other.parts.map(({ name }, index) => [sameNameKey(name), index]))
+    if (one.parts.some(({ name }, index) => (places.get(sameNameKey(name)) ?? index) !== index)) return false
+  }
+  const others = eraNames(b)
+  return [...eraNames(a)].every(([label, from]) => (others.get(label) ?? from) === from)
+}
+
+/**
+ * A short name for what a graph's calendars say (`gregorian` for none), the
+ * same for two that {@link sameCalendarSet} takes for one. A client sends it
+ * with a date it read as a person wrote it, so that the server can tell
+ * whether the graph still has the calendars the date was read with.
+ */
+export function calendarStamp(calendars: unknown): string {
+  const text = comparedText(calendars)
+  if (text === undefined || text === 'null') return 'gregorian'
+  // cyrb53: 53 bits are plenty to tell a graph's calendars from its earlier ones.
+  let [low, high] = [0xdeadbeef, 0x41c6ce57]
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    low = Math.imul(low ^ code, 2654435761)
+    high = Math.imul(high ^ code, 1597334677)
+  }
+  low = Math.imul(low ^ (low >>> 16), 2246822507) ^ Math.imul(high ^ (high >>> 13), 3266489909)
+  high = Math.imul(high ^ (high >>> 16), 2246822507) ^ Math.imul(low ^ (low >>> 13), 3266489909)
+  return (4294967296 * (2097151 & high) + (low >>> 0)).toString(36)
 }
 
 /**

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CounterfactualTimelineCanvas } from './CounterfactualTimelineCanvas'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { Event, GraphCalendar } from '@/types'
-import { legacyCalendarSet } from '@althistory/calendar'
+import { type WorldCalendarSet, legacyCalendarSet, readWorldTimestamp } from '@althistory/calendar'
 
 const AR: GraphCalendar = legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
 
@@ -60,6 +60,36 @@ describe('CounterfactualTimelineCanvas in world calendars', () => {
     expect(axisText(container)).not.toMatch(/\bAR\b/)
     expect(screen.getByLabelText(/The Charter, .*Mar 4, 844 AR \(Earth lane\)/)).toBeInTheDocument()
     expect(screen.getByLabelText(/The Charter, .*Mar 4, 1843 \(Branch lane\)/)).toBeInTheDocument()
+  })
+
+  it('draws the same dates under each other when the branch was given another calendar and kept them (#177, L1)', () => {
+    const world = (dayLength: number): WorldCalendarSet => ({
+      version: 2,
+      dayLength,
+      primary: 'vael',
+      calendars: [{ id: 'vael', name: 'the Reckoning', parts: ['Lowtide', 'Greywater', 'Thaw'].map((name) => ({ name, days: 30 })), epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+    })
+    const [long, short] = [world(108_000), world(86_400)]
+    const dated = (set: WorldCalendarSet) =>
+      [100, 110, 120].map((year) => event(`e${year}`, `Year ${year}`, readWorldTimestamp(set, `Thaw 4, ${year} AR`)!.iso))
+    const { container } = render(
+      <CounterfactualTimelineCanvas
+        baselineName="Earth"
+        counterfactualName="Branch"
+        baselineEvents={dated(long)}
+        counterfactualEvents={dated(short)}
+        baselineCalendar={long}
+        counterfactualCalendar={short}
+      />
+    )
+    const xOf = (lane: string) => {
+      const mark = screen.getByLabelText(new RegExp(`Year 110, .*Thaw 4, 110 AR \\(${lane} lane\\)`))
+      const at = (name: string) => mark.getAttribute(name) ?? mark.querySelector(`[${name}]`)?.getAttribute(name)
+      return at('cx') ?? at('transform') ?? at('x')
+    }
+    expect(xOf('Earth')).toBeTruthy()
+    expect(Number.parseFloat(xOf('Branch')!.replace(/^[^\d-]*/, ''))).toBe(Number.parseFloat(xOf('Earth')!.replace(/^[^\d-]*/, '')))
+    expect(axisText(container)).toMatch(/\bAR\b/)
   })
 
   it("falls back to the open graph's calendar when none is given", () => {

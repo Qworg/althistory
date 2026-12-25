@@ -6,6 +6,8 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState, useEffect } from 'react'
+import { calendarStamp } from '@althistory/calendar'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { apiClient, type TransferProgress } from '@/services/api'
 import {
   ExportJob,
@@ -22,7 +24,9 @@ export const exportKeys = {
   jobsList: (filters?: { status?: string }) => [...exportKeys.jobs(), filters] as const,
   job: (id: string) => [...exportKeys.jobs(), id] as const,
   stats: () => [...exportKeys.all, 'stats'] as const,
-  count: (graphId: string, filters: ExportFilters | 'all' | null) => [...exportKeys.all, 'count', graphId, filters] as const,
+  /** `calendar` names the graph's calendars: a change of them can move its dates in or out of a range. */
+  count: (graphId: string, filters: ExportFilters | 'all' | null, calendar: string) =>
+    [...exportKeys.all, 'count', graphId, filters, calendar] as const,
 }
 
 /**
@@ -160,8 +164,9 @@ export function useSyncDocument() {
  * changed since.
  */
 export function useExportCount(graphId: string | null, filters: ExportFilters | 'all' | null) {
+  const calendar = calendarStamp(useWorldCalendarStore(({ set }) => set))
   return useQuery({
-    queryKey: exportKeys.count(graphId ?? '', filters),
+    queryKey: exportKeys.count(graphId ?? '', filters, calendar),
     queryFn: ({ signal }) => 
       apiClient.export.count(filters === 'all' ? { graphId: graphId!, scope: 'full' } : { graphId: graphId!, scope: 'filtered', filters: filters! }, signal),
     enabled: graphId !== null && filters !== null,

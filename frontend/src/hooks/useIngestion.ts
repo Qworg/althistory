@@ -6,7 +6,7 @@
  * hooks are mutations, not jobs to poll.
  */
 
-import { useMutation, UseMutationOptions } from '@tanstack/react-query'
+import { useMutation, useQuery, UseMutationOptions } from '@tanstack/react-query'
 import { apiClient, APIError } from '@/services/api'
 import type {
   IngestResponse,
@@ -60,6 +60,20 @@ export function useApproveIngestion(
     mutationFn: ({ jobId, request }: ApproveIngestionArgs) =>
       apiClient.ingest.approve(jobId, request),
     ...options,
+  })
+}
+
+/**
+ * The review `jobId` again, for a graph given other calendars (`calendar`,
+ * their stamp) since it was extracted; nothing is asked while that is null.
+ */
+export function useReviewDatedAgain(jobId: string | null, graphId: string | null | undefined, calendar: string | null) {
+  return useQuery({
+    queryKey: ['ingestion', 'preview', jobId, graphId, calendar],
+    queryFn: () => apiClient.ingest.preview(jobId!, graphId!),
+    enabled: Boolean(jobId && graphId && calendar),
+    // It holds pasted text: not kept once the review is closed.
+    gcTime: 0,
   })
 }
 

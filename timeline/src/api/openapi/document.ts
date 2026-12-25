@@ -56,6 +56,24 @@ const GRAPH_HEADER_PARAMETER = {
     'a graph that does not exist is a 404, and one a copy is still filling is a 409.',
 };
 
+/** The header that says what calendars a write's dates were read with. */
+const CALENDAR_HEADER_PARAMETER = {
+  name: 'X-Graph-Calendar',
+  in: 'header',
+  required: false,
+  schema: { type: 'string' },
+  description:
+    'For a body that gives a date as ISO 8601: the stamp of the calendars it was read with (`calendarStamp` of ' +
+    '`@althistory/calendar`; `gregorian` for a graph without a world). When the graph has others now, the write is ' +
+    'refused (409 `CALENDAR_CHANGED`) rather than landing on another date.',
+};
+
+/** What a write that gives a date answers when the graph's calendars are not those it was read with. */
+const CALENDAR_CHANGED_RESPONSE =
+  "`CALENDAR_CHANGED`: the graph's calendars changed while the write waited its turn, or are not the ones " +
+  '`X-Graph-Calendar` names, and the body gives a date as ISO 8601. Nothing was saved. Otherwise, the operation ' +
+  'conflicts with the current state.';
+
 /**
  * The error responses a route can answer with.
  *
@@ -65,7 +83,7 @@ const GRAPH_HEADER_PARAMETER = {
 const ERROR_RESPONSES: Record<string, string> = {
   400: 'The request was malformed or failed validation.',
   404: 'The graph, entity or job does not exist.',
-  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a merge `MERGE_TIMEOUT_MS`, 60 seconds). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
+  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a change of calendar or a rollback `CALENDAR_TIMEOUT_MS` and for a merge `MERGE_TIMEOUT_MS`, 60 seconds each). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
 };
@@ -336,7 +354,76 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         nullable: true,
         oneOf: [{ $ref: '#/components/schemas/WorldCalendarSet' }, { $ref: '#/components/schemas/SimpleCalendar' }],
       },
+      dryRun: {
+        type: 'boolean',
+        description:
+          'With `calendar`: answer what it would do to the dates (`calendarChange`, beside the unchanged graph in `data`) and change nothing.',
+      },
+      keepDates: {
+        type: 'string',
+        enum: ['moments', 'written'],
+        default: 'moments',
+        description:
+          'With `calendar`: `moments` keeps every event where it is on the timeline, so its date may read differently; `written` keeps the dates as they read, moving the events and arcs, and is refused where that is not possible.',
+      },
+      confirmDateChanges: {
+        type: 'boolean',
+        description:
+          'With `calendar`: that dates may read differently. Without it a change that keeps the moments is refused (409) when any date would.',
+      },
     },
+  },
+  CalendarChange: {
+    type: 'object',
+    description: "What a new calendar does to a graph's dates.",
+    properties: {
+      dates: { type: 'integer', description: 'The dates the graph has: one of an event, two of an arc.' },
+      changed: { type: 'integer', description: 'How many would read differently, the moments kept.' },
+      events: { type: 'integer', description: 'The events they belong to.' },
+      arcs: { type: 'integer', description: 'The arcs they belong to.' },
+      examples: {
+        type: 'array',
+        maxItems: 5,
+        items: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['event', 'arc'] },
+            id: { type: 'string' },
+            name: { type: 'string', description: "An event's description, an arc's name." },
+            field: { type: 'string', enum: ['timestamp', 'start_time', 'end_time'] },
+            before: { type: 'string', description: 'The date as it reads now.' },
+            after: { type: 'string', description: 'The date as the new calendar writes the same moment.' },
+          },
+          required: ['type', 'id', 'name', 'field', 'before', 'after'],
+        },
+      },
+      writtenDates: {
+        type: 'object',
+        description: 'The other choice, `keepDates: "written"`.',
+        properties: {
+          possible: { type: 'boolean' },
+          moved: { type: 'integer', description: 'How many dates would move on the timeline.' },
+          problemCount: { type: 'integer' },
+          problems: {
+            type: 'array',
+            maxItems: 5,
+            description:
+              'Why it is not possible: a date the new calendar lacks, a cause that would come after its effect, an arc that would end before it starts, an event or an arc that would leave its arc.',
+            items: {
+              type: 'object',
+              properties: {
+                type: { type: 'string', enum: ['event', 'arc', 'link'] },
+                id: { type: 'string' },
+                message: { type: 'string' },
+              },
+              required: ['type', 'id', 'message'],
+            },
+          },
+        },
+        required: ['possible', 'moved', 'problemCount', 'problems'],
+      },
+    },
+    required: ['dates', 'changed', 'events', 'arcs', 'examples', 'writtenDates'],
   },
   BranchGraphRequest: {
     type: 'object',
@@ -446,6 +533,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       label: { type: 'string', description: 'A name the author gave this version.' },
       timestamp: { type: 'string', format: 'date-time' },
       userId: { type: 'string' },
+      calendarChange: {
+        type: 'object',
+        description: "Set when the version changed the graph's calendars; null for none.",
+        properties: {
+          before: { type: 'object', nullable: true },
+          after: { type: 'object', nullable: true },
+        },
+      },
     },
     required: ['version', 'operation', 'timestamp'],
   },
@@ -502,6 +597,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       arcs: { type: 'array', items: { type: 'object' } },
       relationships: { type: 'array', items: { type: 'object' } },
       pressures: { type: 'array', items: { type: 'object' } },
+      calendar: {
+        ...WORLD_CALENDAR_SET_SCHEMA,
+        nullable: true,
+        description: 'The world calendars the graph had at that version, which its dates are in; null for none.',
+      },
     },
   },
   MergeRequest: {
@@ -1389,6 +1489,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
               scope: { type: 'string', enum: ['full', 'filtered'] },
               format: { type: 'string', enum: ['json', 'readable', 'html'] },
               filters: { type: 'object', description: 'What a `filtered` export was asked for.' },
+              calendar: {
+                type: 'object',
+                nullable: true,
+                description: "With `filters`: the calendars of the file's dates, null for none.",
+              },
               counts: { $ref: '#/components/schemas/ExportCounts' },
               size: { type: 'integer', description: 'The size of the file, in bytes.' },
               adjustments: {
@@ -2704,6 +2809,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
     if (spec.graphScoped) {
       parameters.push(GRAPH_HEADER_PARAMETER);
     }
+    if (spec.givesDates) parameters.push(CALENDAR_HEADER_PARAMETER);
     if (spec.graphScoped && spec.headers?.some((header) => header.name.toLowerCase() === 'x-graph-id')) {
       throw new Error(`${key} declares X-Graph-Id twice: as graphScoped and in its headers`);
     }
@@ -2745,6 +2851,7 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         ...((spec.graphScoped && route.method.toLowerCase() !== 'get') || spec.waitsForGraph
           ? { 503: errorResponse(GRAPH_BUSY_RESPONSE) }
           : {}),
+        ...(spec.givesDates ? { 409: errorResponse(CALENDAR_CHANGED_RESPONSE) } : {}),
         ...Object.fromEntries(
           Object.entries(spec.responses ?? {}).map(([code, description]) => [code, { description }])
         ),

@@ -216,6 +216,33 @@ describe("SimulationService steps in the graph's own calendar (#93)", () => {
     expect(result.stepDurationMs).toBe(365 * 30 * 3600 * 1000);
   });
 
+  it("writes the pressure's dates in the world's calendar, names and eras as they are (#177)", async () => {
+    const run = async (calendar: WorldCalendarSet | null, at: Date, stepped: object) => {
+      const base = makeHarness([
+        makeEvent({ id: 'a', timestamp: at, description: 'Salt tax raised', actor: 'Vael', target: 'Merchants' }),
+        makeEvent({ id: 'b', timestamp: at, description: 'Tax protest', actor: 'Vael', target: 'Merchants' }),
+      ]);
+      const { graphScopedRepositories } = base.service as unknown as {
+        graphScopedRepositories: SimulationServiceDependencies['graphScopedRepositories'];
+      };
+      const service = new SimulationService({
+        inferenceService: new InferenceService(),
+        validationService: new ValidationService(),
+        graphScopedRepositories,
+        graphCalendar: async () => calendar,
+      });
+      const { events } = await service.preview({ graphId: 'g1', steps: 1, domain: 'economic', ...stepped });
+      return events[0]!.metadata?.pressureNote;
+    };
+    // Whether the hop is stepped in the calendar or is a fixed span.
+    for (const stepped of [{}, { stepDurationMs: 86_400_000 }]) {
+      expect(await run(VAEL, inVael(312, 2, 4), stepped)).toContain(
+        'Economic pressure detected in cluster on Thaw 4, 312 AR'
+      );
+    }
+    expect(await run(null, new Date('-000043-03-15T00:00:00Z'), {})).toContain('in cluster on Mar 15, 44 BC');
+  });
+
   it("steps the world's months, past its festival days, keeping the day", async () => {
     const result = await inWorld(VAEL, inVael(312, 10, 30)).preview({
       graphId: 'g1',
