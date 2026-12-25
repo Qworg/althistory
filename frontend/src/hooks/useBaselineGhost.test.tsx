@@ -120,7 +120,7 @@ describe('useBaselineGhost', () => {
     })
 
     it('takes the divergence from the branch\'s own changes, not from what the baseline gained since', async () => {
-      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue(shared)
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: [] })
       const { result } = renderHook(() => useBaselineGhost([...shared, declaration]), { wrapper })
 
       await waitFor(() => expect(result.current.pointOfDivergence).not.toBeNull())
@@ -128,6 +128,15 @@ describe('useBaselineGhost', () => {
       expect(result.current.pointOfDivergence?.event?.id).toBe('declaration')
       // The ghost still draws the baseline as it is now.
       expect(result.current.ghost?.events).toEqual([ides, ...shared])
+    })
+
+    it('does not take an event the server could not read at the branch point for one the branch added', async () => {
+      const early = event('early', '1700-01-01T00:00:00Z')
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: shared, unreadable: ['early', 'gone'] })
+      const { result } = renderHook(() => useBaselineGhost([early, ...shared, declaration]), { wrapper })
+
+      await waitFor(() => expect(result.current.unreadableAtStart).toBe(2))
+      expect(result.current.pointOfDivergence?.event?.id).toBe('declaration')
     })
 
     it('falls back to the baseline as it is now when the branch point cannot be read', async () => {

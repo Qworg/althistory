@@ -38,6 +38,8 @@ export interface BranchDivergence {
   date: Date | null
   /** The point of divergence the date is of (its event says how precisely the date is known). */
   point: PointOfDivergence | null
+  /** How many events of the version it started from could not be read, and so are not compared. */
+  unreadableAtStart: number
 }
 
 export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDivergence[] {
@@ -80,13 +82,16 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
       branches.map((branch, index) => {
         const events = results[index]?.data
         const start = starts[index]
-        const base = start ? divergenceBase(branchPointOf(branch), start, baselineEvents) : baselineEvents
+        const { events: base, unreadable: unreadableAtStart } = start
+          ? divergenceBase(branchPointOf(branch), start, baselineEvents, events ?? [])
+          : { events: baselineEvents, unreadable: 0 }
         const point = events && base ? analyzeEventDivergence([...base], events).metrics.pointOfDivergence : null
         return {
           branch,
           label: active ? branchLabel(branch, active) : branch.name,
           date: point ? toInstant(point.timestamp) : null,
           point,
+          unreadableAtStart,
         }
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dataKey stands for `results`

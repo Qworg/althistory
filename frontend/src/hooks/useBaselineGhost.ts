@@ -59,6 +59,8 @@ export interface BaselineGhostState {
   baselineEvents: Event[]
   /** The earliest point where the branch departs from its baseline. */
   pointOfDivergence: PointOfDivergence | null
+  /** How many events of the version it started from could not be read, and so are not compared. */
+  unreadableAtStart: number
   /** The Timeline's `ghost` prop, or undefined when there is nothing to draw. */
   ghost: TimelineGhost | undefined
 }
@@ -84,7 +86,12 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
     ...branchStartQuery(parentId ?? '', branchPoint ?? 0),
     enabled: !!parentId && branchPoint !== null,
   })
-  const base = divergenceBase(branchPoint, start, baselineEvents)
+  const startData = start.data
+  const startFailed = start.isError
+  const { events: base, unreadable: unreadableAtStart } = useMemo(
+    () => divergenceBase(branchPoint, { data: startData, isError: startFailed }, baselineEvents, branchEvents),
+    [branchPoint, startData, startFailed, baselineEvents, branchEvents]
+  )
 
   const pointOfDivergence = useMemo(() => {
     if (!parentId || !base) return null
@@ -107,6 +114,7 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
     baseline: parentId ? baseline ?? null : null,
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,
+    unreadableAtStart,
     ghost,
   }
 }

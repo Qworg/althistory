@@ -220,7 +220,7 @@ describe('ExportService', () => {
         version: 5,
       });
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5, { strict: true });
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 5, { unreadable: [] });
       // The label names the version the data came from, not the metadata
       // counter that `createMockGraph` carries (1).
       expect(result.export.metadata.graphVersion).toBe(5);
@@ -1396,7 +1396,20 @@ describe('ExportService', () => {
       // on one; the relationship is dropped because its effect event was. The
       // point is that this is the filtered tree (1), not the metadata total (20).
       expect(count).toBe(1);
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', undefined, { strict: true });
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', undefined, { unreadable: [] });
+    });
+
+    it('fails when the graph is gone by the time it is read, rather than calling every record damaged', async () => {
+      mockGraphRepository.findById.mockResolvedValueOnce(createMockGraph()).mockResolvedValue(null);
+      mockGraphRepository.checkout.mockImplementation(
+        async (_id: string, _version: number, { unreadable }: { unreadable: unknown[] }) => {
+          unreadable.push({ type: 'event', id: 'e1' });
+          return { events: {}, arcs: {}, relationships: {}, pressures: {} };
+        }
+      );
+      await expect(
+        exportService.exportToFile({ graphId: 'graph_123', scope: 'full', includeProvenance: false })
+      ).rejects.toThrow('Graph not found: graph_123');
     });
 
     it('should require an async job above the configured threshold', async () => {

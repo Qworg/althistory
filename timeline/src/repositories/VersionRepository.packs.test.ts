@@ -1,9 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as v8 from 'v8';
 import * as vm from 'vm';
+import { openPack, readPackEnvelope, treeOfPack } from './treeStorage';
 import { VersionRepository } from './VersionRepository';
 
 /**
@@ -73,9 +75,26 @@ describe('VersionRepository pack lookups', () => {
     expect(packReads(readFile)).toBe(0);
   });
 
-  it('reads a long history holding one pack at a time, and keeps none of their trees', async () => {
-    const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
+  it('reads a long history without opening the trees of any pack', async () => {
+    const parse = vi.spyOn(JSON, 'parse');
+    const history = await repository.getVersionHistory('g1', Number.MAX_SAFE_INTEGER, 0);
+    expect(history.versions).toHaveLength(16);
+    expect(parse.mock.results.some(({ value }) => value && typeof value === 'object' && 'trees' in value)).toBe(false);
+  });
+
+  it('reads a long history of older packs holding one at a time, and keeps none of their trees', async () => {
+    const packsDir = path.join(dir, 'graphs', 'g1', 'packs');
+    const packs = await fs.promises.readdir(packsDir);
     expect(packs.length).toBeGreaterThan(2);
+    // As a release from before packs were compressed wrote them.
+    for (const file of packs) {
+      const envelope = readPackEnvelope(await fs.promises.readFile(path.join(packsDir, file), 'utf-8'));
+      const content = await openPack(envelope);
+      const { versionRange, versions } = envelope;
+      const trees = Object.fromEntries(Object.keys(content.trees).map((hash) => [hash, treeOfPack(content, hash)]));
+      const old = { id: file, createdAt: '', versionRange, objects: content.objects, trees, versions };
+      await fs.promises.writeFile(path.join(packsDir, file), JSON.stringify(old));
+    }
     v8.setFlagsFromString('--expose_gc');
     const collect = vm.runInNewContext('gc') as () => void;
 
@@ -116,13 +135,14 @@ describe('VersionRepository pack lookups', () => {
   });
 
   it('reads a pack written after the index was made', async () => {
-    const missing = 'e'.repeat(64);
+    const late = { type: 'event', data: { id: 'late' } };
+    const missing = crypto.createHash('sha256').update(JSON.stringify(late)).digest('hex');
     await repository.getObject('g1', missing);
     const pack = {
       id: 'late',
       createdAt: new Date().toISOString(),
       versionRange: { start: 0, end: 0 },
-      objects: { [missing]: { type: 'event', data: { id: 'late' } } },
+      objects: { [missing]: late },
       trees: {},
       versions: [],
     };

@@ -28,6 +28,7 @@ import type { ResolvedGraphData } from '@/repositories/VersionRepository';
 import type { GraphScopedRepositories } from '@/container';
 import type { StoredCausalRelationship } from './CausalService';
 import type { ReplacedReason } from './ChangeFeedService';
+import type { UnreadableRecord } from '@/models/Graph';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
@@ -47,8 +48,8 @@ export const MAX_REBUILD_ATTEMPTS = 5;
 
 export interface LiveStoreSyncConfig {
   /** The version head of a graph. */
-  /** The head. `missing` collects the entries whose object cannot be read (they are left out). */
-  checkout(graphId: string, options?: { missing?: Array<{ type: string; id: string }> }): Promise<ResolvedGraphData>;
+  /** The head. `unreadable` collects the entries whose object cannot be read (they are left out). */
+  checkout(graphId: string, options?: { unreadable?: UnreadableRecord[] }): Promise<ResolvedGraphData>;
   /** Repositories bound to one graph's live store. */
   scopedRepositories(graphId: string): Promise<GraphScopedRepositories>;
   /** Remove every live entity of one graph (and nothing of any other graph). */
@@ -390,14 +391,14 @@ export class LiveStoreSyncService {
     reason: ReplacedReason,
     control?: MaterializeControl
   ): Promise<MaterializeResult> {
-    const missing: Array<{ type: string; id: string }> = [];
-    const tree = await this.config.checkout(graphId, { missing });
+    const unreadable: UnreadableRecord[] = [];
+    const tree = await this.config.checkout(graphId, { unreadable });
     const { eventRepository, arcRepository, causalService } = await this.config.scopedRepositories(graphId);
     await this.config.clearLiveStore(graphId);
 
     const result: MaterializeResult = { events: 0, arcs: 0, relationships: 0, skipped: [], warnings: [] };
     // An entity the head names whose stored object cannot be read is reported, never dropped in silence.
-    for (const { type, id } of missing) {
+    for (const { type, id } of unreadable) {
       if (type === 'event' || type === 'arc' || type === 'relationship') {
         result.skipped.push({ type, id, reason: 'its object in the version store cannot be read' });
       }

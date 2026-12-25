@@ -2,13 +2,16 @@
  * Graph Service for business logic around multi-graph management
  */
 
-import { assertSafeGraphId } from '../utils/GraphContextStore';
+import { assertSafeGraphId, GRAPHS_LIVE_DIRECTORY } from '../utils/GraphContextStore';
+import { syncedSidecarPath } from '../utils/LocalGraphStore';
 import {
   Graph,
   IGraph,
+  UnreadableRecord,
   CreateGraphRequest,
   UpdateGraphRequest,
   BranchGraphRequest,
+  GraphStorage,
   MergeGraphRequest,
   MergeChange,
   MergeConflict,
@@ -19,7 +22,6 @@ import {
   MergeWarning,
   VersionRef,
   VersionOperation,
-  EntityType,
   ManualResolution,
   findInvalidManualResolutions,
   isManualResolution,
@@ -1245,12 +1247,12 @@ export class GraphService {
   async getGraphData(
     graphId: string,
     version?: number
-  ): Promise<ResolvedGraphData & { unreadable: Array<{ type: EntityType; id: string }> }> {
+  ): Promise<ResolvedGraphData & { unreadable: UnreadableRecord[] }> {
     assertSafeGraphId(graphId);
     return withGraphRead(graphId, 'read', async () => {
       await this.usableGraph(graphId);
-      const unreadable: Array<{ type: EntityType; id: string }> = [];
-      const data = await this.graphRepository.checkout(graphId, version, { missing: unreadable });
+      const unreadable: UnreadableRecord[] = [];
+      const data = await this.graphRepository.checkout(graphId, version, { unreadable });
       return { ...data, unreadable };
     });
   }
@@ -1279,6 +1281,14 @@ export class GraphService {
     await this.usableGraph(graphId);
 
     return this.graphRepository.gc(graphId);
+  }
+
+  /** What a graph takes on disk. */
+  async getStorage(graphId: string): Promise<GraphStorage> {
+    await this.usableGraph(graphId);
+
+    const live = `${GRAPHS_LIVE_DIRECTORY}/${graphId}.json`;
+    return this.graphRepository.getStorage(graphId, [live, syncedSidecarPath(live)]);
   }
 
   // Private helper methods

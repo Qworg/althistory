@@ -449,6 +449,45 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['version', 'operation', 'timestamp'],
   },
+  StorageUse: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: { type: 'integer', description: 'The space the files take on disk, in bytes (whole blocks).' },
+    },
+    required: ['files', 'bytes'],
+  },
+  GraphStorage: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: {
+        type: 'integer',
+        description: 'The space all of it takes on disk, in bytes. Backups and export files are not counted.',
+      },
+      sharedBytes: {
+        type: 'integer',
+        description:
+          'How much of `bytes` is in files with other hard links: those a branch shares with its original, or a ' +
+          'backup made of links. Adding up several graphs counts these more than once, and deleting this graph does ' +
+          'not free them while the other links are there.',
+      },
+      parts: {
+        type: 'object',
+        properties: {
+          objects: { $ref: '#/components/schemas/StorageUse' },
+          versions: { $ref: '#/components/schemas/StorageUse' },
+          packs: { $ref: '#/components/schemas/StorageUse' },
+          live: { $ref: '#/components/schemas/StorageUse' },
+          other: { $ref: '#/components/schemas/StorageUse' },
+        },
+        description:
+          '`objects`: the records, and the trees of recent versions. `versions`: the recent versions. `packs`: older ' +
+          'versions, compressed. `live`: the graph as it is now (local mode). `other`: its metadata.',
+      },
+    },
+    required: ['files', 'bytes', 'sharedBytes', 'parts'],
+  },
   VersionLabelRequest: {
     type: 'object',
     properties: {

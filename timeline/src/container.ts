@@ -587,7 +587,7 @@ export class Container implements ServiceContainer {
           this.graphRepository.checkout(
             graphId,
             undefined,
-            options?.missing ? { missing: options.missing as never } : {}
+            options?.unreadable ? { unreadable: options.unreadable } : {}
           ),
         scopedRepositories: (graphId) => this.graphScopedRepositories(graphId),
         clearLiveStore: (graphId) => this.clearLiveStore(graphId),
