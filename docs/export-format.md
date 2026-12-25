@@ -296,8 +296,9 @@ filters would take one is not known.
 The export says so when it is made: in the app under the download, on the CLI's
 stderr (and as `adjustments` in its answer), and as `summary.adjustments` of an
 export job. `POST /api/export/count` and a job's `summary.counts` have an
-`unreadable` too, when there are any. An import of the document names each entry in its warnings
-(`EXPORT_ADJUSTED`), and the originals are not imported: keep the file, which is
+`unreadable` too, when there are any. An import of the document names each entry in its warnings:
+`EXPORT_UNREADABLE` for a record that could not be read, `EXPORT_ADJUSTED` for
+every other. The originals of those are not imported: keep the file, which is
 the only place that has them, or correct the graph and export it again.
 `GET /api/temporal/constraints` names the same records in the graph itself.
 

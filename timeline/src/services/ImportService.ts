@@ -150,6 +150,8 @@ export type ImportWarningCode =
   | 'PRESSURE_LEFT_OUT'
   | 'ARC_LEFT_OUT'
   | 'EXPORT_ADJUSTED'
+  /** The export could not read these records, so the file does not have them. */
+  | 'EXPORT_UNREADABLE'
   | 'REFERENCE_NOT_FOUND'
   | 'ALREADY_IN_GRAPH'
   | 'LIVE_STORE_NOT_REBUILT';
@@ -816,8 +818,7 @@ export class ImportService {
 
     // Validate metadata
     this.validateMetadata(importData.metadata, errors, warnings);
-    for (const warning of adjustmentWarnings(importData.metadata))
-      warnings.push({ ...warning, code: 'EXPORT_ADJUSTED' });
+    warnings.push(...adjustmentWarnings(importData.metadata));
 
     // Validate data section
     if (!importData.data || typeof importData.data !== 'object') {

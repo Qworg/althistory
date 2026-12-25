@@ -101,15 +101,16 @@ describe('problemKinds', () => {
   })
 
   it('tells what an export changed from what it could not read (#171)', () => {
-    const at = (path: string, message: string) => ({ code: 'EXPORT_ADJUSTED', path: `$.metadata.adjustments${path}`, message })
-    const lost = 'The export left out event "event_9": The event event_9 could not be read: its file is damaged or missing'
-    const link = 'The export left out relationship "r": Link r names the event event_9, which could not be read'
+    const at = (path: string, message: string, code = 'EXPORT_ADJUSTED') => ({ code, path: `$.metadata.adjustments${path}`, message })
+    // The code tells them apart: the words of a reason may be anything.
+    const lost = 'The export left out event "event_9": It is gone'
+    const link = 'The export left out relationship "r": The event event_9 could not be read: its file is damaged or missing'
     expect(
       problemKinds(
         [
-          at('', 'The export could not read 1 of the records of the graph this file came from, so the file does not have them. Look for them in an older export or a backup'),
+          at('', 'The export could not read 1 of the records of the graph this file came from, so the file does not have them. Look for them in an older export or a backup', 'EXPORT_UNREADABLE'),
           at('', 'The graph this file came from broke rules an import checks, so the export changed or left out 230 of its records. Keep the file: their originals are only in its metadata.adjustments'),
-          at('.leftOut[0]', lost),
+          at('.leftOut[0]', lost, 'EXPORT_UNREADABLE'),
           at('.leftOut[1]', link),
           at('', "And 130 more, listed in the file's metadata.adjustments"),
         ],

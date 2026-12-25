@@ -128,8 +128,8 @@ function placeOf(path: string): Place {
   return { section: section as Section, ...(found[2] ? { index: Number(found[2]) } : {}), field: found[3] ?? '' }
 }
 
-/** Of an `EXPORT_ADJUSTED` note: that the export could not read a record, and so could not keep it. */
-const isUnreadable = (message: string) => /could not (?:read \d+ of the|be read: its file)/.test(message)
+/** Of what the export changed or left out, and of what it could not read and so could not keep. */
+const OF_THE_EXPORT = new Set(['EXPORT_ADJUSTED', 'EXPORT_UNREADABLE'])
 
 /** Kinds said without their records: they are about the file. */
 const ABOUT_THE_FILE = new Set(['CHECKSUM_MISMATCH', 'MISSING_CHECKSUM', 'EMPTY_COLLECTION'])
@@ -153,7 +153,7 @@ function arcMisfit(text: string, n: number): string {
  * are one kind. Where it leaves one out, the problem's own message is shown.
  */
 function sentenceOf({ code, message }: ImportProblem, { section, index, field }: Place, n: number, settleable: boolean): string | undefined {
-  if (!section && !ABOUT_THE_FILE.has(code) && code !== 'EXPORT_ADJUSTED') return undefined
+  if (!section && !ABOUT_THE_FILE.has(code) && !OF_THE_EXPORT.has(code)) return undefined
   const count = section ? countNoun(n, NOUNS[section]) : ''
   // One code covers several faults; the names in a message could be any words.
   const text = message.replace(/"[^"]*"/g, '""')
@@ -234,11 +234,12 @@ function sentenceOf({ code, message }: ImportProblem, { section, index, field }:
       return `${count} ${be('names', 'name')} events or arcs that are skipped, and ${be('is', 'are')} left out or trimmed.`
     case 'ARC_LEFT_OUT':
       return `${count} ${be('names', 'name')} an arc the graph does not end up with, and ${be('comes', 'come')} in without it.`
-    case 'EXPORT_ADJUSTED': {
+    case 'EXPORT_ADJUSTED':
+    case 'EXPORT_UNREADABLE': {
       // The first of them says how many there are; the rest name each.
       const all = Number(/\b(\d+) of (?:its|the) records/.exec(message)?.[1] ?? NaN)
       const records = isNaN(all) ? 'some records' : countNoun(all, 'record')
-      return isUnreadable(message)
+      return code === 'EXPORT_UNREADABLE'
         ? `When this file was exported, ${records} of the graph could not be read, so the file does not have ${all === 1 ? 'it' : 'them'}. Look for ${all === 1 ? 'it' : 'them'} in an older export or a backup.`
         : `When this file was exported, ${records} that ${all === 1 ? 'breaks' : 'break'} the rules of an import ${all === 1 ? 'was' : 'were'} changed or left out. The file has each original.`
     }
@@ -259,13 +260,12 @@ export function problemKinds(problems: readonly ImportProblem[], names: RecordNa
     // A standard export has none: nothing to tell anyone.
     if (problem.code === 'MISSING_PROVENANCE') continue
     // That there are more of these is in the count of them all.
-    if (problem.code === 'EXPORT_ADJUSTED' && /^And \d/.test(problem.message)) continue
+    if (OF_THE_EXPORT.has(problem.code) && /^And \d/.test(problem.message)) continue
     const place = placeOf(problem.path)
     // Where no sentence covers it, only the same message about the same kind of record is the same kind.
-    const key =
-      problem.code === 'EXPORT_ADJUSTED'
-        ? `${problem.code}|${isUnreadable(problem.message)}`
-        : sentenceOf(problem, place, 1, settleable) ?? `${problem.code}|${place.section ?? ''}|${problem.message}`
+    const key = OF_THE_EXPORT.has(problem.code)
+      ? problem.code
+      : sentenceOf(problem, place, 1, settleable) ?? `${problem.code}|${place.section ?? ''}|${problem.message}`
     const kind = kinds.get(key)
     if (kind) kind.push({ problem, place })
     else kinds.set(key, [{ problem, place }])
@@ -284,8 +284,8 @@ export function problemKinds(problems: readonly ImportProblem[], names: RecordNa
     }
     const lines = ABOUT_THE_FILE.has(problem.code) || (problem.code === 'INVALID_TYPE' && place.index === undefined)
       ? []
-      : kind.filter(({ problem }) => problem.code !== 'EXPORT_ADJUSTED' || /\[\d+\]$/.test(problem.path)).map(({ problem: { code, message, path }, place: at }) => {
-          if (code === 'EXPORT_ADJUSTED') return withNames(message, names)
+      : kind.filter(({ problem }) => !OF_THE_EXPORT.has(problem.code) || /\[\d+\]$/.test(problem.path)).map(({ problem: { code, message, path }, place: at }) => {
+          if (OF_THE_EXPORT.has(code)) return withNames(message, names)
           const name = at.section && at.index !== undefined ? names.at(at.section, at.index) : undefined
           // The sentence says what is wrong with all of these: the record is what is left to say.
           if (name && (code === 'ORPHAN_REFERENCE' || code === 'MISSING_FIELD' || code === 'LINK_LEFT_OUT')) return name

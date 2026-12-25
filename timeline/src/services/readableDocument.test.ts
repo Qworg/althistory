@@ -228,7 +228,10 @@ Jan 1, 1834 to Dec 31, 1834
   });
 
   it('says what an export changed, and what could not be read', () => {
-    const adjusted = (counts: Raw) => markdown(file({}, { adjustments: { counts } }));
+    const adjusted = ({ unreadable = 0, ...counts }: Record<string, number>) => {
+      const leftOut = Array.from({ length: unreadable }, (_, i) => ({ type: 'event', id: `e-${i}`, record: null }));
+      return markdown(file({}, { adjustments: { counts: { ...counts, unreadable }, leftOut } }));
+    };
     expect(adjusted({ linksLeftOut: 2, unreadable: 1 })).toContain(
       '**This document is not complete.** 1 record of the graph could not be read'
     );
@@ -239,6 +242,8 @@ Jan 1, 1834 to Dec 31, 1834
     expect(adjusted({ linksLeftOut: 2, unreadable: 1 })).not.toContain('each original');
     expect(adjusted({ linksLeftOut: 2 })).toContain('Its JSON export has each original');
     expect(markdown(file({}))).not.toMatch(/not complete|differs/);
+    // The list says how many, not the number beside it.
+    expect(markdown(file({}, { adjustments: { counts: { unreadable: 99 }, leftOut: [] } }))).not.toContain('not complete');
   });
 
   it('names in the tables for a model what could not be read', () => {

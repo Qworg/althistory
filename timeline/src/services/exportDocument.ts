@@ -15,7 +15,7 @@
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import type { ExportFilters } from '@/models/AsyncJob';
-import type { ExportAdjustments } from './exportable';
+import { type ExportAdjustments, adjustmentCounts, isUnreadableEntry } from './exportable';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
 
 export interface ExportRelationship {
@@ -46,7 +46,7 @@ export interface ParsedExportDocument {
   exportedAt?: string;
   /** Set when the document is a part of its graph. */
   filters?: ExportFilters;
-  /** How it differs from the graph: `metadata.adjustments.counts`. */
+  /** How it differs from the graph: the counts of `metadata.adjustments`. */
   adjusted?: ExportAdjustments['counts'];
 }
 
@@ -176,9 +176,9 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
   }
 
   const adjustments = isRecord(metadata.adjustments) ? metadata.adjustments : {};
-  const adjusted = adjustments.counts;
+  const adjusted = adjustmentCounts(document);
   const unreadable = (Array.isArray(adjustments.leftOut) ? adjustments.leftOut : []).flatMap((entry: unknown) =>
-    isRecord(entry) && entry.record === null
+    isUnreadableEntry(entry)
       ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }]
       : []
   );
@@ -195,7 +195,7 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     sources: [...sources],
     exportedAt: readOptionalString(metadata.exportedAt),
     ...(isRecord(metadata.filters) ? { filters: metadata.filters } : {}),
-    ...(isRecord(adjusted) ? { adjusted } : {}),
+    ...(adjusted ? { adjusted } : {}),
     ...(storedCalendarSet(metadata.calendar) ? { calendar: storedCalendarSet(metadata.calendar)! } : {}),
   };
 }

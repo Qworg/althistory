@@ -9,7 +9,7 @@ import { ValidationErrorCLI } from '../utils/exitCodes';
 import { type ExportRelationship, parseExportDocument } from '@/services/exportDocument';
 import { contextMarkdown } from '@/services/graphMarkdown';
 import { renderReadable } from '@/services/readableDocument';
-import { type ExportAdjustments, adjustmentCounts, describeCounts, unreadableCount } from '@/services/exportable';
+import { type ExportAdjustments, adjustmentCounts, describeCounts } from '@/services/exportable';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat, ExportRelationship };
@@ -102,7 +102,7 @@ export async function exportResult(
 
 /** What the CLI says, on stderr, of an export that differs from its graph: what, how many, and what to do. */
 export function adjustmentNotice(counts: ExportAdjustments['counts'], format: ExportFormat): string {
-  const unreadable = unreadableCount(counts);
+  const { unreadable = 0 } = counts;
   const settled = describeCounts(counts);
   const lost =
     unreadable > 0
