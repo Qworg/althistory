@@ -1532,6 +1532,10 @@ class APIClient {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
                     await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
+                // An answer without a report says neither that the graphs merge cleanly nor that they were merged.
+                if (typeof response.data !== 'object' || response.data === null) {
+                    throw new APIError('The server’s answer was empty or could not be read', 0, 'EMPTY_ANSWER')
+                }
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,
