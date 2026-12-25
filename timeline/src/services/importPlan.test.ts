@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { type WorldCalendarSet, formatInWorld, toAxisTime } from '@althistory/calendar';
 import type { AlthistoryExport } from './ExportService';
 import { type ImportError, ImportService } from './ImportService';
@@ -372,7 +373,7 @@ describe('planImport and judgeImportPlan', () => {
       expect(named(1972)).toMatch(/AR/);
     });
 
-    it('moves a chain of 5,000 arcs under a new root in a merge without re-indexing on every move', () => {
+    it('moves a chain of 5,000 arcs under a new root in a merge without re-indexing on every move', async () => {
       const n = 5000;
       const chain = Array.from(
         { length: n },
@@ -383,17 +384,18 @@ describe('planImport and judgeImportPlan', () => {
         ...chain.map((arc) => ({ ...arc, level: arc.level! + 1, parent: arc.parent ?? 'X' })).reverse(),
         { id: 'X', from: 500, to: 9500 },
       ];
-      const started = performance.now();
-      const plan = planImport({
-        document: withArcs(documentOf({}), moved),
-        graph,
-        mode: 'merge',
-        graphId: 'g1',
-        settle: () => 'overwrite',
+      const took = await processorMs(() => {
+        const plan = planImport({
+          document: withArcs(documentOf({}), moved),
+          graph,
+          mode: 'merge',
+          graphId: 'g1',
+          settle: () => 'overwrite',
+        });
+        expect(judgeImportPlan(plan, graph)).toEqual([]);
       });
-      expect(judgeImportPlan(plan, graph)).toEqual([]);
       // Before: about 6 s (3 s to plan, 3 s to judge); now tens of milliseconds.
-      expect(performance.now() - started).toBeLessThan(1500);
+      expect(took).toBeLessThan(1500);
     });
   });
 });
@@ -782,7 +784,7 @@ describe('settleable, against every combination of choices (#150)', () => {
     expect(unsettleable).toBeGreaterThan(50);
   });
 
-  it('judges 30,000 cycles at one moment in time that grows with the document, not with its square (first review)', () => {
+  it('judges 30,000 cycles at one moment in time that grows with the document, not with its square (first review)', async () => {
     // 30,000 pairs of events the graph holds, each pair joined both ways at one moment: 60,000 cycle refusals.
     const years: Record<string, number> = {};
     const links: Array<{ id: string; cause: string; effect: string }> = [];
@@ -802,13 +804,11 @@ describe('settleable, against every combination of choices (#150)', () => {
     };
     const plan = planImport(input);
     const meter: SearchMeter = { spent: 0, gaveUp: 0 };
-    const started = performance.now();
-    expect(judgeImportPlan(plan, graph, meter)).toHaveLength(60000);
-    const judged = performance.now() - started;
+    const judged = await processorMs(() => expect(judgeImportPlan(plan, graph, meter)).toHaveLength(60000));
     // The work is deterministic: each pair's search tries 9 combinations of 3 links' work (27), and the budget
     // holds 3,703 of them; the other 26,297 are marked untried.
     expect(meter).toEqual({ spent: 3703 * 27, gaveUp: 30000 - 3703 });
-    // And the time stays near it: about 0.4 s here, some seconds on a busy machine. Before, each search filtered
+    // And the time stays near it: about 0.4 s here. Before, each search filtered
     // every link (about 100 s).
     expect(judged).toBeLessThan(20_000);
   });

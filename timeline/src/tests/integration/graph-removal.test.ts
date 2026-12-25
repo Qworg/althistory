@@ -69,6 +69,40 @@ async function leftOf(graph: string): Promise<string[]> {
   return all.filter((name) => name.split(path.sep).some((part) => part.includes(graph)));
 }
 
+it('a collection of a large graph: a request waits its minute for it, writes go on, and the graph stays until it is done', async () => {
+  const graph = await graphOf(3);
+  const other = await graphOf(1, 'Another');
+  const { graphService } = api.container;
+  Object.assign(graphService, { collectionWaitMs: 200 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const proto = VersionRepository.prototype as unknown as { collect(this: unknown, id: string): Promise<unknown> };
+  const original = proto.collect;
+  vi.spyOn(proto, 'collect').mockImplementation(function (this: unknown, id) {
+    return held.then(() => original.call(this, id));
+  });
+  const collect = () => api.send('post', `/api/graphs/${graph}/gc`, null);
+
+  const waited = await collect();
+  expect(waited.status, waited.text).toBe(503);
+  expect(waited.body.error.code).toBe('COLLECTION_IN_PROGRESS');
+  expect(waited.headers['retry-after']).toBe('5');
+  await addEvent(graph, 'written meanwhile');
+  await remove(graph);
+  const refused = await purge(graph);
+  expect(refused.status).toBe(409);
+  expect(refused.body.error).toMatchObject({ code: 'GRAPH_IN_USE', message: expect.stringContaining('nothing uses') });
+  await restore(graph);
+
+  Object.assign(graphService, { collectionWaitMs: 60_000 });
+  const again = collect().then((answer) => answer);
+  release();
+  expect((await again).body).toMatchObject({ success: true, data: { removedObjects: expect.any(Number) } });
+  await remove(graph);
+  expect((await purge(graph)).status).toBe(200);
+  await remove(other);
+});
+
 describe('while the graph is read whole', () => {
   const reads: Array<[name: string, read: (graph: string) => PromiseLike<number>]> = [
     ['an export', async (graph) => (await api.send('get', '/api/export', graph)).body.data.events.length],

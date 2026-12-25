@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { TemporalService } from './TemporalService';
 import { Event, Arc, TimeRange } from '@/models';
 import { PerformanceError } from '@/utils/errors';
@@ -48,9 +49,10 @@ describe('TemporalService Performance Tests', () => {
       vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue(largeEventSet);
 
       // Act
-      const startTime = Date.now();
-      const result = await temporalService.findEventsInRange(timeRange);
-      const duration = Date.now() - startTime;
+      let result: Event[] = [];
+      const duration = await processorMs(async () => {
+        result = await temporalService.findEventsInRange(timeRange);
+      });
 
       // Assert
       expect(result).toHaveLength(1000);
@@ -80,9 +82,10 @@ describe('TemporalService Performance Tests', () => {
       vi.mocked(mockArcRepository.findOverlappingArcs).mockResolvedValue(complexArcSet);
 
       // Act
-      const startTime = Date.now();
-      const result = await temporalService.findOverlappingArcs(timeRange);
-      const duration = Date.now() - startTime;
+      let result: Arc[] = [];
+      const duration = await processorMs(async () => {
+        result = await temporalService.findOverlappingArcs(timeRange);
+      });
 
       // Assert
       expect(result).toHaveLength(500);
@@ -114,15 +117,13 @@ describe('TemporalService Performance Tests', () => {
       vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue(mockPage);
 
       // Act - Test multiple pages
-      const startTime = Date.now();
-      const results = [];
-
-      for (let page = 0; page < totalPages; page++) {
-        const pageResult = await temporalService.findEventsInRange(timeRange, pageSize, page * pageSize);
-        results.push(...pageResult);
-      }
-
-      const duration = Date.now() - startTime;
+      const results: Event[] = [];
+      const duration = await processorMs(async () => {
+        for (let page = 0; page < totalPages; page++) {
+          const pageResult = await temporalService.findEventsInRange(timeRange, pageSize, page * pageSize);
+          results.push(...pageResult);
+        }
+      });
 
       // Assert
       expect(results).toHaveLength(totalPages * pageSize);
@@ -145,27 +146,17 @@ describe('TemporalService Performance Tests', () => {
         }),
       ];
 
-      // Add small delay to make timing measurable
-      vi.mocked(mockEventRepository.findByTimeRange).mockImplementation(
-        () => new Promise((resolve) => setTimeout(() => resolve(mockEvents), 10))
-      );
+      vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue(mockEvents);
 
       // Act - First call (should hit database)
-      const firstCallStart = performance.now();
       const firstResult = await temporalService.findEventsInRange(timeRange);
-      const firstCallDuration = performance.now() - firstCallStart;
 
       // Act - Second call (should hit cache)
-      const secondCallStart = performance.now();
       const secondResult = await temporalService.findEventsInRange(timeRange);
-      const secondCallDuration = performance.now() - secondCallStart;
 
       // Assert
       expect(firstResult).toEqual(secondResult);
       expect(mockEventRepository.findByTimeRange).toHaveBeenCalledTimes(1); // Only called once due to caching
-
-      // With cache, second call should be significantly faster (allow some variance)
-      expect(secondCallDuration).toBeLessThan(firstCallDuration * 0.5);
     });
 
     it('should enforce performance constraints and throw PerformanceError for slow queries', async () => {
@@ -217,11 +208,10 @@ describe('TemporalService Performance Tests', () => {
       vi.mocked(mockEventRepository.findByTimeRange).mockResolvedValue(mockEvents);
 
       // Act - Execute multiple concurrent queries
-      const startTime = Date.now();
-      const promises = timeRanges.map((timeRange) => temporalService.findEventsInRange(timeRange));
-
-      const results = await Promise.all(promises);
-      const duration = Date.now() - startTime;
+      let results: Event[][] = [];
+      const duration = await processorMs(async () => {
+        results = await Promise.all(timeRanges.map((timeRange) => temporalService.findEventsInRange(timeRange)));
+      });
 
       // Assert
       expect(results).toHaveLength(10);

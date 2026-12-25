@@ -2603,7 +2603,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
 };
 
 /** The envelope the routes wrap their payload in. */
-function envelopeSchema(itemSchema: string, isList: boolean): Record<string, unknown> {
+function envelopeSchema(itemSchema: string, isList: boolean, warnings: boolean): Record<string, unknown> {
   return {
     type: 'object',
     properties: {
@@ -2612,6 +2612,17 @@ function envelopeSchema(itemSchema: string, isList: boolean): Record<string, unk
         ? { type: 'array', items: { $ref: `#/components/schemas/${itemSchema}` } }
         : { $ref: `#/components/schemas/${itemSchema}` },
       message: { type: 'string' },
+      ...(warnings
+        ? {
+            warnings: {
+              type: 'array',
+              items: { type: 'string' },
+              description:
+                'Only when there is something to say: the stored record was damaged, the edit wrote it anew, and ' +
+                'what only the version history held of it may be lost.',
+            },
+          }
+        : {}),
       requestId: { type: 'string' },
     },
   };
@@ -2670,7 +2681,8 @@ function jsonResponse(
   description: string,
   itemSchema?: string,
   isList = false,
-  envelope: 'data' | 'bare' = 'data'
+  envelope: 'data' | 'bare' = 'data',
+  warnings = false
 ): Record<string, unknown> {
   return {
     description,
@@ -2678,7 +2690,7 @@ function jsonResponse(
       'application/json': {
         schema: itemSchema
           ? envelope === 'data'
-            ? envelopeSchema(itemSchema, isList)
+            ? envelopeSchema(itemSchema, isList, warnings)
             : isList
               ? { type: 'array', items: { $ref: `#/components/schemas/${itemSchema}` } }
               : { $ref: `#/components/schemas/${itemSchema}` }
@@ -2750,7 +2762,13 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         })),
       ],
       responses: {
-        [successStatus]: jsonResponse('The result.', spec.response, spec.responseIsList, spec.envelope ?? 'data'),
+        [successStatus]: jsonResponse(
+          'The result.',
+          spec.response,
+          spec.responseIsList,
+          spec.envelope ?? 'data',
+          spec.warnings
+        ),
         ...Object.fromEntries(
           Object.entries(ERROR_RESPONSES).map(([code, description]) => [code, errorResponse(description)])
         ),
