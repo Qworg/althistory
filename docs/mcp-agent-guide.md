@@ -84,7 +84,9 @@ way), and otherwise the app's own admin key, which `start-local.sh` writes to
 `timeline/.env.local`. For another server, also pass `--url`.
 
 To draft with a model, put `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`) in
-`timeline/.env.local`. The agent's own model does not count. The key belongs
+`timeline/.env.local`, before or after the first `./start-local.sh`: the script
+adds what the file is missing and keeps the rest (restart a running app to pick
+the key up). The agent's own model does not count. The key belongs
 wherever the drafting runs: with the app running, generation is a job in the
 app's process, so the app's key is used, as for ingestion; without the app,
 the server drafts itself. Both read `timeline/.env.local`. Without a key,

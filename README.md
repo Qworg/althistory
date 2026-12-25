@@ -57,7 +57,9 @@ npm install --prefix calendar
 
 Then open http://localhost:5173. On first run the script writes
 `timeline/.env.local` and `frontend/.env.local` (mode 600) with an admin API
-key generated for this install; the frontend sends it with every request.
+key generated for this install; the frontend sends it with every request. If
+you made either file yourself, with a model key in it say, the script adds the
+settings that are missing, tells you which, and leaves what is there alone.
 
 Local mode needs no API key for the entity routes by default, so the backend
 listens on `127.0.0.1` only. To use the app from your other devices on a
@@ -167,7 +169,8 @@ that is its year 1 (`epochYear`) and a label (`eraLabel`).
 `generate timeline` (and the `generate_timeline` tool) drafts a graph
 whole-cloth from a premise or a world description. It uses a model only when
 `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set where the drafting runs; put it
-in `timeline/.env.local`, which the app, the CLI and the MCP server all read.
+in `timeline/.env.local`, which the app, the CLI and the MCP server all read
+(before or after the first `./start-local.sh`; restart the app to pick it up).
 Without one it returns a template skeleton, and the result says
 `"source": "template"`. With the app running, the CLI and the MCP server work
 through it (authenticating with the app's admin key, also from
