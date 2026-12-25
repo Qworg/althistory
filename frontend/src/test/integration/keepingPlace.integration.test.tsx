@@ -5,6 +5,7 @@ import { Link, MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { MainLayout } from '@/components/layout/MainLayout'
+import { graphKeys } from '@/hooks/graphKeys'
 import { useSwitchGraph } from '@/hooks/useGraphs'
 import { apiClient } from '@/services/api'
 import { setTabGraphId } from '@/services/activeGraph'
@@ -28,8 +29,7 @@ function View() {
   )
 }
 
-function renderShell(path = '/timeline') {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+function renderShell(path = '/timeline', queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })) {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[path]}>
@@ -71,6 +71,26 @@ describe('keeping one’s place', () => {
     expect(trigger).toHaveFocus()
     expect(trigger).toHaveTextContent('Vael')
     expect(said()).toHaveLength(1)
+  })
+
+  it('says it too when the graph’s own refresh cancels the read it waits for', async () => {
+    const user = userEvent.setup()
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+    const getById = vi.mocked(apiClient.graphs.getById)
+    const answer = getById.getMockImplementation()!
+    let cancelled = false
+    getById.mockImplementation(async (id) => {
+      if (id === 'g2' && !cancelled) {
+        cancelled = true
+        setTimeout(() => void queryClient.cancelQueries({ queryKey: graphKeys.detail('g2') }), 0)
+        return new Promise(() => {})
+      }
+      return answer(id)
+    })
+    renderShell('/timeline', queryClient)
+    await user.click(await screen.findByRole('button', { name: 'Open Vael from the view' }))
+    await waitFor(() => expect(said()).toEqual(['Now showing Vael, 9 events']))
+    expect(cancelled).toBe(true)
   })
 
   it('leaves the count out with a filter on, which the view then says of the new graph', async () => {

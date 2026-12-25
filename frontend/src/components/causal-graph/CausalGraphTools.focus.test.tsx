@@ -100,6 +100,8 @@ describe('the causal graph’s tools by keyboard', () => {
     const { heading } = await open()
     const panel = heading.closest('[role="group"][aria-label="Causal paths"]')
     expect(panel).toHaveClass('sheet:fixed', 'sheet:inset-x-0', 'sheet:max-h-[42dvh]')
+    // It scrolls, so the keyboard can reach it (axe: scrollable-region-focusable).
+    expect(panel).toHaveAttribute('tabindex', '0')
   })
 
   it('lands on the answer when no path leads on', async () => {

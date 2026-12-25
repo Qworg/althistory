@@ -608,11 +608,14 @@ export function useSwitchGraph(options?: { quiet?: boolean; /** What asked for i
 /** Says which graph is open now, once its name and size are read. With filters on, the view says how much of it they leave. */
 async function announceGraph(queryClient: QueryClient, id: string): Promise<void> {
   try {
-    const graph = await queryClient.fetchQuery({
-      queryKey: graphKeys.detail(id),
-      queryFn: () => apiClient.graphs.getById(id),
-      staleTime: 30_000,
-    })
+    const read = () =>
+      queryClient.fetchQuery({
+        queryKey: graphKeys.detail(id),
+        queryFn: () => apiClient.graphs.getById(id),
+        staleTime: 30_000,
+      })
+    // Opening the graph reads it again, which cancels a read under way: ask once more then.
+    const graph = await read().catch(read)
     const count = hasActiveFilters(useGlobalStore.getState().activeFilters) ? null : graph.metadata?.eventCount
     const size = typeof count === 'number' ? `, ${count.toLocaleString('en')} event${count === 1 ? '' : 's'}` : ''
     if (getTabGraphId() === id && graph.name) announce(`Now showing ${graph.name}${size}`)
