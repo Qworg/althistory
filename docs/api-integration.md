@@ -311,8 +311,8 @@ was made from, over every event of both: `first` holds the earliest event the
 branch tells otherwise (another description, actor, target or time), as it was
 (`from`, null when the branch added it) and as the branch has it (`to`, null
 when it removed it), or is null when nothing differs. `onlyInBranch` and
-`onlyInParent` are the ids only one of the two has now, and `unreadable` those
-that differ but cannot be read. The key must be allowed both graphs. A graph
+`onlyInParent` are the ids only one of the two has now, and `unreadable` names
+those that differ but cannot be read, as `GET /api/graphs/:id/data` does. The key must be allowed both graphs. A graph
 that is not a branch answers `400`; a deleted parent answers `404`.
 
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with

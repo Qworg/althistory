@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { addInstantMs, readWorldTimestamp, toAxisTime, toInstant } from '@althistory/calendar'
+import { addInstantMs, MAX_AXIS_MS, MIN_AXIS_MS, readWorldTimestamp, toAxisTime, toInstant } from '@althistory/calendar'
 import type { Event } from '@/types'
 import type { EventPeriods } from '@/services/api'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
@@ -138,6 +138,23 @@ describe('timelineDensity', () => {
     const bar = { key: 'k', ...span('1200-01-01', '1208-01-01'), count: 1200, missing: 40 }
     expect(barText(bar)).toEqual({ period: '1200 – 1207', count: '1,200 events' })
     expect(barText({ ...bar, count: 1, missing: 1 }).count).toBe('1 event, not loaded yet')
+  })
+
+  it('ends no bar past the first or the last moment there is, and names them all', () => {
+    const events = Array.from({ length: 571 }, (_, i) => {
+      const year = -285_000_000 + i * 1_000_000
+      return event(`y${i}`, `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(9, '0')}-03-04T00:00:00.000Z`)
+    })
+    const index = eventsByTime(events)
+    const all: Span = { start: index.times[0]!, end: index.times[570]! }
+    const found = periodBars(index, null, all, Number(all.end - all.start) / 1000)
+    expect(found.reduce((sum, bar) => sum + bar.count, 0)).toBe(571)
+    // The grid itself goes on past both.
+    expect(found[0]!.start).toBe(MIN_AXIS_MS)
+    expect(found[found.length - 1]!.end).toBe(MAX_AXIS_MS)
+    expect(found[0]!.key).not.toContain(String(MIN_AXIS_MS))
+    for (const bar of found) expect(stretchText(bar)).not.toBe('')
+    for (const [i, bar] of found.slice(1).entries()) expect(bar.start).toBe(found[i]!.end)
   })
 
   it('draws the fullest bar as tall as there is room, and one event still to be seen', () => {

@@ -20,7 +20,7 @@
  * Nothing here touches the DOM, and nothing is per event once a history is
  * read: a frame costs a binary search for each edge drawn.
  */
-import { type AxisTime, instantOfAxisTime, toAxisTime } from '@althistory/calendar'
+import { type AxisTime, instantOfAxisTime, MAX_AXIS_MS, MIN_AXIS_MS, toAxisTime } from '@althistory/calendar'
 import type { Event } from '@/types'
 import type { EventPeriods } from '@/services/api'
 import { formatHistoricalEnd, formatHistoricalTimestamp, historicalYear } from '@/utils/historicalTime'
@@ -209,7 +209,15 @@ export function periodBars(loaded: EventsByTime, missing: MissingEvents | null, 
     const absent = missing ? missingBetween(missing, Number(bar) * 2 ** doublings, Number(bar + 1n) * 2 ** doublings) : 0
     const count = after - before + absent
     before = after
-    if (count > 0) bars.push({ key: `${periodKeyPrefix}${width}:${start}`, start, end, count, missing: absent })
+    // The grid goes on past the first and the last moment there is; a bar does not.
+    if (count > 0)
+      bars.push({
+        key: `${periodKeyPrefix}${width}:${start}`,
+        start: start < MIN_AXIS_MS ? MIN_AXIS_MS : start,
+        end: end > MAX_AXIS_MS ? MAX_AXIS_MS : end,
+        count,
+        missing: absent,
+      })
   }
   return bars
 }

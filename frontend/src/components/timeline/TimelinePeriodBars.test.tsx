@@ -149,6 +149,31 @@ describe('a timeline too full for marks', () => {
     expect(marks()).toContain('d0')
   })
 
+  it('draws, names and opens the outermost bars of all the time there is, the baseline’s too', () => {
+    const ages = Array.from({ length: 571 }, (_, i) => {
+      const year = -285_000_000 + i * 1_000_000
+      return { ...event(`y${i}`, 0), timestamp: `${year < 0 ? '-' : '+'}${String(Math.abs(year)).padStart(9, '0')}-03-04T00:00:00.000Z` }
+    })
+    const edges = (selector: string) =>
+      [...document.querySelectorAll(selector)].map((rect) => ({ x: Number(rect.getAttribute('x')), end: Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')) }))
+    for (const last of [false, true]) {
+      const { unmount } = render(<Timeline events={ages} arcs={[]} width={1000} ghost={{ label: 'Before', events: ages, divergence: null }} />)
+      expect(counted()).toBe(571)
+      expect(bars().filter((bar) => bar.getAttribute('aria-label')!.startsWith(':'))).toEqual([])
+      // None lies over its neighbour.
+      for (const selector of ['.timeline-period-bar', '.timeline-ghost-period']) {
+        const drawn = edges(selector)
+        expect(drawn.length).toBeGreaterThan(10)
+        for (const [i, { x }] of drawn.slice(1).entries()) expect(x).toBeGreaterThanOrEqual(drawn[i]!.end)
+      }
+      act(() => bars()[last ? bars().length - 1 : 0]!.focus())
+      press('Enter')
+      expect(zoomOf()).toBeGreaterThan(1)
+      unmount()
+      forgetTimelineViews()
+    }
+  })
+
   it('goes to the ends of the history with Home and End, and on past the edge of the view', () => {
     render(<Timeline events={daily(20_000)} arcs={[]} width={1000} />)
     for (let i = 0; i < 2; i++) wheel(-50)

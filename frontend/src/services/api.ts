@@ -327,7 +327,7 @@ export interface GraphDivergence {
     onlyInBranch: string[]
     onlyInParent: string[]
     /** Changed events that cannot be read, and so were not compared. */
-    unreadable: string[]
+    unreadable: UnreadableRecord[]
 }
 
 export interface EventPeriods {

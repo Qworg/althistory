@@ -9,7 +9,8 @@
  * differ are read. The cost is two trees and the changes, not two graphs.
  */
 
-import { ValidationError, NotFoundError } from '@/utils/errors';
+import { DataCorruptionError, ValidationError } from '@/utils/errors';
+import { checkpoint } from '@/utils/requestBudget';
 import { type AxisTime, compareInstants, toAxisTime, toInstant } from '@althistory/calendar';
 import type { GraphRepository } from '@/repositories/GraphRepository';
 import type { UnreadableRecord, VersionRef } from '@/models/Graph';
@@ -35,7 +36,7 @@ export interface BranchDivergence {
   onlyInBranch: string[];
   onlyInParent: string[];
   /** Changed events whose records cannot be read, and which are therefore not compared. */
-  unreadable: string[];
+  unreadable: UnreadableRecord[];
 }
 
 /** What an event says happened. The rest (its arc, its confidence, any notes) is detail, and splits no history. */
@@ -81,7 +82,10 @@ export async function branchDivergence(
       const [now, parentNow] = await Promise.all([eventsAt(branch.id, head), eventsAt(parentId, parentHead)]);
       if (!now || !parentNow) {
         const [id, at] = now ? [parentId, parentHead] : [branch.id, head];
-        throw new NotFoundError(`Version ${at?.version} of graph ${id} cannot be read`, 'Version', String(at?.version));
+        checkpoint();
+        throw new DataCorruptionError(
+          `Version ${at?.version} of graph ${id} cannot be read: a file of it is missing or damaged.`
+        );
       }
       const atPoint = asked ? await eventsAt(parentId, asked) : null;
       const [start, startRef] = atPoint ? [atPoint, asked] : [parentNow, parentHead];
@@ -102,8 +106,8 @@ export async function branchDivergence(
       };
       const [from, to] = [await read(parentId, startRef, start), await read(branch.id, head, now)];
 
-      const unreadable = [...new Set(lost.map(({ id }) => id))];
-      const skipped = new Set(unreadable);
+      const skipped = new Set(lost.map(({ id }) => id));
+      const unreadable = [...skipped].map((id): UnreadableRecord => ({ type: 'event', id }));
       let first: (EventChange & { at: AxisTime }) | null = null;
       for (const id of changed) {
         if (skipped.has(id)) continue;

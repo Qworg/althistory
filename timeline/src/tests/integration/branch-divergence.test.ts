@@ -157,7 +157,25 @@ describe('where a branch departs from its parent', () => {
     const hash = (await container.graphRepository.getTreeAt(branch, head!.version))!.events[e0!]!;
     const files = (await fs.readdir(dir, { recursive: true })).map(String);
     await fs.rm(path.join(dir, files.find((file) => file.includes(branch) && file.includes(hash.slice(2)))!));
-    expect(await divergence(branch)).toMatchObject({ unreadable: [e0], first: { to: { id: e1 } } });
+    expect(await divergence(branch)).toMatchObject({
+      unreadable: [{ type: 'event', id: e0 }],
+      first: { to: { id: e1 } },
+    });
+  });
+
+  it('names the version when the branch cannot be read at all', async () => {
+    const { branch } = await branched(2);
+    await ok('post', '/events', event(9), branch);
+    const { version } = (await container.graphRepository.getLatestVersion(branch))!;
+    const trees = vi.spyOn(GraphRepository.prototype, 'getTreeAt').mockResolvedValue(null);
+    try {
+      const { status, body } = await send('get', `/graphs/${branch}/divergence`);
+      expect(status).toBe(500);
+      expect(body.error).toMatchObject({ code: 'DATA_CORRUPTION' });
+      expect(body.error.message).toContain(`Version ${version} of graph ${branch} cannot be read`);
+    } finally {
+      trees.mockRestore();
+    }
   });
 
   it('is measured against the parent as it is now where no branch point was recorded', async () => {
@@ -168,6 +186,22 @@ describe('where a branch departs from its parent', () => {
     expect(unrecorded.first).toMatchObject({ from: { id: later }, to: null });
   });
 
+  it('is told only to a key that may read graphs, and both of these', async () => {
+    const { parent, branch } = await branched(1);
+    const answer = async (permissions: string[], allowedGraphs: string[]) => {
+      const { body: made } = await send('post', '/keys', { name: 'A reader', permissions, allowedGraphs });
+      // Not the admin key by mistake: that one is let in everywhere.
+      expect(made.key).toMatch(/^ak_/);
+      expect(made.key).not.toBe(key);
+      return (await send('get', `/graphs/${branch}/divergence`, undefined, undefined, made.key)).status;
+    };
+    expect(await answer(['read:graphs'], [branch, parent])).toBe(200);
+    expect(await answer(['read:graphs'], [branch])).toBe(403);
+    expect(await answer(['read:graphs'], [parent])).toBe(403);
+    expect(await answer(['read:events'], [branch, parent])).toBe(403);
+    expect((await request(app).get(`/api/graphs/${branch}/divergence`)).status).toBe(401);
+  });
+
   it('is refused for a graph that is no branch, one without its parent, and a key that may not read the parent', async () => {
     const { parent, branch } = await branched(1);
     expect((await send('get', `/graphs/${parent}/divergence`)).status).toBe(400);
@@ -176,13 +210,7 @@ describe('where a branch departs from its parent', () => {
       permissions: ['read:graphs'],
       allowedGraphs: [branch],
     });
-    const refused = await send(
-      'get',
-      `/graphs/${branch}/divergence`,
-      undefined,
-      undefined,
-      made.body.data?.key ?? made.body.key
-    );
+    const refused = await send('get', `/graphs/${branch}/divergence`, undefined, undefined, made.body.key);
     expect(refused.status).toBe(403);
     await ok('delete', `/graphs/${parent}`);
     expect((await send('get', `/graphs/${branch}/divergence`)).status).toBe(404);

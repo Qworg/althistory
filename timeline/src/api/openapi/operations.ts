@@ -414,6 +414,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: {
       400: 'The graph is not a branch.',
       404: 'The graph, or the one it was made from, does not exist or was deleted.',
+      500: 'The newest version of one of the two cannot be read (code `DATA_CORRUPTION`); the message names it.',
     },
   },
   'GET /api/graphs/:id/storage': {

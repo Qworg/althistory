@@ -544,8 +544,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       onlyInParent: { type: 'array', items: { type: 'string' }, description: 'The same, the other way round.' },
       unreadable: {
         type: 'array',
-        items: { type: 'string' },
-        description: 'The ids of changed events whose records cannot be read, and which were not compared.',
+        items: {
+          type: 'object',
+          properties: { type: { type: 'string', enum: ['event'] }, id: { type: 'string' } },
+          required: ['type', 'id'],
+        },
+        description: 'The changed events whose records cannot be read, and which were not compared.',
       },
     },
     required: ['parentGraphId', 'parentVersion', 'version', 'first', 'onlyInBranch', 'onlyInParent', 'unreadable'],

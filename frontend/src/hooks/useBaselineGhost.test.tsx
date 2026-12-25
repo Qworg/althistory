@@ -186,7 +186,7 @@ describe('useBaselineGhost', () => {
     it('departs where the server says, among events that are not loaded too', async () => {
       vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({
         first: { from: history[2500]!, to: { ...history[2500]!, timestamp: history[2600]!.timestamp } },
-        onlyInBranch: ['new'], onlyInParent: ['h2700'], unreadable: ['h2'],
+        onlyInBranch: ['new'], onlyInParent: ['h2700'], unreadable: [{ type: 'event', id: 'h2' }],
       })
       const { result } = renderHook(() => useBaselineGhost(history.slice(0, 1000), { largerThanPage: true }), { wrapper })
       await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h2500'))
