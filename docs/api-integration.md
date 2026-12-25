@@ -893,6 +893,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COLLECTION_IN_PROGRESS` | `503` | The collection asked for with `POST /api/graphs/:id/gc` takes longer than a minute, and goes on; the graph can be used meanwhile. Send the request again after `Retry-After` to wait for its result. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
+| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing), and taken out by its deletion; then ask again. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
 | `INTERNAL_ERROR` | `500` | The server failed. |

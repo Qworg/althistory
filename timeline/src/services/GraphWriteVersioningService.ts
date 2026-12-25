@@ -452,6 +452,28 @@ function overlay(
   return data;
 }
 
+/** Said of an edit that wrote a damaged record anew. */
+const PAST_DAMAGE = ', whose stored record was damaged';
+
+/** What to do about a damaged record that is in the way of another write. */
+const REPAIR = 'Edit or delete that record on its own first: either writes past the damage.';
+
+/** A read of the head for a write: one stopped by a damaged record says what to do about it. */
+async function withWayOut<T>(read: Promise<T>): Promise<T> {
+  try {
+    return await read;
+  } catch (error) {
+    if (!(error instanceof UnreadableRecordsError)) throw error;
+    throw new UnreadableRecordsError(error.graphId, error.records, REPAIR);
+  }
+}
+
+/** Whether an arc's projection says which arc it is in (a top-level arc is in none). */
+function saysParent(arc: Record<string, unknown>): boolean {
+  const { parentArcId } = (arc.metadata ?? {}) as Record<string, unknown>;
+  return arc.level === 0 || (typeof parentArcId === 'string' && parentArcId !== '');
+}
+
 /** How a write treats a commit that fails. */
 export interface WriteOptions {
   /**
@@ -491,6 +513,8 @@ function describeChanges(changes: EntityChanges): string {
  * delete), arcs removed, and the events a deleted arc let go of.
  */
 export interface ArcEdit {
+  /** The arc a person or program asked to edit: its edit writes past a damaged record of it (`editedHead`). */
+  named?: string;
   updated: Arc[];
   deleted: string[];
   events?: Event[];
@@ -766,9 +790,43 @@ export class GraphWriteVersioningService {
   async headArcs(
     graphId: string,
     ids: string[],
-    { strict = false }: { strict?: boolean } = {}
+    { strict = false, lost }: { strict?: boolean; lost?: string[] } = {}
   ): Promise<Record<string, Record<string, unknown>>> {
-    return strict ? this.requireHeadEntities(graphId, 'arc', ids) : this.headEntities(graphId, 'arc', ids);
+    return strict ? this.requireHeadEntities(graphId, 'arc', ids, lost) : this.headEntities(graphId, 'arc', ids);
+  }
+
+  /** Whether the head's record of an entity is damaged: an edit of it is then written though it changes nothing. */
+  async isDamaged(graphId: string, type: EntityType, id: string): Promise<boolean> {
+    const lost: string[] = [];
+    await this.graphRepository.getHeadEntities?.(graphId, type, [id], { lost });
+    return lost.length > 0;
+  }
+
+  /**
+   * The head's data of the record an edit names, for `overlay`. A damaged one
+   * is written anew from the live store, which holds all of it but where it
+   * was imported from; it would otherwise stay in the way of every branch,
+   * merge and rollback. An arc's parent can be in the head only: an edit that
+   * leaves it unknown is refused.
+   */
+  private async editedHead(
+    graphId: string,
+    type: EntityType,
+    id: string,
+    projection: Record<string, unknown>
+  ): Promise<{ previous?: Record<string, unknown>; damaged: boolean }> {
+    const lost: string[] = [];
+    const previous = (await this.requireHeadEntities(graphId, type, [id], lost))[id];
+    if (lost.length === 0) return { previous, damaged: false };
+    if (type === 'arc' && !saysParent(projection)) {
+      throw new UnreadableRecordsError(
+        graphId,
+        [{ type, id }],
+        'Which arc it is in is not known without it: name its parent in the edit, or delete it.'
+      );
+    }
+    this.logger.warn(`The damaged record of ${type} ${id} is replaced by an edit of it`, { graphId });
+    return { damaged: true };
   }
 
   /**
@@ -780,12 +838,19 @@ export class GraphWriteVersioningService {
    */
   async recordArcEdit(graphId: string, edit: ArcEdit, options: WriteOptions = {}): Promise<void> {
     const changes: EntityChanges = { added: [], modified: [], deleted: [] };
+    let { summary } = edit;
     try {
       const headArcs = await this.requireHeadEntities(
         graphId,
         'arc',
-        edit.updated.map((arc) => arc.id)
+        edit.updated.map((arc) => arc.id).filter((id) => id !== edit.named)
       );
+      const named = edit.updated.find((arc) => arc.id === edit.named);
+      const { previous, damaged = false } = named
+        ? await this.editedHead(graphId, 'arc', named.id, arcToVersionData(named))
+        : {};
+      if (named && previous) headArcs[named.id] = previous;
+      if (damaged) summary += PAST_DAMAGE;
       const headEvents = await this.requireHeadEntities(
         graphId,
         'event',
@@ -795,8 +860,8 @@ export class GraphWriteVersioningService {
         const head = headArcs[arc.id];
         const data = overlay('arc', head, arcToVersionData(arc));
         decideParent(data, edit.parents?.get(arc.id));
-        if (!head) changes.added.push({ type: 'arc', id: arc.id, data });
-        else if (!sameData(head, data)) changes.modified.push({ type: 'arc', id: arc.id, data });
+        if (!head && !(damaged && arc === named)) changes.added.push({ type: 'arc', id: arc.id, data });
+        else if (!head || !sameData(head, data)) changes.modified.push({ type: 'arc', id: arc.id, data });
       }
       for (const event of edit.events ?? []) {
         const head = headEvents[event.id];
@@ -819,7 +884,7 @@ export class GraphWriteVersioningService {
         : changes.added.length > 0 && changes.modified.length === 0
           ? 'create'
           : 'update';
-    await this.commit(graphId, changes, operation, edit.summary, options);
+    await this.commit(graphId, changes, operation, summary, options);
   }
 
   /**
@@ -925,9 +990,11 @@ export class GraphWriteVersioningService {
       pressures: deletesArc || deletesEvent ? 'all' : [...(state.pressures?.keys() ?? [])],
     };
     const options = { strict: mustResolve, unreadable };
-    const head = this.graphRepository.checkoutSelected
-      ? await this.graphRepository.checkoutSelected(graphId, selection, options)
-      : await this.graphRepository.checkout(graphId, undefined, options);
+    const head = await withWayOut(
+      this.graphRepository.checkoutSelected
+        ? this.graphRepository.checkoutSelected(graphId, selection, options)
+        : this.graphRepository.checkout(graphId, undefined, options)
+    );
     // In the tree, though its object could not be read.
     const lost = new Set(unreadable.map((entry) => `${entry.type}:${entry.id}`));
     const inHead = (type: EntityType, entities: Record<string, unknown>, id: string): boolean =>
@@ -1006,7 +1073,8 @@ export class GraphWriteVersioningService {
       // without saying so cannot be versioned without knowing its links.
       throw new UnreadableRecordsError(
         graphId,
-        unreadable.filter((entry) => entry.type === 'relationship')
+        unreadable.filter((entry) => entry.type === 'relationship'),
+        REPAIR
       );
     }
     for (const [id, link] of Object.entries(head.relationships)) {
@@ -1133,11 +1201,13 @@ export class GraphWriteVersioningService {
     // An edit keeps what only the version store holds of the entity (its arc
     // parent, its source), so the head is read for it, and a read that fails
     // fails the version: versioning the bare projection would drop those
-    // fields and look like an ordinary edit.
+    // fields and look like an ordinary edit. Only a damaged record, which no
+    // later read gets either, is written past, and the version says so.
     let previous: Record<string, unknown> | undefined;
+    let damaged = false;
     if (operation === 'update') {
       try {
-        previous = (await this.requireHeadEntities(graphId, write.type, [write.id]))[write.id];
+        ({ previous, damaged } = await this.editedHead(graphId, write.type, write.id, projection));
       } catch (error) {
         this.logger.error(`Could not read the head to version an edit in graph ${graphId}`, error);
         if (!options.undoneOnFailure) {
@@ -1163,7 +1233,8 @@ export class GraphWriteVersioningService {
       Object.assign(context, await this.linkEnds(graphId, entity.data));
     }
 
-    await this.commit(graphId, changes, operation, describeEntityWrite(operation, write.type, context), options);
+    const description = describeEntityWrite(operation, write.type, context) + (damaged ? PAST_DAMAGE : '');
+    await this.commit(graphId, changes, operation, description, options);
   }
 
   /** A link's cause and effect events, as the head holds them. */
@@ -1180,14 +1251,18 @@ export class GraphWriteVersioningService {
 
   /**
    * Entities at the graph's head, for data that is written: a read that fails,
-   * or an entity the tree names whose object is missing, throws.
+   * or an entity the tree names whose object is missing, throws. With `lost`,
+   * the ids of the damaged ones are put there instead.
    */
   private async requireHeadEntities(
     graphId: string,
     type: EntityType,
-    ids: string[]
+    ids: string[],
+    lost?: string[]
   ): Promise<Record<string, Record<string, unknown>>> {
-    return (await this.graphRepository.getHeadEntities?.(graphId, type, ids, { strict: true })) ?? {};
+    if (!this.graphRepository.getHeadEntities) return {};
+    const options = { strict: true, ...(lost ? { lost } : {}) };
+    return (await withWayOut(this.graphRepository.getHeadEntities(graphId, type, ids, options))) ?? {};
   }
 
   /**

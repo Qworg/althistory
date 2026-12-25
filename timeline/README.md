@@ -315,7 +315,14 @@ data/
     refused. An export leaves it out and names it, in the file
     (`metadata.adjustments`) and where the export is made; the CLI's
     `graph diff` does not compare it, and says so. The live store, which the
-    app works on, has its own copy.
+    app works on, has its own copy. An edit of the record, even one that
+    changes nothing, writes it to the history anew from there, and its deletion
+    takes it out: either ends the refusals for the graph as it is now, though
+    not for the versions before. The edit loses only where the record was
+    imported from (`sourceRef`), and an arc whose parent only the damaged record
+    says is edited only when the edit names it. Any other write that needs the
+    record (a batch, or deleting an arc it is in) is refused and says which one
+    it is.
 
   A file put back from a backup of the data directory brings back what it held.
 - **Going back to an older release is not supported.** This release reads

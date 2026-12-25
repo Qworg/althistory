@@ -659,7 +659,7 @@ export class ArcHierarchySession {
       headArcs?: (
         graphId: string,
         ids: string[],
-        options?: { strict?: boolean }
+        options?: { strict?: boolean; lost?: string[] }
       ) => Promise<Record<string, Record<string, unknown>>>;
       calendarOf?: (graphId: string) => Promise<WorldCalendarSet | undefined>;
     }
@@ -855,8 +855,8 @@ export class ArcHierarchySession {
     const existing = await this.arcOf(id);
     // Not in the store: a step of this batch may create it.
     if (!existing) return true;
-    // Strict, as the edit's own version is: an arc whose head copy cannot be read is not edited.
-    const head = ((await this.versioning.headArcs?.(this.graphId, [id], { strict: true })) ?? {})[id];
+    // Strict, as the edit's own version is, but for a damaged record: that one is written anew, or refused, there.
+    const head = ((await this.versioning.headArcs?.(this.graphId, [id], { strict: true, lost: [] })) ?? {})[id];
     const effective = asParent(head?.parent_arc_id) ?? recordedParent(existing.metadata);
     const named = namedParent(data);
     if (named !== undefined && named.value !== effective) return true;
@@ -1307,7 +1307,9 @@ export class ArcHierarchyService {
     await session.preflight([{ kind: 'update', id, data: updates }]);
     // An edit that changes nothing is not written, nor versioned as one.
     const existing = await session.peek(id);
-    if (existing && !session.decided && changesNothing(existing, updates)) return existing;
+    if (existing && !session.decided && changesNothing(existing, updates)) {
+      if (!(await this.versioning.isDamaged(graphId, 'arc', id))) return existing;
+    }
     let updated: Arc | null;
     try {
       updated = await session.update(id, updates);
@@ -1328,7 +1330,7 @@ export class ArcHierarchyService {
         else
           await this.versioning.recordArcEdit(
             graphId,
-            session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)),
+            { named: id, ...session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)) },
             { undoneOnFailure: true }
           );
       },

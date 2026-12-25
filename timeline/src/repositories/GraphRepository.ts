@@ -580,7 +580,7 @@ export class GraphRepository {
     graphId: string,
     type: EntityType,
     ids: string[],
-    options: { strict?: boolean } = {}
+    options: { strict?: boolean; lost?: string[] } = {}
   ): Promise<Record<string, Record<string, unknown>>> {
     return this.versionRepository.getHeadEntities(graphId, type, ids, options);
   }

@@ -516,14 +516,16 @@ export class UnreadableRecordsError extends DataCorruptionError {
 
   constructor(
     public readonly graphId: string,
-    public readonly records: ReadonlyArray<{ type: string; id: string }>
+    public readonly records: ReadonlyArray<{ type: string; id: string }>,
+    /** What gets the graph out of it, as a sentence. */
+    wayOut?: string
   ) {
     const [first] = records;
     super(
-      records.length === 1
+      (records.length === 1
         ? `A record of the graph cannot be read: ${first.type} ${first.id}. Its file is missing or damaged.`
         : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}). ` +
-            'Their files are missing or damaged.'
+          'Their files are missing or damaged.') + (wayOut ? ` ${wayOut}` : '')
     );
   }
 }

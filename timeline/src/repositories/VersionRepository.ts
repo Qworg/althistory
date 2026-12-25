@@ -1064,8 +1064,13 @@ export class VersionRepository {
     graphId: string,
     type: EntityType,
     ids: string[],
-    /** `strict`: an entity the tree names whose object cannot be read throws, rather than being left out. */
-    { strict = false }: { strict?: boolean } = {}
+    /**
+     * `strict`: an entity the tree names whose object cannot be read throws,
+     * rather than being left out. `lost` takes the ids of those whose file is
+     * gone or holds something else, which then do not throw; one that could not
+     * be read for another reason (too many open files) still does.
+     */
+    { strict = false, lost }: { strict?: boolean; lost?: string[] } = {}
   ): Promise<Record<string, Record<string, unknown>>> {
     const result: Record<string, Record<string, unknown>> = {};
     const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
@@ -1078,6 +1083,7 @@ export class VersionRepository {
       if (!hash) continue;
       const obj = await this.getObject(graphId, hash);
       if (obj) result[id] = obj.data;
+      else if (lost && (await this.isLost(graphId, hash))) lost.push(id);
       else if (strict) throw new UnreadableRecordsError(graphId, [{ type, id }]);
     }
     return result;
@@ -1163,6 +1169,14 @@ export class VersionRepository {
     const content = await readObjectFile(this.getObjectPath(graphId, hash), 'utf-8');
     if (hashOf(content) !== hash) throw new Error('it holds something else');
     return JSON.parse(content) as ContentObject;
+  }
+
+  /** Whether the file of an object the head names is gone or holds something else, rather than unreadable just now. */
+  private async isLost(graphId: string, hash: string): Promise<boolean> {
+    return this.readOwnObject(graphId, hash).then(
+      () => false,
+      (error: NodeJS.ErrnoException) => error.code === undefined || error.code === 'ENOENT'
+    );
   }
 
   /**

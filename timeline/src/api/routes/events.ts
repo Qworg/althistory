@@ -405,8 +405,12 @@ eventRoutes.put(
         await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp);
       }
 
-      // Nothing it holds would change: no write, and no version that says one was made.
-      if (EVENT_FIELDS.every((field) => sameValue(updates[field] ?? existingEvent[field], existingEvent[field]))) {
+      // Nothing it holds would change: no write, and no version that says one was made. Unless its record in the
+      // version history is damaged, which an edit writes anew.
+      if (
+        EVENT_FIELDS.every((field) => sameValue(updates[field] ?? existingEvent[field], existingEvent[field])) &&
+        !(await req.container.graphWriteVersioningService.isDamaged(requireGraphId(req), 'event', id))
+      ) {
         res.json({
           success: true,
           data: existingEvent.toJSON(),
