@@ -1286,7 +1286,7 @@ curl -s -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH" http://localhost:3000/api/v
 | `level` | Kinds |
 | --- | --- |
 | `problem` | The rules an import holds a document to (`causal_order`, `event_within_arc`, `arc_within_parent`, `link_event_missing` and the rest), `event_arc_missing`, and `causal_loop`: one for each group of events that cause each other, with the shortest way round. |
-| `thin` | `long_gap` (at least five times the usual interval between neighbouring events, and a twentieth of the history), `no_links` or `event_unlinked`, `no_arcs` or `event_without_arc`, `arc_empty`, and `arc_uneven` (half of an arc or more without an event, and more than events placed by chance would leave). |
+| `thin` | `long_gap` (at least five times the usual time between one date with an event and the next, and a twentieth of the history), `no_links` or `event_unlinked`, `no_arcs` or `event_without_arc`, `arc_empty`, and `arc_uneven` (half of an arc or more without an event, and more than events placed by chance would leave). |
 | `idea` | `new_arc` (events close together and in no arc) and `arc_same_span`. |
 
 `total` counts everything found; `items` holds the first 50 of a kind, and an item

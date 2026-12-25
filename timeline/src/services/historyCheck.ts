@@ -107,7 +107,7 @@ export interface HistoryCheck {
 export const MAX_ITEMS = 50;
 /** How many events one item names. */
 const MAX_NAMED = 12;
-/** A gap is long when it is this many times the graph's median interval between neighbours... */
+/** A gap is long when it is this many times the graph's median interval between dates... */
 const LONG_GAP_TIMES = 5;
 /** ...and at least this part of the whole span. */
 const LONG_GAP_PART = 0.05;
@@ -286,12 +286,12 @@ class Checker {
     const { head, live, graphId, calendar, missingGraphs } = this.input;
     // `everyFault`: a record's first fault does not hide its others.
     const options = { graphId, calendar, everyFault: true };
-    const inHead = (yield* settleGraphInSteps(head, { ...options, missingGraphs })).problems.filter(ofItsOwn(head));
+    const inHead = (yield* settleGraphInSteps(head, { ...options, missingGraphs })).problems;
     yield;
-    const inLive = (yield* settleGraphInSteps(live, options)).problems.filter(ofItsOwn(live));
+    const inLive = (yield* settleGraphInSteps(live, options)).problems;
     yield;
     const problems: Array<Omit<GraphProblem, 'rule'> & { rule: GraphRule | 'event_arc_missing' }> = [
-      ...eachOnce(inHead, inLive),
+      ...eachOnce(saidOnce(inHead, head), saidOnce(inLive, live)),
       ...eachOnce(missingArcWarnings(head), missingArcWarnings(live)),
     ];
     for (const { rule, entityType, entityId, message, details } of problems) {
@@ -428,9 +428,9 @@ class Checker {
   }
 
   /**
-   * Stretches without an event that are long beside the graph's own. Every
-   * interval between neighbours counts, those of no length too: in annals, or
-   * where much happens on a few days, no time between events is what is usual.
+   * Stretches without an event that are long beside the graph's own. What is
+   * usual is the time from one date to the next that has an event: events that
+   * share a date, or fill their year, say nothing of how far apart dates are.
    */
   private gaps(): void {
     if (this.events.length === 0) return;
@@ -443,8 +443,7 @@ class Checker {
       return;
     }
     const gaps = this.between(this.events);
-    const lengths = gaps.map(({ ms }) => ms).sort((a, b) => a - b);
-    const usual = lengths[Math.floor(lengths.length / 2)]!;
+    const usual = this.usualInterval();
     const long = Math.max(usual * LONG_GAP_TIMES, msApart(first.timestamp, last.timestamp) * LONG_GAP_PART);
     for (const gap of gaps) {
       const { ms, previous, next } = gap;
@@ -455,6 +454,17 @@ class Checker {
         ...this.said(gap),
       }));
     }
+  }
+
+  /** The median time between neighbouring dates; of two the shorter, and none where there is only one to go by. */
+  private usualInterval(): number {
+    const lengths = this.events
+      .slice(1)
+      .map(({ timestamp }, index) => msApart(this.events[index]!.timestamp, timestamp))
+      .filter((ms) => ms > 0)
+      .sort((a, b) => a - b);
+    if (lengths.length < 3) return lengths.length === 2 ? lengths[0]! : 0;
+    return lengths[Math.floor(lengths.length / 2)]!;
   }
 
   private unlinked(): void {
@@ -709,6 +719,26 @@ function ofItsOwn(data: ResolvedGraphData): (problem: GraphProblem) => boolean {
     const kind = details.field === 'affected_arc_ids' ? 'arcs' : 'events';
     return !details.missing.every((id) => there(kind, id));
   };
+}
+
+/**
+ * A graph's problems without those that only follow from another: see
+ * `ofItsOwn`, and an arc's level is said once, and not of one whose parent is
+ * missing or that is in a loop, which has no right level until that is mended.
+ */
+function saidOnce(problems: readonly GraphProblem[], data: ResolvedGraphData): GraphProblem[] {
+  const kept = problems.filter(ofItsOwn(data));
+  const said = new Set<unknown>();
+  for (const { rule, entityId, details } of kept) {
+    if (rule === 'arc_parent_missing') said.add(entityId);
+    if (rule === 'arc_parent_cycle') for (const id of [entityId, ...((details?.loop as string[]) ?? [])]) said.add(id);
+  }
+  return kept.filter(({ rule, entityId }) => {
+    if (rule !== 'arc_level') return true;
+    if (said.has(entityId)) return false;
+    said.add(entityId);
+    return true;
+  });
 }
 
 /** Check a stored graph, both as its newest version and as the live store hold it. */

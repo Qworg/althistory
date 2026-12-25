@@ -69,7 +69,7 @@ function refreshWhatItWrote(job: GenerationJob): void {
   void queryClient.invalidateQueries({ queryKey: graphKeys.all })
   if (job.graphId && job.graphId === getTabGraphId()) refreshGraphContent(queryClient)
   // A cancelled or failed one keeps what it had written; undo knows nothing of it.
-  if (job.kind === 'expand' && job.graphId && wroteAnything(job.written)) tellBulkWrite({ what: 'Added the generated events', graphId: job.graphId })
+  if (job.kind === 'expand' && job.graphId && wroteAnything(job.written)) tellBulkWrite({ what: 'Added the generated events', graphId: job.graphId, added: true })
 }
 
 /** The notices of runs that ended while no panel was open: the panel says the same. */

@@ -89,7 +89,7 @@ describe('generation runs', () => {
       }
       for (const status of ['completed', 'cancelled'] as const) {
         await follow(job({ ...expand, status, written }))
-        expect(heard).toHaveBeenCalledExactlyOnceWith({ what: 'Added the generated events', graphId: 'graph_1' })
+        expect(heard).toHaveBeenCalledExactlyOnceWith({ what: 'Added the generated events', graphId: 'graph_1', added: true })
       }
       await follow(job({ ...expand, status: 'cancelled' }))
       expect(heard).not.toHaveBeenCalled()

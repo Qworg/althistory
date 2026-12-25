@@ -108,6 +108,20 @@ describe('checkHistory', () => {
     expect(found(arcs('gone'), 'arc_parent_missing')?.total).toBe(1);
   });
 
+  it('says one thing of an arc whose parent is missing, or that is in a loop, and its level once', () => {
+    const rules = (...arcs: Row[]): string[] =>
+      check(graph([], arcs))
+        .findings.filter(({ kind }) => /^arc_(parent|level)/.test(kind))
+        .map(({ kind, total }) => `${kind} ${total}`);
+    const at = (id: string, level: number, parent_arc_id?: string): Row =>
+      arc(id, year(1800), year(1900), { level, ...(parent_arc_id ? { parent_arc_id } : {}) });
+    expect(rules(at('a', 1, 'gone'))).toEqual(['arc_parent_missing 1']);
+    expect(rules(at('a', 1, 'b'), at('b', 1, 'a'))).toEqual(['arc_parent_cycle 1']);
+    expect(rules(at('a', 0), at('b', 0, 'a'))).toEqual(['arc_level 1']);
+    // Its own wrong level is still said beside another arc's missing parent.
+    expect(rules(at('a', 1, 'gone'), at('b', 3))).toEqual(['arc_parent_missing 1', 'arc_level 1']);
+  });
+
   it('says a loop of causes once, by the shortest way round, also among events at one moment', () => {
     const at = year(1800);
     const simultaneous = graph(
@@ -210,6 +224,8 @@ describe('checkHistory', () => {
   });
 
   describe('what is long beside the rest', () => {
+    const DAY = 86_400_000;
+    const randoms = (seed: number) => (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
     const dated = (from: number, count: number, precision: string, arcId?: string): Row[] =>
       Array.from({ length: count }, (_, n) =>
         event(`${from + n}`, year(from + n), { datePrecision: precision, ...(arcId ? { arcId } : {}) })
@@ -226,6 +242,43 @@ describe('checkHistory', () => {
     it('finds the silence between two busy days', () => {
       const day = (n: number): Row[] => Array.from({ length: 5 }, (_, i) => event(`${n}/${i}`, year(n)));
       expect(found(graph([...day(1800), ...day(1900)]), 'long_gap')).toMatchObject({ total: 1 });
+    });
+
+    it.each([
+      ['two events every ten years', [1900, 1910, 1920, 1930, 1940, 1950], 2],
+      ['two for every election', [1900, 1904, 1908, 1912, 1916, 1920, 1924], 2],
+      ['two for every Olympics, one of them not held', [1896, 1900, 1904, 1908, 1912, 1920, 1924], 2],
+    ])('finds no silence in %s', (_what, years, each) => {
+      for (const datePrecision of ['year', 'day']) {
+        const events = years.flatMap((n) =>
+          Array.from({ length: each }, (_, i) => event(`${n}/${i}`, year(n), { datePrecision }))
+        );
+        expect(found(graph(events), 'long_gap')).toBeUndefined();
+      }
+    });
+
+    it('finds only the last silence of a list of years, and one after two busy days close together', () => {
+      const list = graph([...dated(1900, 24, 'year'), ...dated(1929, 1, 'year')]);
+      expect(names(found(list, 'long_gap'))).toEqual([['Event 1923', 'Event 1929']]);
+      const days = ['1800-01-01', '1800-01-09', '1900-01-01'].flatMap((day) =>
+        ['a', 'b'].map((n) => event(`${day}${n}`, `${day}T00:00:00.000Z`, { datePrecision: 'day' }))
+      );
+      expect(names(found(graph(days), 'long_gap'))).toEqual([['Event 1800-01-09b', 'Event 1900-01-01a']]);
+    });
+
+    it('seldom calls a silence long among years placed by chance', () => {
+      const random = randoms(60);
+      let [histories, intervals] = [0, 0];
+      for (let round = 0; round < 300; round++) {
+        const years = Array.from({ length: 30 }, () => 1900 + Math.floor(random() * 60)).sort((a, b) => a - b);
+        const events = years.map((n, index) => event(`e${index}`, year(n), { datePrecision: 'year' }));
+        const total = found(graph(events), 'long_gap')?.total ?? 0;
+        if (total > 0) histories++;
+        intervals += total;
+      }
+      // One in six or seven of them, and one in a hundred intervals between the dates.
+      expect(histories).toBeLessThan(65);
+      expect(intervals / 300).toBeLessThan(0.35);
     });
 
     it('takes no days beside each other for a gap, in a world with longer days too', () => {
@@ -264,9 +317,6 @@ describe('checkHistory', () => {
       expect(check(enough).notJudged).toEqual([]);
       expect(found(enough, 'arc_uneven')).toMatchObject({ total: 1 });
     });
-
-    const DAY = 86_400_000;
-    const randoms = (seed: number) => (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
 
     it.each([6, 8, 12, 20, 60])('hardly ever calls an arc of %i events placed by chance uneven', (count) => {
       const random = randoms(count);
