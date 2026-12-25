@@ -69,6 +69,46 @@ export function noteCalendarChange(graphId: string): void {
   calendarChanges.set(graphId, calendarMark(graphId) + 1);
 }
 
+/** The changes of a graph's calendars under way: each ends when its dates can be read in the new ones. */
+const calendarsChanging = new Map<string, Promise<void>>();
+
+/**
+ * Run the part of a change of calendars in which the graph's record, its head
+ * and its live store do not all have the same ones yet. Within the graph's
+ * turn, so there is one at a time.
+ */
+export async function whileCalendarsChange<T>(graphId: string, change: () => Promise<T>): Promise<T> {
+  let done!: () => void;
+  const ended = new Promise<void>((resolve) => (done = resolve));
+  calendarsChanging.set(graphId, ended);
+  try {
+    return await change();
+  } finally {
+    if (calendarsChanging.get(graphId) === ended) calendarsChanging.delete(graphId);
+    done();
+  }
+}
+
+/** Whether what is read of the graph now may be dates of one calendar beside another. */
+export function calendarsAreChanging(graphId: string): boolean {
+  return calendarsChanging.has(graphId);
+}
+
+/**
+ * Wait until the graph's dates and its calendars belong together: for what
+ * reads dates outside the graph's turn. A request's time budget stands still.
+ */
+export async function calendarsSettled(graphId: string): Promise<void> {
+  if (!calendarsChanging.has(graphId) || holds(graphId)) return;
+  const budget = currentBudget();
+  budget?.pause();
+  try {
+    for (let change = calendarsChanging.get(graphId); change; change = calendarsChanging.get(graphId)) await change;
+  } finally {
+    budget?.resume();
+  }
+}
+
 function holds(graphId: string): boolean {
   for (let turn = held.getStore(); turn; turn = turn.outer) {
     if (turn.graphId === graphId && turn.active) return true;

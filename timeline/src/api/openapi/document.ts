@@ -68,6 +68,17 @@ const CALENDAR_HEADER_PARAMETER = {
     'refused (409 `CALENDAR_CHANGED`) rather than landing on another date.',
 };
 
+/** What a read of a graph says of its dates. */
+const CALENDAR_RESPONSE_HEADER = {
+  'X-Graph-Calendar': {
+    description:
+      "The stamp of the calendars the answer's instants are of (`calendarStamp` of `@althistory/calendar`; " +
+      '`gregorian` for a graph without a world), or `changing` when they changed while it was made: send the ' +
+      'request again. When it is not the stamp of the calendars you have for the graph, read the graph again.',
+    schema: { type: 'string' },
+  },
+};
+
 /** What a write that gives a date answers when the graph's calendars are not those it was read with. */
 const CALENDAR_CHANGED_RESPONSE =
   "`CALENDAR_CHANGED`: the graph's calendars changed while the write waited its turn, or are not the ones " +
@@ -2903,6 +2914,12 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
           },
         },
       };
+    }
+
+    if (spec.graphScoped && route.method.toLowerCase() === 'get') {
+      const responses = operation.responses as Record<string, Record<string, unknown>>;
+      const answer = responses[successStatus];
+      if (answer) answer.headers = { ...(answer.headers as object | undefined), ...CALENDAR_RESPONSE_HEADER };
     }
 
     const path = toOpenApiPath(route.path);

@@ -17,7 +17,9 @@ import {
   CALENDAR_HEADER,
   announceCalendarOutdated,
   calendarsReadFor,
+  datesHeldBack,
   mayWriteDates,
+  readsDates,
   stampOf,
 } from './graphCalendar'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
@@ -612,6 +614,9 @@ function copySource(scope?: GraphScope): { sourceGraphId?: string } {
   return graphId ? { sourceGraphId: graphId } : {}
 }
 
+/** A read made again because its dates were of other calendars: how often it was. */
+type HeldConfig = InternalAxiosRequestConfig & { heldBack?: number }
+
 class APIClient {
     private client: AxiosInstance
 
@@ -667,7 +672,7 @@ class APIClient {
                 announceBulkWrite(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
-                return response
+                return this.inCalendarsShown(response)
             },
             (error: AxiosError) => {
                 // Not sent at all, and told to the person already.
@@ -722,6 +727,18 @@ class APIClient {
                 return Promise.reject(error)
             }
         )
+    }
+
+    /** The answer to a read of dates, once they are of the calendars the app has for the graph (`datesHeldBack`). */
+    private inCalendarsShown(response: AxiosResponse): AxiosResponse | Promise<AxiosResponse> {
+        const { config } = response
+        const stamp: unknown = response.headers?.[CALENDAR_HEADER.toLowerCase()]
+        const graphId: unknown = config.headers?.['X-Graph-Id']
+        if (typeof stamp !== 'string' || typeof graphId !== 'string' || !readsDates(config.method, config.url)) return response
+        const tries = (config as HeldConfig).heldBack ?? 0
+        const held = datesHeldBack(graphId, stamp, tries, config.signal as AbortSignal | undefined)
+        if (!held) return response
+        return held.then((shown) => (shown ? response : this.client.request({ ...config, heldBack: tries + 1 } as HeldConfig)))
     }
 
     // In-app feedback (issue #49): filed as a GitHub issue when the server has a token.

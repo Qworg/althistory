@@ -15,6 +15,7 @@ import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
 import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import { errorBody, generateRequestId, requestPath, sendError } from '@/api/errorResponse';
+import { stampDatedRead } from '@/api/datedReads';
 import { createLogger } from '@/utils/logger';
 
 /** What the server says about requests, held to `LOG_LEVEL`. */
@@ -140,7 +141,7 @@ export function injectContainer(req: RequestWithContainer, res: Response, next: 
  * reintroducing the same scope.
  */
 export interface GraphLookup {
-  findById(id: string): Promise<{ id: string; status?: string } | null>;
+  findById(id: string): Promise<{ id: string; status?: string; calendar?: unknown } | null>;
   getActiveGraph(): Promise<{ id: string; status?: string } | null>;
 }
 
@@ -179,7 +180,7 @@ export function resolveGraphContext(
   const ensure =
     ensureLive ??
     (resolveGraphLookup ? undefined : (graphId: string) => getContainer().liveStoreSyncService.ensureLive(graphId));
-  return (req: Request, _res: Response, next: NextFunction): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
       try {
         const lookup = lookupOf(req);
@@ -227,6 +228,7 @@ export function resolveGraphContext(
         // of one, first. (Authentication runs before this middleware.)
         const key = (req as Partial<AuthenticatedRequest>).apiKey;
         if (ensure && (!key || key.canAccessGraph(graphId))) await ensure(graphId);
+        await stampDatedRead(req, res, graphId, async () => (await lookup.findById(graphId))?.calendar);
         req.graphId = graphId;
         next();
       } catch (error) {

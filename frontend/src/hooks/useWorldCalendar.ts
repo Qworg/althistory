@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { calendarsAgree, storedCalendarSet } from '@althistory/calendar'
 import { graphKeys, useActiveGraphId, useGraph } from '@/hooks/useGraphs'
-import { onCalendarOutdated } from '@/services/graphCalendar'
+import { onCalendarOutdated, takeCalendars } from '@/services/graphCalendar'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { readDatesAside } from './readDatesAside'
 import { clearEditHistories } from './useEditHistory'
@@ -28,7 +28,8 @@ import { clearEditHistories } from './useEditHistory'
  * Its new calendars are taken in one step with its events and arcs, read again
  * aside (`readDatesAside`): until then the screen keeps the old moments in the
  * old calendars, and every write says so (`X-Graph-Calendar`), so a date sent
- * meanwhile is refused rather than read as another day.
+ * meanwhile is refused rather than read as another day. An answer in the new
+ * calendars that comes before the graph's is held back (`datesHeldBack`).
  *
  * Mount once, at the layout.
  */
@@ -59,15 +60,18 @@ export function useWorldCalendarSync(): void {
       setCalendar(calendar, graph.id)
       return
     }
+    const taken = takeCalendars(graph.id, calendar)
     const stop = readDatesAside(queryClient, () => {
       reading.current = null
       clearEditHistories(graph.id, NO_UNDO_PAST_A_CALENDAR)
       setCalendar(calendar, graph.id)
+      taken()
     })
     reading.current = stop
     return () => {
       // Another calendar, another graph, or the app is gone.
       if (reading.current === stop) reading.current = null
+      taken()
       stop(() => reading.current !== null)
     }
   }, [activeGraphId, graph, error, graphGone, hasGraph, setCalendar, queryClient])
@@ -75,7 +79,8 @@ export function useWorldCalendarSync(): void {
   useEffect(
     () =>
       onCalendarOutdated((graphId) => {
-        void queryClient.invalidateQueries({ queryKey: graphKeys.detail(graphId) })
+        // Several reads can say so at once: they share one.
+        void queryClient.invalidateQueries({ queryKey: graphKeys.detail(graphId) }, { cancelRefetch: false })
       }),
     [queryClient]
   )

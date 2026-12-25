@@ -33,6 +33,7 @@ import type { RequestContainer } from '../../container';
 import type { GraphStatus, IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
 import { loadConfig } from '../../utils/config';
+import { calendarMark, calendarsSettled } from '../../utils/graphWriteLock';
 import { currentBudget } from '../../utils/requestBudget';
 
 export const graphRoutes = Router();
@@ -420,6 +421,8 @@ graphRoutes.post(
       }
 
       // A copy is the same world, so it keeps the source's calendar.
+      await calendarsSettled(sourceGraphId);
+      const datesReadAt = calendarMark(sourceGraphId);
       const sourceGraph = await graphService.getGraph(sourceGraphId);
 
       // A time range is read before anything is made (a refused one leaves no
@@ -457,6 +460,7 @@ graphRoutes.post(
         sourceGraphId,
         sourceName: sourceGraph.name,
         target: targetGraph,
+        datesReadAt,
         copyType,
         range,
         filter,

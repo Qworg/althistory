@@ -559,6 +559,18 @@ The header is optional, and says nothing about a write that gives no instant.
 A change of names or of the notation alone moves no date, so what was read
 before it is still taken.
 
+A `GET` scoped to a graph answers with the same header: `X-Graph-Calendar` is
+the stamp of the calendars the instants in it are of. A client that writes them
+out in a calendar compares it with the stamp of the one it has, and where they
+differ reads the graph (`GET /api/graphs/:id`) again first. A read sent during a
+change waits until the dates have moved; one that was under way says `changing`,
+and is to be sent again.
+
+What is asked for now and done later is held to the same: an export job whose
+range has an instant, an import into a graph, or a generated branch fails with
+"calendar has changed" and changes nothing when the graph's calendars changed
+before its turn. Ask for it again.
+
 Restoring a deleted event or arc puts it back at the dates it had, in the
 calendar the graph has now; where that calendar lacks the date it is refused
 (`CALENDAR_DATES_NOT_KEPT`). An extraction approved after the change has its

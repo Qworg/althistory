@@ -21,7 +21,7 @@ import { IntegrityError, NotFoundError, ValidationError } from '../utils/errors'
 import { checkTextLimits } from '../utils/inputLimits';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 import { arcsOf, isScore, suppliedIdProblem } from './entityRules';
-import { currentDescription, type Dated, pressureId, restingOn, surestFirst } from './pressureDetection';
+import { currentDescription, type Dated, isOwnSentence, pressureId, restingOn, surestFirst } from './pressureDetection';
 
 export const PRESSURE_TYPES: readonly PressureType[] = ['social', 'economic', 'political', 'environmental'];
 
@@ -116,6 +116,47 @@ export function pressuresRedated(
     const now = currentDescription(description, type, rests, after ?? undefined, before ?? undefined);
     return now === description ? [] : [{ type: 'pressure' as const, id, data: { ...pressure, description: now } }];
   });
+}
+
+/**
+ * The data a merge compares with the target's (the source's, then each common
+ * version's), with the detection's sentence in a pressure as the target has
+ * it: a change of calendar on either side says it anew, which is no edit of a
+ * person's. One the target lacks, or has in a person's words, is said in the
+ * target's calendars.
+ */
+export async function sentencesAsOne(
+  target: { data: ResolvedGraphData; calendar: WorldCalendarSet | null },
+  others: ReadonlyArray<{ data: ResolvedGraphData; calendar: () => Promise<WorldCalendarSet | null> }>
+): Promise<ResolvedGraphData[]> {
+  type Pressures = Record<string, Record<string, unknown>>;
+  const inTarget = target.calendar ?? undefined;
+  const calendars = new Map<number, WorldCalendarSet | undefined>();
+  const result = others.map(({ data }) => data);
+  for (const id of new Set(others.flatMap(({ data }) => Object.keys(data.pressures)))) {
+    const held = entry(target.data.pressures as Pressures, id);
+    // As the target says it, or as the first of the others is said there.
+    let sentence =
+      typeof held?.description === 'string' && isOwnSentence(held.description, inTarget) ? held.description : undefined;
+    for (const [index, { data, calendar }] of others.entries()) {
+      const pressure = entry(data.pressures as Pressures, id);
+      const { description, pressure_type: type } = pressure ?? {};
+      if (typeof description !== 'string' || !isPressureType(type) || description === sentence) continue;
+      if (!calendars.has(index)) calendars.set(index, (await calendar()) ?? undefined);
+      const writtenIn = calendars.get(index);
+      if (!isOwnSentence(description, writtenIn) && !isOwnSentence(description, inTarget)) continue;
+      if (sentence === undefined) {
+        const rests = texts(pressure!.evidence_event_ids).flatMap(
+          (event) => (entry(data.events, event) ?? []) as Dated | []
+        );
+        sentence = rests.length > 0 ? currentDescription(description, type, rests, inTarget, writtenIn) : description;
+        if (sentence === description) continue;
+      }
+      const now = result[index]!;
+      result[index] = { ...now, pressures: { ...now.pressures, [id]: { ...pressure, description: sentence } } };
+    }
+  }
+  return result;
 }
 
 /** Whether a suggestion says what a kept pressure says: the same kind, on at least half of the same events. */

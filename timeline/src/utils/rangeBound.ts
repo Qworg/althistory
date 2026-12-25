@@ -15,12 +15,19 @@ import {
   dateCalendarOf,
   instantOfAxisTime,
   isoDatePart,
+  parseIsoInstant,
   rangeBound,
   toAxisTime,
   worldPeriod,
 } from '@althistory/calendar';
 
 export { rangeBound };
+
+/** Whether a range is given by a moment, which its sender may have read from a date of the graph's calendars. */
+export function hasInstantBound(filters: { timeRange?: { start?: unknown; end?: unknown } } | undefined): boolean {
+  const { start, end } = filters?.timeRange ?? {};
+  return [start, end].some((bound) => typeof bound === 'string' && parseIsoInstant(bound.trim()) !== null);
+}
 
 /**
  * The first moment after a range that ends at `end`, for measuring it: past

@@ -7,7 +7,7 @@ import { apiClient } from './api'
 import { setTabGraphId } from './activeGraph'
 import { calendarStamp, legacyCalendarSet } from '@althistory/calendar'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
-import { onCalendarOutdated } from './graphCalendar'
+import { onCalendarOutdated, takeCalendars } from './graphCalendar'
 
 type Sent = { method: string; url: string; graph: unknown; calendar: unknown }
 let sent: Sent[]
@@ -99,5 +99,111 @@ describe('a write that may give a date', () => {
     await expect(apiClient.events.create(event, scope)).rejects.toMatchObject({ status: 409, code: 'CALENDAR_CHANGED' })
     expect(outdated).toHaveBeenCalledWith('opened-on')
     stop()
+  })
+})
+
+describe("a read of a graph's dates (#177)", () => {
+  const AR = legacyCalendarSet({ epochYear: 1000, eraLabel: 'AR' })
+  const NE = legacyCalendarSet({ epochYear: 1200, eraLabel: 'NE' })
+  /** What the server has: its calendars, and a moment of them. */
+  let server: { stamp: string | undefined; at: string }
+  let reads: number
+  const outdated = vi.fn()
+  let stop: () => void
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    outdated.mockClear()
+    stop = onCalendarOutdated(outdated)
+    reads = 0
+    server = { stamp: calendarStamp(AR), at: 'old' }
+    useWorldCalendarStore.getState().setCalendar(AR, 'opened-on')
+    axiosClient.defaults.adapter = async (config: unknown) => {
+      reads += 1
+      const headers = server.stamp === undefined ? {} : { 'x-graph-calendar': server.stamp }
+      return { data: { success: true, data: [{ id: 'e1', timestamp: server.at }] }, status: 200, statusText: 'OK', headers, config }
+    }
+  })
+  afterEach(() => {
+    stop()
+    useWorldCalendarStore.getState().setCalendar(null, null)
+    vi.useRealTimers()
+  })
+
+  /** Read the events; `shown` is what the read has given so far. */
+  function read(graphId = 'opened-on') {
+    const result: { shown?: unknown } = {}
+    void apiClient.events.getAll(undefined, { graphId }).then((events) => (result.shown = events[0]!.timestamp))
+    return result
+  }
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+  it('is given at once in the calendars the app has, from a server that does not say, or of another graph', async () => {
+    const own = read()
+    await pass(0)
+    expect(own.shown).toBe('old')
+    server = { stamp: undefined, at: 'unsaid' }
+    const unsaid = read()
+    await pass(0)
+    server = { stamp: 'other', at: 'elsewhere' }
+    const elsewhere = read('another')
+    await pass(0)
+    expect([unsaid.shown, elsewhere.shown]).toEqual(['unsaid', 'elsewhere'])
+    expect(outdated).not.toHaveBeenCalled()
+  })
+
+  it('is held back while the app has others, however long the graph cannot be read (M1)', async () => {
+    server = { stamp: calendarStamp(NE), at: 'new' }
+    const events = read()
+    await pass(0)
+    expect(outdated).toHaveBeenCalledWith('opened-on')
+    await pass(60_000)
+    expect(events.shown).toBeUndefined()
+    // It asks now and then, not all the time.
+    expect(reads).toBeLessThan(10)
+    expect(reads).toBeGreaterThan(3)
+    useWorldCalendarStore.getState().setCalendar(NE, 'opened-on')
+    await pass(0)
+    expect(events.shown).toBe('new')
+  })
+
+  it('is given to the reading for the calendars being taken, and not in the ones before', async () => {
+    server = { stamp: calendarStamp(NE), at: 'new' }
+    const events = read()
+    await pass(0)
+    const taken = takeCalendars('opened-on', NE)
+    await pass(0)
+    expect(events.shown).toBe('new')
+    server = { stamp: calendarStamp(AR), at: 'late' }
+    const late = read()
+    await pass(100)
+    expect(late.shown).toBeUndefined()
+    server = { stamp: calendarStamp(NE), at: 'newer' }
+    await pass(250)
+    expect(late.shown).toBe('newer')
+    taken()
+  })
+
+  it('is asked for again when the calendars changed while it was answered (L3)', async () => {
+    server = { stamp: 'changing', at: 'of either' }
+    const events = read()
+    await pass(100)
+    server = { stamp: calendarStamp(AR), at: 'old' }
+    await pass(200)
+    expect(events.shown).toBe('old')
+    expect(reads).toBe(2)
+  })
+
+  it('ends when it is called off', async () => {
+    server = { stamp: calendarStamp(NE), at: 'new' }
+    const control = new AbortController()
+    const window = apiClient.events.getPage({ limit: 1 }, { graphId: 'opened-on', signal: control.signal })
+    const ended = expect(window).rejects.toBeDefined()
+    await pass(0)
+    control.abort()
+    await ended
+    const before = reads
+    await pass(5_000)
+    expect(reads).toBe(before)
   })
 })

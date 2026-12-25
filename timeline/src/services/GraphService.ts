@@ -64,10 +64,10 @@ import {
   toAxisTime,
 } from '@althistory/calendar';
 import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
-import { pressuresRedated } from './keptPressures';
+import { pressuresRedated, sentencesAsOne } from './keptPressures';
 import { type DateMove, movedRecord, movesBetween } from './dateMoves';
 import { withGraphRead } from '@/utils/graphReaders';
-import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
+import { noteCalendarChange, whileCalendarsChange, withGraphWrite } from '@/utils/graphWriteLock';
 import { shortName } from '@/utils/shortName';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
@@ -765,30 +765,31 @@ export class GraphService {
       const description =
         (after ? `Changed the calendar to “${name}”` : 'Removed the calendar') +
         (written && moves.length > 0 ? ', keeping the dates as written' : '');
-      let version: VersionRef;
       try {
-        version = await this.graphRepository.commitChanges(
-          id,
-          { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
-          'update',
-          description,
-          undefined,
-          undefined,
-          latest.version,
-          { calendarChange: { before, after } }
-        );
+        await whileCalendarsChange(id, async () => {
+          const version = await this.graphRepository.commitChanges(
+            id,
+            { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
+            'update',
+            description,
+            undefined,
+            undefined,
+            latest.version,
+            { calendarChange: { before, after } }
+          );
+          try {
+            if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
+            else await this.onVersionOnly?.(id, version);
+          } finally {
+            // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
+            // Other names for the same dates change nothing that was read.
+            if (!calendarsAgree(before, after)) noteCalendarChange(id);
+          }
+        });
       } catch (error) {
         // Another write came first: what it left is judged afresh.
         if (error instanceof StaleVersionError && attempt < MAX_MERGE_ATTEMPTS) continue;
         throw error;
-      }
-      try {
-        if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
-        else await this.onVersionOnly?.(id, version);
-      } finally {
-        // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
-        // Other names for the same dates change nothing that was read.
-        if (!calendarsAgree(before, after)) noteCalendarChange(id);
       }
       return true;
     }
@@ -1040,23 +1041,31 @@ export class GraphService {
       throw new NotFoundError('Version not found', 'Version', version.toString());
     }
 
-    const versionRef = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
-      if (!(error instanceof UnreadableRecordsError)) throw error;
-      throw new DataCorruptionError(
-        `Version ${version} was not restored. ${error.message} Nothing was changed.`,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        error
-      );
-    });
-    try {
-      await this.onHeadReplaced?.(graphId, 'rollback');
-    } finally {
-      const { calendarChange } = versionRef;
-      if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
-    }
+    const restore = async (): Promise<VersionRef> => {
+      const made = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
+        if (!(error instanceof UnreadableRecordsError)) throw error;
+        throw new DataCorruptionError(
+          `Version ${version} was not restored. ${error.message} Nothing was changed.`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          error
+        );
+      });
+      try {
+        await this.onHeadReplaced?.(graphId, 'rollback');
+      } finally {
+        const { calendarChange } = made;
+        if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
+      }
+      return made;
+    };
+    const sameCalendars = sameCalendarSet(
+      await this.graphRepository.calendarAt(graphId, version),
+      (await this.usableGraph(graphId)).calendar
+    );
+    const versionRef = await (sameCalendars ? restore() : whileCalendarsChange(graphId, restore));
     if (versionRef.calendarChange) {
       const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
       this.announce(graphId, {
@@ -1453,7 +1462,7 @@ export class GraphService {
       }
     };
     const targetData = await read(targetGraph.id, targetVersion);
-    const sourceData = await read(sourceGraph.id, sourceVersion);
+    let sourceData = await read(sourceGraph.id, sourceVersion);
     // A request that is out of time stops here rather than work on for nobody.
     checkpoint();
 
@@ -1485,6 +1494,21 @@ export class GraphService {
     // Both sides moved the shared dates to one place: that is where they are compared.
     const together = found.found && found.bothMoved ? movesBetween(found.bothMoved.from, found.bothMoved.to) : null;
     if (bases && together && together.length > 0) bases = bases.map((base) => withDatesMoved(base, together));
+
+    // What the app itself says of a pressure is no edit: said in the target's calendars on every side.
+    const calendarOf = async (graphId: string, version: number | null): Promise<WorldCalendarSet | null> =>
+      version === null || version < 0 ? null : this.graphRepository.calendarAt(graphId, version);
+    const said = await sentencesAsOne({ data: targetData, calendar: storedCalendarSet(targetGraph.calendar) }, [
+      { data: sourceData, calendar: () => calendarOf(sourceGraph.id, sourceVersion) },
+      ...(bases && found.found
+        ? bases.map((data, index) => {
+            const { graphId, version } = found.points[index]!.readFrom;
+            return { data, calendar: () => calendarOf(graphId, version) };
+          })
+        : []),
+    ]);
+    sourceData = said[0]!;
+    if (bases) bases = said.slice(1);
 
     checkpoint();
 

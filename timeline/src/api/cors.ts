@@ -52,6 +52,7 @@ export const CORS_EXPOSED_HEADERS = [
   'X-RateLimit-Remaining',
   'X-RateLimit-Reset',
   'Retry-After',
+  'X-Graph-Calendar',
 ];
 
 /** The Vite dev server's origins, allowed in development when `CORS_ORIGIN` is unset. */
