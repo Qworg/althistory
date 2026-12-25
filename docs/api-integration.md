@@ -568,6 +568,11 @@ its limit, an event in an arc that is not there -- is among its `warnings`.)
 - **An `id` a client gives is usable text**: not empty, no space at its ends, at
   most 200 characters, no slash, backslash or control character. `metadata`, if
   given, is an object.
+- **An event's or an arc's confidence is `metadata.confidence`**, a number from 0
+  to 1 (or `null` for none). Anything else is a `400`, and so is a `confidence`
+  beside the other fields, where only a link has one. A value from before this
+  rule loads, exports and stays through an edit that does not change it, and an
+  import keeps it with a warning.
 
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`

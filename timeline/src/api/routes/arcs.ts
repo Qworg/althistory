@@ -379,7 +379,6 @@ arcRoutes.put(
       assertParentField(updates);
       assertUpdateBody(updates, ARC_FIELDS);
       checkTextLimits(updates, ['name', 'description']);
-      assertEntityFields(updates, { isNew: false });
 
       // Read as on create.
       {
@@ -400,6 +399,7 @@ arcRoutes.put(
       if (!existingArc) {
         throw new NotFoundError(`Arc with ID ${id} not found`, 'Arc', id);
       }
+      assertEntityFields(updates, { isNew: false, existing: existingArc.metadata });
 
       // The hierarchy decides the arc's level and parent, and moves its subtree
       // with it. An impossible parent, or a level that does not fit it, is a 400

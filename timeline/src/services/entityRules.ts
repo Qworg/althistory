@@ -9,7 +9,8 @@
  *   - an id a client gives is text that can be used in a URL ({@link suppliedIdProblem});
  *   - `metadata` is an object, and the arc it names is named by text
  *     ({@link metadataProblem});
- *   - a weight and a confidence are numbers from 0 to 1 ({@link isScore});
+ *   - a weight and a confidence are numbers from 0 to 1 ({@link isScore}), an
+ *     event's and an arc's in their metadata ({@link confidenceProblem});
  *   - an event placed in an arc names an arc of the graph and is dated within
  *     its span ({@link placementProblems}), so an arc cannot be moved or
  *     shrunk away from the events in it either (`ArcHierarchySession.preflight`).
@@ -75,8 +76,34 @@ export function metadataProblem(metadata: unknown, existing?: Record<string, unk
 }
 
 /**
- * Refuse a request's new entity (`isNew`) or edit whose id or metadata cannot
- * be stored: a 400, before anything reads them.
+ * Why the confidence an event or an arc is given cannot be stored, or
+ * undefined. It is `metadata.confidence`, a number from 0 to 1, or null for
+ * none; one the entity already holds (`existing`, its metadata) may stay as it
+ * is. A `confidence` beside the other fields, where a link has its own, was
+ * dropped without a word: it is refused, saying where it belongs.
+ */
+export function confidenceProblem(data: object, existing?: Record<string, unknown>): string | undefined {
+  const { confidence: misplaced, metadata } = data as { confidence?: unknown; metadata?: unknown };
+  if (misplaced !== undefined && misplaced !== null)
+    return 'confidence belongs in metadata: give it as metadata.confidence, a number from 0 to 1';
+  const confidence = isRecord(metadata) ? metadata.confidence : undefined;
+  if (confidence === undefined || confidence === null || isScore(confidence)) return undefined;
+  if (existing && 'confidence' in existing && sameValue(confidence, existing.confidence)) return undefined;
+  return 'metadata.confidence must be a number from 0 to 1 (or null for none)';
+}
+
+/** Refuse an event or an arc with a confidence that cannot be stored ({@link confidenceProblem}). */
+export function assertConfidence(data: object, existing?: Record<string, unknown>): void {
+  const problem = confidenceProblem(data, existing);
+  if (!problem) return;
+  const { confidence, metadata } = data as { confidence?: unknown; metadata?: { confidence?: unknown } };
+  if (confidence !== undefined && confidence !== null) throw new ValidationError(problem, 'confidence', confidence);
+  throw new ValidationError(problem, 'metadata.confidence', metadata?.confidence);
+}
+
+/**
+ * Refuse a request's new entity (`isNew`) or edit whose id, metadata or
+ * confidence cannot be stored: a 400, before anything reads them.
  */
 export function assertEntityFields(
   data: { id?: unknown; metadata?: unknown },
@@ -86,6 +113,7 @@ export function assertEntityFields(
   if (problem) throw new ValidationError(problem, 'id', data.id);
   const inMetadata = metadataProblem(data.metadata, existing);
   if (inMetadata) throw new ValidationError(inMetadata, 'metadata', data.metadata);
+  assertConfidence(data, existing);
 }
 
 /** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */

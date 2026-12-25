@@ -1176,6 +1176,17 @@ describe('WebSocket streaming (requirement 16)', () => {
         const text = await send('event', { ...event, timestamp: '1860-01-01', metadata: 'x' });
         expect(text.success).toBe(false);
         expect(JSON.stringify(text)).toMatch(/metadata must be an object/);
+        for (const [type, data] of [
+          ['event', { ...event, timestamp: '1860-01-01' }],
+          ['arc', { name: 'Reign', start_time: '1850', end_time: '1900' }],
+        ] as const) {
+          const unsure = await send(type, { ...data, metadata: { confidence: 7 } });
+          expect(unsure.success).toBe(false);
+          expect(JSON.stringify(unsure)).toMatch(/metadata\.confidence must be a number from 0 to 1/);
+          expect(JSON.stringify(await send(type, { ...data, confidence: 0.5 }))).toMatch(
+            /confidence belongs in metadata/
+          );
+        }
         const inside = await send('event', { ...event, timestamp: '1860-01-01', metadata });
         expect(inside.success).toBe(true);
         const later = await send('event', { ...event, timestamp: '1870-01-01' });

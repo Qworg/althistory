@@ -1,7 +1,7 @@
 import { type UnreadableInDiff, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
-import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { assertEventPlacement, confidenceProblem, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { GraphScopedRepositories } from '@/container';
 import {
@@ -489,7 +489,7 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     const scoped = await this.scopedTo(graphId);
     const read = readAgentTimestamp(data.timestamp, await this.worldCalendarFor(graphId, data.timestamp));
-    const badMetadata = metadataProblem(data.metadata);
+    const badMetadata = metadataProblem(data.metadata) ?? confidenceProblem(data);
     if (badMetadata) throw new ValidationErrorCLI(badMetadata);
     const event = {
       description: data.description,

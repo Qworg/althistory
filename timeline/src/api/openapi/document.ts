@@ -242,6 +242,21 @@ const INGEST_CONTEXT_SCHEMA = {
   },
 };
 
+/** The metadata a request gives an event or an arc: free, but for what the app reads (`entityRules.ts`). */
+const ENTITY_METADATA = {
+  type: 'object',
+  properties: {
+    confidence: {
+      type: 'number',
+      minimum: 0,
+      maximum: 1,
+      nullable: true,
+      description: 'How sure the record is. A `confidence` beside the other fields is refused.',
+    },
+  },
+  additionalProperties: true,
+};
+
 const SCHEMAS: Record<string, Record<string, unknown>> = {
   /**
    * The shape of a request or response this document does not describe in
@@ -768,7 +783,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       actor: { type: 'string', maxLength: TEXT_LIMITS.actor },
       target: { type: 'string', maxLength: TEXT_LIMITS.target },
       timestamp: { $ref: '#/components/schemas/WorldDate' },
-      metadata: { type: 'object' },
+      metadata: ENTITY_METADATA,
     },
     required: ['description', 'actor', 'target', 'timestamp'],
   },
@@ -779,7 +794,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       actor: { type: 'string', maxLength: TEXT_LIMITS.actor },
       target: { type: 'string', maxLength: TEXT_LIMITS.target },
       timestamp: { $ref: '#/components/schemas/WorldDate' },
-      metadata: { type: 'object' },
+      metadata: ENTITY_METADATA,
     },
   },
   Arc: {
@@ -821,6 +836,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'Optional: without it an arc with a parent sits one level below the parent, and one without is a root (0).',
       },
       parent_arc_id: { type: 'string', nullable: true },
+      metadata: ENTITY_METADATA,
     },
     required: ['name', 'start_time', 'end_time'],
   },
@@ -832,6 +848,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       start_time: { $ref: '#/components/schemas/WorldDate' },
       end_time: { $ref: '#/components/schemas/WorldDate' },
       level: { type: 'integer' },
+      metadata: ENTITY_METADATA,
     },
   },
   CausalRelationship: {

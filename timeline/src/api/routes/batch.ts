@@ -39,7 +39,9 @@ import { inTurnOnGraph } from '../entityWrites';
 import {
   type PlacementProblem,
   arcsOf,
+  assertConfidence,
   assertEntityFields,
+  confidenceProblem,
   assertIdNotALinks,
   metadataProblem,
   placedEvent,
@@ -1174,6 +1176,7 @@ batchRoutes.post(
             const current = eventUpdates.timestamp !== undefined ? stored : null;
             const badMetadata = metadataProblem(eventUpdates.metadata, stored?.metadata);
             if (badMetadata) throw new ValidationError(badMetadata, 'metadata');
+            assertConfidence(eventUpdates, stored?.metadata);
             const dated = await readStepDates(
               eventUpdates,
               calendarOf,
@@ -1197,6 +1200,7 @@ batchRoutes.post(
 
           case 'update_arc': {
             const { id: arcId, ...arcUpdates } = op.data as { id: string } & Record<string, unknown>;
+            assertConfidence(arcUpdates, (await arcSession.peek(arcId))?.metadata);
             const updatedArc = await arcSession.update(
               arcId,
               (await readStepDates(arcUpdates, calendarOf, 'arc')) as Parameters<typeof arcSession.update>[1]
@@ -1427,7 +1431,7 @@ function leftSteps(steps: BatchStep[], failures: UndoFailure[]): BatchStep[] {
   return steps.filter((step) => failures.some(({ type, id }) => type === step.type && (id === '*' || id === step.id)));
 }
 
-/** A transaction step's new event or arc: refused for an id or metadata it cannot be stored with. */
+/** A transaction step's new event or arc: refused for an id, metadata or a confidence it cannot be stored with. */
 async function assertNewEntity(
   data: { id?: unknown; metadata?: unknown },
   links: Pick<CausalService, 'getAllRelationships'>,
@@ -1498,8 +1502,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
 /**
  * What a new event or arc of a batch cannot be stored with, whatever
  * `validation` says (`entityRules.ts`): an id nothing could reach it by or
- * that a link or a kept pressure holds, metadata that is not an object, an arc the event does
- * not lie in. The arcs and the link ids are read once for the batch.
+ * that a link or a kept pressure holds, metadata that is not an object, a
+ * confidence that is no number from 0 to 1, an arc the event does not lie in. The arcs and the link ids are read once for the batch.
  */
 function placementLookup(
   arcRepository: Pick<ArcRepository, 'findById'>,
@@ -1518,7 +1522,7 @@ function placementLookup(
   let links: ReturnType<CausalService['getAllRelationships']> | undefined;
   const linksOnce = { getAllRelationships: () => (links ??= causalService.getAllRelationships()) };
   const problemsOf = async (data: Record<string, unknown>, kind: 'event' | 'arc'): Promise<string[]> => {
-    const problems = [suppliedIdProblem(data.id), metadataProblem(data.metadata)].filter(
+    const problems = [suppliedIdProblem(data.id), metadataProblem(data.metadata), confidenceProblem(data)].filter(
       (problem): problem is string => problem !== undefined
     );
     if (problems.length > 0) return problems;
