@@ -1084,6 +1084,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
 
   // --- validate ------------------------------------------------------------
+  'GET /api/validate/graph': {
+    summary:
+      'Check the stored graph as a person would want it checked. `findings` are grouped by `kind` and come in three ' +
+      'levels: `problem` (a rule of `GET /api/temporal/constraints` is broken, or `causal_loop`: causes lead round to ' +
+      'themselves), `thin` (`long_gap`, long beside the usual gap of this history; `no_links`, `event_unlinked`, ' +
+      '`no_arcs`, `event_without_arc`, `arc_empty`, `arc_uneven`) and `idea` (`new_arc`, `arc_same_span`). Each item ' +
+      'names the events and arcs it is about, with their dates; at most 50 of a kind are listed and `total` counts ' +
+      'them all. Needs `read:events`, `read:arcs` and `read:relationships`.',
+    response: 'HistoryCheck',
+    envelope: 'bare',
+    auth: 'required',
+    graphScoped: true,
+  },
   'POST /api/validate/graph': {
     summary:
       'Validate a whole graph given in the body, by the rules an import applies. What an import takes and a write ' +
@@ -1421,7 +1434,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/generate/jobs/:id/cancel': {
     summary:
       'Cancel a generation job. It stops before its next write; what it already wrote stays in the ' +
-      'graph. A job that already finished is returned as it is.',
+      'graph, except a branch that is still being copied, which is removed. `unwinding` is set until ' +
+      'the run has stopped. A job that already finished is returned as it is.',
     response: 'GenerationJob',
     envelope: 'bare',
     auth: 'required',

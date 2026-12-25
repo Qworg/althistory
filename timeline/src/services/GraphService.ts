@@ -27,7 +27,7 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
-import { GraphRepository, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
+import { GraphRepository, BranchFill, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
 import {
@@ -502,14 +502,14 @@ export class GraphService {
    * opened like any other, and is announced to the graph list now rather
    * than when it was made. False when the graph is no longer a copy filling.
    */
-  async finishCopy(id: string): Promise<boolean> {
+  async finishCopy(id: string, summary?: string): Promise<boolean> {
     const updated = await this.graphRepository.update(id, { status: 'active' }, (graph) => graph.status === 'copying');
     if (!updated) return false;
     this.announce(id, {
       kind: 'graph',
       operation: 'create',
       name: updated.name,
-      summary: `Created the graph “${updated.name}”`,
+      summary: summary ?? `Created the graph “${updated.name}”`,
     });
     return true;
   }
@@ -979,9 +979,16 @@ export class GraphService {
 
   /**
    * Branch a graph, from its newest version or from `request.version`. The
-   * branch gets a new id unless one is given.
+   * branch gets a new id unless one is given. With `fill` it stays hidden and
+   * unannounced: the caller works on it, then shows it with `finishCopy`, or
+   * removes it (`discardCopy`) when it gives up or this throws.
    */
-  async branchGraph(sourceGraphId: string, request: BranchGraphRequest, id?: string): Promise<IGraph> {
+  async branchGraph(
+    sourceGraphId: string,
+    request: BranchGraphRequest,
+    id?: string,
+    fill?: BranchFill
+  ): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
     const name: unknown = request.name;
     if (typeof name !== 'string' || name.trim().length === 0) {
@@ -999,10 +1006,15 @@ export class GraphService {
 
     assertSafeGraphId(sourceGraphId);
     // Its original cannot be removed for good until the branch is made of it.
-    return withGraphRead(sourceGraphId, 'branch', () => this.branchGraphNow(sourceGraphId, request, id));
+    return withGraphRead(sourceGraphId, 'branch', () => this.branchGraphNow(sourceGraphId, request, id, fill));
   }
 
-  private async branchGraphNow(sourceGraphId: string, request: BranchGraphRequest, id?: string): Promise<IGraph> {
+  private async branchGraphNow(
+    sourceGraphId: string,
+    request: BranchGraphRequest,
+    id?: string,
+    fill?: BranchFill
+  ): Promise<IGraph> {
     const { version } = request;
     const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');
 
@@ -1011,10 +1023,13 @@ export class GraphService {
         sourceGraphId,
         request.name.trim(),
         request.description?.trim(),
-        ...((id !== undefined ? [request.version, id] : version === undefined ? [] : [request.version]) as [
-          version?: number,
-          id?: string,
-        ])
+        ...((fill
+          ? [version, id, fill]
+          : id !== undefined
+            ? [version, id]
+            : version === undefined
+              ? []
+              : [version]) as [version?: number, id?: string, fill?: BranchFill])
       )
       .catch((error: unknown) => {
         if (isCancellation(error)) throw error;
@@ -1039,6 +1054,11 @@ export class GraphService {
         branchGraphId: branchGraph.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (fill) {
+      // Nobody can open it yet, so other requests (a cancel among them) are answered meanwhile.
+      await this.onHeadReplaced?.(branchGraph.id, 'branch', { onProgress: fill.onProgress, yieldToOthers: true });
+      return branchGraph.toJSON();
     }
     this.announce(branchGraph.id, {
       kind: 'graph',
@@ -1235,6 +1255,7 @@ export class GraphService {
       try {
         return await this.graphRepository.checkoutSharing(graphId, version, held);
       } catch (error) {
+        if (isCancellation(error)) throw error;
         throw new DataCorruptionError(
           `The merge was refused: ${error instanceof Error ? error.message : String(error)}`
         );
@@ -1262,7 +1283,8 @@ export class GraphService {
               : await read(readFrom.graphId, readFrom.version)
           );
         }
-      } catch {
+      } catch (error) {
+        if (isCancellation(error)) throw error;
         // The common version is damaged: nobody can say who changed what.
         bases = null;
         reason = 'unreadable';

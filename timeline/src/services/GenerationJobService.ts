@@ -25,7 +25,9 @@
  * sequence of ordinary writes, not a transaction, so there is nothing to roll
  * back to, and a half-written draft can be finished, edited or deleted like any
  * other graph. A model call already in flight is not interrupted; the run stops
- * when it returns, before writing its answer.
+ * when it returns, before writing its answer. A branch that is still copying its
+ * source is the exception: nobody can open it yet, so it is removed. Until the
+ * run has stopped the job says so (`unwinding`), as what it leaves is not known.
  *
  * Cost. Every job can spend the app's model key, so three limits apply to the
  * key that asks: how many of its jobs run at once, how many it may start per
@@ -90,6 +92,13 @@ export interface GenerationJobView {
   phase: string;
   /** One line a person can read. */
   message: string;
+  /**
+   * Set while a cancelled job's run has not stopped yet: a model call in
+   * flight is waited for, and a step under way is finished or undone. It still
+   * counts toward the limits, and `written`, `graphId` and `message` are final
+   * only once this is gone.
+   */
+  unwinding?: true;
   dryRun: boolean;
   /** The graph being written: the new graph of a timeline or branch, the graph an expansion extends. */
   graphId?: string;
@@ -272,7 +281,7 @@ export class GenerationJobService {
     if (!record || record.ownerKeyId !== ownerKeyId) return undefined;
     if (TERMINAL.has(record.view.status)) return this.viewOf(record);
     record.controller.abort();
-    this.finish(record, 'cancelled', { message: cancelledMessage(record.view, record.view.written) });
+    this.finish(record, 'cancelled', { message: STOPPING });
     return this.viewOf(record);
   }
 
@@ -312,7 +321,9 @@ export class GenerationJobService {
   }
 
   private viewOf(record: JobRecord): GenerationJobView {
-    return { ...record.view, written: { ...record.view.written } };
+    const { view } = record;
+    const unwinding = view.status === 'cancelled' && this.running.has(view.id);
+    return { ...view, written: { ...view.written }, ...(unwinding ? { unwinding } : {}) };
   }
 
   private enforceLimits(keyId: string): void {
@@ -323,10 +334,16 @@ export class GenerationJobService {
       (record) => record.view.status === 'running' || this.running.has(record.view.id)
     );
     const total = records.length;
-    const own = records.filter((record) => record.ownerKeyId === keyId).length;
+    const mine = records.filter((record) => record.ownerKeyId === keyId);
+    const own = mine.length;
     if (own >= this.limits.maxRunningPerKey) {
+      const stopping = mine.filter((record) => record.view.status !== 'running').length;
+      const advice =
+        stopping === 0
+          ? 'wait for one to finish or cancel it'
+          : `${stopping === own ? '' : `${stopping} of them `}cancelled and still stopping: a cancelled job counts until the model has answered it`;
       throw new GenerationLimitError(
-        `This key already has ${own} generation job${own === 1 ? '' : 's'} running (the limit is ${this.limits.maxRunningPerKey}); wait for one to finish or cancel it`,
+        `This key already has ${own} generation job${own === 1 ? '' : 's'} running (the limit is ${this.limits.maxRunningPerKey}); ${advice}`,
         15
       );
     }
@@ -339,7 +356,7 @@ export class GenerationJobService {
     if (recent.length >= this.limits.maxPerKeyPerHour) {
       const retry = Math.max(1, Math.ceil((recent[0] + 60 * 60 * 1000 - this.now()) / 1000));
       throw new GenerationLimitError(
-        `This key has started ${recent.length} generation jobs in the last hour, its limit`,
+        `This key has started ${recent.length} generation jobs in the last hour, its limit; try again in ${waitText(retry)}`,
         retry
       );
     }
@@ -421,7 +438,11 @@ export class GenerationJobService {
             }
             return;
           }
-          if (record.view.status !== 'running') return;
+          if (record.view.status !== 'running') {
+            // It broke while it was stopping: it is over all the same, and says what is left.
+            if (record.view.status === 'cancelled') this.correctCancelled(record, record.view.written);
+            return;
+          }
           const message = error instanceof Error ? error.message : String(error);
           this.logger.warn('A generation job failed', { jobId: record.view.id, error: message });
           this.finish(record, 'failed', { message, error: message });
@@ -458,7 +479,6 @@ export class GenerationJobService {
       if (view.status === 'cancelled' && view.graphId === undefined && progress.graphId !== undefined) {
         view.graphId = progress.graphId;
         if (progress.source !== undefined) view.source = progress.source;
-        view.message = cancelledMessage(view, view.written);
         this.publish(record);
       }
       return;
@@ -532,9 +552,19 @@ function defaultLlm(choice: ModelChoice): LLMClient | null {
   return createLLMClient({ provider: choice.provider, model: choice.model, temperature: choice.temperature });
 }
 
+/** Seconds, as a person would say them; rounded up, so that it is not said too soon. */
+function waitText(seconds: number): string {
+  const [count, unit] = seconds < 60 ? [seconds, 'second'] : [Math.ceil(seconds / 60), 'minute'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+/** What a cancelled job says until its run has stopped, when what it leaves is known. */
+const STOPPING = 'Cancelled; waiting for the run to stop';
+
 /** What a cancelled job says: what stays, and, when it is nothing, which graph the job made. */
 function cancelledMessage(view: GenerationJobView, written: GenerationWritten): string {
   const nothing = written.events === 0 && written.arcs === 0 && written.relationships === 0;
+  if (nothing && (!view.graphId || view.kind === 'expand')) return 'Cancelled; nothing was written';
   const graph = nothing && view.graphId && !view.dryRun ? ` (graph ${view.graphId})` : '';
   return `Cancelled; ${describeWritten(written)} stays in the graph${graph}`;
 }

@@ -113,7 +113,8 @@ export function useKeepGraphEditHistory(): void {
     (event: globalThis.Event) => {
       const write = (event as CustomEvent<BulkWrite>).detail
       if (write.graphId && graphId && write.graphId !== graphId) return
-      clear(`${write.what}. To take it back, open Versions and restore the version before it.`)
+      const [it, version] = write.added ? ['them', 'the version from before them'] : ['it', 'the version before it']
+      clear(`${write.what}. To take ${it} back, open Versions and restore ${version}.`)
     },
     [clear, graphId]
   )
