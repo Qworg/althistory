@@ -71,6 +71,8 @@ export function noteCalendarChange(graphId: string): void {
 
 /** The changes of a graph's calendars under way: each ends when its dates can be read in the new ones. */
 const calendarsChanging = new Map<string, Promise<void>>();
+/** How many of these have begun, in any graph. */
+let changesBegun = 0;
 
 /**
  * Run the part of a change of calendars in which the graph's record, its head
@@ -81,6 +83,7 @@ export async function whileCalendarsChange<T>(graphId: string, change: () => Pro
   let done!: () => void;
   const ended = new Promise<void>((resolve) => (done = resolve));
   calendarsChanging.set(graphId, ended);
+  changesBegun++;
   try {
     return await change();
   } finally {
@@ -92,6 +95,11 @@ export async function whileCalendarsChange<T>(graphId: string, change: () => Pro
 /** Whether what is read of the graph now may be dates of one calendar beside another. */
 export function calendarsAreChanging(graphId: string): boolean {
   return calendarsChanging.has(graphId);
+}
+
+/** To tell later whether a graph read since may have got other calendars: changed when a change begins, in any graph. */
+export function calendarChangesBegun(): number {
+  return changesBegun;
 }
 
 /**
