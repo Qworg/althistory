@@ -162,7 +162,9 @@ date (in its own calendar or another of the world's) is refused, with an
 example.
 Every date is still one moment on the graph's timeline, so sorting, causal
 order and validation are unchanged. The calendars are defined in
-[docs/specs/world-calendars.md](docs/specs/world-calendars.md); a world that
+[docs/specs/world-calendars.md](docs/specs/world-calendars.md), and Vael's two
+are a file to copy, [vael-calendars.json](docs/examples/vael-calendars.json);
+a world that
 keeps Earth's calendar and only counts its own years can give just the year
 that is its year 1 (`epochYear`) and a label (`eraLabel`).
 
@@ -183,8 +185,8 @@ write the same files.
 ./bin/althistory schema                 # the JSON Schema of every command
 ./bin/althistory schema --mcp           # the MCP tools
 
-# An invented world, with its calendars from a file (see docs/specs/world-calendars.md)
-./bin/althistory graph create "Vael" --calendar-file vael-calendars.json
+# An invented world, with its calendars from a file: Vael's, to use or to start your own from
+./bin/althistory graph create "Vael" --calendar-file docs/examples/vael-calendars.json
 ./bin/althistory event add "The harbours close" -g <graphId> -a Priests --target Kings -t "Midyear's Day, 141 AR"
 ./bin/althistory generate timeline --world "A drowned archipelago ruled by salt-kings" --era-label AR
 ./bin/althistory prompt worldbuild world="A drowned archipelago" --plain   # the brief, for any agent

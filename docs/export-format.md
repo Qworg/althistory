@@ -316,13 +316,16 @@ identically: once to hash it, once to write it. Both passes use the same
 generator (`exportDataChunks`), and the JSON is emitted in a fixed key order,
 so the two are byte-identical.
 
-To verify an export:
+To verify an export (save this beside it as `verify.cjs` and run
+`node verify.cjs`; it prints `true`):
 
 ```js
 const { createHash } = require('node:crypto')
+const fs = require('node:fs')
 const doc = JSON.parse(fs.readFileSync('export.json', 'utf8'))
 const data = JSON.stringify(doc.data) // fixed key order, see below
 const ok = createHash('sha256').update(data, 'utf8').digest('hex') === doc.metadata.checksum
+console.log(ok)
 ```
 
 Key order inside `data` is `events`, `arcs`, `causalRelationships`,

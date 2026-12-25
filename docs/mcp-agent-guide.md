@@ -217,6 +217,9 @@ There are two ways to give a graph a calendar:
 }
 ```
 
+A longer one, with twelve months and a second calendar beside the first, is
+[`examples/vael-calendars.json`](examples/vael-calendars.json).
+
 Dates then go in and come out in the world's notation. `althistory_create_event`
 takes `timestamp: "Greywater 4, 312 AR"` (or an ISO 8601 timestamp), and
 `althistory_create_arc` takes the same for `startTime` and `endTime`. A month or a
