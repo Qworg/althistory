@@ -152,6 +152,14 @@ describe('PressureIndicators', () => {
     expect(onPressureHover).toHaveBeenLastCalledWith(null)
   })
 
+  it('leaves no tooltip behind on touch, where a tap opens the pressure', () => {
+    const { container } = render(<Harness touch pressures={[pressure('p1')]} />)
+    const group = container.querySelector('.pressure-indicator')!
+    fireEvent.mouseEnter(group)
+    fireEvent.focus(group)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows the tooltip on keyboard focus too', () => {
     render(<Harness />)
     const bar = screen.getByRole('button', { name: /Economic pressure/ })
@@ -251,6 +259,13 @@ describe('PressureIndicators', () => {
     }
     const across = [...targets].sort((a, b) => a.x - b.x)
     across.slice(1).forEach((target, i) => expect(target.x).toBeGreaterThanOrEqual(across[i]!.x + across[i]!.width - 0.001))
+    // A line runs the whole length of the arc under each: its share is no period.
+    const lines = [...container.querySelectorAll('.pressure-whole')]
+    expect(lines).toHaveLength(count === 1 ? 0 : count)
+    for (const line of lines) {
+      expect(Number(line.getAttribute('width'))).toBeCloseTo(targets.reduce((sum, { width }) => sum + width, 0), 1)
+      expect(line).toHaveAttribute('pointer-events', 'none')
+    }
     // Each bar is drawn in the share that opens it.
     for (const { element, x, width } of targets) {
       const bar = element.parentElement!.querySelector('.pressure-bar')!

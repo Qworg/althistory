@@ -169,8 +169,11 @@ describe('demo server', () => {
     const [less] = await read('&status=kept')
     expect(less!.evidence_event_ids).toEqual(left)
     expect(less!.description).toMatch(/pressure detected in cluster (on|from) /)
+    const own = `${less!.description} and what came of it`
+    await respond(request('post', '/inference/pressures', { ...less, id: 'own', description: own }))
     for (const id of left) await respond(request('delete', `/events/${id}`))
-    expect((await read('&status=kept'))[0]).toMatchObject({ evidence_event_ids: [], tentative: true, description: expect.stringMatching(/none of the events it was found in is left/) })
+    expect((await read('&status=kept')).find(({ id }) => id === 'own')!.description).toBe(own)
+    expect((await read('&status=kept')).find(({ id }) => id === first!.id)).toMatchObject({ evidence_event_ids: [], tentative: true, description: expect.stringMatching(/none of the events it was found in is left/) })
   })
 
   // #149: the app reads a branch's parent at its branch point (`api.graphs.getEventsAt`).

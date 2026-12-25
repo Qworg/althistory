@@ -976,6 +976,12 @@ function causalPaths(graph: GraphState, start: string, maxDepth: number) {
 
 /* ------------------------------------------------------------- pressures --- */
 
+/** The detection's own sentence, and no more: a person's words after it stay (the server's isClusterText). */
+const DETECTED_TEXT = (() => {
+  const date = '[A-Z][a-z]{2} \\d{1,2}, [\\d,]*\\d(?: BC)?'
+  return new RegExp(`^(\\w+ pressure) detected in cluster (?:on ${date}|from ${date} to ${date})$`)
+})()
+
 /** The kept pressures as they stand: resting on the events that are left, and saying so (the server's keptRecord). */
 function keptNow(graphId: string): Json[] {
   const events = new Map((state.graphs[graphId]?.events ?? []).map((event) => [String(event.id), event]))
@@ -986,7 +992,7 @@ function keptNow(graphId: string): Json[] {
     const times = left.map((id) => toInstant(String(events.get(id)!.timestamp))).sort(compareInstants)
     const [start, end] = [times[0], times[times.length - 1]]
     const [from, to] = [start && formatHistoricalDate(start), end && formatHistoricalDate(end)]
-    const words = /^(\w+ pressure) detected in cluster /.exec(String(pressure.description))?.[1]
+    const words = DETECTED_TEXT.exec(String(pressure.description))?.[1]
     return {
       ...pressure,
       evidence_event_ids: left,

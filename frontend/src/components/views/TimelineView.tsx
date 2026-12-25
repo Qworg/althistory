@@ -65,7 +65,7 @@ import { useRevealSelectionAboveSheet } from './revealAboveSheet'
 import { useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
 import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
-import { timelineContentHeight } from '@/components/timeline/timelineLayout'
+import { COARSE_POINTER, timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
@@ -381,6 +381,11 @@ export function TimelineView() {
         : [],
     [visiblePressures, visualConfig.showIndicators]
   )
+  const pressuresShareAnArc = useMemo(() => {
+    if (!COARSE_POINTER || !visualConfig.showIndicators) return false
+    const onArcs = visiblePressures.flatMap((pressure) => pressure.affectedArcs.map((arc) => arc.id))
+    return new Set(onArcs).size < onArcs.length
+  }, [visiblePressures, visualConfig.showIndicators])
 
   const handlePressureEvidenceHighlight = useCallback((eventIds: Set<string>) => {
     usePressureStore.getState().setHighlightedEvidence(eventIds)
@@ -1334,6 +1339,7 @@ export function TimelineView() {
           coverage={timelineEvents.coverage}
           pressureTypes={legendPressureTypes}
           hasSuggestedPressures={visualConfig.showIndicators && visiblePressures.some((pressure) => !isKept(pressure))}
+          hasSharedPressures={pressuresShareAnArc}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}
         />

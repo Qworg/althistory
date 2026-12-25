@@ -88,6 +88,8 @@ export interface TimelineLegendProps {
   pressureTypes?: LegendPressureType[]
   /** Some of them are only suggested, and drawn dashed. */
   hasSuggestedPressures?: boolean
+  /** On touch, some arc has several: each bar is drawn in its own part of the arc. */
+  hasSharedPressures?: boolean
   /** The link types the canvas draws (the key lists only these); all by default. */
   linkTypes?: readonly LinkType[]
   /** The confidence tiers among the marks (the key lists only these); all by default. */
@@ -122,6 +124,7 @@ export const TimelineLegend = memo(function TimelineLegend({
   coverage,
   pressureTypes = [],
   hasSuggestedPressures = false,
+  hasSharedPressures = false,
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
 }: TimelineLegendProps) {
@@ -198,6 +201,7 @@ export const TimelineLegend = memo(function TimelineLegend({
               </li>
             ))}
             {hasSuggestedPressures && <li>dashed = suggested, not kept</li>}
+            {hasSharedPressures && <li>thin line = the whole arc it acts on; tap its thick part, which is no period</li>}
           </ul>
         )}
         <p className="hidden [@media(pointer:fine)]:block">

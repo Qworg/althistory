@@ -167,9 +167,11 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
 
   const enter = useCallback((indicator: PressureIndicatorData, clientX: number, clientY: number) => {
     setHoveredId(indicator.id)
-    showTooltipAt(indicator, clientX, clientY)
+    // A tap opens the pressure itself, and closing that gives the focus back:
+    // on touch a tooltip would only stay behind, over the chart.
+    if (!touch) showTooltipAt(indicator, clientX, clientY)
     onPressureHover?.(indicator.pressure)
-  }, [showTooltipAt, onPressureHover])
+  }, [showTooltipAt, onPressureHover, touch])
 
   const leave = useCallback(() => {
     setHoveredId(null)
@@ -259,6 +261,18 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               strokeWidth={2}
               pointerEvents="none"
             />
+            {d.whole && (
+              <rect
+                className="pressure-whole"
+                x={d.whole.x}
+                y={d.y + d.height / 2 - 0.5}
+                width={d.whole.width}
+                height={1}
+                fill={d.color}
+                opacity={0.45}
+                pointerEvents="none"
+              />
+            )}
             <rect
               className="pressure-bar"
               x={d.x}

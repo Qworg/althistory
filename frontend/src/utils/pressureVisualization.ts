@@ -255,7 +255,7 @@ export function calculatePressurePositions(
     /** Where the plot ends (it starts at 0): what lies outside it cannot be tapped. */
     plotWidth?: number
   } = {}
-): Array<PressureIndicatorData & { markX: number; target?: { x: number; width: number } }> {
+): Array<PressureIndicatorData & { markX: number; target?: { x: number; width: number }; whole?: { x: number; width: number } }> {
   const onArc = new Map<string, PressureIndicatorData[]>()
   for (const indicator of indicators) onArc.set(indicator.arc.id, [...(onArc.get(indicator.arc.id) ?? []), indicator])
   return [...onArc.values()].flatMap((stack) =>
@@ -278,8 +278,15 @@ export function calculatePressurePositions(
       const left = to > from ? Math.max(0, Math.min(middle, plotWidth - all)) : middle
       const share = all / stack.length
       const target = { x: left + (stack.length - 1 - index) * share, width: share }
-      const bar = stack.length > 1 && seenWidth >= targetWidth ? target : { x: seenX, width: seenWidth }
-      return { ...placed, ...bar, markX: target.x + share / 2, target }
+      // A bar in its share alone would read as a period: `whole` is the arc's width it stands for.
+      const shares = stack.length > 1 && seenWidth >= targetWidth
+      return {
+        ...placed,
+        ...(shares ? target : { x: seenX, width: seenWidth }),
+        ...(shares ? { whole: { x: seenX, width: seenWidth } } : {}),
+        markX: target.x + share / 2,
+        target,
+      }
     })
   )
 }

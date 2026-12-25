@@ -45,6 +45,13 @@ describe('TimelineLegend', () => {
     expect(screen.getByText('what it set in motion')).toBeInTheDocument()
   })
 
+  it('says what the thin line and the thick part are where pressures share an arc on touch', () => {
+    const { rerender } = render(<TimelineLegend {...base} pressureTypes={['economic', 'social']} />)
+    expect(screen.queryByText(/thin line = the whole arc/)).toBeNull()
+    rerender(<TimelineLegend {...base} pressureTypes={['economic', 'social']} hasSharedPressures />)
+    expect(screen.getByText(/thin line = the whole arc it acts on/)).toBeInTheDocument()
+  })
+
   it('tells pressure types apart by shape as well as colour', async () => {
     const user = userEvent.setup()
     render(<TimelineLegend {...base} pressureTypes={['economic', 'social', 'political', 'environmental']} />)

@@ -64,7 +64,9 @@ removed or undone.
 cause-and-effect link with a type (direct, indirect or contributory) and a
 weight, drawn as its thickness. The graph opens in *Time order*, left to right
 by date as on the timeline, with events that have no link yet in rows of their
-own below the linked ones; *Cause to effect* reads top to bottom from causes
+own below the linked ones. A stretch much longer than the usual gap between
+events is drawn shorter than it was, so that a few far-off events do not press
+the rest together; the timeline keeps every distance. *Cause to effect* reads top to bottom from causes
 to effects. Selecting an event keeps its causes and consequences lit and fades
 the rest. *Explore Paths* steps through the chains that lead on from it,
 strongest first; closing it gives you back the view you had. *Draw Link* adds
