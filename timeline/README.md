@@ -177,8 +177,9 @@ data/
 │   └── <graphId>/                    # A graph's metadata and version store
 │       ├── current.json              # The head tree
 │       ├── versions/<n>.json         # Recent versions
-│       ├── objects/                  # Content-addressed entities and trees
-│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed
+│       ├── objects/<hash>.json       # Content-addressed entities and small trees
+│       ├── objects/<hash>.tree       # Large trees, compressed: whole, or as a difference
+│       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed and compressed
 ├── graphs-removing/                  # Permanently deleted graphs whose files are still going
 ├── graphs-live/
 │   └── <graphId>.json                # A graph's live store
@@ -279,10 +280,59 @@ data/
   repair then treats it by its record: a backup that records an older version than the head is rebuilt
   from the head, which undoes the restore. To go back in time use a rollback
   instead; a backup is for a live store lost or damaged.
+- **What the history takes on disk.** Each version adds its record, the
+  entities it changed, and its *tree* (the list of every entity in the graph
+  with the hash of its content). A tree under 4 KB of JSON is stored whole. A
+  larger one is stored as its difference from an earlier whole tree, and a new
+  whole one is written after 64 differences, or once a difference is more than
+  an eighth of the tree. Reading any version takes at most two tree files. In
+  a graph of 4,000 events and 3,000 links, one edit adds about 12 KB of disk
+  while its version is recent (most of it is three small files, a 4 KB block
+  each), and about 7 KB once it is packed; 500 edits added 7 MB. Before this,
+  one edit added about 600 KB, and packing did not reduce it. What does not
+  shrink: each entity of the current graph has its own file (a 4 KB block at
+  least, so 7,000 entities take about 28 MB), and packs an older release wrote
+  stay as they are. `althistory graph storage <id>` and
+  `GET /api/graphs/:id/storage` say what a graph takes.
+- **Damage stays where it is.** What is read is checked against the hash it is
+  named by. What a damaged or missing file costs depends on the file:
+  - **A tree** costs nothing as long as the version records are there. Each
+    says what it added, changed and deleted, so the tree is made again from
+    them when it is next needed, checked against its hash, written back whole
+    and logged. A new tree is stored against a whole one only after that one
+    was read back from the disk.
+  - **A version record** costs that version. The trees after it are not
+    affected; one that is damaged too can be made again only from a readable
+    tree between the two. Where that fails, opening the version is an error
+    that names the files, never an empty graph.
+  - **A pack** costs the versions in it, and the records only it holds. Once a
+    garbage collection has removed their own files, later versions can need
+    those too, but never the newest: its records keep their own files.
+  - **A record** (an event, arc, link or pressure) is left out of each version
+    that names it. `GET /api/graphs/:id/data` lists what was left out under
+    `unreadable`, and the timeline says so beside a branch it compares with such
+    a version. A branch, a copy, a merge, and a rollback to such a version are
+    refused. An export leaves it out and names it, in the file
+    (`metadata.adjustments`) and where the export is made; the CLI's
+    `graph diff` does not compare it, and says so. The live store, which the
+    app works on, has its own copy.
+
+  A file put back from a backup of the data directory brings back what it held.
+- **Going back to an older release is not supported.** This release reads
+  everything older ones wrote, and does not convert it. An older release
+  cannot read what this one writes: it says "Tree not found" when it opens
+  such a version, and records no new version of the graph. Adding or editing
+  anything then answers 500; a deletion answers 500 too, but the live store
+  has already lost the record, and no version says so. To go back, either
+  restore a copy of `LOCAL_DATA_DIR` made before the upgrade, or export each
+  graph with this release (`althistory export <id>`, or **Export** in the app)
+  and import the files into an empty data directory under the older one. An
+  export holds the graph as it is, or one version of it, not its history.
 - **Packing.** Every 100 versions, the versions older than the last 100 that
   are not yet packed are written to one new pack, in the background (the write
-  that set it off is not held up, and other writes carry on), and their loose
-  files are removed. A version that cannot be read is left loose and logged,
+  that set it off is not held up, and other writes carry on). The pack is read
+  back from the disk and compared before their loose files are removed; one
+  that does not read back is discarded and the files stay. A version that cannot be read is left loose and logged,
   and the runs of readable versions on either side of it are packed. A pack is
   never rewritten, and versions a pack already holds are never packed again:
   their own files, left by a crash before they were removed, are removed by
@@ -290,27 +340,42 @@ data/
   the head's: a version an older release numbered over a packed one is kept,
   and logged). Older releases packed from version 0 every time, each pack
   holding the one before it; when the next pack is written, every such pack
-  that another covers is removed, keeping the widest. The version history
+  that another covers is removed, keeping the widest, provided the widest can
+  be read and holds everything the other does. The version history
   lists packed versions as well as loose ones. A garbage collection
   (`POST /api/graphs/:id/gc`) removes the loose copies of objects a pack holds
-  that the head does not name, and temporary files a crash left behind.
+  that the head does not name, records that no version it can open names, and
+  temporary files a crash left behind. It keeps what the trees of the versions
+  name, so a version record or a pack that is gone takes nothing with it that
+  another version needs; while the tree of a version cannot be read, it removes
+  nothing and says why. Only the running app does it; the CLI has no command
+  for it.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
   lock, so a collection can never run between a commit's object writes and its
-  version record, and two commits never take one version number.
+  version record, and two commits never take one version number. The lock is
+  the process's own, so never let two processes work on one data directory: the
+  CLI refuses `--direct` while an app answers on the default address, but it
+  does not see one on another port, and `ALTHISTORY_ALLOW_DIRECT=1` turns the
+  check off.
 - **A version that cannot be read** is never taken for "not there", which
   could let a commit number itself over it or a collection delete what it
   names. The error and the log say which file it is and why:
   - **Damaged** (torn by a crash before writes were atomic, or corrupted on
-    disk). If it is the newest version, the graph records no new version
-    (each write still lands in the live store); stop the app and move
-    `graphs/<graphId>/versions/<n>.json` out of the data directory, and the
-    next write records version `n` again; the writes made while versions were
-    not recorded stay in the live store but never reach the history (a later
-    edit of each such entity versions it). If it is an older one, versions are
-    still recorded and packing leaves it loose, but garbage collection
-    refuses to run; moving it out leaves a gap at `n` in the history
-    (checking `n` out fails) and lets collection run again.
+    disk). If it is the newest version, the graph records no new version: a
+    write fails, and is undone or, a deletion for one, stays in the live store
+    only. Stop the app and put `graphs/<graphId>/versions/<n>.json` back from
+    a backup if there is one. If not, move it out of the data directory, and
+    the next write records version `n` again. What the damaged version
+    changed, and the writes made while versions were not recorded, then stay
+    in the live store only and never reach the history (a later edit of each
+    such entity versions it). If it is an older one, versions are still
+    recorded and packing leaves it loose, but garbage collection refuses to
+    run. Put the file back from a backup if there is one. If not, leave it:
+    only `n` cannot be opened, and a collection only frees disk space. Moving
+    it out lets collections run again, and they then remove for good the
+    records that only `n` has. A file that holds the record of another version
+    is damaged too.
   - **Not readable** (`EACCES`, `EMFILE`, `EIO`): the file may be intact, so
     do not move it; fix the permissions, the open-file limit or the disk, and
     carry on. A version left loose this way while packing passed it stays

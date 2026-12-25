@@ -292,10 +292,12 @@ first moment.
 starts from the graph as it was at that version, and a merge between the two
 counts from there.
 
-What takes a graph whole (a branch, a copy, an export, a merge, a rollback) is
-refused with `500` `DATA_CORRUPTION` when a record of it cannot be read; the
-message names the record, and nothing is made. `GET /api/graphs/:id/data` shows
-what there is, and names the rest in `unreadable`.
+What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
+`500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
+the record, and nothing is made. An export goes through, so that the rest can be
+saved: it leaves the record out and names it in `metadata.adjustments`
+([export-format.md](export-format.md#what-an-export-settles)). `GET
+/api/graphs/:id/data` shows what there is, and names the rest in `unreadable`.
 
 ## Permissions
 

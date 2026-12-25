@@ -15,7 +15,7 @@ import { formatTypedDate } from '@/utils/historicalDate';
 import { resolveUserPath } from '../utils/userPath';
 import { ValidationErrorCLI } from '../utils/exitCodes';
 import { parseExportDocument } from './exportDocument';
-import { type ExportAdjustments, adjustmentCounts, describeCounts } from '@/services/exportable';
+import { type ExportAdjustments, adjustmentCounts, describeCounts, unreadableCount } from '@/services/exportable';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat };
@@ -75,7 +75,8 @@ export function renderExport(document: string, format: ExportFormat): string {
         parsed.events,
         parsed.arcs,
         parsed.relationships,
-        parsed.calendar
+        parsed.calendar,
+        parsed.unreadable
       );
     case 'dot':
       return exporter.generateDot(
@@ -130,11 +131,26 @@ export async function exportResult(
 
 /** What the CLI says, on stderr, of an export that differs from its graph: what, how many, and what to do. */
 export function adjustmentNotice(counts: ExportAdjustments['counts'], format: ExportFormat): string {
+  const unreadable = unreadableCount(counts);
+  const settled = describeCounts(counts);
+  const lost =
+    unreadable > 0
+      ? [
+          `Warning: ${unreadable} ${unreadable === 1 ? 'record' : 'records'} of the graph could not be read (a file is damaged or missing), so this export does not have ${unreadable === 1 ? 'it' : 'them'}.`,
+          format === 'json'
+            ? 'Its metadata.adjustments names each one.'
+            : 'Export it as JSON to see which (metadata.adjustments).',
+          'Look for them in an older export or a backup of the data directory, and keep that.',
+          '',
+        ].join('\n')
+      : '';
+  if (settled.length === 0) return lost;
   return [
+    ...(lost ? [lost.trimEnd()] : []),
     'Note: the graph holds records that break rules an import checks, so this export differs from it:',
-    ...describeCounts(counts).map((line) => `  - ${line}`),
+    ...settled.map((line) => `  - ${line}`),
     format === 'json'
-      ? 'The file can be imported, and nothing is lost: its metadata.adjustments holds each original record and what is wrong with it.'
+      ? `The file can be imported, and nothing ${lost ? 'else ' : ''}is lost: its metadata.adjustments holds each original record and what is wrong with it.`
       : 'Export it as JSON to see each original record and what is wrong with it (metadata.adjustments).',
     'The graph was not changed. To put it right, correct those records and export again.',
     '',
@@ -175,6 +191,9 @@ function markdownLine(text: string): string {
   return text.replace(LINE_BREAKS, ' ');
 }
 
+/** How many unreadable records a Markdown export names. */
+const MAX_UNREADABLE_NAMED = 20;
+
 export class GraphExporter {
   generateMarkdown(
     graphId: string,
@@ -183,7 +202,8 @@ export class GraphExporter {
     events: Event[],
     arcs: Arc[],
     relationships: ExportRelationship[],
-    calendar?: WorldCalendarSet
+    calendar?: WorldCalendarSet,
+    unreadable: ReadonlyArray<{ type: string; id: string }> = []
   ): string {
     const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
     const sortedArcs = [...arcs].sort((a, b) => compareInstants(a.start_time, b.start_time));
@@ -198,6 +218,15 @@ export class GraphExporter {
     if (calendar) {
       md += `> **Calendar:** ${markdownLine(describeCalendarSet(calendar).split('\n').join('; '))}. Each date below is the world's date, then its place on the timeline in brackets; `;
       md += `tools take a date in the world's notation (as written here) or a timeline timestamp.\n\n`;
+    }
+
+    // Whoever reads only this (an agent, through MCP) would take them for records the graph does not have.
+    if (unreadable.length > 0) {
+      const named = unreadable
+        .slice(0, MAX_UNREADABLE_NAMED)
+        .map(({ type, id }) => `${markdownLine(type)} ${markdownCode(id, { inTable: false })}`);
+      if (unreadable.length > named.length) named.push(`${unreadable.length - named.length} more`);
+      md += `> **Incomplete:** ${unreadable.length} ${unreadable.length === 1 ? 'record' : 'records'} of the graph could not be read, because a file is damaged or missing, and ${unreadable.length === 1 ? 'is' : 'are'} not below: ${named.join(', ')}. ${unreadable.length === 1 ? 'It was' : 'They were'} not deleted.\n\n`;
     }
 
     if (description) {

@@ -1,3 +1,4 @@
+import { type UnreadableInDiff, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
@@ -124,7 +125,7 @@ import {
   datePrecisionOf,
   formatHistoricalDateAt,
 } from '@althistory/calendar';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import type { IGraph } from '@/models/Graph';
 import { validateCausalRelationshipFields } from '@/services/CausalService';
@@ -363,6 +364,11 @@ export class DirectEngine implements IEngine {
     };
   }
 
+  async getGraphStorage(id: string): Promise<GraphStorage> {
+    const container = await this.getInitializedContainer();
+    return container.graphService.getStorage(id);
+  }
+
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const updated = await container.graphService.updateGraph(id, { calendar });
@@ -397,8 +403,15 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     await this.requireGraph(sourceId);
     await this.requireGraph(targetId);
-    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { strict: true });
-    const targetData = await container.graphRepository.checkout(targetId, undefined, { strict: true });
+    const unreadable: UnreadableInDiff = { source: [], target: [] };
+    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { unreadable: unreadable.source });
+    const targetData = await container.graphRepository.checkout(targetId, undefined, { unreadable: unreadable.target });
+    const compared = comparable(unreadable);
+    for (const kind of ['events', 'arcs', 'relationships'] as const) {
+      for (const data of [sourceData, targetData]) {
+        for (const id of Object.keys(data[kind])) if (!compared(kind, id)) delete data[kind][id];
+      }
+    }
 
     const sourceEvents = Object.keys(sourceData.events);
     const targetEvents = Object.keys(targetData.events);
@@ -427,6 +440,7 @@ export class DirectEngine implements IEngine {
         added: Object.keys(targetData.relationships).filter((id) => !sourceData.relationships[id]).length,
         deleted: Object.keys(sourceData.relationships).filter((id) => !targetData.relationships[id]).length,
       },
+      ...unreadableField(unreadable),
     };
   }
 
