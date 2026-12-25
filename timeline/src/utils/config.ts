@@ -194,7 +194,7 @@ export function loadConfig(): AppConfig {
     const useDefaults = localExecutionEnabled || isTestEnvironment;
 
     const appConfig: AppConfig = {
-      port: parseIntegerEnvVar('PORT', 3000),
+      port: parseIntegerEnvVar('PORT', 3000, 'stop'),
       host: resolveListenHost(localExecutionEnabled),
       trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
       nodeEnv: process.env.NODE_ENV || 'development',
@@ -211,7 +211,8 @@ export function loadConfig(): AppConfig {
         },
         redis: {
           host: process.env.REDIS_HOST || 'localhost',
-          port: parseIntegerEnvVar('REDIS_PORT', 6379),
+          // Local execution uses no Redis, and a container link or Kubernetes may set this to an address.
+          port: localExecutionEnabled ? 6379 : parseIntegerEnvVar('REDIS_PORT', 6379, 'stop'),
           password: process.env.REDIS_PASSWORD,
         },
       },
@@ -219,7 +220,7 @@ export function loadConfig(): AppConfig {
         queryTimeoutMs: parseIntegerEnvVar('QUERY_TIMEOUT_MS', 2000),
         graphWriteWaitMs: parseIntegerEnvVar('GRAPH_WRITE_WAIT_MS', 5000),
         ingestTimeoutMs: parseIntegerEnvVar('INGEST_TIMEOUT_MS', 300000),
-        maxQueryResults: parseIntegerEnvVar('MAX_QUERY_RESULTS', 10000),
+        maxQueryResults: parseIntegerEnvVar('MAX_QUERY_RESULTS', 10000, 'default'),
         cacheExpirationMs: parseIntegerEnvVar('CACHE_EXPIRATION_MS', 300000), // 5 minutes
       },
       cloudState: {
@@ -254,7 +255,11 @@ export function loadConfig(): AppConfig {
     validateConfig(appConfig);
     return appConfig;
   } catch (error) {
-    throw new ConfigurationError('Failed to load application configuration', undefined, error as Error);
+    throw new ConfigurationError(
+      `Failed to load application configuration: ${describeProblem(error)}`,
+      error instanceof ConfigurationError ? error.configKey : undefined,
+      error as Error
+    );
   }
 }
 
@@ -336,19 +341,59 @@ function parseRequiredBooleanEnvVar(key: string, defaultValue: boolean): boolean
   return parseBooleanEnvVar(key, defaultValue);
 }
 
+/** What is wrong, with the name of the setting and its value unless that is a secret. */
+function describeProblem(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const key = error instanceof ConfigurationError ? error.configKey : undefined;
+  if (!key || message.includes(key)) return message;
+  const value = process.env[key];
+  return value && !/PASSWORD|KEY|URI/.test(key) ? `${message} (${key}=${value})` : `${message} (${key})`;
+}
+
+/** Settings already warned about: the configuration is read many times. */
+const warned = new Set<string>();
+
+function warnOnce(warning: string): void {
+  if (warned.has(warning)) return;
+  warned.add(warning);
+  // To stderr at every LOG_LEVEL, like the other notices of a server that starts.
+  console.warn(`Configuration: ${warning}`);
+}
+
+/** A setting's text, without the quotes `docker run --env-file` leaves on it. Undefined when blank. */
+function numberText(key: string): string | undefined {
+  const value = process.env[key]?.trim().replace(/^(['"])(.*)\1$/, '$2');
+  return value?.trim() || undefined;
+}
+
 /**
- * Read an integer setting; blank takes the default. A value that is not a
- * number stops the server: as `NaN` it would pass every range check below, and
- * then time out each request at once, or limit nothing.
+ * Read an integer setting; blank takes the default. For a value that is not a
+ * plain whole number (`5000ms`, `lots`):
+ *
+ * - `leading` uses the digits it starts with, as before, or the default when
+ *   there are none (as `NaN` it would pass every range check below), with a
+ *   warning, so an install that started still starts;
+ * - `default` uses the default with a warning: for a setting whose leading
+ *   digits were never in effect (`10k` must not become 10);
+ * - `stop` stops the server: it could not have listened, or reached Redis.
  */
-function parseIntegerEnvVar(key: string, defaultValue: number): number {
-  const value = process.env[key]?.trim();
-  if (!value) return defaultValue;
-  const parsed = parseInt(value, 10);
-  if (Number.isNaN(parsed)) {
+function parseIntegerEnvVar(
+  key: string,
+  defaultValue: number,
+  otherwise: 'leading' | 'default' | 'stop' = 'leading'
+): number {
+  const value = numberText(key);
+  if (value === undefined) return defaultValue;
+  if (/^[+-]?\d+$/.test(value)) return parseInt(value, 10);
+  if (otherwise === 'stop') {
     throw new ConfigurationError(`Invalid integer value for ${key}: ${value}`, key);
   }
-  return parsed;
+  const leading = otherwise === 'leading' ? parseInt(value, 10) : NaN;
+  const used = Number.isNaN(leading) ? defaultValue : leading;
+  warnOnce(
+    `${key}=${value} is not a whole number; using ${used}${Number.isNaN(leading) ? ' (the default)' : ''}. Write it in digits only.`
+  );
+  return used;
 }
 
 /**
@@ -359,16 +404,16 @@ function parseIntegerEnvVar(key: string, defaultValue: number): number {
  * otherwise.
  */
 function parseOptionalIntegerEnvVar(key: string): number | undefined {
-  const value = process.env[key];
-  if (value === undefined || value.trim() === '') {
+  const value = numberText(key);
+  if (value === undefined) {
     return undefined;
   }
 
-  if (!/^\d+$/.test(value.trim())) {
+  if (!/^\d+$/.test(value)) {
     throw new ConfigurationError(`Invalid integer value for ${key}: ${value}`, key);
   }
 
-  return Number.parseInt(value.trim(), 10);
+  return Number.parseInt(value, 10);
 }
 
 /**
@@ -377,7 +422,7 @@ function parseOptionalIntegerEnvVar(key: string): number | undefined {
 function validateConfig(config: AppConfig): void {
   // Validate port
   if (config.port < 1 || config.port > 65535) {
-    throw new ConfigurationError('Port must be between 1 and 65535', 'port');
+    throw new ConfigurationError('Port must be between 1 and 65535', 'PORT');
   }
 
   // Skip cloud database validation if local execution is enabled or in test mode

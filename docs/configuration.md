@@ -21,9 +21,13 @@ here, or if this table lists one that nothing reads.
   directory they run in (`timeline/`). `.env.local` beats `.env`, but not the
   real environment, so a checked-out `.env.local` cannot force local mode in a
   container that asked for cloud mode. A boolean takes `true`/`false`,
-  `1`/`0` or `yes`/`no`; anything else stops the server, and so does a limit,
-  a time or a port that is not a number (a `FEEDBACK_*` value it cannot use is
-  logged, or takes the default).
+  `1`/`0` or `yes`/`no`; anything else stops the server. A number is written in
+  digits only (quotes around it are dropped). `PORT`, `REDIS_PORT`,
+  `GENERATION_MAX_*` and `LOCAL_EXPORT_*` stop the server when they are
+  anything else; the other limits and times take the default, or the digits the
+  value starts with (`5000ms` is 5000), and a warning at startup says which. A
+  `FEEDBACK_*` value that cannot be used is logged, or takes the default. The
+  message a server stops with names the setting.
 - **The frontend** (`frontend/`): Vite inlines the `VITE_*` variables into the
   JavaScript **at build time**, from the environment and `frontend/.env`,
   `.env.local`, `.env.[mode]` and `.env.[mode].local`. Changing one means
@@ -56,7 +60,7 @@ and cloud mode (Neo4j and Redis).
 | `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`, `/api/feedback`, and `/data`, `/branch`, `/rollback` and `/restore` of `/api/graphs/:id`, which read a whole graph and have at least 60 s) and of a database query; a request over it is answered 408. At least 100. |
 | `GRAPH_WRITE_WAIT_MS` | `5000` | API, stream | How long a write waits for another write to the same graph (an import, a merge, a long batch) before it is answered 503 `GRAPH_BUSY` with a `Retry-After`. The wait does not use up `QUERY_TIMEOUT_MS`. The app gives a request up after 10 seconds, so keep the two together below that. At least 100. |
 | `INGEST_TIMEOUT_MS` | `300000` | API | Time budget of an `/api/ingest` request. |
-| `MAX_QUERY_RESULTS` | `10000` | API | Most rows an answer of `/api/temporal/timeline` (events and arcs each), `/overlaps` or `/gaps` holds, whatever `limit` asks for. Those routes take no `limit` above 1000 (100 for `/gaps`), so only a smaller value has an effect; `pagination.limit` in the answer is what was used. At least 1. |
+| `MAX_QUERY_RESULTS` | `10000` | API | Most rows an answer of `/api/temporal/timeline` (events and arcs each), `/overlaps` or `/gaps` holds, whatever `limit` asks for. Those routes take no `limit` above 1000 (100 for `/gaps`), so only a smaller value has an effect; `pagination.limit` in the answer is what was used. At least 1; a value that is not a whole number (`10k`) counts as the default, with a warning. |
 | `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. A list of causal cycles is kept for one minute whatever this says. At least 1000. |
 | `TS_NODE_PROJECT` | `tsconfig.runtime.json`, set by `npm start` and the API image | API start (`tsconfig-paths`) | The tsconfig whose `paths` resolve the compiled backend's `@/` imports against `dist/`. Not for setting by hand. |
 | **API keys and access** | | | |
@@ -69,7 +73,7 @@ and cloud mode (Neo4j and Redis).
 | `NEO4J_PASSWORD` | required in cloud mode (compose refuses to start without it); `password` otherwise | API, compose | Neo4j password. A `CHANGE_ME` placeholder stops the server. |
 | `NEO4J_DATABASE` | `neo4j` (`test` under `NODE_ENV=test`) | API, compose | Neo4j database name. |
 | `REDIS_HOST` | `localhost` | API | Redis host. Compose sets `redis`. |
-| `REDIS_PORT` | `6379` | API | Redis port. |
+| `REDIS_PORT` | `6379` | API, cloud mode | Redis port. A Kubernetes service or container link named `redis` sets this to an address (`tcp://...`), which stops the server: set the number yourself. |
 | `REDIS_PASSWORD` | blank: no password | API, compose | Redis password; blank is for a private network only. |
 | `CLOUD_SINGLE_REPLICA_STATE` | `false` | API, cloud mode | Must be `true` in cloud mode, or the server refuses to start: graph metadata, jobs, versions and keys are files and rate limits are per process, so the deployment must be one replica with a persistent volume. The flag asserts that; it cannot check it. See [production-deployment.md §4](production-deployment.md#single-replica-persistent-volume--enforced). |
 | **Files and the local store** | | | |

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { loadConfig } from './config';
 import { ConfigurationError } from './errors';
 
@@ -149,13 +149,62 @@ describe('Configuration System', () => {
       process.env.LOCAL_EXECUTION_ENABLED = 'true';
     });
 
-    it.each(['QUERY_TIMEOUT_MS', 'MAX_QUERY_RESULTS', 'CACHE_EXPIRATION_MS', 'LOCAL_CACHE_SIZE', 'PORT'])(
-      'refuses a %s that is not a number, which would pass every range check as NaN',
-      (name) => {
-        process.env[name] = 'lots';
-        expect(() => loadConfig()).toThrow(ConfigurationError);
+    it('takes the default, with one warning, for a value that is not a number', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env.QUERY_TIMEOUT_MS = 'unlimited';
+      process.env.LOCAL_CACHE_SIZE = 'lots';
+      const config = loadConfig();
+      loadConfig();
+      expect(config.performance.queryTimeoutMs).toBe(2000);
+      expect(config.localExecution.cacheSize).toBe(1000);
+      expect(warn.mock.calls.flat()).toEqual([
+        expect.stringContaining('QUERY_TIMEOUT_MS=unlimited is not a whole number; using 2000 (the default)'),
+        expect.stringContaining('LOCAL_CACHE_SIZE=lots is not a whole number; using 1000 (the default)'),
+      ]);
+      warn.mockRestore();
+    });
+
+    it('keeps reading the digits a value starts with, but for a limit that never had an effect', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env.QUERY_TIMEOUT_MS = '5000ms';
+      expect(loadConfig().performance.queryTimeoutMs).toBe(5000);
+      for (const value of ['10k', '2_000', '1e5', 'unlimited', '99.5']) {
+        process.env.MAX_QUERY_RESULTS = value;
+        expect(loadConfig().performance.maxQueryResults, value).toBe(10000);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`MAX_QUERY_RESULTS=${value}`));
       }
-    );
+      warn.mockRestore();
+    });
+
+    it('reads a number in quotes, which docker --env-file keeps', () => {
+      process.env.PORT = '"4000"';
+      process.env.MAX_QUERY_RESULTS = "'50'";
+      process.env.LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD = '"7"';
+      const config = loadConfig();
+      expect([
+        config.port,
+        config.performance.maxQueryResults,
+        config.localExecution.exportAsyncEntityThreshold,
+      ]).toEqual([4000, 50, 7]);
+    });
+
+    it('does not read REDIS_PORT in local mode, where a container link may set it to an address', () => {
+      process.env.REDIS_PORT = 'tcp://10.0.0.5:6379';
+      expect(loadConfig().database.redis.port).toBe(6379);
+      process.env.LOCAL_EXECUTION_ENABLED = 'false';
+      expect(() => loadConfig()).toThrow('Invalid integer value for REDIS_PORT: tcp://10.0.0.5:6379');
+    });
+
+    it('names the setting and its value in the message it stops with, but not a secret', () => {
+      process.env.PORT = 'web';
+      expect(() => loadConfig()).toThrow(/^Failed to load application configuration: .*PORT: web$/);
+      process.env.PORT = '70000';
+      expect(() => loadConfig()).toThrow('Port must be between 1 and 65535 (PORT=70000)');
+      delete process.env.PORT;
+      process.env.NODE_ENV = 'production';
+      process.env.ADMIN_API_KEY = 'CHANGE_ME_please';
+      expect(() => loadConfig()).toThrow(/ADMIN_API_KEY(?!.*please)/);
+    });
 
     it('takes the default for a blank one', () => {
       process.env.MAX_QUERY_RESULTS = '';
