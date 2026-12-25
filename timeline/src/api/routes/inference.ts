@@ -15,6 +15,16 @@ import { TimeRange } from '@/models/Event';
 import { PressureType } from '@/models/InferredPressure';
 import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
+import { graphWrite } from '@/api/entityWrites';
+import {
+  isPressureType,
+  keepPressure,
+  PRESSURE_TYPES,
+  type PressureRecord,
+  readPressures,
+  removePressure,
+  restoreRemovedPressure,
+} from '@/services/keptPressures';
 import type { Event } from '@/models/Event';
 import type { InferredPressure } from '@/models/InferredPressure';
 import { isSimulationDomain, SimulationRequest, SimulationResult, SimulationStep } from '@/services/SimulationService';
@@ -39,14 +49,6 @@ inferenceRoutes.use(resolveGraphContext());
 // The per-key graph restriction, which these groups did not apply: a key
 // issued for one graph could name any graph in `X-Graph-Id`.
 mountEntityGraphAccess(inferenceRoutes);
-
-/** Pressure types accepted by the inference API. Mirrors `PressureType`. */
-const VALID_PRESSURE_TYPES: readonly PressureType[] = ['social', 'economic', 'political', 'environmental'];
-
-/** Type guard for a string arriving from the query string. */
-function isPressureType(value: string): value is PressureType {
-  return (VALID_PRESSURE_TYPES as readonly string[]).includes(value);
-}
 
 /**
  * A time range a body gives: `{ startTime, endTime }` (the inference routes'
@@ -243,7 +245,8 @@ inferenceRoutes.post(
 );
 
 /**
- * GET /inference/pressures - Get inferred pressures
+ * GET /inference/pressures - The pressures the graph keeps and those its events
+ * suggest, the surest first. Reading stores nothing (see `keptPressures.ts`).
  */
 inferenceRoutes.get(
   '/pressures',
@@ -252,6 +255,7 @@ inferenceRoutes.get(
     try {
       const {
         type, // 'social', 'economic', 'political', 'environmental'
+        status, // 'kept', 'suggested'
         minStrength = '0.1',
         minConfidence = '0.3',
         limit = '50',
@@ -286,35 +290,32 @@ inferenceRoutes.get(
         // A repeated query param arrives as an array; that is never a valid type.
         const requestedType = typeof type === 'string' ? type : '';
         if (!isPressureType(requestedType)) {
-          throw new ValidationError(`Type must be one of: ${VALID_PRESSURE_TYPES.join(', ')}`, 'type', type);
+          throw new ValidationError(`Type must be one of: ${PRESSURE_TYPES.join(', ')}`, 'type', type);
         }
         typeFilter = requestedType;
       }
 
-      // Get all events and analyze clusters to infer pressures
-      const { eventRepository } = await req.container.graphScopedRepositories(requireGraphId(req));
-      const inferenceService = req.container.inferenceService;
-
-      const events = await eventRepository.findAll(1000); // Get sample of events
-      let pressures = inferenceService.analyzeEventClusters(events, await requestCalendar(req));
-
-      // Filter by type if specified
-      if (typeFilter) {
-        pressures = pressures.filter((p) => p.pressure_type === typeFilter);
+      if (status !== undefined && status !== 'kept' && status !== 'suggested') {
+        throw new ValidationError('status must be "kept" or "suggested"', 'status', status);
       }
 
-      // Filter by strength and confidence. InferredPressure carries a single
-      // score, `confidence_score`, so both thresholds are applied to it.
-      pressures = pressures.filter(
-        (p) => p.confidence_score >= parsedMinStrength && p.confidence_score >= parsedMinConfidence
-      );
+      const all = await readPressures(req.container, requireGraphId(req), await requestCalendar(req), status);
+
+      // A pressure carries a single score, `confidence_score`, so both
+      // thresholds are applied to it. The default ones are for suggestions: a
+      // kept pressure is left out only when the request sets a bar itself.
+      const leastSure = Math.max(parsedMinStrength, parsedMinConfidence);
+      const barIsSet = req.query.minStrength !== undefined || req.query.minConfidence !== undefined;
+      const passes = (p: PressureRecord): boolean =>
+        p.confidence_score >= leastSure || (p.status === 'kept' && !barIsSet);
+      const pressures = all.filter((p) => (!typeFilter || p.pressure_type === typeFilter) && passes(p));
 
       // Apply pagination
       const paginatedPressures = pressures.slice(parsedOffset, parsedOffset + parsedLimit);
 
       res.json({
         success: true,
-        data: paginatedPressures.map((p) => p.toJSON()),
+        data: paginatedPressures,
         pagination: {
           limit: parsedLimit,
           offset: parsedOffset,
@@ -323,6 +324,7 @@ inferenceRoutes.get(
         },
         filters: {
           type,
+          status,
           minStrength: parsedMinStrength,
           minConfidence: parsedMinConfidence,
         },
@@ -332,6 +334,48 @@ inferenceRoutes.get(
       next(error);
     }
   }
+);
+
+/**
+ * POST /inference/pressures - Keep a pressure in the graph.
+ */
+inferenceRoutes.post(
+  '/pressures',
+  ...entityPermission('write:events'),
+  graphWrite(async (req: Request, res: Response) => {
+    const pressure = await keepPressure(req.container, requireGraphId(req), req.body, await requestCalendar(req));
+    res.status(201).json({ success: true, data: pressure, requestId: req.requestId });
+  })
+);
+
+/**
+ * DELETE /inference/pressures/:id - Take a kept pressure out of the graph.
+ */
+inferenceRoutes.delete(
+  '/pressures/:id',
+  ...entityPermission('write:events'),
+  graphWrite(async (req: Request, res: Response) => {
+    await removePressure(req.container, requireGraphId(req), req.params.id);
+    res.json({ success: true, message: 'Pressure removed', requestId: req.requestId });
+  })
+);
+
+/**
+ * POST /inference/pressures/:id/restore - Take back a pressure's removal, under
+ * the same id.
+ */
+inferenceRoutes.post(
+  '/pressures/:id/restore',
+  ...entityPermission('write:events'),
+  graphWrite(async (req: Request, res: Response) => {
+    const restored = await restoreRemovedPressure(
+      req.container,
+      requireGraphId(req),
+      req.params.id,
+      await requestCalendar(req)
+    );
+    res.status(201).json({ success: true, data: restored, requestId: req.requestId });
+  })
 );
 
 /** The most actors one actor-relationships request may name. */

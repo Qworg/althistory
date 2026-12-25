@@ -1,8 +1,15 @@
 import { type Query, QueryClient, notifyManager } from '@tanstack/react-query'
 import { queryKeys } from './useAPI'
 
-/** What holds a graph's dates: its events, its arcs, and its links with the events they join. */
-const DATED_ROOTS: ReadonlySet<unknown> = new Set([queryKeys.events.all[0], queryKeys.arcs.all[0], queryKeys.causal.all[0]])
+/**
+ * What holds a graph's dates: its events, its arcs, its links with the events
+ * they join, its pressures with the time they span, and an open check of it
+ * (`HistoryCheckPanel`), which names records by their dates.
+ */
+const DATED_ROOTS: ReadonlySet<unknown> = new Set([
+  ...[queryKeys.events, queryKeys.arcs, queryKeys.causal, queryKeys.inference].map(({ all }) => all[0]),
+  'history-check',
+])
 
 /** How long after a failed read it is tried again, and at most. */
 const FIRST_RETRY_MS = 1_000

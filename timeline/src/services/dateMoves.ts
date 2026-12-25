@@ -42,7 +42,10 @@ export const NOT_MOVED: DateMoves = [];
 /** The version's own move: a change of calendar that moved the records with it. */
 export function moveOf({ calendarChange, changes, operation }: VersionRef): DateMove | null {
   if (!calendarChange?.before || !calendarChange.after || operation === 'rollback') return null;
-  return changes.modified.length > 0 ? { from: calendarChange.before, to: calendarChange.after } : null;
+  // What a kept pressure says of its time is written anew when the moments stay, too.
+  return changes.modified.some(({ type }) => type !== 'pressure')
+    ? { from: calendarChange.before, to: calendarChange.after }
+    : null;
 }
 
 const sameMove = (a: DateMove | string, b: DateMove | string): boolean =>

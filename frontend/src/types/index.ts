@@ -86,6 +86,12 @@ export interface InferredPressure {
     start: string
     end: string
   }
+  /** The arcs it acts on. */
+  affected_arc_ids?: string[]
+  /** `kept`: a record of the graph. `suggested` (or left out): found by rule just now, stored nowhere. */
+  status?: 'kept' | 'suggested'
+  /** Only suggested, or kept with little confidence. */
+  tentative?: boolean
   /**
    * The backend does not send these. They are kept optional so an older
    * cached response still typechecks; nothing renders them.

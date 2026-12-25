@@ -64,6 +64,7 @@ import {
   toAxisTime,
 } from '@althistory/calendar';
 import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
+import { pressuresRedated } from './keptPressures';
 import { type DateMove, movedRecord, movesBetween } from './dateMoves';
 import { withGraphRead } from '@/utils/graphReaders';
 import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
@@ -753,6 +754,11 @@ export class GraphService {
         );
       }
 
+      const movedEvents = new Map(
+        written ? moves.filter((move) => move.type === 'event').map((e) => [e.id, e.data]) : []
+      );
+      const resaid = pressuresRedated(data, movedEvents, before, after);
+
       // Out of time while it was worked out: nothing has been written.
       checkpoint();
       const name = after?.calendars.find((definition) => definition.id === after.primary)?.name;
@@ -763,7 +769,7 @@ export class GraphService {
       try {
         version = await this.graphRepository.commitChanges(
           id,
-          { added: [], modified: written ? moves : [], deleted: [] },
+          { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
           'update',
           description,
           undefined,

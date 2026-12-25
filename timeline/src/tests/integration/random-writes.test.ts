@@ -1,6 +1,7 @@
 /**
  * Any sequence of writes the app accepts -- through the API, its batches and
- * transactions, the stream, the direct engine, a rollback, the restore of an event, an arc or a link
+ * transactions, the stream, the direct engine, a rollback, the restore of an event, an arc, a link or a
+ * pressure, a pressure kept or removed
  * and merges with a branch that is written to as well, some of them at the same
  * moment -- leaves a graph (and its branch) whose export is written unchanged and
  * imports, which the validation routes pass, and whose live store and history
@@ -20,7 +21,7 @@ import { STREAM_PATH, StreamHandler, StreamSessionManager, getStreamTokenStore, 
 
 const RUNS = Number(process.env.RANDOM_WRITE_RUNS ?? 12);
 const SEEDS = process.env.RANDOM_WRITE_SEEDS?.split(',').map(Number) ?? Array.from({ length: RUNS }, (_, i) => i + 1);
-const WRITES = 40;
+const WRITES = 50;
 const CHECK_EVERY = 10;
 
 let api: LocalApi;
@@ -255,7 +256,36 @@ function writerOf(
       relationship: { type: 'direct', weight: 0.5, confidence: 0.5, evidence: 'why' },
     });
   };
-  writes.push(rightLink, rightLink, rightLink, unlink, restore, restore, restore, restore, restore);
+  /** The ids of the pressures the graph keeps. */
+  const kept = async (): Promise<string[]> => api.container.graphRepository.getHeadIds(graphId, 'pressure');
+  /** Keeps a pressure on some events there are, or on some that may not be. */
+  const keep = async (): Promise<string> => {
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const there = (await eventRepository.findAll()).map(({ id }) => id);
+    // Nothing to rest on yet: something to, for the next one.
+    if (there.length < 2) return send('post', '/api/events', { ...event(), metadata: {} });
+    return send('post', '/api/inference/pressures', {
+      pressure_type: pick(['economic', 'social', 'political', 'environmental', 'political', 'cosmic']),
+      description: 'A pressure',
+      confidence_score: pick([0.2, 0.7, 0.9]),
+      evidence_event_ids: random() < 0.8 ? twoOf(there) : [pick(EVENTS)],
+      ...(random() < 0.3 ? { affected_arc_ids: [pick(ARCS)] } : {}),
+      ...(random() < 0.3 ? { id: pick([...EVENTS, ...ARCS, 'p1', 'p1', 'p2']) } : {}),
+    });
+  };
+  const unkeep = async (): Promise<string> => {
+    const ids = await kept();
+    return send('delete', `/api/inference/pressures/${ids.length > 0 ? pick(ids) : 'p1'}`);
+  };
+  const rekeep = async (): Promise<string> => {
+    const { versions } = await api.container.graphRepository.getVersionHistory(graphId, 1000, 0);
+    const there = new Set(await kept());
+    const gone = versions.flatMap(({ changes }) => changes.deleted).filter((it) => it.type === 'pressure');
+    const id = gone.find((it) => !there.has(it.id))?.id ?? 'p1';
+    return send('post', `/api/inference/pressures/${id}/restore`);
+  };
+  writes.push(keep, keep, unkeep, rekeep, rekeep);
+  writes.push(rightLink, rightLink, rightLink, unlink, restore, restore, restore, restore, restore, restore, restore);
   if (stream)
     writes.push(
       () => stream('event', event()),
@@ -344,11 +374,19 @@ async function expectSound(graphId: string, said: string): Promise<void> {
   expect(idsOf(await scoped.eventRepository.findAll()), said).toEqual(idsOf(events));
   expect(idsOf(await scoped.arcRepository.findAll()), said).toEqual(idsOf(arcs));
   expect(idsOf(await scoped.causalService.getAllRelationships()), said).toEqual(idsOf(relationships));
+
+  // The pressures it keeps are read, exported and imported whole.
+  const read = (await api.send('get', '/api/inference/pressures?status=kept&limit=1000', graphId)).body.data;
+  const { inferredPressures } = document.data;
+  expect(idsOf(read), said).toEqual(idsOf(inferredPressures));
+  const back = await api.exportOf(imported.graphId!);
+  const sorted = (list: typeof inferredPressures) => [...list].sort((a, b) => (a.id < b.id ? -1 : 1));
+  expect(sorted(back.data.inferredPressures), said).toEqual(sorted(inferredPressures));
 }
 
 describe('any writes the app accepts', () => {
   /** How often a restore and a merge went through, over every seed. */
-  const did = { events: 0, arcs: 0, links: 0, merged: 0 };
+  const did = { events: 0, arcs: 0, links: 0, pressures: 0, kept: 0, merged: 0 };
   it.each(SEEDS)(
     'leave a graph that exports, imports and checks clean (seed %i)',
     { timeout: 60_000 },
@@ -378,12 +416,14 @@ describe('any writes the app accepts', () => {
       did.events += restored('events');
       did.arcs += restored('arcs');
       did.links += restored('causal/link');
+      did.pressures += restored('inference/pressures');
+      did.kept += log.filter((line) => line.startsWith('201 post /api/inference/pressures {')).length;
       did.merged += log.filter((line) => /^ok merge/.test(line)).length;
     }
   );
 
-  it.skipIf(SEEDS.length < 12)('restored events, arcs and links and merged branches among them', () => {
-    for (const kind of ['events', 'arcs', 'links'] as const)
+  it.skipIf(SEEDS.length < 12)('kept pressures, restored entities and merged branches among them', () => {
+    for (const kind of ['events', 'arcs', 'links', 'pressures', 'kept'] as const)
       expect(did[kind], JSON.stringify(did)).toBeGreaterThan(SEEDS.length / 2);
     expect(did.merged).toBeGreaterThan(SEEDS.length);
   });

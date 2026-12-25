@@ -20,10 +20,12 @@ export function processPressuresWithContext(
   highlightedPressures: Set<string> = new Set()
 ): PressureWithContext[] {
   return pressures.map(pressure => {
-    // The arcs the pressure falls in, by the period the backend inferred it
-    // over. The backend reports that period (`time_range`); without it the
-    // pressure could not be placed in time at all.
-    const affectedArcs = pressure.time_range
+    // The arcs it acts on, as the backend names them; from an older one, those
+    // its period (`time_range`) falls in.
+    const actsOn = pressure.affected_arc_ids && new Set(pressure.affected_arc_ids)
+    const affectedArcs = actsOn
+      ? arcs.filter(arc => actsOn.has(arc.id))
+      : pressure.time_range
       ? arcs.filter(arc => {
           // Exact axis times: `new Date(text)` cannot read the expanded-year
           // ISO text the backend writes beyond +-275,760 years.
@@ -66,6 +68,26 @@ export function processPressuresWithContext(
   })
 }
 
+/** What a pressure is, in words: kept or only suggested, and whether it is tentative (Req 4.4). */
+export function pressureStatus(pressure: InferredPressure): string {
+  if (!isKept(pressure)) return 'Suggested, tentative'
+  return pressure.tentative ? 'Kept, tentative' : 'Kept'
+}
+
+/** Whether a pressure is a record of the graph; one that is only suggested is tentative. */
+export function isKept(pressure: Pick<InferredPressure, 'status'>): boolean {
+  return pressure.status === 'kept'
+}
+
+/** Whether two pressures are of one kind and rest on the same events: a kept one can hold a suggestion's id and be another. */
+export function saysTheSame(
+  a: Pick<InferredPressure, 'pressure_type' | 'evidence_event_ids'>,
+  b: Pick<InferredPressure, 'pressure_type' | 'evidence_event_ids'>
+): boolean {
+  const [ofA, ofB] = [new Set(a.evidence_event_ids ?? []), new Set(b.evidence_event_ids ?? [])]
+  return a.pressure_type === b.pressure_type && ofA.size === ofB.size && [...ofA].every((id) => ofB.has(id))
+}
+
 /**
  * Calculates opacity based on confidence score
  */
@@ -74,6 +96,34 @@ export function calculatePressureOpacity(confidenceScore: number): number {
   const minOpacity = 0.2
   const maxOpacity = 0.8
   return minOpacity + (confidenceScore * (maxOpacity - minOpacity))
+}
+
+/**
+ * The pressures with each arc they act on as the timeline shows it: an arc
+ * folded away in a collapsed one is stood for by the nearest arc around it
+ * that is drawn, so its pressure still has a mark. An arc drawn itself stays.
+ */
+export function pressuresOnDrawnArcs(
+  pressures: PressureWithContext[],
+  arcs: Arc[],
+  drawn: ReadonlyMap<string, unknown>
+): PressureWithContext[] {
+  if (pressures.every(pressure => pressure.affectedArcs.every(arc => drawn.has(arc.id)))) return pressures
+  const byId = new Map(arcs.map(arc => [arc.id, arc]))
+  const standIn = (arc: Arc): Arc | undefined => {
+    const seen = new Set<string>()
+    let at: Arc | undefined = arc
+    while (at && !drawn.has(at.id)) {
+      if (seen.has(at.id)) return undefined
+      seen.add(at.id)
+      at = at.parent_arc_id ? byId.get(at.parent_arc_id) : undefined
+    }
+    return at
+  }
+  return pressures.map(pressure => ({
+    ...pressure,
+    affectedArcs: [...new Set(pressure.affectedArcs.map(standIn))].filter(arc => arc !== undefined),
+  }))
 }
 
 /**
@@ -198,8 +248,14 @@ const MIN_BAR_WIDTH = 3
  */
 export function calculatePressurePositions(
   indicators: PressureIndicatorData[],
-  { laneHeight = 16, inset = () => 0 }: { laneHeight?: number; inset?: (arcWidth: number) => number } = {}
-): Array<PressureIndicatorData & { markX: number }> {
+  { laneHeight = 16, inset = () => 0, targetWidth, plotWidth = Infinity }: {
+    laneHeight?: number
+    inset?: (arcWidth: number) => number
+    targetWidth?: number
+    /** Where the plot ends (it starts at 0): what lies outside it cannot be tapped. */
+    plotWidth?: number
+  } = {}
+): Array<PressureIndicatorData & { markX: number; target?: { x: number; width: number }; whole?: { x: number; width: number } }> {
   const onArc = new Map<string, PressureIndicatorData[]>()
   for (const indicator of indicators) onArc.set(indicator.arc.id, [...(onArc.get(indicator.arc.id) ?? []), indicator])
   return [...onArc.values()].flatMap((stack) =>
@@ -210,7 +266,27 @@ export function calculatePressurePositions(
       const free = Math.max(0, Math.min(inset(indicator.width), (indicator.width - MIN_BAR_WIDTH) / 2))
       const width = Math.max(MIN_BAR_WIDTH, indicator.width - 2 * free)
       const x = indicator.x + (indicator.width - width) / 2
-      return { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch, markX: x + width - 5 - index * 10 }
+      const placed = { ...indicator, x, width, height, y: indicator.y + indicator.height - height - index * pitch }
+      if (targetWidth === undefined) return { ...placed, markX: x + width - 5 - index * 10 }
+      // For a finger: what is on screen of the width between the arc's handles,
+      // shared out among its pressures, each with its bar and its mark in its
+      // own share. A narrow arc's pressures keep their bars and overhang it.
+      const [from, to] = [Math.max(x, 0), Math.min(x + width, plotWidth)]
+      const [seenX, seenWidth] = to > from ? [from, to - from] : [x, width]
+      const all = Math.max(seenWidth, targetWidth)
+      const middle = seenX + (seenWidth - all) / 2
+      const left = to > from ? Math.max(0, Math.min(middle, plotWidth - all)) : middle
+      const share = all / stack.length
+      const target = { x: left + (stack.length - 1 - index) * share, width: share }
+      // A bar in its share alone would read as a period: `whole` is the arc's width it stands for.
+      const shares = stack.length > 1 && seenWidth >= targetWidth
+      return {
+        ...placed,
+        ...(shares ? target : { x: seenX, width: seenWidth }),
+        ...(shares ? { whole: { x: seenX, width: seenWidth } } : {}),
+        markX: target.x + share / 2,
+        target,
+      }
     })
   )
 }

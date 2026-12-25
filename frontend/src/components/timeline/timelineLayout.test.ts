@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  ARC_BAR_HEIGHT,
+  ARC_BAR_HEIGHT, PRESSURE_TOUCH_PX,
   DEFAULT_TIMELINE_MARGIN,
   arcRowY,
   computeTimelineLayout,
@@ -38,6 +38,16 @@ describe('computeTimelineLayout', () => {
     const two = computeTimelineLayout({ maxArcLevel: 1 })
     expect(two.eventY - one.eventY).toBe(arcRowY(1, 0) - arcRowY(0, 0))
     expect(two.height - one.height).toBe(two.eventY - one.eventY)
+  })
+
+  it('leaves a finger 44 px under each arc bar for its pressures, clear of the next row and of the event labels', () => {
+    const layout = computeTimelineLayout({ maxArcLevel: 1, pressureTouch: true })
+    const end = (level: number) => arcRowY(level, layout.arcTop, layout.arcPitch) + ARC_BAR_HEIGHT / 2 + PRESSURE_TOUCH_PX
+    const nextLabelTop = arcRowY(1, layout.arcTop, layout.arcPitch) - 14
+    expect(end(0)).toBeLessThanOrEqual(nextLabelTop)
+    expect(end(1)).toBeLessThanOrEqual(layout.eventY + Math.min(...TIMELINE_LABEL_CONFIG.rowOffsets) - TIMELINE_LABEL_CONFIG.fontSize)
+    // For a mouse the rows stay as they were.
+    expect(computeTimelineLayout({ maxArcLevel: 1 }).arcPitch).toBe(arcRowY(1, 0))
   })
 
   it('reserves a band for the divergence landmark and a lane for the baseline', () => {

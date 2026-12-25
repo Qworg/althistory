@@ -23,6 +23,7 @@ import type { Container } from '../container';
 import { ArcHierarchyService } from './ArcHierarchyService';
 import { recordAsDatedNow } from './dateMoves';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
+import { assertNoPressureInTheWay } from './keptPressures';
 import { arcsOf, assertIdNotALinks, withoutArcs } from './entityRules';
 import { asRecord } from './LiveStoreSyncService';
 import { arcOfEvent, parentOfArc } from './threeWayMerge';
@@ -151,6 +152,7 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
   const moves = children.map((id) => ({ kind: 'update' as const, id, data: { parent_arc_id: arcId } }));
   // An event's id is refused by the repository.
   await assertIdNotALinks(arcId, causalService);
+  await assertNoPressureInTheWay(container, graphId, arcId, 'arc');
   await session.preflight([{ kind: 'create', data: create }, ...moves]);
 
   /** Events given back to the arc, as they are now. */

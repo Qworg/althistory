@@ -198,6 +198,26 @@ describe('useWorldCalendarSync', () => {
       for (const read of Object.values(reads)) expect(read).toHaveBeenCalledTimes(2)
     })
 
+    it.each([
+      ['pressures', queryKeys.inference.pressures('vael')],
+      ['findings of an open check', ['history-check', 'vael']],
+    ])('waits for the %s too: they name dates', async (_, key) => {
+      await open()
+      for (const read of Object.values(reads)) read.mockResolvedValue('new')
+      let answer!: (read: string) => void
+      const pressures = vi.fn<() => Promise<string>>(async () => 'old')
+      renderHook(() => useQuery({ queryKey: key, queryFn: pressures }), { wrapper })
+      await waitFor(() => expect(client.getQueryData(key)).toBe('old'))
+      pressures.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      giveCalendar()
+      await waitFor(() => expect(pressures).toHaveBeenCalledTimes(2))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+      expect(activeCalendar()).toEqual(AR)
+      act(() => answer('new'))
+      await taken()
+      expect(client.getQueryData(key)).toBe('new')
+    })
+
     it.each([0, 408, 429, 500, 503])('asks again after a %s, that read alone, and shows nothing new meanwhile', async (status) => {
       await open()
       for (const read of Object.values(reads)) read.mockResolvedValue('new')

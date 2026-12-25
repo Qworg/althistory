@@ -20,6 +20,7 @@ import {
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
+import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
 import { createIngestRouter } from '@/api/routes/ingest';
 import type { HeadReplacedHook } from '@/services/LiveStoreSyncService';
 import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
@@ -1019,6 +1020,122 @@ describe("a graph's calendar changed under its dates (#177)", () => {
         expect.arrayContaining(['Melt 9, 312 AR', 'Seedtide 2, 325 AR'])
       );
     });
+  });
+
+  describe('with a kept pressure, whose sentence names a time (#174)', () => {
+    async function pressed() {
+      const { graphId } = await history();
+      const events: Array<[string, string]> = [
+        ['A new tax', 'Thaw 5, 312 AR'],
+        ['The bank closes', 'Thaw 6, 312 AR'],
+        ['The debt grows', 'Thaw 7, 312 AR'],
+      ];
+      for (const [description, timestamp] of events) {
+        await call('post', '/api/events', graphId, { description, actor: 'A', target: 'B', timestamp }).expect(201);
+      }
+      const read = async (status: string) =>
+        (await call('get', `/api/inference/pressures?status=${status}`, graphId).expect(200)).body.data as Array<{
+          id: string;
+          description: string;
+        }>;
+      const keep = async (more: object = {}) => {
+        const [suggested] = (await read('suggested')).filter(({ description }) => description.startsWith('Economic'));
+        return (await call('post', '/api/inference/pressures', graphId, { ...suggested, ...more }).expect(201)).body
+          .data as { id: string; description: string };
+      };
+      return { graphId, read, keep };
+    }
+    const IN_VAEL = 'Economic pressure detected in cluster from Thaw 5, 312 AR to Thaw 7, 312 AR';
+
+    it.each([
+      ['none', null, /^Economic pressure detected in cluster from \w{3} \d+, \d+ to \w{3} \d+, \d+$/],
+      [
+        'one with other months',
+        world(['Frost', 'Bloom', 'Blaze', 'Fall']),
+        /^Economic pressure detected in cluster from Blaze 5, 312 AR to Blaze 7, 312 AR$/,
+      ],
+    ] as const)('says it in the calendar the graph is given: %s', async (_, calendar, said) => {
+      const { graphId, read, keep } = await pressed();
+      const kept = await keep();
+      expect(kept.description).toBe(IN_VAEL);
+      const branch = (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Twig' }).expect(201)).body
+        .data.id as string;
+      const before = await state(graphId);
+      await change(graphId, { calendar, confirmDateChanges: true }).expect(200);
+      expect((await read('kept'))[0]!.description).toMatch(said);
+      // The events stayed where they are: that is no move of the dates, which a merge would refuse.
+      expect((await state(graphId)).moments).toEqual(before.moments);
+      await call('post', `/api/graphs/${graphId}/merge`, graphId, { sourceGraphId: branch, dryRun: true }).expect(200);
+      const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+      await call('post', `/api/graphs/${graphId}/rollback/${version - 1}`, graphId, {}).expect(200);
+      expect((await read('kept'))[0]!.description).toBe(IN_VAEL);
+    });
+
+    it('keeps its dates with those of the events, and a person’s own words as they are', async () => {
+      const { graphId, read, keep } = await pressed();
+      const own = `${IN_VAEL}, as the ledgers of the low city say`;
+      await keep({ description: own });
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      expect((await read('kept')).map(({ description }) => description)).toEqual([own]);
+      await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+      expect((await read('kept')).map(({ description }) => description)).toEqual([own]);
+    });
+
+    it('says it so when one removed before the change is brought back after it', async () => {
+      const { graphId, keep } = await pressed();
+      const { id } = await keep();
+      await request(app)
+        .delete(`/api/inference/pressures/${id}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', graphId)
+        .expect(200);
+      await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+      const { body } = await call('post', `/api/inference/pressures/${id}/restore`, graphId, {}).expect(201);
+      expect(body.data.pressure.description).toMatch(/^Economic pressure detected in cluster from \w{3} \d+, \d+ to /);
+    });
+  });
+
+  it('makes no generated branch when the calendar changed while its events were written', async () => {
+    const { graphId, flood } = await history();
+    const generator = new TimelineGenerator();
+    const passes = generator as unknown as { generateEventsPass: (...args: unknown[]) => Promise<unknown> };
+    const draft = passes.generateEventsPass.bind(generator);
+    const options = {
+      sourceGraphId: graphId,
+      divergeAtEventId: flood,
+      counterfactualPrompt: 'The dam holds',
+      branchName: 'The dam holds',
+      eventCount: 3,
+    };
+    const drafted = vi.spyOn(passes, 'generateEventsPass').mockImplementationOnce(async (...args) => {
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      return draft(...args);
+    });
+    const count = async () => (await container.graphRepository.findAll()).graphs.length;
+    const before = await count();
+    await expect(generator.generateBranch(options, container)).rejects.toMatchObject({ code: 'CALENDAR_CHANGED' });
+    expect(drafted).toHaveBeenCalled();
+    expect(await count()).toBe(before);
+
+    const { graphId: branch } = await generator.generateBranch(options, container);
+    const { calendar, dates } = await state(branch);
+    expect(calendar).toEqual(SHORT_DAYS);
+    expect(dates['The low city floods']).toBe('Thaw 4, 312 AR');
+  });
+
+  it('expands a stretch only when its dates were read with the calendars the graph has', async () => {
+    const { graphId } = await history();
+    const expand = (calendar: WorldCalendarSet, timeWindow = '1312-01-01..1312-03-01') =>
+      call('post', '/api/generate/expand', graphId, { timeWindow, dryRun: true }).set(
+        'X-Graph-Calendar',
+        calendarStamp(calendar)
+      );
+    await expand(VAEL).expect(202);
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    expect((await expand(VAEL).expect(409)).body.error.code).toBe('CALENDAR_CHANGED');
+    await expand(SHORT_DAYS).expect(202);
+    // In the world's notation it is read in the calendar of now, whoever wrote it.
+    await expand(VAEL, 'Lowtide 1, 312 AR..Thaw 1, 312 AR').expect(202);
   });
 
   it('refuses options that are not what they should be', async () => {

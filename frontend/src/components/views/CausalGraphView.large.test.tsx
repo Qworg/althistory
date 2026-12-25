@@ -3,6 +3,7 @@
  * part at a time, from the server's overview and neighbourhoods, so that it
  * reaches events the first thousand do not hold, and says that it is partial.
  */
+import { useState } from 'react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -26,9 +27,10 @@ vi.mock('@/hooks/useAPI', () => ({
   useCreateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useUpdateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }))
+let canvases = 0
 vi.mock('@/components/causal-graph', () => ({
-  CausalGraphComponent: ({ events = [], causalRelationships = [], onNodeClick }: CausalGraphComponentProps) => (
-    <div data-testid="causal-graph-component">
+  CausalGraphComponent: ({ events = [], causalRelationships = [], onNodeClick, persistPositions }: CausalGraphComponentProps) => (
+    <div data-testid="causal-graph-component" data-canvas={useState(() => ++canvases)[0]} data-keeps-positions={String(persistPositions)}>
       <span data-testid="drawn-events">{events.map((e) => e.id).join(',')}</span>
       <span data-testid="drawn-links">{causalRelationships.length}</span>
       {events.map((e) => (
@@ -134,6 +136,47 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
     await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+  })
+
+  it('offers it in the sheet on a phone, where the sheet covers the notice', async () => {
+    const real = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: query.includes('max-width: 1023'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      renderView()
+      await waitFor(() => expect(drawn()).toContain('ev3001'))
+      fireEvent.click(screen.getByTestId('node-ev3001'))
+      const button = screen.getByRole('button', { name: 'Show its neighbourhood' })
+      expect(screen.getByTestId('causal-part-notice').parentElement).not.toContainElement(button)
+      fireEvent.click(button)
+      await waitFor(() => expect(drawn()).toContain('ev4200'))
+    } finally {
+      window.matchMedia = real
+    }
+  })
+
+  // #181: the events of the neighbourhood kept the places and the zoom they
+  // had among the overview's two hundred: a column of dots in one corner.
+  it('draws a neighbourhood on a canvas of its own, and keeps the overview’s arrangement for the way back', async () => {
+    const canvas = () => screen.getByTestId('causal-graph-component').dataset
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev3001'))
+    const overviewCanvas = canvas().canvas
+    expect(canvas().keepsPositions).toBe('true')
+
+    let answer: (part: CausalGraphPart) => void = () => {}
+    vi.mocked(apiClient.causal.getNeighbourhood).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    fireEvent.click(screen.getByTestId('node-ev3001'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show its neighbourhood' }))
+    // The overview stays as it is while the neighbourhood loads.
+    expect(canvas().canvas).toBe(overviewCanvas)
+    await act(async () => answer(around3001))
+    await waitFor(() => expect(drawn()).toContain('ev4200'))
+    expect(canvas().canvas).not.toBe(overviewCanvas)
+    expect(canvas().keepsPositions).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
+    await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+    expect(canvas().keepsPositions).toBe('true')
   })
 
   it('opens on the neighbourhood of an event a link names, though the first thousand do not hold it', async () => {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CausalRelationshipModal } from './CausalRelationshipModal'
+import { DEFAULT_LINK_WEIGHT } from '@/utils/linkDefaults'
 import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
@@ -152,6 +153,17 @@ describe('CausalRelationshipModal', () => {
     expect(screen.getByText('Offices petition')).toBeInTheDocument()
     expect(screen.getByText('Mar 1, 1851 · Clerks → Offices')).toBeInTheDocument()
     expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
+  })
+
+  // #181: the same link was 0.7 from the event form and 0.5 from Draw Link.
+  it('starts a new link at the shared default weight, and says what weight and confidence mean', () => {
+    render(
+      <CausalRelationshipModal eventPool={mockEvents} relationship={null} causeEventId={mockEvents[0]!.id} effectEventId={mockEvents[1]!.id} isOpen onClose={mockOnClose} onCreate={vi.fn()} />
+    )
+    const weight = screen.getByRole('slider', { name: /^Weight/ })
+    expect(weight).toHaveValue(String(DEFAULT_LINK_WEIGHT))
+    expect(weight).toHaveAccessibleDescription(/How strongly a cause influences its effect/)
+    expect(screen.getByRole('slider', { name: /^Confidence/ })).toHaveAccessibleDescription('How sure the record is, from 0 to 1.')
   })
 
   it('should display weight and confidence sliders with correct values', () => {

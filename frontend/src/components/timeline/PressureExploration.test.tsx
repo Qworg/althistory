@@ -14,6 +14,9 @@ import type { PressureWithContext } from '@/types/pressure'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 
 vi.mock('@/hooks/usePressures')
+vi.mock('@/hooks/useKeptPressures', () => ({
+  useKeptPressures: () => ({ access: { allowed: true }, busy: false, error: null, keep: vi.fn(), remove: vi.fn(), clearError: vi.fn() }),
+}))
 
 function pressure(id: string, type: string, confidence: number): PressureWithContext {
   return {
@@ -46,12 +49,13 @@ const actions = {
 
 function mockPressures(
   visible: PressureWithContext[],
-  { total = visible.length, threshold = 0.6, isLoading = false } = {}
+  { total = visible.length, threshold = 0.6, isLoading = false, selected = null as PressureWithContext | null, open = false } = {}
 ) {
   const typeDistribution: Record<string, number> = {}
   for (const p of visible) typeDistribution[p.pressure_type] = (typeDistribution[p.pressure_type] ?? 0) + 1
   const average = visible.length ? visible.reduce((s, p) => s + p.confidence_score, 0) / visible.length : 0
   vi.mocked(usePressures).mockReturnValue({
+    pressuresWithContext: visible,
     visiblePressures: visible,
     pressureStats: {
       totalPressures: total,
@@ -62,11 +66,11 @@ function mockPressures(
     },
     isLoading,
     error: null,
-    selectedPressure: null,
+    selectedPressure: selected,
     explorationState: {
       selectedPressure: null,
       highlightedEvidence: new Set<string>(),
-      showEvidenceModal: false,
+      showEvidenceModal: open,
       confidenceTracking: new Map<string, number[]>(),
     },
     visualConfig: { showIndicators: true, confidenceThreshold: threshold },
@@ -184,6 +188,39 @@ describe('PressureExploration', () => {
     await user.click(screen.getByRole('button', { name: /Social pressure/ }))
     expect(actions.selectPressure).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2' }))
     expect(actions.showEvidenceModalAction).toHaveBeenCalledWith(expect.objectContaining({ id: 'p2' }))
+  })
+
+  // #174: what is only suggested is said to be, and how it becomes part of the history.
+  it('says of each pressure whether it is suggested or kept, and counts the kept ones', () => {
+    mockPressures([
+      pressure('p1', 'economic', 0.9),
+      { ...pressure('p2', 'social', 0.8), status: 'kept', tentative: false },
+      { ...pressure('p3', 'political', 0.4), status: 'kept', tentative: true },
+    ])
+    render(<PressureExploration defaultExpanded />)
+
+    const [first, second, third] = within(screen.getByRole('list', { name: 'Detected pressures' })).getAllByRole('button')
+    expect(first).toHaveTextContent('Suggested, tentative')
+    expect(second).toHaveTextContent('Kept')
+    expect(second).not.toHaveTextContent('tentative')
+    expect(third).toHaveTextContent('Kept, tentative')
+    expect(screen.getByTestId('pressure-summary')).toHaveTextContent('2 kept')
+    expect(screen.getByText(/choose Keep/)).toBeVisible()
+  })
+
+  it('shows the open pressure as it is now, not as it was when it was chosen', () => {
+    const chosen = pressure('p1', 'economic', 0.9)
+    mockPressures([{ ...chosen, status: 'kept', tentative: false }], { selected: chosen, open: true })
+    render(<PressureExploration defaultExpanded />)
+    expect(within(screen.getByRole('dialog')).getByTestId('pressure-status')).toHaveTextContent(/^Kept$/)
+  })
+
+  it('keeps showing the suggestion that was opened when another pressure is kept under its id', () => {
+    const chosen = { ...pressure('p1', 'economic', 0.9), status: 'suggested' as const }
+    const kept = { ...chosen, pressure_type: 'political' as const, status: 'kept' as const, tentative: false }
+    mockPressures([kept, { ...chosen, id: 'p1_2' }], { selected: chosen, open: true })
+    render(<PressureExploration defaultExpanded />)
+    expect(within(screen.getByRole('dialog')).getByTestId('pressure-status')).toHaveTextContent('Suggested, tentative')
   })
 
   it('does not nest cards inside the view card', () => {

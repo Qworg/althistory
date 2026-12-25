@@ -32,7 +32,7 @@ export function stampOf(set: WorldCalendarSet | null): string {
 
 /** Whether a request may write a date into a graph. */
 export function mayWriteDates(method: string | undefined, url: string | undefined): boolean {
-  return /^(post|put|patch)$/i.test(method ?? '') && /^\/(events|arcs|batch)(\/|\?|$)/.test(url ?? '')
+  return /^(post|put|patch)$/i.test(method ?? '') && /^\/(events|arcs|batch|generate\/expand)(\/|\?|$)/.test(url ?? '')
 }
 
 const DATE_FIELDS = ['timestamp', 'start_time', 'end_time'] as const

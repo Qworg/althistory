@@ -51,6 +51,11 @@ Lloyd's onto the engines reads as economic pressure, the clerks' protests as
 social pressure, and Parliament's debate and Act as political pressure. The
 confidence threshold hides the weaker inferences.
 
+These are suggestions, drawn dashed on the timeline, and they change as events
+do. Open one and choose **Keep in history** to make it part of the graph: it is
+then saved, versioned, exported and copied like any other record, and can be
+removed or undone.
+
 ## 4. The causal graph
 
 ![The causal graph in the Cause to effect layout](images/causal-graph.png)
@@ -59,9 +64,13 @@ confidence threshold hides the weaker inferences.
 cause-and-effect link with a type (direct, indirect or contributory) and a
 weight, drawn as its thickness. The graph opens in *Time order*, left to right
 by date as on the timeline, with events that have no link yet in rows of their
-own below the linked ones; *Cause to effect* reads top to bottom from causes
+own below the linked ones. A stretch much longer than the usual gap between
+events is drawn shorter than it was, so that a few far-off events do not press
+the rest together; the timeline keeps every distance. *Cause to effect* reads top to bottom from causes
 to effects. Selecting an event keeps its causes and consequences lit and fades
-the rest. *Draw Link* adds a relationship by hand.
+the rest. *Explore Paths* steps through the chains that lead on from it,
+strongest first; closing it gives you back the view you had. *Draw Link* adds
+a relationship by hand.
 
 ## 5. Actor perspective
 
@@ -69,7 +78,8 @@ the rest. *Draw Link* adds a relationship by hand.
 
 **Actor Perspective** follows one actor through the history. Pick an actor to
 see how often they act and how often they are acted upon, and over what span
-of time.
+of time. Select an event to edit it, or to go to it on the timeline or in the
+causal graph.
 
 ## 6. Bringing history in
 

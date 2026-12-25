@@ -5,7 +5,8 @@ import { PressureWithContext } from '@/types/pressure'
 import { usePressures } from '@/hooks/usePressures'
 import PressureDetailModal from '@/components/modals/PressureDetailModal'
 import PressureConfidenceTracker from './PressureConfidenceTracker'
-import { formatPressureType, getPressureTypeIconPath } from '@/utils/pressureVisualization'
+import { useKeptPressures } from '@/hooks/useKeptPressures'
+import { formatPressureType, getPressureTypeIconPath, isKept, pressureStatus, saysTheSame } from '@/utils/pressureVisualization'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 
 export interface PressureExplorationProps {
@@ -80,11 +81,12 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
   className = ''
 }) => {
   const {
+    pressuresWithContext = [],
     visiblePressures,
     pressureStats,
     isLoading,
     error,
-    selectedPressure,
+    selectedPressure: chosenPressure,
     explorationState,
     visualConfig,
     selectPressure,
@@ -96,6 +98,16 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
     setConfidenceThreshold,
     togglePressureIndicators
   } = usePressures(arcs, events, { scopeToEvents })
+
+  // As it is now: keeping it, or an event edited, changes what was chosen.
+  // A suggestion's id can come to be held by another pressure, which is not the one opened.
+  const selectedPressure =
+    (chosenPressure &&
+      (pressuresWithContext.find((pressure) => pressure.id === chosenPressure.id && (isKept(chosenPressure) || saysTheSame(pressure, chosenPressure))) ??
+        pressuresWithContext.find((pressure) => !isKept(chosenPressure) && saysTheSame(pressure, chosenPressure)))) ??
+    chosenPressure
+  const keeping = useKeptPressures()
+  const { clearError } = keeping
 
   const [isExpanded, setIsExpanded] = useState(defaultExpanded)
   const [showConfidenceTracker, setShowConfidenceTracker] = useState(false)
@@ -109,9 +121,10 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
 
   // Handle pressure selection from the list
   const handlePressureSelect = useCallback((pressure: PressureWithContext) => {
+    clearError()
     selectPressure(pressure)
     showEvidenceModalAction(pressure)
-  }, [selectPressure, showEvidenceModalAction])
+  }, [selectPressure, showEvidenceModalAction, clearError])
 
   // Handle evidence highlighting
   const handleHighlightEvidence = useCallback((events: Event[]) => {
@@ -136,6 +149,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
     trackConfidenceChange(pressureId, newConfidence)
   }, [trackConfidenceChange])
 
+  const keptCount = visiblePressures.filter(isKept).length
   const types = Object.keys(pressureStats.typeDistribution)
   const { visibleCount, totalPressures, hiddenCount, outOfScopeCount } = pressureStats
   const outOfScopeNote =
@@ -159,6 +173,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
       {hiddenCount > 0
         ? `${visibleCount} of ${totalPressures} pressures shown`
         : `${visibleCount} ${visibleCount === 1 ? 'pressure' : 'pressures'} detected`}
+      {keptCount > 0 && ` · ${keptCount} kept`}
       {types.length > 0 && (
         <>
           {' · '}
@@ -209,7 +224,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
         {summary}
       </p>
       <p className="mt-1 text-xs text-ink-muted">
-        Inferred automatically by matching words in your events. Not part of your history; they change as events change.
+        Suggested by matching words in your events, and changing as they do. Open one and choose Keep to make it part of your history.
       </p>
 
       <div id={regionId} hidden={!isExpanded} className="mt-4 space-y-5">
@@ -302,6 +317,11 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
                           <span className="text-sm font-semibold text-ink">
                             {formatPressureType(pressure.pressure_type)} pressure
                           </span>
+                          <span
+                            className={`rounded-full border px-1.5 text-xs ${isKept(pressure) ? 'border-line bg-subtle text-ink' : 'border-dashed border-ink-muted text-ink-secondary'}`}
+                          >
+                            {pressureStatus(pressure)}
+                          </span>
                         </span>
                         <span className="mt-0.5 block text-xs text-ink-muted">
                           Keyword strength <span className="font-mono-code text-ink-secondary">{formatConfidence(pressure.confidence_score)}</span>
@@ -364,6 +384,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
         onEvidenceEventClick={handleEvidenceEventClick}
         onHighlightEvidence={handleHighlightEvidence}
         onClearHighlight={handleClearHighlight}
+        keeping={keeping}
       />
     </section>
   )

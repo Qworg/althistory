@@ -29,6 +29,18 @@ const arcsResult = (fields: Pick<ArcsQuery, 'data' | 'isLoading' | 'error'>): Ar
 // Mock the hooks
 vi.mock('@/hooks/useEvents')
 vi.mock('@/hooks/useArcs')
+const updateEvent = vi.hoisted(() => vi.fn())
+vi.mock('@/hooks/useAPI', async (original) => ({
+  ...(await original<typeof import('@/hooks/useAPI')>()),
+  useUpdateEvent: () => ({ mutateAsync: updateEvent }),
+}))
+vi.mock('@/components/modals', () => ({
+  EventDetailModal: ({ event, onSave }: { event: Event; onSave: (updates: Partial<Event>) => void }) => (
+    <div role="dialog" aria-label="Edit">
+      <button onClick={() => onSave({ description: `${event.description}, amended` })}>Save</button>
+    </div>
+  ),
+}))
 
 // Mock the child components
 vi.mock('@/components/timeline/ActorTimeline', () => ({
@@ -203,6 +215,88 @@ describe('ActorPerspectiveView', () => {
     
     // The real store: the view reads the filters and the shared selection from it.
     useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters }, selectedEvents: [], selectedArcs: [] })
+  })
+
+  // #181
+  describe('with filters, and names it does not know', () => {
+    const filters = (over: object) => useGlobalStore.setState({ activeFilters: { ...mockGlobalStore.activeFilters, ...over } })
+    const open = (actor: string) => renderWithQueryClient(<ActorPerspectiveView />, `/actor-perspective?actor=${actor}`)
+
+    it('names the filters when they hide the actor’s events, and clears them', async () => {
+      filters({ searchQuery: 'nothing like this' })
+      open('Alice')
+      expect(screen.getByTestId('empty-graph-filtered')).toHaveTextContent('No events of Alice match the filters')
+      expect(screen.queryByTestId('actor-stats')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(await screen.findByTestId('timeline-events-count')).toHaveTextContent('4')
+    })
+
+    it('says no one has the name, and which one was meant', () => {
+      open('alice')
+      const said = screen.getByTestId('unknown-actor')
+      expect(said).toHaveTextContent('No one is called “alice”')
+      expect(within(said).getByRole('link', { name: 'Alice' })).toHaveAttribute('href', '/actor-perspective?actor=Alice')
+      expect(screen.queryByTestId('actor-stats')).not.toBeInTheDocument()
+    })
+
+    it('counts what the filters leave of the actor’s events, and says the list’s counts are of the whole history', () => {
+      filters({ actors: ['Alice'] })
+      const { unmount } = open('Alice')
+      expect(screen.getByText(/^2 of 4 events/)).toBeInTheDocument()
+      unmount()
+      open('')
+      expect(screen.getByText(/Counts cover the whole history/)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /^Alice/ })).toHaveTextContent('4 events')
+    })
+
+    it('says nothing of whole counts without filters', () => {
+      open('')
+      expect(screen.queryByText(/Counts cover the whole history/)).not.toBeInTheDocument()
+    })
+
+    it('points out names that differ only in capitals', () => {
+      vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [...mockEvents, { ...mockEvents[0]!, id: '5', actor: 'ALICE' }], isLoading: false, error: null }))
+      const { unmount } = open('')
+      expect(screen.getByTestId('actor-twins')).toHaveTextContent('“ALICE” and “Alice”')
+      unmount()
+      open('Alice')
+      expect(within(screen.getByTestId('actor-also-written')).getByRole('link', { name: 'ALICE' })).toBeInTheDocument()
+    })
+  })
+
+  describe('a way on from the selected event (#181)', () => {
+    const openOn = (id: string) => {
+      useGlobalStore.setState({ selectedEvents: [id] })
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      return within(screen.getByRole('region', { name: 'Selected event' }))
+    }
+
+    it('leads to the other party, the timeline and the causal graph', () => {
+      const panel = openOn('1')
+      expect(panel.getByRole('link', { name: 'Bob' })).toHaveAttribute('href', '/actor-perspective?actor=Bob')
+      expect(panel.queryByRole('link', { name: 'Alice' })).not.toBeInTheDocument()
+      expect(panel.getByRole('link', { name: 'Show on the timeline' })).toHaveAttribute('href', '/timeline?event=1')
+      expect(panel.getByRole('link', { name: 'Show its causes and effects' })).toHaveAttribute('href', '/causal-graph?event=1')
+    })
+
+    it('edits it', async () => {
+      updateEvent.mockResolvedValue({})
+      fireEvent.click(openOn('1').getByRole('button', { name: 'Edit event' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(updateEvent).toHaveBeenCalledWith(expect.objectContaining({ id: '1', data: { description: 'Event 1, amended' } }))
+    })
+
+    it('lists the actor’s events in order, to read and to select', () => {
+      renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Alice')
+      const details = screen.getByText('Read the events in order').closest('details')!
+      details.open = true
+      fireEvent(details, new window.Event('toggle'))
+      const items = within(screen.getByRole('list', { name: 'Alice’s events in order' })).getAllByRole('button')
+      expect(items.map((item) => item.textContent)).toEqual(['1', '2', '3', '4'].map((n) => expect.stringContaining(`Event ${n}`)))
+      fireEvent.click(items[2]!)
+      expect(useGlobalStore.getState().selectedEvents).toEqual(['3'])
+    })
   })
 
   describe('Initial Render', () => {
@@ -453,6 +547,21 @@ describe('ActorPerspectiveView', () => {
         rerender(tree())
         await waitFor(() => expect(screen.getByTestId('timeline-width')).toHaveTextContent('560'))
       } finally {
+        rect.mockRestore()
+      }
+    })
+
+    it('leaves the border of the card out of the chart’s width, which cut its edge off', async () => {
+      const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 560, 400))
+      const real = window.getComputedStyle.bind(window)
+      const style = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) =>
+        Object.assign(Object.create(real(element, pseudo)) as CSSStyleDeclaration, { paddingLeft: '24px', paddingRight: '24px', borderLeftWidth: '1px', borderRightWidth: '1px' })
+      )
+      try {
+        renderWithQueryClient(<ActorPerspectiveView />, '/actor-perspective?actor=Charlie')
+        await waitFor(() => expect(screen.getByTestId('timeline-width')).toHaveTextContent('510'))
+      } finally {
+        style.mockRestore()
         rect.mockRestore()
       }
     })

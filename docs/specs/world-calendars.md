@@ -196,7 +196,8 @@ construction. Dates of a graph without a world are Gregorian, and are never
 kept as a world's, nor a world's as Gregorian. The change is one version, which
 records the calendars before and after it: restoring a version brings back the
 calendars it had, and a version looked at, compared or exported has its dates
-in them.
+in them. Where the app itself put dates into words, in the sentence of a kept
+pressure, it writes them again in the new calendar; a person's words stay.
 
 Nor does a date read with the old calendars land on another date afterwards.
 The change holds the graph until it is done; an edit sent meanwhile waits, and
@@ -204,7 +205,8 @@ one whose date was read before the change is refused rather than guessed at.
 In the app the edits made before the change can no longer be undone one by one
 (the version before it can be restored), in every tab, and it says so. Edits
 with dates that were waiting for a connection are held until the person chooses
-again: the dates as written, the place on the timeline, or neither. A form left
+again: the dates as written, the place on the timeline, or neither. A generated
+branch or expansion whose dates were read before the change is refused. A form left
 open keeps the text typed into it, which is read in the new calendar.
 
 Where the dates were kept as written, the moments of a version from before the

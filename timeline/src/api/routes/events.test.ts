@@ -46,7 +46,7 @@ interface MockVersioningService {
   recordEvent: (graphId: string, entity: unknown, operation: string) => Promise<void>;
   recordArc: (graphId: string, entity: unknown, operation: string) => Promise<void>;
   recordRelationship: (graphId: string, entity: unknown, operation: string) => Promise<void>;
-  recordDeletion: (graphId: string, type: string, id: string) => Promise<void>;
+  planDeletion: (graphId: string, type: string, id: string) => Promise<() => Promise<void>>;
 }
 let mockVersioningService: MockVersioningService;
 
@@ -114,7 +114,7 @@ describe('Event API Endpoints', () => {
       recordEvent: vi.fn().mockResolvedValue(undefined),
       recordArc: vi.fn().mockResolvedValue(undefined),
       recordRelationship: vi.fn().mockResolvedValue(undefined),
-      recordDeletion: vi.fn().mockResolvedValue(undefined),
+      planDeletion: vi.fn().mockResolvedValue(async () => undefined),
     };
 
     // Graph context resolution: a test may override either lookup per case.
