@@ -223,7 +223,7 @@ function clampTo(range: TimeRange, bounds: TimeRange | null | undefined): TimeRa
 }
 
 /** Oldest first, each timestamp read once. */
-function byTime(events: Iterable<Event>): Event[] {
+export function byTime(events: Iterable<Event>): Event[] {
   return [...events]
     .map((event) => ({ event, at: toInstant(event.timestamp) }))
     .sort((a, b) => compareInstants(a.at, b.at))
