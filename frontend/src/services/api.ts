@@ -24,6 +24,7 @@ import {
 } from './graphCalendar'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { announceBulkWrite } from './bulkWrites'
+import { noticeEditWarnings } from './editWarnings'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { type WorldCalendarSet, compareInstants, storedCalendarSet, toInstant } from '@althistory/calendar'
@@ -670,6 +671,7 @@ class APIClient {
         this.client.interceptors.response.use(
             (response) => {
                 announceBulkWrite(response)
+                noticeEditWarnings(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
                 return this.inCalendarsShown(response)

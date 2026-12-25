@@ -197,7 +197,7 @@ describe("a read of a graph's dates (#177)", () => {
   it('ends when it is called off', async () => {
     server = { stamp: calendarStamp(NE), at: 'new' }
     const control = new AbortController()
-    const window = apiClient.events.getPage({ limit: 1 }, { graphId: 'opened-on', signal: control.signal })
+    const window = apiClient.events.getPage({ limit: 1, offset: 0 }, { graphId: 'opened-on', signal: control.signal })
     const ended = expect(window).rejects.toBeDefined()
     await pass(0)
     control.abort()

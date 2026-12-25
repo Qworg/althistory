@@ -4,7 +4,7 @@
  * linked, exported, imported, copied, removable and restorable (#174).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readdir, writeFile } from 'fs/promises';
+import { mkdir, readdir, rename, rmdir, writeFile } from 'fs/promises';
 import { join } from 'path';
 import type { AlthistoryExport } from '@/services/ExportService';
 import { ImportService } from '@/services/ImportService';
@@ -286,6 +286,77 @@ describe('a pressure', () => {
       await api.send('delete', `/api/${kind}/${record}`, id).expect(200);
       await api.send('delete', '/api/arcs/crisis', id).expect(200);
       await sameInBoth(id);
+    });
+
+    it('writes a damaged record anew when it is edited, and the graph can be branched again', async () => {
+      const id = await graph('Damaged and edited');
+      await api.send('post', '/api/causal/link', id, link('tax', 'bank')).expect(201);
+      const [linkId] = await api.container.graphRepository.getHeadIds(id, 'relationship');
+      const child = { id: 'child', name: 'Child', start_time: '1841', end_time: '1842', parent_arc_id: 'crisis' };
+      await api.send('post', '/api/arcs', id, child).expect(201);
+      await damage(id, 'events', 'tax');
+      await damage(id, 'arcs', 'child');
+      await damage(id, 'relationships', linkId!);
+      const branch = () => api.send('post', `/api/graphs/${id}/branch`, id, { name: 'What if' });
+      await branch().expect(500);
+
+      // The first changes nothing, and is written all the same.
+      await api.send('put', '/api/events/tax', id, { description: 'A new tax' }).expect(200);
+      expect((await api.container.graphRepository.getLatestVersion(id))!.description).toBe(
+        'Edited event “A new tax”, whose stored record was damaged'
+      );
+      await api.send('put', '/api/arcs/child', id, { name: 'Child, renamed' }).expect(200);
+      await api
+        .send('put', '/api/causal/link', id, {
+          causeEventId: 'tax',
+          effectEventId: 'bank',
+          relationship: { strength: 0.9 },
+        })
+        .expect(200);
+      await sameInBoth(id);
+      const { arcs, events, relationships } = await api.container.graphRepository.checkout(id, undefined, {
+        strict: true,
+      });
+      expect(events.tax).toMatchObject({ description: 'A new tax', actor: 'Crown', metadata: { arcId: 'crisis' } });
+      expect(arcs.child).toMatchObject({ name: 'Child, renamed', level: 1, metadata: { parentArcId: 'crisis' } });
+      expect(relationships[linkId!]).toMatchObject({ weight: 0.9, evidence: 'It followed' });
+      await branch().expect(201);
+      // And then an edit that changes nothing makes no version again.
+      const version = await versionOf(id);
+      await api.send('put', '/api/events/tax', id, { description: 'A new tax' }).expect(200);
+      expect(await versionOf(id)).toBe(version);
+    });
+
+    it('edits an arc whose place only the damaged record says when the edit names it, and not before', async () => {
+      const id = await graph('Damaged parent');
+      const child = { id: 'child', name: 'Child', start_time: '1841', end_time: '1842', parent_arc_id: 'crisis' };
+      await api.send('post', '/api/arcs', id, child).expect(201);
+      const { arcRepository } = await api.container.graphScopedRepositories(id);
+      await arcRepository.update('child', { metadata: {} });
+      await damage(id, 'arcs', 'child');
+      const { body } = await api.send('put', '/api/arcs/child', id, { name: 'Renamed' }).expect(500);
+      expect(body.error).toMatchObject({
+        code: 'DATA_CORRUPTION',
+        message: expect.stringMatching(/arc child\..*name its parent in the edit, or delete it\.$/),
+      });
+      expect((await arcRepository.findById('child'))!.name).toBe('Child');
+      const placed = { name: 'Renamed', parent_arc_id: 'crisis' };
+      await api.send('put', '/api/arcs/child', id, placed).expect(200);
+      expect((await api.container.graphRepository.checkout(id)).arcs.child).toMatchObject(placed);
+    });
+
+    it('does not write over a record that could not be read just now', async () => {
+      const id = await graph('Too many open files');
+      const file = join(api.dir, 'graphs', id, 'objects', `${await fileOf(id, 'events', 'tax')}.json`);
+      await rename(file, `${file}.aside`);
+      // A folder in its place: reading it fails, and not because the file is gone or holds something else.
+      await mkdir(file);
+      const { body } = await api.send('put', '/api/events/tax', id, { description: 'Edited' }).expect(500);
+      expect(body.error.code).toBe('DATA_CORRUPTION');
+      await rmdir(file);
+      await rename(`${file}.aside`, file);
+      await sameInBoth(id);
+      await api.send('put', '/api/events/tax', id, { description: 'Edited' }).expect(200);
     });
 
     it('undoes a batch that deletes, atomic or not, and names the record', async () => {
