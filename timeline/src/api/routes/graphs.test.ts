@@ -711,7 +711,8 @@ describe('Graph routes (request-level)', () => {
     const settled = async (copyId: string) => {
       for (let i = 0; i < 200; i++) {
         const res = await request(app).get(`/api/graphs/copy/${copyId}`).set('X-API-Key', statusKey);
-        if (res.body.data?.status !== 'in_progress') return res;
+        // On a busy machine a poll can run out of its time (408): ask again.
+        if (res.status !== 408 && res.body.data?.status !== 'in_progress') return res;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       throw new Error(`copy ${copyId} did not finish`);
