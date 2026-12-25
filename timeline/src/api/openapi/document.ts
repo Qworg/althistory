@@ -2206,6 +2206,84 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       dryRun: { type: 'boolean' },
     },
   },
+  HistoryCheck: {
+    type: 'object',
+    properties: {
+      graphId: { type: 'string' },
+      checked: {
+        type: 'object',
+        properties: {
+          events: { type: 'integer' },
+          arcs: { type: 'integer' },
+          relationships: { type: 'integer' },
+        },
+      },
+      totals: {
+        type: 'object',
+        description: 'How many findings there are at each level.',
+        properties: { problem: { type: 'integer' }, thin: { type: 'integer' }, idea: { type: 'integer' } },
+      },
+      findings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string' },
+            level: { type: 'string', enum: ['problem', 'thin', 'idea'] },
+            total: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string' },
+                  entities: {
+                    type: 'array',
+                    description:
+                      'The events and arcs it is about. `missing` marks one the graph names but does not hold.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string', enum: ['event', 'arc'] },
+                        id: { type: 'string' },
+                        name: { type: 'string', description: "An event's description, or an arc's name." },
+                        timestamp: { type: 'string' },
+                        metadata: { type: 'object' },
+                        start_time: { type: 'string' },
+                        end_time: { type: 'string' },
+                        missing: { type: 'boolean' },
+                      },
+                      required: ['type', 'id'],
+                    },
+                  },
+                  start: { type: 'string' },
+                  end: { type: 'string' },
+                  count: { type: 'integer' },
+                  details: { type: 'object' },
+                },
+                required: ['message', 'entities'],
+              },
+            },
+          },
+          required: ['kind', 'level', 'total', 'items'],
+        },
+      },
+      notJudged: {
+        type: 'array',
+        description: 'The checks there was too little to make: that they found nothing says nothing.',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['long_gap', 'arc_uneven'] },
+            message: { type: 'string' },
+            count: { type: 'integer', description: 'How many arcs, for `arc_uneven`.' },
+          },
+          required: ['kind', 'message'],
+        },
+      },
+    },
+    required: ['graphId', 'checked', 'totals', 'findings', 'notJudged'],
+  },
   GenerationJob: {
     type: 'object',
     properties: {
@@ -2213,10 +2291,19 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       kind: { type: 'string', enum: ['timeline', 'branch', 'expand'] },
       status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled'] },
       progress: { type: 'integer', description: '0 to 100.' },
-      phase: { type: 'string', description: 'planning, drafting, graph, arcs, events, links or done.' },
+      phase: {
+        type: 'string',
+        description: 'planning, drafting, copying (a branch), graph, arcs, events, links or done.',
+      },
       message: { type: 'string' },
+      unwinding: {
+        type: 'boolean',
+        enum: [true],
+        description:
+          'Only on a cancelled job whose run has not stopped yet: `written`, `graphId` and `message` are final once it is gone, and it counts toward the limits until then.',
+      },
       dryRun: { type: 'boolean' },
-      graphId: { type: 'string', description: 'The graph being written, once it exists.' },
+      graphId: { type: 'string', description: 'The graph being written, once it can be opened.' },
       source: {
         type: 'string',
         enum: ['model', 'template'],

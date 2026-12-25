@@ -269,6 +269,11 @@ describe('requests on a large graph (#171)', () => {
         message: expect.stringMatching(/^No branch was made\. A record of the graph cannot be read: event /),
       });
       expect(await graphFolders()).toEqual(before);
+      // Nor a hidden one, which a generation fills.
+      const fill = { onProgress: () => undefined };
+      const hidden = service().branchGraph(source, { name: 'What if' }, 'graph_hidden', fill);
+      await expect(hidden).rejects.toThrow(/^No branch was made\./);
+      expect(await graphFolders()).toEqual(before);
     });
 
     it('keeps its graph from being permanently deleted while it is made, and stays when the graph goes after', async () => {

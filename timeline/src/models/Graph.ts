@@ -76,6 +76,11 @@ export interface GraphMetadata {
   headTree?: string;
 }
 
+/** An id for a graph that is still to be made. */
+export function newGraphId(): string {
+  return `graph_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+}
+
 /**
  * Graph class with validation and utility methods
  */
@@ -242,7 +247,7 @@ export class Graph implements IGraph {
   }
 
   private generateId(): string {
-    return `graph_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+    return newGraphId();
   }
 }
 
