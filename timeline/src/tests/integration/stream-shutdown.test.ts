@@ -90,6 +90,8 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
     process.env.LOCAL_GRAPH_FILE = 'stream-shutdown-graph.json';
     process.env.LOCAL_BACKUP_ENABLED = 'false';
     process.env.LOCAL_MAX_MEMORY_MB = '64';
+    // The first request after a start can take seconds on a busy machine, and nothing here is about its budget.
+    process.env.QUERY_TIMEOUT_MS = '30000';
 
     port = await freePort();
     process.env.PORT = String(port);
@@ -128,6 +130,7 @@ describe('Application.run: real startup and shutdown with a live stream', () => 
     }
     resetStreamTokenStore();
     delete process.env.PORT;
+    delete process.env.QUERY_TIMEOUT_MS;
     await fs.rm(testDataDir, { recursive: true, force: true });
   });
 
