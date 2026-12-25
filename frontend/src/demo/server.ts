@@ -203,6 +203,8 @@ function describe(method: string, path: string): string {
   if (path.includes('simulat')) return 'Simulating forward'
   if (path.startsWith('/causal/suggestions')) return 'Suggesting links'
   if (path.startsWith('/inference')) return 'Running the analysis again'
+  if (path.startsWith('/generate')) return 'Generating history'
+  if (path.startsWith('/validate')) return 'Checking a history'
   if (path.startsWith('/keys')) return 'Managing API keys'
   if (path.startsWith('/graphs') && method === 'DELETE') return 'Deleting a graph'
   if (path.startsWith('/graphs') && method !== 'GET') return 'Creating or changing graphs'

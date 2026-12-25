@@ -24,6 +24,7 @@ import { IngestionWizard } from '@/components/ingestion/IngestionWizard'
 import { UserProfileMenu } from '@/components/layout/UserProfileMenu'
 import { GraphCopyModal } from '@/components/modals/GraphCopyModal'
 import { NotificationCenter } from '@/components/notifications/NotificationCenter'
+import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { toolbarAccess, TOOLBAR_NEEDS } from '@/components/views/toolbarTools'
 import { ViewToolbar } from '@/components/views/ViewToolbar'
 import { apiClient } from '@/services/api'
@@ -83,6 +84,20 @@ describe('what the demo cannot do', () => {
     fireEvent.click(item)
     expect(useGlobalStore.getState().errors.map((notice) => notice.message)).toEqual([expect.stringContaining(NOT_IN_DEMO_TITLE)])
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('is not the keeping of a pressure, which works, and can be taken back', async () => {
+    renderWithProviders(<PressureExploration arcs={[]} events={[]} defaultExpanded />)
+    const status = await screen.findAllByText('Suggested, tentative')
+    fireEvent.click(status[0]!.closest('button')!)
+    const keep = await screen.findByRole('button', { name: 'Keep in history' })
+    expect(keep).not.toHaveAttribute('aria-disabled')
+    fireEvent.click(keep)
+    const remove = await screen.findByRole('button', { name: 'Remove from history' })
+    expect(await apiClient.inference.getPressures({ status: 'kept' }, { graphId: GRAPH })).toHaveLength(1)
+    await waitFor(() => expect(remove).not.toHaveAttribute('aria-disabled'))
+    fireEvent.click(remove)
+    await waitFor(async () => expect(await apiClient.inference.getPressures({ status: 'kept' }, { graphId: GRAPH })).toHaveLength(0))
   })
 
   it('is held back in the Graph Manager, where branching still works', async () => {

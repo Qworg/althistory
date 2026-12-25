@@ -39,7 +39,8 @@ tooltip "Not available in the demo", through the mechanism that holds back what
 a key may not do: `useKeyAccess` (anything that needs `write:graphs` or
 `admin`), `useEmptyGraphAccess`, `toolbarAccess` (`NOT_IN_DEMO_ACTIONS`) and
 `versionAccess` for older versions. The extraction form still opens, so it can
-be looked at, and says so at the top. Anything that reaches the server's 405
+be looked at, and says so at the top. Pressures are the recorded ones: keeping
+one and taking that back do work, for the tab. Anything that reaches the server's 405
 anyway is a notice under the same heading. A new feature the demo cannot carry out goes into one of
 those lists, and into the banner if a visitor would look for it.
 
