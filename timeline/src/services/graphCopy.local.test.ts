@@ -17,7 +17,9 @@ import * as path from 'path';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { errorHandler, injectContainer, asRequestHandler, authenticate } from '@/api/middleware';
+import { AsyncJob } from '@/models/AsyncJob';
 import { GraphCopyService } from './GraphCopyService';
+import { runningCopies } from './graphCopyJobs';
 
 const ADMIN_KEY = 'ak_graph_copy_local_admin_key';
 
@@ -310,38 +312,48 @@ describe('partial graph copies in local mode', () => {
       ).body.data.id;
     const poll = async (id: string) =>
       (await api().get(`/api/graphs/copy/${id}`).set('X-API-Key', ADMIN_KEY).expect(200)).body.data;
-    const pollUntil = async (id: string, reached: (status: Record<string, unknown>) => boolean) => {
-      const seen: number[] = [];
-      for (;;) {
-        const status = await poll(id);
-        if (typeof status.progress === 'number') seen.push(status.progress);
-        if (status.status !== 'in_progress' || reached(status)) return { status, seen };
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-    };
 
+    // Both tests follow the copy itself, by each value it reports and by its own end. Asking
+    // the API every few milliseconds missed values, and slowed the copy down, on a busy machine.
     it('reports how far it is while it versions and while it builds the copy', async () => {
-      const { status, seen } = await pollUntil(await start(), () => false);
-      expect(status.status).toBe('completed');
+      const updateProgress = vi.spyOn(AsyncJob.prototype, 'updateProgress');
+      const id = await start();
+      await Promise.all(runningCopies());
+      expect((await poll(id)).status).toBe('completed');
+      const seen = updateProgress.mock.calls.map(([progress]) => progress);
       expect(seen.some((progress) => progress > 0 && progress < 50)).toBe(true);
       expect(seen.some((progress) => progress >= 50 && progress < 99)).toBe(true);
       expect(seen).toEqual([...seen].sort((a, b) => a - b));
-    });
+    }, 120_000);
 
     it.each([
       ['its version', 10],
       ['its live store', 55],
-    ])('stops while it writes %s, and keeps nothing', async (_step, at) => {
-      const id = await start();
-      const { status } = await pollUntil(id, ({ progress }) => Number(progress) >= at);
-      expect(status.status).toBe('in_progress');
-      await api().post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', ADMIN_KEY).expect(202);
-      expect((await pollUntil(id, () => false)).status.status).toBe('cancelled');
-      expect(await container.graphRepository.exists(id)).toBe(false);
-      const files = await fs.readdir(path.join(testDataDir, 'graphs-live'));
-      expect(files).toContain(`${source}.json`);
-      expect(files.filter((file) => file.startsWith(id))).toEqual([]);
-    });
+    ])(
+      'stops while it writes %s, and keeps nothing',
+      async (_step, at) => {
+        const update = AsyncJob.prototype.updateProgress;
+        const reached = new Promise<void>((resolve) => {
+          vi.spyOn(AsyncJob.prototype, 'updateProgress').mockImplementation(function (this: AsyncJob, progress) {
+            update.call(this, progress);
+            if (progress >= at) resolve();
+          });
+        });
+        const id = await start();
+        await Promise.race([reached, Promise.all(runningCopies())]);
+        const status = await poll(id);
+        expect(status.status).toBe('in_progress');
+        expect(status.progress).toBeGreaterThanOrEqual(at);
+        await api().post(`/api/graphs/copy/${id}/cancel`).set('X-API-Key', ADMIN_KEY).expect(202);
+        await Promise.all(runningCopies());
+        expect((await poll(id)).status).toBe('cancelled');
+        expect(await container.graphRepository.exists(id)).toBe(false);
+        const files = await fs.readdir(path.join(testDataDir, 'graphs-live'));
+        expect(files).toContain(`${source}.json`);
+        expect(files.filter((file) => file.startsWith(id))).toEqual([]);
+      },
+      120_000
+    );
   });
 
   it('a partial copy called with no step to record its version fails rather than report an empty success', async () => {

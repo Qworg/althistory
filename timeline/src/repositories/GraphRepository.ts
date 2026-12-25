@@ -21,6 +21,9 @@ import {
   VersionOperation,
   MergeParent,
   EntityType,
+  UnreadableRecord,
+  GraphStorage,
+  StorageUse,
   TreeObject,
 } from '../models/Graph';
 import {
@@ -773,7 +776,7 @@ export class GraphRepository {
   ): Promise<ResolvedGraphData> {
     // Options are forwarded only when given, so a plain checkout keeps its two-argument call.
     const read = (at: number): Promise<ResolvedGraphData> =>
-      options.strict || options.missing
+      options.strict || options.unreadable
         ? this.versionRepository.checkout(graphId, at, options)
         : this.versionRepository.checkout(graphId, at);
     if (version !== undefined) {
@@ -962,8 +965,13 @@ export class GraphRepository {
     // That very version, so the summary describes the tree it is labelled
     // with; only its events are read, the other kinds are counted from it.
     const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
-    const missing: Array<{ type: EntityType; id: string }> = [];
-    const data = await this.versionRepository.checkoutSelected(graphId, latest.version, { events: 'all' }, { missing });
+    const unreadable: UnreadableRecord[] = [];
+    const data = await this.versionRepository.checkoutSelected(
+      graphId,
+      latest.version,
+      { events: 'all' },
+      { unreadable }
+    );
 
     const summary = emptySummary(latest.treeHash);
     for (const event of Object.values(data.events)) contribute(summary, event as Record<string, unknown>, 1);
@@ -973,7 +981,7 @@ export class GraphRepository {
     // a moment's read error cannot drop an actor for good, and an object lost
     // for good costs each later commit one lookup, not a recount (the version
     // store indexes its packs, so a hash in none of them reads no pack again).
-    for (const { type, id } of missing) {
+    for (const { type, id } of unreadable) {
       if (type !== 'event') continue;
       const hash = own(tree.events, id);
       // Both reads are of one version, so this should not happen; if it does, keep
@@ -1019,6 +1027,50 @@ export class GraphRepository {
    */
   async gc(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     return this.versionRepository.gc(graphId);
+  }
+
+  /**
+   * What the graph takes on disk. It asks for the size of each file and reads
+   * none. `live` names the files of its live store, under the data directory.
+   */
+  async getStorage(graphId: string, live: string[] = []): Promise<GraphStorage> {
+    const none = (): StorageUse => ({ files: 0, bytes: 0 });
+    const parts = { objects: none(), versions: none(), packs: none(), live: none(), other: none() };
+    let sharedBytes = 0;
+    const add = async (part: StorageUse, file: string): Promise<void> => {
+      // One removed since it was listed (packed, a temporary file) is not counted.
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) return;
+      // Small files take a whole block; Windows does not say how many.
+      const bytes = stat.blocks === undefined ? stat.size : stat.blocks * 512;
+      part.files += 1;
+      part.bytes += bytes;
+      if (stat.nlink > 1) sharedBytes += bytes;
+    };
+    const graphDir = path.join(this.dataDir, 'graphs', graphId);
+    for (const [part, dir] of [
+      [parts.objects, path.join(graphDir, 'objects')],
+      [parts.versions, path.join(graphDir, 'versions')],
+      [parts.packs, path.join(graphDir, 'packs')],
+      [parts.other, graphDir],
+    ] as const) {
+      const files = await fs.promises.readdir(dir).catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+      for (let i = 0; i < files.length; i += 100) {
+        await Promise.all(files.slice(i, i + 100).map((file) => add(part, path.join(dir, file))));
+      }
+    }
+    for (const file of live) await add(parts.live, path.join(this.dataDir, file));
+
+    const all = Object.values(parts);
+    return {
+      files: all.reduce((sum, part) => sum + part.files, 0),
+      bytes: all.reduce((sum, part) => sum + part.bytes, 0),
+      sharedBytes,
+      parts,
+    };
   }
 
   // Private helper methods
