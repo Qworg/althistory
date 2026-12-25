@@ -1,6 +1,7 @@
 import React, { useEffect, useCallback, useRef } from 'react'
-import type { Core, Css } from 'cytoscape'
+import type { Core, Css, EventObject } from 'cytoscape'
 import { CausalPath } from '@/types'
+import { isPreviewLayout } from '@/utils/layoutManagerUtils'
 import { fitBeside, readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
 
 export interface CausalPathHighlighterProps {
@@ -460,6 +461,22 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     previousPathRef.current = highlightedPath
 
   }, [cytoscapeInstance, highlightedPath, currentStepIndex, highlightPath, highlightPathWithSteps, clearHighlights, stopAnimation, animationDuration, fitPath, inSight])
+
+  // A layout that ran under the path moved every event and framed the whole
+  // graph: the path is shown again where it is now, and closing it goes back to
+  // the view the layout made, not to one of the old arrangement.
+  useEffect(() => {
+    if (!cytoscapeInstance || !highlightedPath) return
+    const refit = (event?: EventObject) => {
+      if (isPreviewLayout(event?.layout)) return
+      viewBeforeRef.current = { zoom: cytoscapeInstance.zoom(), pan: { ...cytoscapeInstance.pan() } }
+      fitPath(highlightedPath)
+    }
+    cytoscapeInstance.on('layoutstop', refit)
+    return () => {
+      cytoscapeInstance.off('layoutstop', refit)
+    }
+  }, [cytoscapeInstance, highlightedPath, fitPath])
 
   // Cleanup on unmount
   useEffect(() => {

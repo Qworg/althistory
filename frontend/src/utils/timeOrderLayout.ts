@@ -4,7 +4,9 @@
  * the arrangement is the same on every load. (A force layout settles into a
  * different shape each time, so the graph never looked the same twice.)
  *
- * x follows time. Events too close in x to share a row (their labels would
+ * x follows time, but a stretch without events takes no more than a set room
+ * (`GAP_CAP`): a few events a century from the rest would otherwise press the
+ * rest into one column. Events too close in x to share a row (their labels would
  * overprint) stack into further rows, alternating above and below the axis so
  * the picture stays centred on it.
  *
@@ -47,6 +49,28 @@ export interface TimeOrderOptions {
   rowPitch?: number
 }
 
+/** The most room a stretch without events takes, in usual gaps (the mean of all but the widest tenth). */
+const GAP_CAP = 10
+/** Fewer events than this have the room to be drawn to scale. */
+const CAPPED_FROM = 12
+
+/** How far along the span each time is, from 0 to 1; `times` in order. */
+function alongSpan(times: readonly AxisTime[]): Map<AxisTime, number> {
+  // The distances between neighbours are exact; only their ratios are doubles.
+  const gaps = times.slice(1).map((time, i) => Number(time - times[i]!))
+  const usual = [...gaps].sort((a, b) => a - b).slice(0, Math.max(1, Math.floor(gaps.length * 0.9)))
+  const usualGap = usual.reduce((sum, gap) => sum + gap, 0) / usual.length
+  const cap = times.length >= CAPPED_FROM && usualGap > 0 ? GAP_CAP * usualGap : Infinity
+  const total = gaps.reduce((sum, gap) => sum + Math.min(gap, cap), 0)
+  const along = new Map<AxisTime, number>(times.length > 0 ? [[times[0]!, total === 0 ? 0.5 : 0]] : [])
+  let at = 0
+  gaps.forEach((gap, i) => {
+    at += Math.min(gap, cap)
+    if (total > 0) along.set(times[i + 1]!, at / total)
+  })
+  return along
+}
+
 /** Positions for `nodes` (see the module comment). Untimed nodes go at the end. */
 export function timeOrderPositions(
   nodes: readonly TimedNode[],
@@ -65,10 +89,8 @@ export function timeOrderPositions(
   // keeps labels at a legible size: crowding goes into more rows, not into
   // a wider strip that the fit then shrinks until the labels are culled.
   const span = Math.max(1, width ?? Math.min(1400, Math.max(600, Math.sqrt(timed.length) * 170)))
-  const t0 = timed[0]?.time ?? 0n
-  const t1 = timed[timed.length - 1]?.time ?? t0
-  // The distance from the first, exactly; only the ratio is a double.
-  const scale = (t: AxisTime) => (t1 === t0 ? span / 2 : (Number(t - t0) / Number(t1 - t0)) * span)
+  const along = alongSpan(timed.map((n) => n.time))
+  const scale = (t: AxisTime) => along.get(t)! * span
 
   // Each row remembers the x it last reached; a node takes the first row it
   // fits in, or opens the next.

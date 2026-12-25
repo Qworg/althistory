@@ -32,6 +32,25 @@ describe('timeOrderPositions', () => {
     expect(p.get('d')!.y).toBe(0)
   })
 
+  // "Three thousand": an event's neighbourhood within a few years, a few of it a century away.
+  it('does not press the events into one column for a few that lie a century away', () => {
+    const year = 365.25 * 86_400_000
+    const near = Array.from({ length: 46 }, (_, i) => ({ id: `n${i}`, time: Math.round(i * 0.07 * year) }))
+    const far = [-100, 90, 180, 260].map((years, i) => ({ id: `f${i}`, time: years * year }))
+    const p = timeOrderPositions([...near, ...far], { width: 1000 })
+    const xs = near.map(({ id }) => p.get(id)!.x)
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(450)
+    // Still in order, and still further than any two neighbours.
+    const inOrder = [...near, ...far].sort((a, b) => a.time - b.time).map(({ id }) => p.get(id)!.x)
+    inOrder.slice(1).forEach((x, i) => expect(x).toBeGreaterThan(inOrder[i]!))
+    expect(p.get('f1')!.x - Math.max(...xs)).toBeGreaterThan(5 * (xs[1]! - xs[0]!))
+  })
+
+  it('leaves the distances of evenly spread events as they are', () => {
+    const p = timeOrderPositions([0, 10, 40, 50, 100].map((time) => ({ id: String(time), time })), { width: 1000 })
+    expect([0, 10, 40, 50, 100].map((time) => Math.round(p.get(String(time))!.x))).toEqual([0, 100, 400, 500, 1000])
+  })
+
   it('puts events without a usable date after the rest', () => {
     const p = timeOrderPositions([{ id: 'dated', time: 5 }, { id: 'undated', time: Number.NaN }], { width: 500 })
     expect(p.get('undated')!.x).toBeGreaterThan(p.get('dated')!.x)
