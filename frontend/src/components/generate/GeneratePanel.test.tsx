@@ -6,6 +6,7 @@ import { renderWithProviders } from '@/test/utils'
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { answerEmptyGraphContent, answerGraphReads } from '@/test/apiStubs'
 import { apiClient } from '@/services/api'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { GenerationJob } from '@/types/generation'
@@ -110,10 +111,65 @@ describe('Generate', () => {
     await userEvent.click(await screen.findByRole('button', { name: /^Cancel/ }))
     expect(await screen.findByText('Cancelling…')).toBeInTheDocument()
     expect(screen.getByText(/Until then it counts as one of your runs/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^Cancel/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /^Cancel/ })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.queryByText(/Nothing was written/)).not.toBeInTheDocument()
     get.mockResolvedValue(job({ status: 'cancelled' }))
     expect(await screen.findByText('Cancelled. Nothing was written.', undefined, { timeout: 3000 })).toBeInTheDocument()
+  })
+
+  // Each of these buttons was disabled, or went, with the focus on it.
+  describe('keeps the keyboard’s place', () => {
+    const said = () => currentAnnouncements().map((line) => line.text)
+    const begin = async () => {
+      show()
+      type('What is different', 'The engine works')
+      type('Where history turns', 'In 1843')
+      await press('Generate the history')
+    }
+    beforeEach(() => resetAnnouncements())
+
+    it('through a start that is refused', async () => {
+      let refuse: (reason: Error) => void = () => {}
+      start.mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+      await begin()
+      const button = screen.getByRole('button', { name: 'Starting…' })
+      expect(button).toHaveFocus()
+      expect(button).toBeEnabled()
+      await userEvent.click(button)
+      expect(start).toHaveBeenCalledTimes(1)
+      refuse(new Error('No'))
+      expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was started.')
+      expect(screen.getByRole('button', { name: 'Generate the history' })).toHaveFocus()
+    })
+
+    it('through a cancel, whose end is said once, and a dismissal', async () => {
+      cancel.mockResolvedValue(job({ status: 'cancelled', unwinding: true }))
+      get.mockResolvedValue(job({ status: 'cancelled' }))
+      await begin()
+      await press(/^Cancel/)
+      const outcome = await screen.findByText('Cancelled. Nothing was written.', undefined, { timeout: 5000 })
+      expect(outcome).not.toHaveAttribute('role')
+      expect(screen.getByRole('heading', { name: 'The engine works' })).toHaveFocus()
+      expect(said()).toEqual(['Cancelled. Nothing was written.'])
+      await press(/^Dismiss/)
+      expect(screen.getByRole('radio', { name: /A new history/ })).toHaveFocus()
+    })
+
+    it('to the next run when one is dismissed, and to the first of the earlier ones when they are shown', async () => {
+      const ended = (n: number) => job({ id: `gen_${n}`, status: 'cancelled', createdAt: `2026-01-01T00:00:0${9 - n}.000Z`, updatedAt: new Date().toISOString() })
+      vi.spyOn(apiClient.generation, 'list').mockResolvedValue([1, 2, 3, 4].map(ended))
+      get.mockImplementation((id) => Promise.resolve(ended(Number(id.slice(4)))))
+      show()
+      await userEvent.click(await screen.findByRole('button', { name: 'Show 2 earlier' }))
+      const headings = () => within(screen.getByRole('region', { name: 'Runs' })).getAllByRole('heading')
+      expect(headings()).toHaveLength(4)
+      expect(headings()[2]).toHaveFocus()
+      await userEvent.click(screen.getAllByRole('button', { name: /^Dismiss/ })[3]!)
+      expect(headings()).toHaveLength(3)
+      expect(headings()[2]).toHaveFocus()
+      // They had ended before: nothing of them is said.
+      expect(said()).toEqual([])
+    })
   })
 
   it('takes the number of a year as the invented world’s, and shows one in its calendar', async () => {
@@ -130,13 +186,13 @@ describe('Generate', () => {
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({ startDate: '312 AR', endDate: 'Thaw 4, 400 AR' }) }))
 
     // Without that calendar its years are numbered.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).not.toHaveAttribute('aria-disabled'))
     await userEvent.click(screen.getByRole('checkbox', { name: /Use the open graph’s calendar/ }))
     type('The world', 'A drowned land')
     type('From (optional)', '1')
     await press('Generate the history')
     expect(start).toHaveBeenLastCalledWith(expect.objectContaining({ body: expect.objectContaining({ startDate: 'Year 1' }) }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the history' })).not.toHaveAttribute('aria-disabled'))
     type('The world', 'A drowned land')
     type('From (optional)', 'long ago')
     await press('Generate the history')
@@ -200,7 +256,7 @@ describe('Generate', () => {
     }
     expect(start).toHaveBeenLastCalledWith({ kind: 'branch', graphId: 'graph_1', body: { ...sent, keepLaterEvents: false } })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the branch' })).toBeEnabled())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Generate the branch' })).not.toHaveAttribute('aria-disabled'))
     type('What happens instead', 'It is never finished')
     await choose('Keep it beside the new events')
     await press('Generate the branch')

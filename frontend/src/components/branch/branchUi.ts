@@ -7,13 +7,13 @@
  * card darkens. There is one primary per footer.
  */
 export const PRIMARY_BUTTON =
-  'inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-md bg-baseline text-card hover:bg-baseline/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'
+  'inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold rounded-md bg-baseline text-card hover:bg-baseline/90 disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed transition-colors'
 
 export const SECONDARY_BUTTON =
-  'inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-md border border-line bg-card text-ink hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed transition-colors'
+  'inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium rounded-md border border-line bg-card text-ink hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed transition-colors'
 
 export const QUIET_BUTTON =
-  'inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed transition-colors'
+  'inline-flex items-center justify-center gap-2 px-3 py-2 text-sm font-medium rounded-md text-ink-secondary hover:text-ink hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:cursor-not-allowed transition-colors'
 
 /**
  * A dialog footer: a status line and the actions. Below `sm` (the full-screen

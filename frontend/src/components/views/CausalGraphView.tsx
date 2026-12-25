@@ -27,7 +27,7 @@ import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useInspectorIsSheet, usePhoneLayout } from '@/hooks/useMediaQuery'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
-import { useFocusAfterSelection } from '@/components/a11y/lostFocus'
+import { lostFocusFrom, useFocusAfterSelection } from '@/components/a11y/lostFocus'
 import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { CausalEventInspector } from '@/components/causal-graph/CausalEventInspector'
@@ -303,6 +303,7 @@ export function CausalGraphView() {
   const furtherButton = selectedReachesFurther && selectedEventId && (
     <button
       type="button"
+      data-part-control
       onClick={() => showNeighbourhood(selectedEventId)}
       className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected max-lg:min-h-11"
     >
@@ -333,6 +334,14 @@ export function CausalGraphView() {
     () => null,
     () => document.querySelector('[data-graph-canvas]')
   )
+
+  // "Show its neighbourhood" and "Show the overview" go once pressed, and each
+  // part is drawn on a canvas of its own: the focus goes on to that.
+  const partFetching = partQuery.isFetching
+  useEffect(() => {
+    if (isLoading || partFetching || !lostFocusFrom('[data-part-control], [data-graph-canvas]')) return
+    document.querySelector<HTMLElement>('[data-graph-canvas]')?.focus({ preventScroll: true })
+  }, [partKey, anchors, isLoading, partFetching, selectedReachesFurther])
 
   // The graph this view shows, which every write made in it names, whatever
   // the tab opens meanwhile (the view is mounted anew per graph).
@@ -626,6 +635,7 @@ export function CausalGraphView() {
               {anchors.length > 0 && !filteredByServer && (
                 <button
                   type="button"
+                  data-part-control
                   onClick={showOverview}
                   className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                 >

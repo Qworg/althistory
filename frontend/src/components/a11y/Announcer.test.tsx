@@ -74,6 +74,28 @@ describe('Announcer', () => {
     expect(said()).toEqual(['Saved “The bridge opens”'])
   })
 
+  it('says a line again on the page when its dialog closed before it could be heard', () => {
+    const page = (open: boolean) => (
+      <>
+        <Announcer />
+        <ModalBase isOpen={open} onClose={() => {}} title="Pressure">
+          <p>Details</p>
+        </ModalBase>
+      </>
+    )
+    const { rerender } = render(page(true))
+    act(() => announce('Read long ago'))
+    wait(2000)
+    act(() => announce('Kept the pressure'))
+    wait(PLACE_MS + 100)
+    expect(screen.getByTestId('announcer-dialog')).toHaveTextContent('Kept the pressure')
+    rerender(page(false))
+    wait(PLACE_MS)
+    expect(said()).toEqual(['Kept the pressure'])
+    wait(ANNOUNCEMENT_MS)
+    expect(said()).toEqual([])
+  })
+
   it('waits for a value to settle, and is silent about the one it starts with', () => {
     const view = (filter: string, line: string | null) => (
       <>

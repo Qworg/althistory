@@ -80,20 +80,28 @@ describe('EditStatusBar on a phone', () => {
   })
 
   // Pinned there, it lay over the sheet's buttons, with Undo where Edit was.
-  it('is not pinned in the inspector’s sheet, which scrolls to each new line instead', () => {
+  // Scrolling the sheet to it took the place from under a finger.
+  it('sticks to the top of the inspector’s sheet for a while instead, and leaves its scroll alone', () => {
     const sheet = (lastMessage: string) => (
       <aside data-testid="sheet">
         <EditStatusBar inSheet history={history({ lastMessage })} />
       </aside>
     )
     const { rerender } = render(sheet('created "A"'))
-    expect(bar().className).not.toMatch(/sticky|bottom-/)
-    screen.getByTestId('sheet').scrollTop = 120
-    rerender(sheet('created "A"'))
-    expect(screen.getByTestId('sheet').scrollTop).toBe(120)
+    const box = screen.getByTestId('sheet')
+    act(() => void vi.advanceTimersByTime(PINNED_MS))
+    expect(bar()).not.toHaveClass('sticky')
+    expect(box.style.scrollPaddingTop).toBe('')
+    box.scrollTop = 120
     rerender(sheet('changed "A"'))
-    expect(screen.getByTestId('sheet').scrollTop).toBe(0)
-    expect(bar().className).not.toMatch(/sticky|bottom-/)
+    expect(box.scrollTop).toBe(120)
+    expect(bar()).toHaveClass('sticky', 'top-0')
+    expect(bar().className).not.toMatch(/max-lg:sticky|bottom-/)
+    // What Tab moves to is kept clear of it, as long as it sticks.
+    expect(box.style.scrollPaddingTop).toBe('8px')
+    act(() => void vi.advanceTimersByTime(PINNED_MS))
+    expect(bar()).not.toHaveClass('sticky')
+    expect(box.style.scrollPaddingTop).toBe('')
   })
 
   it('gives the words a row of their own, and no keys to a finger', () => {

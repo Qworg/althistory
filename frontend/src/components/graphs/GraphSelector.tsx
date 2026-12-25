@@ -8,6 +8,7 @@
 import { gated, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, memo, useRef, useEffect, useMemo, useId, type ReactNode } from 'react'
 import { useStackedDialogKeys } from '@/components/modals/useStackedDialogKeys'
+import { announceInside } from '@/components/a11y/announcer'
 import {
   useApiAccess,
   useGraphManagement,
@@ -44,6 +45,8 @@ function GraphSheet({ onClose, children }: { onClose: () => void; children: Reac
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   useStackedDialogKeys(panelRef, true, onClose)
+  // What the app says meanwhile is said in the sheet (see announcer.ts).
+  useEffect(() => (panelRef.current ? announceInside(panelRef.current) : undefined), [])
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null

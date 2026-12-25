@@ -52,7 +52,10 @@ import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
-import { useFocusAfterSelection } from '@/components/a11y/lostFocus'
+import { focusWasLost, useFocusAfterSelection } from '@/components/a11y/lostFocus'
+import { announce } from '@/components/a11y/announcer'
+import { useLiveChangesStore } from '@/stores/liveChangesStore'
+import { EventLiveValues } from '@/components/modals/EventLiveValues'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -574,6 +577,31 @@ export function TimelineView() {
     () => (selectedArc ? fetchedArcs.find((a) => a.id === selectedArc.id) ?? selectedArc : null),
     [selectedArc, fetchedArcs]
   )
+  // Deleted elsewhere while it was selected: it is still shown as it was, but
+  // nothing can be done with it. An event that has only left what is loaded (a
+  // larger graph, a filter) is still there: the server is asked.
+  const listedEvent = useRef<string | null>(null)
+  const eventListed = inspectedEvent !== null && fetchedEvents.some((e) => e.id === inspectedEvent.id)
+  if (eventListed) listedEvent.current = inspectedEvent.id
+  const eventMissing = inspectedEvent !== null && !eventListed && listedEvent.current === inspectedEvent.id
+  const [deletedEventId, setDeletedEventId] = useState<string | null>(null)
+  const eventDeleted = eventMissing && deletedEventId === inspectedEvent.id
+  const listedArc = useRef<string | null>(null)
+  const arcListed = inspectedArc !== null && fetchedArcs.some((a) => a.id === inspectedArc.id)
+  if (arcListed) listedArc.current = inspectedArc.id
+  const arcDeleted = inspectedArc !== null && !arcListed && listedArc.current === inspectedArc.id
+  const deletedNotice = useRef<HTMLParagraphElement>(null)
+  const inspectedWasDeleted = eventDeleted || arcDeleted
+  const feedTells = useLiveChangesStore((state) => state.status === 'live')
+  useEffect(() => {
+    if (!inspectedWasDeleted) return
+    // Its button, or its mark, had the focus. Nobody's else is taken.
+    if (focusWasLost()) deletedNotice.current?.focus({ preventScroll: true })
+    else if (!feedTells) announce(`The selected ${eventDeleted ? 'event' : 'arc'} was deleted elsewhere`)
+    // Once, when it goes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectedWasDeleted])
+
   // The arc it sits under, named in the inspector (null for a top-level arc).
   const inspectedArcParent = useMemo(
     () => (inspectedArc?.parent_arc_id ? fetchedArcs.find((a) => a.id === inspectedArc.parent_arc_id) ?? null : null),
@@ -1428,11 +1456,24 @@ export function TimelineView() {
           </button>
           {statusInSheet && <EditStatusBar history={editHistory} inSheet className="mb-4" />}
       <section aria-label="Selection inspector" className="text-ink [overflow-wrap:anywhere]">
+        {eventMissing && (
+          <EventLiveValues eventId={inspectedEvent.id} graphId={activeGraphId} onDeleted={() => setDeletedEventId(inspectedEvent.id)} />
+        )}
+        {inspectedWasDeleted && (
+          <p
+            ref={deletedNotice}
+            tabIndex={-1}
+            data-testid="deleted-elsewhere"
+            className="mb-4 rounded-md border border-line border-l-4 border-l-warning bg-subtle px-3 py-2 text-sm text-ink"
+          >
+            This {eventDeleted ? 'event' : 'arc'} was deleted elsewhere. It is shown as it was.
+          </p>
+        )}
         {inspectedEvent && inspector && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xl font-semibold text-ink">Selected event</h3>
-              <div className="flex flex-wrap items-center gap-2">
+              {!eventDeleted && <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => openEditor('event', inspectedEvent.id, inspectedEvent)}
@@ -1473,7 +1514,7 @@ export function TimelineView() {
                   </svg>
                   Branch from this event
                 </button>
-              </div>
+              </div>}
             </div>
             <dl className="grid grid-cols-1 @sm:grid-cols-2 @3xl:grid-cols-4 gap-x-6 gap-y-3 text-sm">
               <div className="@sm:col-span-2 @3xl:col-span-4">
@@ -1556,7 +1597,7 @@ export function TimelineView() {
                 </div>
               )}
             </dl>
-            <EventCausesEffects
+            {!eventDeleted && <EventCausesEffects
               causes={inspector.causes}
               effects={inspector.effects}
               onSelectEvent={handleEventSelect}
@@ -1572,7 +1613,7 @@ export function TimelineView() {
                 setStoreSelectedEvents([id])
               }}
               loadError={linksFailure}
-            />
+            />}
             {rippleReach > inspector.effects.length && (
               <p className="text-sm text-ink-secondary" data-testid="ripple-reach">
                 In all, it sets{' '}
@@ -1588,14 +1629,14 @@ export function TimelineView() {
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">
               <h3 className="font-display text-xl font-semibold text-ink">Selected arc</h3>
-              <button
+              {!arcDeleted && <button
                 type="button"
                 onClick={() => openEditor('arc', inspectedArc.id, inspectedArc)}
                 {...gated(editArcs)}
                 className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
               >
                 Edit
-              </button>
+              </button>}
             </div>
             <dl className="grid grid-cols-1 @sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
               <div>

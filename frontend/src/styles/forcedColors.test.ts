@@ -28,7 +28,8 @@ describe('forced colours', () => {
   })
 
   it('draws an edge around a filled button, whose fill the system drops', () => {
-    expect(block).toMatch(/:is\(button, a\)\.text-on-accent \{\s*border: 1px solid currentColor !important/)
+    // PRIMARY_BUTTON (branchUi.ts) writes its words in the card's colour.
+    expect(block).toMatch(/:is\(button, a\):is\(\.text-on-accent, \.bg-baseline\) \{\s*border: 1px solid currentColor !important/)
   })
 
   it('gives every colour the drawings use a system colour', () => {

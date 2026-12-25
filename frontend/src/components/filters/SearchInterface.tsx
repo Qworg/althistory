@@ -288,13 +288,13 @@ export function SearchInterface({
 
       {/* Suggestions dropdown */}
       {listShown && (
-        <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-60 overflow-auto">
+        <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg">
           <ul
             ref={listRef}
             id={listId}
             role="listbox"
             aria-label="Search suggestions"
-            className="py-1"
+            className="max-h-60 overflow-auto py-1"
           >
             {filteredSuggestions.map((suggestion, index) => (
               <li

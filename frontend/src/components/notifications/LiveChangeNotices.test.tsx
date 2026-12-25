@@ -57,6 +57,18 @@ describe('LiveChangeNotices', () => {
     expect(said()).toEqual(['An agent added event 13'])
   })
 
+  // Over the inspector's sheet on a phone, the fourth was above the window.
+  it('scrolls to the newest within the room there is', () => {
+    render(<LiveChangeNotices />)
+    act(() => useLiveChangesStore.getState().addNotices(['An agent added event 1']))
+    const stack = screen.getByRole('region', { name: 'Live changes' })
+    expect(stack).toHaveClass('overflow-y-auto')
+    expect(stack.className).toMatch(/max-lg:max-h-\[.*--inspector-sheet-h.*--notices-h/)
+    Object.defineProperty(stack, 'scrollHeight', { value: 400 })
+    act(() => useLiveChangesStore.getState().addNotices(['An agent added event 2']))
+    expect(stack.scrollTop).toBe(400)
+  })
+
   it('says a warning at once, whatever is being gathered', () => {
     render(<LiveChangeNotices />)
     act(() => useLiveChangesStore.getState().addNotices(['One']))

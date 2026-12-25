@@ -29,11 +29,19 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', () => (byPointer = false), true)
 }
 
+/** Whether the person last used a mouse or a finger, not a key. */
+export const lastInputWasPointer = (): boolean => byPointer
+
 const nothingFocused = () => !document.activeElement || document.activeElement === document.body
 
 /** Whether focus fell to the page because what had it went, or can no longer have it. */
 export function focusWasLost(): boolean {
   return nothingFocused() && last !== null && (!last.isConnected || last.matches(':disabled'))
+}
+
+/** The same, where what had it was (in) something that matches `selector`: that thing, though it is off the page. */
+export function lostFocusFrom(selector: string): Element | null {
+  return focusWasLost() ? last?.closest(selector) ?? null : null
 }
 
 /** Where focus goes when there is nowhere nearer: the main region, named after its view (`MAIN_VIEW_ID`). */

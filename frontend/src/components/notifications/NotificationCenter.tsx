@@ -170,8 +170,8 @@ export function NotificationCenter() {
         <UnscopedPrompt />
         <DeletedGraphPrompt />
         <HeldPrompt />
-        <OfflineIndicator />
       </div>
+      <OfflineIndicator />
 
       {loadingOperations.size > 0 && (
         <div
@@ -195,7 +195,7 @@ export function NotificationCenter() {
           time. Said here and not by what is drawn below, which comes and goes. */}
       {errors.map((error) => (
         <Fragment key={error.id}>
-          {error.type === 'info' ? <SayOnce text={error.message} /> : <SayFailure error={error} />}
+          {error.quiet ? null : error.type === 'info' ? <SayOnce text={error.message} /> : <SayFailure error={error} />}
           {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
         </Fragment>
       ))}

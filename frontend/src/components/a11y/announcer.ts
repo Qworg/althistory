@@ -17,6 +17,7 @@ export interface Announcement {
   text: string
   /** Said at once, over what is being read: a failure. */
   urgent: boolean
+  at: number
   /** The dialog it is said in; null: the page. Undefined while that is still open (`PLACE_MS`). */
   inside: Element | null | undefined
 }
@@ -32,6 +33,8 @@ export const SETTLE_MS = 800
  * dialog closes ("Deleted …") belongs on the page, and in both it is read twice.
  */
 export const PLACE_MS = 150
+/** A line younger than this when its dialog closes was cut off, if read at all: it is said again where the person is next. */
+const CUT_OFF_MS = 1000
 
 let lines: readonly Announcement[] = []
 let dialogs: readonly Element[] = []
@@ -52,8 +55,16 @@ export function announceInside(element: Element): () => void {
   set(lines)
   return () => {
     dialogs = dialogs.filter((other) => other !== element)
-    set(lines.filter((line) => line.inside !== element))
+    const now = Date.now()
+    const cutOff = lines.filter((line) => line.inside === element && now - line.at < CUT_OFF_MS)
+    set(lines.filter((line) => line.inside !== element || cutOff.includes(line)).map((line) => (cutOff.includes(line) ? { ...line, inside: undefined } : line)))
+    for (const { id } of cutOff) placeSoon(id)
   }
+}
+
+/** Gives a line its place, once a dialog that is closing or opening has done so. */
+function placeSoon(id: number): void {
+  setTimeout(() => set(lines.map((line) => (line.id === id ? { ...line, inside: topmost() } : line))), PLACE_MS)
 }
 
 /** Says a line once: politely, or over what is being read. */
@@ -65,8 +76,8 @@ export function announce(text: string, { urgent = false }: { urgent?: boolean } 
   last = { text: line, at: now }
   const id = nextId++
   const waits = topmost() !== null
-  set([...lines, { id, text: line, urgent, inside: waits ? undefined : null }])
-  if (waits) setTimeout(() => set(lines.map((other) => (other.id === id ? { ...other, inside: topmost() } : other))), PLACE_MS)
+  set([...lines, { id, text: line, urgent, at: now, inside: waits ? undefined : null }])
+  if (waits) placeSoon(id)
   setTimeout(() => set(lines.filter((other) => other.id !== id)), ANNOUNCEMENT_MS)
 }
 

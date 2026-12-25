@@ -266,6 +266,25 @@ body {
 }
 
 /*
+ * Below `lg` the header sticks to the top, and the tab bar and the inspector's
+ * sheet lie over the foot of the page: what the focus is moved to is scrolled
+ * clear of them. (The sheet's height goes with the sheet: nodeAboveSheet.ts,
+ * revealAboveSheet.ts.)
+ */
+@media (width < 64rem) {
+  html {
+    scroll-padding-top: calc(var(--app-header-h, 0px) + 8px);
+    scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom, 0px) + var(--inspector-sheet-h, 0px));
+  }
+}
+/* `docked`: the header scrolls with the page. */
+@media (width >= 40rem) and (width < 64rem) and (max-height: 500px) {
+  html {
+    scroll-padding-top: 8px;
+  }
+}
+
+/*
  * Focus styles for accessibility. In the base layer, so a control that draws
  * its own indicator (`focus:outline-none focus-visible:ring-2 …`) shows that
  * one alone: unlayered, these outranked the utilities and such controls drew
@@ -497,7 +516,7 @@ html.high-contrast.dark svg text {
   }
 
   /* A filled button is only words once its fill is dropped. */
-  :is(button, a).text-on-accent {
+  :is(button, a):is(.text-on-accent, .bg-baseline) {
     border: 1px solid currentColor !important;
   }
 

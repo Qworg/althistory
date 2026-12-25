@@ -241,6 +241,8 @@ describe('SearchInterface', () => {
     fireEvent.focus(input)
     const list = await screen.findByRole('listbox')
     expect(input).toHaveAttribute('aria-controls', list.id)
+    // The list scrolls, not a box around it, so an option is brought into its view.
+    expect(list).toHaveClass('max-h-60', 'overflow-auto')
     expect(input).not.toHaveAttribute('aria-activedescendant')
     const options = screen.getAllByRole('option')
     fireEvent.keyDown(input, { key: 'ArrowDown' })

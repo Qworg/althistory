@@ -59,6 +59,14 @@ describe('NotificationCenter', () => {
   })
 
   // #183: a role="status" notice inside a polite region was read twice.
+  it('shows a quiet notice, whose news is said elsewhere, without a word', () => {
+    resetAnnouncements()
+    render(<NotificationCenter />)
+    act(() => useGlobalStore.getState().addError({ message: 'Saved on this device.', type: 'info', passing: true, quiet: true }))
+    expect(screen.getByText('Saved on this device.')).toBeInTheDocument()
+    expect(currentAnnouncements()).toEqual([])
+  })
+
   it('says each notice once, through the announcer, a failure over what is being read', () => {
     resetAnnouncements()
     render(<NotificationCenter />)

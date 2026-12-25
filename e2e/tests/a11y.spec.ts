@@ -125,6 +125,41 @@ for (const [width, height] of [[768, 1024], [900, 800]] as const) {
   })
 }
 
+// The page scrolled what Tab reached to the edge of the window, under the sheet
+// or the bottom bar, where nothing of it showed.
+for (const [width, height] of [[900, 800], [640, 512], [390, 844]] as const) {
+  test(`Tab reaches nothing that the sheet or the bottom bar covers whole, at ${width} by ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height })
+    await open(page, views[0]!)
+    await page.locator('[data-timeline-mark="event"]').first().focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('complementary', { name: 'Selection' })).toBeVisible()
+    const covered: string[] = []
+    let stops = 0
+    for (; stops < 60; stops += 1) {
+      await page.keyboard.press('Tab')
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const stop = await page.evaluate(() => {
+        const at = document.activeElement
+        if (!at || at === document.body) return null
+        if (at instanceof SVGElement) return { name: '', shown: true }
+        const box = at.getBoundingClientRect()
+        const shown = [0.1, 0.5, 0.9].some((down) =>
+          [0.05, 0.5, 0.95].some((across) => {
+            const top = document.elementFromPoint(box.x + box.width * across, box.y + box.height * down)
+            return !!top && (at.contains(top) || top.contains(at))
+          })
+        )
+        return { name: at.getAttribute('aria-label') ?? at.textContent ?? '', shown }
+      })
+      if (!stop) break
+      if (!stop.shown) covered.push(stop.name)
+    }
+    expect(stops).toBeGreaterThan(10)
+    expect(covered).toEqual([])
+  })
+}
+
 test('Escape closes Settings alone, and what loses the focus with a selection gives it to the mark', async ({ page }) => {
   await open(page, views[0]!)
   const mark = page.locator('[data-timeline-mark="event"]').first()

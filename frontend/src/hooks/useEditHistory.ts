@@ -239,7 +239,8 @@ export function useEditHistory({
         settle(held)
         const { message } = held
         const settled = message && 'entry' in message && message.queued && !message.queued.waits()
-        if (settled && messageOf(message) !== held.said) say(held)
+        // Said when it was made; that it was sent, the connection's line says for all of them.
+        if (settled && message.queued?.dropped() && messageOf(message) !== held.said) say(held)
         rerender()
       }),
     [rerender]

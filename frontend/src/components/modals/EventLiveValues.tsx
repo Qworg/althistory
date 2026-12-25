@@ -17,8 +17,8 @@ export function EventLiveValues({
   onDeleted,
 }: {
   eventId: string
-  graphId: string
-  onRead: (event: Event) => void
+  graphId: string | null
+  onRead?: (event: Event) => void
   onDeleted: () => void
 }) {
   const { data, error, isFetchedAfterMount } = useQuery({
@@ -30,7 +30,7 @@ export function EventLiveValues({
   const gone = (error as { status?: unknown } | null)?.status === 404
 
   useEffect(() => {
-    if (isFetchedAfterMount && data && data.id === eventId && !gone) onRead(data)
+    if (isFetchedAfterMount && data && data.id === eventId && !gone) onRead?.(data)
   }, [data, eventId, gone, isFetchedAfterMount, onRead])
   useEffect(() => {
     if (gone) onDeleted()

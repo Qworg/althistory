@@ -142,8 +142,9 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
           {graphNotice && <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />}
           <DialogNotices className="mx-4 mt-3 shrink-0" />
 
-          {/* Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:flex-initial">
+          {/* Body. `relative`, so that a visually hidden label far down it stays
+              in it: placed by the overlay, it gave that blank room to scroll. */}
+          <div className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 lg:flex-initial">
             {children}
           </div>
 
@@ -247,7 +248,7 @@ export const PanelBase: React.FC<PanelBaseProps> = ({
           <DialogNotices className="mx-4 mt-3 shrink-0" />
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto p-4">
+          <div className="relative flex-1 overflow-y-auto p-4">
             {children}
           </div>
 

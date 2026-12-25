@@ -1,10 +1,11 @@
-import React, { useState, useCallback, useId } from 'react'
+import React, { useState, useCallback, useEffect, useId, useRef } from 'react'
 import { ChevronRightIcon } from '@heroicons/react/24/outline'
 import { Arc, Event } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { usePressures } from '@/hooks/usePressures'
 import PressureDetailModal from '@/components/modals/PressureDetailModal'
 import PressureConfidenceTracker from './PressureConfidenceTracker'
+import { lostFocusFrom } from '@/components/a11y/lostFocus'
 import { useKeptPressures } from '@/hooks/useKeptPressures'
 import { formatPressureType, getPressureTypeIconPath, isKept, pressureStatus, saysTheSame } from '@/utils/pressureVisualization'
 import { formatHistoricalRange } from '@/utils/historicalTime'
@@ -109,6 +110,23 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
   const keeping = useKeptPressures()
   const { clearError } = keeping
 
+  // Removing a kept pressure, or an edit that leaves a suggestion without its
+  // evidence, takes its row or its mark on the timeline, and the focus with it:
+  // it goes to the row that takes its place, or to the timeline.
+  const list = useRef<HTMLUListElement>(null)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const drawn = visiblePressures.map(({ id }) => id).join('\n')
+  useEffect(() => {
+    const row = lostFocusFrom('[data-pressure-row]')
+    if (row) {
+      const rows = list.current?.querySelectorAll<HTMLElement>('[data-pressure-row]')
+      const next = rows?.[Math.min(Number(row.getAttribute('data-pressure-row')), rows.length - 1)]
+      ;(next ?? toggle.current)?.focus()
+    } else if (lostFocusFrom('.pressure-indicator')) {
+      document.querySelector<SVGElement>('[data-timeline-canvas]')?.focus({ preventScroll: true })
+    }
+  }, [drawn])
+
   const [isExpanded, setIsExpanded] = useState(defaultExpanded)
   const [showConfidenceTracker, setShowConfidenceTracker] = useState(false)
 
@@ -201,6 +219,7 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
     <section aria-labelledby={headingId} className={`pressure-exploration ${className}`}>
       <h3 id={headingId} className="font-display text-xl font-semibold text-ink">
         <button
+          ref={toggle}
           type="button"
           onClick={() => setIsExpanded((open) => !open)}
           aria-expanded={isExpanded}
@@ -296,11 +315,12 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
                 No pressures at or above this confidence. Lower the minimum to see weaker inferences.
               </p>
             ) : (
-              <ul className="divide-y divide-line border-y border-line" aria-label="Detected pressures">
-                {visiblePressures.map((pressure) => (
+              <ul ref={list} className="divide-y divide-line border-y border-line" aria-label="Detected pressures">
+                {visiblePressures.map((pressure, index) => (
                   <li key={pressure.id}>
                     <button
                       type="button"
+                      data-pressure-row={index}
                       onClick={() => handlePressureSelect(pressure)}
                       className="flex w-full items-start gap-3 px-2 py-3 text-left transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-selected"
                     >

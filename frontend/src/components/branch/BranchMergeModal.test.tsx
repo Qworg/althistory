@@ -738,7 +738,7 @@ describe('BranchMergeModal', () => {
       const onMerged = await mergeUnheard({ ...clean, upToDate: true, targetVersion: 5 })
       expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
       // The edit history is told, as by the answer that was lost.
-      expect((heard.mock.calls[0]![0] as CustomEvent).detail).toEqual({ what: 'Merged a graph into this one', graphId: defaultProps.targetGraphId })
+      expect((heard.mock.calls[0]![0] as CustomEvent).detail).toEqual({ what: 'Merged a graph into this one', graphId: defaultProps.targetGraphId, saidThere: true })
       expect(screen.getByTestId('merge-summary')).toHaveTextContent('The merge was made')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Merge branch' })).not.toBeInTheDocument()

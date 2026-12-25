@@ -20,6 +20,7 @@ import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } f
 import { useDebounce } from '@/hooks/useDebounce'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { focusWasLost } from '@/components/a11y/lostFocus'
+import { useFocusRevealed } from '@/components/a11y/useFocusRevealed'
 import { useAnnounceSettled, announce } from '@/components/a11y/announcer'
 import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
 import { scrollBehavior } from '@/utils/motion'
@@ -420,6 +421,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
   const [listOpen, setListOpen] = useState(false)
   const [listed, setListed] = useState(EVENT_LIST_STEP)
+  const { list: eventList, reveal: revealEvents } = useFocusRevealed<HTMLOListElement>()
   useEffect(() => setListed(EVENT_LIST_STEP), [selectedActor])
 
   // The header's count: past a page, the actor's events (or matches) by the server's count.
@@ -446,14 +448,16 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
   // event's panel with the panel, and focus with it: it moves to the heading
   // of what the choice opened, once that is there.
   const headingRef = useRef<HTMLHeadingElement>(null)
-  const actorShown = useRef(selectedActor)
+  // (And "Load later events", which goes with the notice once all are read.)
+  const placeKey = `${selectedActor}\n${actorPartial}`
+  const placeShown = useRef(placeKey)
   useEffect(() => {
-    if (actorShown.current === selectedActor || isReading) return
-    actorShown.current = selectedActor
+    if (placeShown.current === placeKey || isReading) return
+    placeShown.current = placeKey
     if (!selectedActor || !focusWasLost()) return
     headingRef.current?.focus({ preventScroll: true })
     headingRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
-  }, [selectedActor, isReading])
+  }, [placeKey, selectedActor, isReading])
 
   // The statistics are under the timeline, mostly past the fold: switched on,
   // they are brought into view, so that the button is seen to do something.
@@ -753,12 +757,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
           {/* The same history to read in order, each title in full. */}
           <details className="mt-4 text-sm" open={listOpen} onToggle={(toggled) => setListOpen(toggled.currentTarget.open)}>
-            <summary className="cursor-pointer rounded-sm font-medium text-ink-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-selected">
+            <summary className="cursor-pointer rounded-sm [@media(pointer:coarse)]:py-3 font-medium text-ink-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-selected">
               Read the events in order
             </summary>
             {listOpen && (
               <>
-                <ol className="mt-2 divide-y divide-line" aria-label={`${selectedActor}’s events in order`}>
+                <ol ref={eventList} className="mt-2 divide-y divide-line" aria-label={`${selectedActor}’s events in order`}>
                   {actorEvents.slice(0, listed).map((event) => (
                     <li key={event.id}>
                       <button
@@ -774,7 +778,14 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   ))}
                 </ol>
                 {actorEvents.length > listed && (
-                  <button type="button" onClick={() => setListed((shown) => shown + EVENT_LIST_STEP)} className={`mt-2 ${PANEL_BUTTON}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revealEvents(listed)
+                      setListed(listed + EVENT_LIST_STEP)
+                    }}
+                    className={`mt-2 ${PANEL_BUTTON}`}
+                  >
                     Show more of the {actorEvents.length.toLocaleString()}
                   </button>
                 )}

@@ -7,6 +7,8 @@ const BUTTON =
   'inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2 py-0.5 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50'
 const PINNED =
   'max-lg:sticky max-lg:z-20 max-lg:shadow-lg max-lg:top-[calc(var(--app-header-h,7rem)+0.5rem)] docked:top-2 max-lg:bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px)+var(--notices-h,0px))]'
+/** To the top of the sheet, over what is scrolled under it. */
+const STUCK = 'sticky top-0 z-10 shadow-lg'
 /** A touch screen has no such keys. */
 const KEY = 'font-mono-code text-xs text-ink-muted [@media(pointer:coarse)]:hidden'
 
@@ -64,25 +66,29 @@ function useFocusKept(shown: boolean) {
  * On a phone its place under the canvas is below the fold or behind the tab
  * bar, and it is the only Undo there. So there each new line is first pinned to
  * the edge of the screen it is nearest to, clear of the bars and the notices.
- * In the inspector's sheet (`inSheet`) it is the first thing instead, and the
- * sheet scrolls to it: pinned there, it lay over the sheet's own buttons.
+ * In the inspector's sheet (`inSheet`) it is the first thing instead, and each
+ * new line sticks to the sheet's top for as long: scrolling the sheet to it took
+ * the place from under a finger, or from who was reading further down.
  */
 export function EditStatusBar({ history, className = '', inSheet = false }: { history: EditHistory; className?: string; inSheet?: boolean }) {
   // ⌘Z on Apple platforms, Ctrl+Z elsewhere (the handler accepts both).
   const keys = useMemo(() => editShortcutLabels(), [])
   const message = history.lastMessage
   const { bar, line } = useFocusKept(message !== null)
-  const pinned = useJustSaid(message) && !inSheet
-  const before = useRef(message)
+  const justSaid = useJustSaid(message)
+  // While it sticks, what Tab moves to in the sheet is scrolled clear of it.
   useLayoutEffect(() => {
-    if (before.current === message) return
-    before.current = message
-    const sheet = inSheet && message !== null ? bar.current?.parentElement : null
-    if (sheet) sheet.scrollTop = 0
-  }, [message, inSheet, bar])
+    const own = inSheet && justSaid ? bar.current : null
+    const sheet = own?.parentElement
+    if (!sheet) return
+    sheet.style.scrollPaddingTop = `${own.offsetHeight + 8}px`
+    return () => {
+      sheet.style.scrollPaddingTop = ''
+    }
+  }, [message, inSheet, justSaid, bar])
   if (!message) return null
   return (
-    <div ref={bar} className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary ${pinned ? PINNED : ''} ${className}`}>
+    <div ref={bar} className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md border border-line bg-subtle px-3 py-1.5 text-xs text-ink-secondary ${justSaid ? (inSheet ? STUCK : PINNED) : ''} ${className}`}>
       {/* On a phone the line takes a row of its own, above the buttons. */}
       <span
         ref={line}

@@ -33,10 +33,18 @@ describe('a queued change is said (#170)', () => {
     act(() => changed())
     expect(said()).toHaveLength(1)
     waits = null
+    act(() => changed())
+    // Sent: the line says so, and the connection's own says it aloud, for all of them.
+    expect(result.current.lastMessage).toBe('created "A"')
+    expect(said()).toHaveLength(1)
+
+    waits = 'It is sent when you are back online'
+    act(() => result.current.record(entry('created "B"', { queued: { waits: () => waits, dropped: () => dropped } })))
+    waits = null
     dropped = true
     act(() => changed())
     act(() => changed())
-    expect(said().slice(1)).toEqual(['Not saved: created "A"'])
+    expect(said().slice(2)).toEqual(['Not saved: created "B"'])
     vi.restoreAllMocks()
   })
 })
