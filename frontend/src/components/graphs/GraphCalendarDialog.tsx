@@ -58,6 +58,7 @@ export function GraphCalendarDialog({ graph: opened, onClose }: GraphCalendarDia
       onClose={onClose}
       title={`Calendar of “${graph.name}”`}
       size="md"
+      busy={update.isPending}
       footer={
         <div className="flex justify-end gap-3">
           <button type="button" onClick={onClose} disabled={update.isPending} className="rounded px-4 py-2 text-sm text-ink-secondary hover:bg-subtle disabled:opacity-50">

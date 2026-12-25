@@ -5,6 +5,7 @@ import { useRollbackGraph, useInvalidateGraphData, useUpdateGraph } from '@/hook
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { Waiting } from '@/components/ui/Waiting'
+import { announce } from '@/components/a11y/announcer'
 import { announceLateMerge } from '@/services/bulkWrites'
 import { outcomeUnknown } from '@/services/failureText'
 import type {
@@ -445,6 +446,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   const giveCalendar = useCallback(async () => {
     if (!calendarWay) return
     setGiving(true)
+    announce('Changing the calendar…')
     setError(null)
     try {
       const { calendar } = await apiClient.graphs.getById(calendarWay.calendarFrom)
@@ -703,8 +705,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   const footer = (
     <div className={FOOTER_ROW}>
-      {/* Kept mounted (it is a live region) but empty, and so collapsed, when idle. */}
-      <span className="text-sm text-ink-secondary empty:hidden" aria-live="polite">
+      {/* Kept mounted (it is a live region) but empty, and out of sight, when idle. */}
+      <span className="text-sm text-ink-secondary empty:sr-only" aria-live="polite">
         {phase === 'review' && conflicts.length > 0
           ? `${conflicts.length - unresolvedCount} of ${conflicts.length} resolved`
           : ''}

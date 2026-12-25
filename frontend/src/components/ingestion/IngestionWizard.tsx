@@ -15,6 +15,7 @@
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { SayOnce } from '@/components/a11y/Announcer'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { EntityReviewTable } from './EntityReviewTable'
@@ -237,6 +238,13 @@ export function IngestionWizard({
     if (!jobId) setRedatedFor(null)
   }, [takeSwitch, worldCalendar, jobId])
   const datedAgain = useReviewDatedAgain(jobId, textGraphId, redatedFor)
+  const redatedNote = `This graph has a new calendar. ${
+    datedAgain.isError
+      ? 'The dates below could not be read in it, so they may look wrong. What you add still gets the dates the text gives.'
+      : datedAgain.data
+        ? 'The dates below are the ones the text gives, read in it. A row without a date has one that the new calendar lacks: write it again to add the row.'
+        : 'The dates are being read in it…'
+  }`
   const editsNow = useRef(edits)
   editsNow.current = edits
   useEffect(() => {
@@ -748,13 +756,9 @@ export function IngestionWizard({
       {step === 'review' && extraction && (
         <div>
           {redatedFor && (
-            <p role="status" className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
-              This graph has a new calendar.{' '}
-              {datedAgain.isError
-                ? 'The dates below could not be read in it, so they may look wrong. What you add still gets the dates the text gives.'
-                : datedAgain.data
-                  ? 'The dates below are the ones the text gives, read in it. A row without a date has one that the new calendar lacks: write it again to add the row.'
-                  : 'The dates are being read in it…'}
+            <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
+              {(datedAgain.isError || datedAgain.data) && <SayOnce text={redatedNote} />}
+              {redatedNote}
             </p>
           )}
           {extraction.llmError && <ModelErrorNotice reason={extraction.llmError} />}

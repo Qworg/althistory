@@ -108,15 +108,18 @@ export function useAnnouncingDialogs(): readonly Element[] {
  * filter's count after the typing, not on every letter. Nothing is said for
  * the key the component starts with, nor while `line` is null (the answer is
  * still being worked out: it is said when it comes). With `first`, the line of
- * the key it starts with is said too.
+ * the key it starts with is said too. `unseen` is asked as it would be said:
+ * what is folded away by then is not.
  */
-export function useAnnounceSettled(key: string, line: string | null, delay: number = SETTLE_MS, first = false): void {
+export function useAnnounceSettled(key: string, line: string | null, delay: number = SETTLE_MS, first = false, unseen?: () => boolean): void {
+  const isUnseen = useRef(unseen)
+  isUnseen.current = unseen
   const said = useRef<string | null>(first ? null : key)
   useEffect(() => {
     if (key === said.current || line === null) return
     const timer = setTimeout(() => {
       said.current = key
-      announce(line)
+      if (!isUnseen.current?.()) announce(line)
     }, delay)
     return () => clearTimeout(timer)
   }, [key, line, delay])

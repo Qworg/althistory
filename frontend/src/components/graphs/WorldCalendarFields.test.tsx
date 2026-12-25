@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { CreateGraphModal } from './CreateGraphModal'
 import { GraphManagerModal } from './GraphManagerModal'
 import { useGraphManagement, useGraphBranches, useGraphHeadVersion } from '@/hooks/useGraphs'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import type { Graph } from '@/types'
 import { apiClient } from '@/services/api'
 import { VAEL } from '@/test/fixtures/worldCalendars'
@@ -164,6 +165,44 @@ describe('World calendars section: creating a graph', () => {
     await user.paste(JSON.stringify(VAEL))
     await user.click(screen.getByRole('button', { name: 'Create Graph' }))
     expect(sent(onCreate)).toEqual(VAEL)
+  })
+
+  it('keeps the focus with a month that is moved, and in the list when a row is removed (#170)', async () => {
+    await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    await user.click(screen.getByRole('button', { name: 'Move Mar earlier' }))
+    expect(screen.getByRole('button', { name: 'Move Mar earlier' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    // The first can go no further up: the way back.
+    expect(screen.getByRole('button', { name: 'Move Mar earlier' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move Mar later' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Remove Dec' }))
+    expect(screen.getByRole('button', { name: 'Remove Nov' })).toHaveFocus()
+    for (const rule of [3, 2, 1]) await user.click(screen.getByRole('button', { name: `Remove leap rule ${rule}` }))
+    expect(screen.getByRole('button', { name: 'Add a leap rule' })).toHaveFocus()
+    resetAnnouncements()
+    await user.keyboard('{Enter}')
+    expect(currentAnnouncements().map((line) => line.text)).toEqual(['Rule 1 added.'])
+  })
+
+  it('leads to the first field that stops the form, each time it is sent (#170)', async () => {
+    await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    const name = screen.getByLabelText('Calendar name')
+    await user.clear(name)
+    for (let time = 0; time < 2; time++) {
+      await user.click(screen.getByRole('button', { name: 'Create Graph' }))
+      expect(name).toHaveFocus()
+      await user.tab()
+    }
+  })
+
+  it('says what the calendar looks like once the typing pauses, not on every letter (#170)', async () => {
+    await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    resetAnnouncements()
+    await user.type(screen.getByLabelText('Month 1 name'), 'uary')
+    await waitFor(() => expect(currentAnnouncements().map((line) => line.text)).toEqual([expect.stringMatching(/^Year 1 begins on January /)]), { timeout: 3000 })
   })
 
   it('will not send while the JSON is not a set, and says why', async () => {

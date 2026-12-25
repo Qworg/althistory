@@ -179,6 +179,21 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     expect(screen.getByRole('button', { name: 'Discard' })).toHaveFocus()
   })
 
+  it('keep the focus on the choice that was made when it could not be done (#170)', async () => {
+    await heldEdits()
+    vi.mocked(apiClient.graphs.getById).mockRejectedValueOnce(new Error('No answer'))
+    const choice = screen.getByRole('button', { name: 'The dates as written' })
+    choice.focus()
+    fireEvent.click(choice)
+    // Not `disabled`: the browser would take the focus from it.
+    expect(choice).toBeEnabled()
+    expect(choice).toHaveAttribute('aria-disabled', 'true')
+    const problem = await screen.findByText(/^Nothing was sent\./)
+    expect(problem).not.toHaveAttribute('role')
+    expect(choice).toHaveFocus()
+    expect(choice).not.toHaveAttribute('aria-disabled')
+  })
+
   it('wait first for a graph deleted too, then for the decision about its dates', async () => {
     deleted = true
     await openedWithEdits()

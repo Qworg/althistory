@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
@@ -79,6 +79,19 @@ describe('a world calendar, from where a graph is made or used', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'This calendar changes dates' })).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(update).toHaveBeenCalledWith('g', { calendar: expect.objectContaining({ version: 2 }), keepDates: 'written' })
+  })
+
+  it('gives the focus back to Save when the save is refused (#170)', async () => {
+    const user = userEvent.setup()
+    let refuse!: (error: Error) => void
+    vi.spyOn(apiClient.graphs, 'update').mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+    show(<GraphCalendarDialog graph={testGraph({ id: 'g', name: 'Vael' })} onClose={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Save calendar' }))
+    const saving = await screen.findByRole('button', { name: 'Saving…' })
+    // The browser takes the focus from a button that is disabled.
+    saving.blur()
+    await act(async () => refuse(new Error('The graph is busy')))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save calendar' })).toHaveFocus())
   })
 
   it('sends nothing when the calendar was not changed', async () => {

@@ -193,6 +193,34 @@ test('closing the Graph Manager gives the focus back to the graph button', async
   await expect(picker).toBeFocused()
 })
 
+test('after an actor is picked for an export, Tab goes on in the panel', async ({ page }) => {
+  await open(page, views[0]!)
+  // Enough of them that the list scrolls: Chromium makes what scrolls a Tab stop.
+  const actors = Array.from({ length: 40 }, (_, i) => ({ name: `Actor ${i + 1}`, asActor: 1, asTarget: 0 }))
+  await page.route('**/api/events/stats/actors**', (route) =>
+    route.fulfill({ json: { success: true, data: actors, pagination: { total: actors.length, limit: 100, offset: 0, hasMore: false } } })
+  )
+  await page.getByRole('button', { name: /^Graph\b/ }).first().click()
+  await page.getByRole('menuitem', { name: /^Export/ }).click()
+  await page.getByText('Only some events').click()
+  await page.getByRole('button', { name: 'Choose which events' }).click()
+  const field = page.getByRole('combobox', { name: 'Actors' })
+  await field.click()
+  const list = page.getByRole('listbox', { name: 'Matching actors' })
+  await expect(list).toBeVisible()
+  expect(await list.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('button', { name: /Actor 1\b/ })).toBeVisible()
+  // The list covered what is under the field; an arrow opens it again.
+  await expect(list).toBeHidden()
+  await page.keyboard.press('ArrowDown')
+  await expect(list).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(list).toBeHidden()
+  expect(await page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null)).toBe(true)
+})
+
 test('switching graph by keyboard keeps the focus and says which graph is open', async ({ page }) => {
   await open(page, views[0]!)
   const picker = page.getByRole('button', { name: /Main Timeline/ }).first()

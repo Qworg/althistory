@@ -299,7 +299,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                   placeholder="Find a version: a name, an event, 12…"
                   className="w-full rounded-md border border-line bg-card px-3 py-1.5 text-sm text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
                 />
-                <p aria-live="polite" className="mt-2 text-xs text-ink-muted empty:hidden">
+                <p aria-live="polite" className="mt-2 text-xs text-ink-muted empty:sr-only">
                   {isSearching
                     ? `Searching all ${count(history.total)} versions…`
                     : history.hasNextPage && !needle && `Newest ${count(versions.length)} of ${count(history.total)}`}
@@ -507,7 +507,7 @@ function RestoreVersionDialog({
             ))}
           </ul>
         )}
-        <p role="status" className="empty:hidden">
+        <p role="status" className="empty:sr-only">
           {counting === 'running' && 'Adding up what this brings back and removes…'}
           {counting === 'failed' && 'What this brings back and removes could not be added up. You can restore the version all the same.'}
         </p>

@@ -9,11 +9,11 @@ type Fs = { readFileSync(path: string, encoding: 'utf8'): string; readdirSync(pa
 const nodeProcess = (globalThis as unknown as { process: { cwd(): string; getBuiltinModule(id: 'node:fs'): Fs } }).process
 const fs = nodeProcess.getBuiltinModule('node:fs')
 
-function dialogFiles(dir: string): string[] {
+function filesWith(dir: string, text: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`
-    if (entry.isDirectory()) return dialogFiles(path)
-    return /\.tsx$/.test(entry.name) && !/\.test\.tsx$/.test(entry.name) && fs.readFileSync(path, 'utf8').includes('aria-modal="true"') ? [path] : []
+    if (entry.isDirectory()) return filesWith(path, text)
+    return /\.tsx$/.test(entry.name) && !/\.test\.tsx$/.test(entry.name) && fs.readFileSync(path, 'utf8').includes(text) ? [path] : []
   })
 }
 
@@ -22,7 +22,7 @@ describe('every modal dialog', () => {
   beforeEach(() => resetAnnouncements())
 
   it('has a place of its own for what is said, through useDialog or announceInside', () => {
-    const files = dialogFiles(`${nodeProcess.cwd()}/src`)
+    const files = filesWith(`${nodeProcess.cwd()}/src`, 'aria-modal="true"')
     expect(files.length).toBeGreaterThan(5)
     expect(files.filter((path) => !/useDialog(?:<\w+>)?\(|announceInside\(/.test(fs.readFileSync(path, 'utf8')))).toEqual([])
   })
@@ -37,4 +37,13 @@ describe('every modal dialog', () => {
     act(() => announce('Online again.'))
     expect(await within(screen.getByRole('dialog', { name: 'More' })).findByText('Online again.')).toBeInTheDocument()
   })
+})
+
+// What scrolls is a Tab stop of its own in Chromium: after a pick, Tab went to the list, which closed under it.
+it('no listbox is a Tab stop', () => {
+  const files = filesWith(`${nodeProcess.cwd()}/src`, 'role="listbox"')
+  expect(files.length).toBeGreaterThan(3)
+  const lists = files.flatMap((path) => [...fs.readFileSync(path, 'utf8').matchAll(/<ul(?:=>|[^>])*?role="listbox"(?:=>|[^>])*>/g)].map(([tag]) => ({ path, tag })))
+  expect(lists.length).toBeGreaterThan(3)
+  expect(lists.filter(({ tag }) => !tag.includes('tabIndex={-1}'))).toEqual([])
 })

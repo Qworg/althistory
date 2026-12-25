@@ -28,6 +28,8 @@ export interface CalendarDraftState {
   errors: WorldDraftErrors
   /** True once the form tried to submit, so an empty field is shown as missing. */
   submitted: boolean
+  /** How often it was refused as invalid: each time, the form leads to what is wrong. */
+  refused: number
   /** Whether anything was changed since the form opened (so closing it would lose it). */
   dirty: boolean
   /** Whether the graph had a calendar when the form opened (so turning it off removes it). */
@@ -51,6 +53,7 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
   const [enabled, setEnabled] = useState(Boolean(initial))
   const [draft, setDraft] = useState<WorldDraft>(() => draftOf(initial))
   const [submitted, setSubmitted] = useState(false)
+  const [refused, setRefused] = useState(0)
   const [blocked, setBlocked] = useState<string | null>(null)
   const [touched, setTouched] = useState(false)
 
@@ -82,11 +85,13 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
   const resolve = useCallback((): ReturnType<CalendarDraftState['resolve']> => {
     setSubmitted(true)
     if (!enabled) return { ok: true, calendar: original ? null : undefined }
-    if (blocked) return { ok: false }
-    const read = readWorldDraft(draft)
-    if (!read.ok) return { ok: false }
+    const read = blocked ? null : readWorldDraft(draft)
+    if (!read?.ok) {
+      setRefused((times) => times + 1)
+      return { ok: false }
+    }
     return { ok: true, calendar: original && sameCalendarSet(original, read.set) ? undefined : read.set }
   }, [enabled, draft, original, blocked])
 
-  return { enabled, setEnabled, draft, update, replace, blocked, setBlocked, errors, submitted, dirty, hadCalendar: original !== null, reset, resolve }
+  return { enabled, setEnabled, draft, update, replace, blocked, setBlocked, errors, submitted, refused, dirty, hadCalendar: original !== null, reset, resolve }
 }

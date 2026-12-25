@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
+import { announce } from '@/components/a11y/announcer'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { CalendarChangeReport } from '@/types'
@@ -23,6 +24,7 @@ const FIELD = { timestamp: '', start_time: ' (start)', end_time: ' (end)' } as c
 
 /** After this long, saving says more than "Saving…". */
 const LONG_SAVE_MS = 3_000
+const STILL_WORKING = 'Still working. A large graph can take a minute.'
 
 /** Whether something has gone on for long. */
 function useLong(going: boolean): boolean {
@@ -49,11 +51,15 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
   const formId = useId()
   const access = useKeyAccess('write:graphs')
   const long = useLong(saving)
-  // Saving disables the button pressed: what says that it goes on takes the focus, so it stays in the dialog.
+  // Saving disables the button pressed: what says that it goes on takes the
+  // focus, so it stays in the dialog. Read with the focus, it is no live region.
   const progress = useRef<HTMLParagraphElement>(null)
   useEffect(() => {
     if (saving) progress.current?.focus()
   }, [saving])
+  useEffect(() => {
+    if (long) announce(STILL_WORKING)
+  }, [long])
   const { changed, examples, writtenDates } = report
   const unshown = changed - examples.length
   const moreProblems = writtenDates.problemCount - writtenDates.problems.length
@@ -75,8 +81,8 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
       size="lg"
       footer={
         <div className="flex flex-wrap items-center justify-end gap-3">
-          <p ref={progress} role="status" tabIndex={-1} className="min-w-0 flex-1 text-sm text-ink-secondary focus:outline-none">
-            {long ? 'Still working. A large graph can take a minute.' : saving && <span className="sr-only">Saving…</span>}
+          <p ref={progress} data-testid="calendar-save-progress" tabIndex={-1} className="min-w-0 flex-1 text-sm text-ink-secondary focus:outline-none">
+            {long ? STILL_WORKING : saving && <span className="sr-only">Saving…</span>}
           </p>
           <button
             type="button"
@@ -126,7 +132,7 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
         ) : (
           <fieldset disabled={saving} className="min-w-0 space-y-3">
             <legend className="mb-2 font-medium">What should stay the same?</legend>
-            <label className="flex items-start gap-2">
+            <label className="flex items-start gap-2 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11">
               <input type="radio" name={`${formId}-keep`} className="mt-1" checked={keep === 'moments'} onChange={() => setKeep('moments')} />
               <span className="min-w-0">
                 The place on the timeline
@@ -134,7 +140,7 @@ export function CalendarChangeDialog({ graphName, report, saving = false, onCanc
               </span>
             </label>
             <div>
-              <label className={`flex items-start gap-2 ${writtenDates.possible ? '' : 'text-ink-muted'}`}>
+              <label className={`flex items-start gap-2 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11 ${writtenDates.possible ? '' : 'text-ink-muted'}`}>
                 <input
                   type="radio"
                   name={`${formId}-keep`}

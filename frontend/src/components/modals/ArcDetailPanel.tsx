@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react'
+import { SayOnce } from '@/components/a11y/Announcer'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
 import { formatEventDate, formatHistoricalRange } from '@/utils/historicalTime'
@@ -174,7 +175,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     const end_time = end.now
     if (switched.redated) {
       setElsewhere((before) => withoutFields(before, [FIELD_NAMES.start_time!, FIELD_NAMES.end_time!]))
-      if (start_time || end_time) setCalendarNote(newCalendarNote(!stored || start_time !== start.first || end_time !== end.first))
+      if (start_time || end_time) setCalendarNote(newCalendarNote(!stored || start_time !== start.first || end_time !== end.first, true))
     }
     dateTexts.current = { start: start_time, end: end_time }
     formNow.current = { ...formNow.current, start_time, end_time }
@@ -531,7 +532,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost} />
             <ChangedElsewhereNotice what="arc" change={change} />
             {calendarNote && (
-              <p role="status" className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">{calendarNote.replace('The date is', 'The dates are')}</p>
+              <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
+                <SayOnce text={calendarNote} />
+                {calendarNote}
+              </p>
             )}
             {/* General Error */}
             {errors.general && (

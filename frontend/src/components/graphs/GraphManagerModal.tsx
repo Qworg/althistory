@@ -294,6 +294,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       onClose={handleClose}
       title="Graph Manager"
       size="4xl"
+      busy={isSavingEdit}
       // The deleted graphs are not the open one: what happens to that stops nothing there.
       graphNotice={activeTab !== 'deleted'}
     >
