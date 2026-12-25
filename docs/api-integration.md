@@ -292,6 +292,20 @@ first moment.
 starts from the graph as it was at that version, and a merge between the two
 counts from there.
 
+A branch of thousands of events takes some seconds. If the answer gets lost on
+the way (a proxy that gave up, a dropped connection), the branch may have been
+made all the same. Send an `Idempotency-Key` header, a new UUID for each branch,
+and the request can be repeated: the same key answers with the branch it already
+made, or waits for the one still being made, and never makes a second. After a
+minute of waiting it is a `503` `BRANCH_IN_PROGRESS` with a `Retry-After`: send
+the same request again. A `408` says that nothing was made and nothing is being
+made. With another name, description or version, or once the branch has been
+renamed or deleted, it is a `409` `IDEMPOTENCY_KEY_REUSED`; its `details.branch`
+is the branch the key made: `{ "id", "name", "deleted" }`. The answer to a
+repeated request is the branch as it was made: if the graph has changed since,
+its `branchPoint` is older than the graph's newest version. Send a new key to
+have a branch with those changes.
+
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
 `500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
 the record, and nothing is made. An export goes through, so that the rest can be
@@ -410,6 +424,11 @@ A preview takes the import's own body, `conflictResolution` and
 `toSkip` counts what the graph keeps. Its `errors` say why the import would be
 refused (a wrong checksum, say). A record the graph already holds unchanged is
 listed with `identical: true` and severity `warning`, and needs no choice.
+
+The answers of `/api/import/validate`, `/api/import/preview` and the import
+itself (and its job's `result`) list every warning in `warnings`, and beside it
+`warningGroups`: the same warnings by `code`, each with its `count` and the
+`first` five. Read the groups when a file has thousands of records.
 A `targetGraphId` that does not exist is a `404`, from every import route.
 
 **Text extraction reads a graph only when named.** `POST /api/ingest/text`
@@ -870,6 +889,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
@@ -892,12 +912,12 @@ still gets a `requestId`.
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
-| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), or one of the repair codes above. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
@@ -1053,7 +1073,7 @@ entities, in which case only an `admin` key sees it.
 An import of more than 100 entities (or one sent with `"async": true`) is a job:
 
 ```http
-GET /api/import/jobs/:id            # status, progress, cancellable
+GET /api/import/jobs/:id            # status, progress, records { done, total }, cancellable
 POST /api/import/jobs/:id/cancel    # 200: it will stop; 409: too late
 ```
 

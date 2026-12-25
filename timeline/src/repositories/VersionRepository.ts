@@ -12,6 +12,7 @@
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
+import { promisify } from 'util';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError, NotFoundError, UnreadableRecordsError } from '@/utils/errors';
 import { withWholeReadSlot } from '@/utils/wholeReads';
@@ -154,6 +155,15 @@ const KIND_TYPES = { events: 'event', arcs: 'arc', relationships: 'relationship'
 
 const MAX_KEPT_TREES = 8;
 
+/** How many object files are read at once when a whole graph, or a part of one, is read. */
+const OBJECT_READS_AT_ONCE = 32;
+
+/**
+ * One small file. `fs.promises.readFile` opens a `FileHandle` for each, which
+ * costs several times what reading an object does; a graph has thousands.
+ */
+const readObjectFile = promisify(fs.readFile) as (file: string, encoding: 'utf-8') => Promise<string>;
+
 /** A graph's head, whole, with each object by its hash (see `readHead`). */
 interface HeadData {
   hash: string;
@@ -163,7 +173,6 @@ interface HeadData {
 
 /** How many graphs' heads are kept whole: the one being worked on, and the one before it. */
 const HEADS_KEPT = 2;
-const HEAD_READS_AT_ONCE = 64;
 
 /**
  * A tree whose JSON is shorter than this is stored whole, as plain JSON: it
@@ -824,23 +833,18 @@ export class VersionRepository {
       Object.entries(head.tree[kind] ?? {}).map(([id, hash]) => ({ kind, id, hash: hash as string }))
     );
     const unread: UnreadableRecord[] = [];
-    for (let at = 0; at < wanted.length; at += HEAD_READS_AT_ONCE) {
-      const read = await Promise.all(
-        wanted.slice(at, at + HEAD_READS_AT_ONCE).map(async ({ kind, id, hash }) => ({
-          kind,
-          id,
-          hash,
-          entity: known?.get(hash) ?? (await this.getObject(graphId, hash))?.data,
-        }))
-      );
-      for (const { kind, id, hash, entity } of read) {
-        if (!entity) {
-          unread.push({ type: KIND_TYPES[kind], id });
-          continue;
-        }
-        objects.set(hash, entity);
-        data[kind][id] = entity;
+    const read = await this.getObjects(
+      graphId,
+      wanted.map(({ hash }) => hash).filter((hash) => !known?.has(hash))
+    );
+    for (const { kind, id, hash } of wanted) {
+      const entity = known?.get(hash) ?? read.get(hash)?.data;
+      if (!entity) {
+        unread.push({ type: KIND_TYPES[kind], id });
+        continue;
       }
+      objects.set(hash, entity);
+      data[kind][id] = entity;
     }
     // Judged without them, the graph would seem not to hold them.
     if (unread.length > 0) throw new UnreadableRecordsError(graphId, unread);
@@ -1138,23 +1142,54 @@ export class VersionRepository {
   /**
    * Get an object by hash
    */
-  async getObject(
-    graphId: string,
-    hash: string,
-    /** How to look for an object without its own file; a caller reading many looks them all up together. */
-    fromPacks = async (): Promise<ContentObject | undefined> =>
-      (await this.getObjectsFromPacks(graphId, [hash])).get(hash)
-  ): Promise<ContentObject | null> {
-    const objectPath = this.getObjectPath(graphId, hash);
-
+  async getObject(graphId: string, hash: string): Promise<ContentObject | null> {
     try {
-      const content = await fs.promises.readFile(objectPath, 'utf-8');
-      if (hashOf(content) !== hash) throw new Error('it holds something else');
-      return JSON.parse(content) as ContentObject;
+      return await this.readOwnObject(graphId, hash);
     } catch {
-      // Not there, or not what it is named after: check pack files
-      return (await fromPacks()) ?? null;
+      return (await this.getObjectsFromPacks(graphId, [hash])).get(hash) ?? null;
     }
+  }
+
+  /** An object from its own file; throws when that is not there, or does not hold what it is named after. */
+  private async readOwnObject(graphId: string, hash: string): Promise<ContentObject> {
+    const content = await readObjectFile(this.getObjectPath(graphId, hash), 'utf-8');
+    if (hashOf(content) !== hash) throw new Error('it holds something else');
+    return JSON.parse(content) as ContentObject;
+  }
+
+  /**
+   * Many objects by hash, several files at a time; what cannot be read is
+   * absent. Those that only packs hold are taken from them together, each
+   * pack read once: a pack is parsed whole, however little of it is wanted.
+   *
+   * A read of many takes one of the few places there are for them
+   * (`withWholeReadSlot`), and stops when its request has run out of time.
+   */
+  async getObjects(graphId: string, hashes: Iterable<string>): Promise<Map<string, ContentObject>> {
+    const wanted = [...new Set(hashes)];
+    return withWholeReadSlot(wanted.length, () => this.readObjects(graphId, wanted));
+  }
+
+  private async readObjects(graphId: string, wanted: string[]): Promise<Map<string, ContentObject>> {
+    const found = new Map<string, ContentObject>();
+    const absent: string[] = [];
+    let next = 0;
+    const read = async (): Promise<void> => {
+      while (next < wanted.length) {
+        checkpoint();
+        const hash = wanted[next++];
+        try {
+          found.set(hash, await this.readOwnObject(graphId, hash));
+        } catch {
+          absent.push(hash);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(OBJECT_READS_AT_ONCE, wanted.length) }, read));
+    if (absent.length > 0) {
+      for (const [hash, object] of await this.getObjectsFromPacks(graphId, absent)) found.set(hash, object);
+    }
+    return found;
   }
 
   /**
@@ -1475,9 +1510,7 @@ export class VersionRepository {
   }
 
   /**
-   * Resolve a tree to full graph data. A read of many records takes one of the
-   * few places there are for them (`withWholeReadSlot`), and stops when the
-   * request it is for has run out of time.
+   * Resolve a tree to full graph data.
    */
   async resolveTree(
     graphId: string,
@@ -1497,42 +1530,26 @@ export class VersionRepository {
         id,
       }));
     });
-    // The objects of an old version that only packs hold are looked up at once,
-    // at the first one met: each pack is then read once, not once per object.
-    let packed: Map<string, ContentObject> | undefined;
-    const fromPacks = async (hash: string): Promise<ContentObject | undefined> => {
-      if (!packed) {
-        const loose = new Set(await listDirectory(path.join(this.getGraphDir(graphId), 'objects')).catch(() => []));
-        const hashes = wanted.map(({ kind, id }) => tree[kind][id]);
-        packed = await this.getObjectsFromPacks(
-          graphId,
-          hashes.filter((named) => named === hash || !loose.has(`${named}.json`))
-        );
-      }
-      // One packed since it was listed as loose is looked up on its own.
-      return packed.get(hash) ?? (await this.getObjectsFromPacks(graphId, [hash])).get(hash);
-    };
-    const read = async (): Promise<void> => {
-      const refused: UnreadableRecord[] = [];
-      let unreported = 0;
-      for (const [at, { kind, id }] of wanted.entries()) {
-        if (at % 64 === 0) checkpoint();
-        const type = KIND_TYPES[kind];
-        const hash = tree[kind][id];
-        const obj = await this.getObject(graphId, hash, () => fromPacks(hash));
-        if (obj) result[kind][id] = obj.data;
-        else if (strict === true || (typeof strict === 'function' && strict(type, id))) refused.push({ type, id });
-        else if (unreadable) unreadable.push({ type, id });
-        else unreported++;
-      }
-      if (refused.length > 0) throw new UnreadableRecordsError(graphId, refused);
-      if (unreported > 0) {
-        console.error(
-          `${unreported} records of graph ${graphId} cannot be read and were left out of what was read of it`
-        );
-      }
-    };
-    await withWholeReadSlot(wanted.length, read);
+    const objects = await this.getObjects(
+      graphId,
+      wanted.map(({ kind, id }) => tree[kind][id])
+    );
+    const refused: UnreadableRecord[] = [];
+    let unreported = 0;
+    for (const { kind, id } of wanted) {
+      const type = KIND_TYPES[kind];
+      const obj = objects.get(tree[kind][id]);
+      if (obj) result[kind][id] = obj.data;
+      else if (strict === true || (typeof strict === 'function' && strict(type, id))) refused.push({ type, id });
+      else if (unreadable) unreadable.push({ type, id });
+      else unreported++;
+    }
+    if (refused.length > 0) throw new UnreadableRecordsError(graphId, refused);
+    if (unreported > 0) {
+      console.error(
+        `${unreported} records of graph ${graphId} cannot be read and were left out of what was read of it`
+      );
+    }
     return result;
   }
 
@@ -2095,6 +2112,17 @@ export class VersionRepository {
     // the directory, so its final rmdir fails ENOTEMPTY; `maxRetries` lists and
     // removes again (#45).
     await fs.promises.rm(graphDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+
+  /**
+   * Remove what a stopped attempt left of a graph that never was one: no list
+   * names it, so unlike `deleteGraph` this changes nothing anyone can see, and
+   * a request that runs out of time after it has still saved nothing.
+   */
+  async clearUnlisted(graphId: string): Promise<void> {
+    this.headTrees.delete(graphId);
+    this.packIndexes.delete(graphId);
+    await fs.promises.rm(this.getGraphDir(graphId), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 
   /**

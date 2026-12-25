@@ -81,7 +81,16 @@ describe('recording a batch', () => {
       }
     ).versionRepository;
     const counts = { reads: 0, writes: 0 };
-    const originals = { getObject: versions.getObject, storeObject: versions.storeObject };
+    const originals = {
+      getObject: versions.getObject,
+      getObjects: versions.getObjects,
+      storeObject: versions.storeObject,
+    };
+    // Many at once are as many reads.
+    versions.getObjects = function (this: unknown, ...args: unknown[]) {
+      counts.reads += new Set(args[1] as Iterable<string>).size;
+      return originals.getObjects.apply(this, args);
+    };
     versions.getObject = function (this: unknown, ...args: unknown[]) {
       counts.reads++;
       return originals.getObject.apply(this, args);
@@ -94,6 +103,7 @@ describe('recording a batch', () => {
       await work();
     } finally {
       versions.getObject = originals.getObject;
+      versions.getObjects = originals.getObjects;
       versions.storeObject = originals.storeObject;
     }
     return counts;
@@ -458,12 +468,18 @@ describe('recording a batch', () => {
             versionRepository: Record<string, (...args: unknown[]) => Promise<unknown>>;
           }
         ).versionRepository;
-        const getObject = versions.getObject;
+        const { getObject, getObjects } = versions;
         let failing = true;
         // The store answers null for an object it cannot read, as it does for a missing file.
         versions.getObject = async function (this: unknown, ...args: unknown[]) {
           const object = (await getObject.apply(this, args)) as { data?: { actor?: unknown } } | null;
           return failing && object?.data?.actor === 'Brief' ? null : object;
+        };
+        // Read with others, it is left out.
+        versions.getObjects = async function (this: unknown, ...args: unknown[]) {
+          const objects = (await getObjects.apply(this, args)) as Map<string, { data?: { actor?: unknown } }>;
+          for (const [hash, object] of objects) if (failing && object.data?.actor === 'Brief') objects.delete(hash);
+          return objects;
         };
         try {
           if (recounted) await fs.rm(summaryPath(graphId));
@@ -475,6 +491,7 @@ describe('recording a batch', () => {
           expect(cost.reads).toBeLessThanOrEqual(5);
         } finally {
           versions.getObject = getObject;
+          versions.getObjects = getObjects;
         }
         const kept = await metadataOf(graphId);
         expect(kept).toEqual(await recount(graphId));

@@ -112,6 +112,11 @@ export interface AppConfig {
      * query budget.
      */
     ingestTimeoutMs?: number;
+    /**
+     * Request budget for a merge and its preview (`POST /api/graphs/:id/merge`),
+     * which read two whole graphs and the version they last shared.
+     */
+    mergeTimeoutMs?: number;
     maxQueryResults: number;
     cacheExpirationMs: number;
   };
@@ -219,6 +224,7 @@ export function loadConfig(): AppConfig {
         queryTimeoutMs: parseInt(process.env.QUERY_TIMEOUT_MS || '2000', 10),
         graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
         ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
+        mergeTimeoutMs: parseInt(process.env.MERGE_TIMEOUT_MS || '60000', 10),
         maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
         cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
       },
@@ -442,6 +448,11 @@ function validateConfig(config: AppConfig): void {
   // Validate performance settings
   if (config.performance.queryTimeoutMs < 100) {
     throw new ConfigurationError('Query timeout must be at least 100ms', 'QUERY_TIMEOUT_MS');
+  }
+
+  const mergeMs = config.performance.mergeTimeoutMs;
+  if (mergeMs !== undefined && !(mergeMs >= 100)) {
+    throw new ConfigurationError('Merge timeout must be at least 100ms', 'MERGE_TIMEOUT_MS');
   }
 
   const waitMs = config.performance.graphWriteWaitMs;

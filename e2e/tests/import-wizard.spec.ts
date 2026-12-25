@@ -278,7 +278,7 @@ test.describe('import wizard', () => {
 
     await expect(dialog.getByRole('heading', { name: 'Import Complete' })).toBeVisible()
     await expect(dialog.getByRole('heading', { name: 'Import Successful' })).toBeVisible()
-    await expect(dialog.getByText('Graph version: 2')).toBeVisible()
+    await expect(dialog.getByText(/^Saved as version 2 of “.+”\./)).toBeVisible()
     await dialog.getByRole('button', { name: 'Done' }).click()
     await expect(dialog).toBeHidden()
 

@@ -131,6 +131,22 @@ describe('Import API Routes', () => {
       expect(response.body.summary.arcCount).toBe(1);
     });
 
+    it('gives the warnings by kind beside the list, in every answer that has them (#171)', async () => {
+      const { data, metadata, version } = createValidExport();
+      const document = { data, metadata: { ...metadata, checksum: undefined }, version };
+      const body = { data: document, mode: 'create-new', conflictResolution: 'skip' };
+      const answers = [
+        await request(app).post('/api/import/validate').send(document).expect(200),
+        await request(app).post('/api/import/preview').send(body).expect(200),
+        await request(app).post('/api/import').send(body).expect(201),
+      ];
+      for (const { body: answer } of answers) {
+        expect(answer.warnings.map((warning: { code: string }) => warning.code)).toContain('MISSING_CHECKSUM');
+        const group = answer.warningGroups.find((one: { code: string }) => one.code === 'MISSING_CHECKSUM');
+        expect(group).toMatchObject({ count: 1, first: [{ path: '$.metadata.checksum' }] });
+      }
+    });
+
     it("reads the dates with the target graph's calendars when merging into one", async () => {
       const repository = new GraphRepository({ dataDir: testDataDir });
       await repository.initialize();

@@ -2,6 +2,7 @@
  * Graph Service for business logic around multi-graph management
  */
 
+import { createHash } from 'crypto';
 import { assertSafeGraphId, GRAPHS_LIVE_DIRECTORY } from '../utils/GraphContextStore';
 import { syncedSidecarPath } from '../utils/LocalGraphStore';
 import {
@@ -35,6 +36,8 @@ import {
   NotFoundError,
   GraphBeingCopiedError,
   GraphNotDeletedError,
+  BranchInProgressError,
+  IdempotencyKeyReusedError,
   DataCorruptionError,
   UnreadableRecordsError,
 } from '../utils/errors';
@@ -46,6 +49,9 @@ import { gapOf, problemsMade } from './mergeExportCheck';
 import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
+import { checkpoint, currentBudget, isCancellation } from '@/utils/requestBudget';
+import { TaskSlots } from '@/utils/taskSlots';
+import { versionMatches } from '@/utils/versionSearch';
 import {
   type AxisTime,
   type WorldCalendarSet,
@@ -65,6 +71,14 @@ import type { ChangeBody } from './ChangeFeedService';
  * forever.
  */
 const MAX_MERGE_ATTEMPTS = 5;
+
+/** A preview holds two or three whole graphs in memory: more at once would starve every other request (#171). */
+const PREVIEWS_AT_ONCE = 3;
+/** Of one API key, so that the others still get theirs. */
+const PREVIEWS_AT_ONCE_PER_KEY = 2;
+
+/** How soon to ask again for a branch that is still being made. */
+const BRANCH_RETRY_SECONDS = 5;
 
 /**
  * Whether a record really has a key of its own.
@@ -371,6 +385,7 @@ export class GraphService {
   /** The graphs a call is removing for good now. */
   private readonly removing = new Set<string>();
   private readonly logger: ILogger;
+  private readonly previews = new TaskSlots(PREVIEWS_AT_ONCE, PREVIEWS_AT_ONCE_PER_KEY);
 
   constructor(config: GraphServiceConfig) {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
@@ -800,10 +815,19 @@ export class GraphService {
   /**
    * Get version history for a graph
    */
-  async getVersionHistory(graphId: string, limit = 50, offset = 0): Promise<{ versions: VersionRef[]; total: number }> {
+  async getVersionHistory(
+    graphId: string,
+    limit = 50,
+    offset = 0,
+    query = ''
+  ): Promise<{ versions: VersionRef[]; total: number }> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.getVersionHistory(graphId, limit, offset);
+    if (!query.trim()) return this.graphRepository.getVersionHistory(graphId, limit, offset);
+    // Of the whole history: `total`, `limit` and `offset` are of the versions that match.
+    const { versions } = await this.graphRepository.getVersionHistory(graphId, Number.MAX_SAFE_INTEGER, 0);
+    const matching = versions.filter((version) => versionMatches(version, query));
+    return { versions: matching.slice(offset, offset + limit), total: matching.length };
   }
 
   /**
@@ -855,11 +879,109 @@ export class GraphService {
     return versionRef;
   }
 
+  /** The branches being made for a request that can be sent again, by their id. */
+  private readonly branching = new Map<string, Promise<IGraph>>();
+  /** How long a request waits for an earlier one that is making the same branch. */
+  private readonly branchWaitMs: number = 60_000;
+  /** Branches that are listed, but whose live store was not built: a retry builds it. */
+  private readonly unbuiltBranches = new Set<string>();
+
   /**
-   * Branch a graph, from its newest version or from `request.version`. With
-   * `fill` the branch, of the `id` given, stays hidden and unannounced: the
-   * caller works on it, then shows it with `finishCopy`, or removes it
-   * (`discardCopy`) when it gives up or this throws.
+   * Branch a graph for a request that may be sent again (#171): the same
+   * `key` from the same caller makes one branch, however often it is sent. A
+   * client that got no answer can so ask again without making a second one.
+   *
+   * The branch's id is worked out from the key, so the answer survives a
+   * restart. A retry that comes while the first try is running waits for it.
+   */
+  async branchGraphOnce(sourceGraphId: string, request: BranchGraphRequest, key: string, caller = ''): Promise<IGraph> {
+    const digest = createHash('sha256')
+      .update(JSON.stringify([caller, sourceGraphId, key]))
+      .digest('hex');
+    const id = `graph_${digest.slice(0, 32)}`;
+    for (let running = this.branching.get(id); running; running = this.branching.get(id)) {
+      // However that try ended, what is there now says what is left to do.
+      await this.branchMade(running);
+      checkpoint();
+    }
+    const run = this.branchAs(id, sourceGraphId, request);
+    this.branching.set(id, run);
+    try {
+      return await run;
+    } finally {
+      if (this.branching.get(id) === run) this.branching.delete(id);
+    }
+  }
+
+  /**
+   * Wait for the try that is making a branch. The wait is not this request's
+   * work, so its time budget stands still: a 408 ("nothing was changed") while
+   * the branch is being made would be false. Past `branchWaitMs` it says that
+   * the branch is still being made.
+   */
+  private async branchMade(running: Promise<unknown>): Promise<void> {
+    const budget = currentBudget();
+    budget?.pause();
+    let timer: NodeJS.Timeout | undefined;
+    let leave: (() => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        running.then(
+          () => resolve(),
+          () => resolve()
+        );
+        timer = setTimeout(() => reject(new BranchInProgressError(BRANCH_RETRY_SECONDS)), this.branchWaitMs);
+        leave = () => reject(budget?.abandoned.reason);
+        if (budget?.abandoned.aborted) leave();
+        else budget?.abandoned.addEventListener('abort', leave, { once: true });
+      });
+    } finally {
+      clearTimeout(timer);
+      if (leave) budget?.abandoned.removeEventListener('abort', leave);
+      budget?.resume();
+    }
+  }
+
+  private async branchAs(id: string, sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+    const made = (await this.graphRepository.exists(id)) ? await this.graphRepository.findById(id) : null;
+    // One made again under the id of a graph that is being removed would lose its data to that removal.
+    const removed = !made && (await this.graphRepository.wasRemoved(id));
+    if (!made && !removed) return this.branchGraph(sourceGraphId, request, id);
+    if (!made || made.status === 'deleted') {
+      throw new IdempotencyKeyReusedError(
+        'The branch this Idempotency-Key made has been deleted since; send a new key',
+        { id, name: made?.name ?? String(request.name), deleted: true }
+      );
+    }
+    const name: unknown = request.name;
+    const version: unknown = request.version;
+    const description: unknown = request.description;
+    if (
+      (typeof name === 'string' ? name.trim() : name) !== made.name ||
+      (typeof description === 'string' ? description.trim() : (description ?? '')) !== (made.description ?? '') ||
+      (version !== undefined && version !== made.branchPoint)
+    ) {
+      throw new IdempotencyKeyReusedError(
+        'This Idempotency-Key was sent with another branch, or its branch has been renamed since; send a new key',
+        { id, name: made.name, deleted: false }
+      );
+    }
+    if (this.unbuiltBranches.has(id)) await this.buildBranch(id);
+    return made.toJSON();
+  }
+
+  /** Build a branch's live store; one that could not be is built when its request is sent again. */
+  private async buildBranch(id: string): Promise<void> {
+    this.unbuiltBranches.add(id);
+    await this.onHeadReplaced?.(id, 'branch');
+    this.unbuiltBranches.delete(id);
+  }
+
+  /**
+   * Branch a graph, from its newest version or from `request.version`. The
+   * branch gets a new id unless one is given. With `fill` it stays hidden and
+   * unannounced: the caller works on it, then shows it with `finishCopy`, or
+   * removes it (`discardCopy`) when it gives up or this throws.
    */
   async branchGraph(
     sourceGraphId: string,
@@ -901,13 +1023,16 @@ export class GraphService {
         sourceGraphId,
         request.name.trim(),
         request.description?.trim(),
-        ...((fill ? [version, id, fill] : version === undefined ? [] : [version]) as [
-          version?: number,
-          id?: string,
-          fill?: BranchFill,
-        ])
+        ...((fill
+          ? [version, id, fill]
+          : id !== undefined
+            ? [version, id]
+            : version === undefined
+              ? []
+              : [version]) as [version?: number, id?: string, fill?: BranchFill])
       )
       .catch((error: unknown) => {
+        if (isCancellation(error)) throw error;
         if (error instanceof AppError && !(error instanceof UnreadableRecordsError)) throw error;
         throw new DataCorruptionError(
           `No branch was made. ${error instanceof Error ? error.message : String(error)}`,
@@ -944,7 +1069,7 @@ export class GraphService {
           ? `Branched “${sourceGraph.name}” as “${branchGraph.name}”`
           : `Branched version ${String(version)} of “${sourceGraph.name}” as “${branchGraph.name}”`,
     });
-    await this.onHeadReplaced?.(branchGraph.id, 'branch');
+    await this.buildBranch(branchGraph.id);
 
     return branchGraph.toJSON();
   }
@@ -969,17 +1094,24 @@ export class GraphService {
    * target advances between the read and the commit, the commit is refused and
    * the merge recomputed -- or, when the caller named the versions its preview
    * compared, answered as `stale` with a fresh preview.
+   *
+   * `caller` is the API key that asks: a few of its previews run at once.
    */
-  async mergeGraph(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
+  async mergeGraph(targetGraphId: string, request: MergeGraphRequest, caller?: string): Promise<MergeResult> {
     if (request.sourceGraphId === targetGraphId) {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
-    // A preview writes nothing, so it waits for no one.
     assertSafeGraphId(targetGraphId);
     const { sourceGraphId } = request;
     if (typeof sourceGraphId === 'string') assertSafeGraphId(sourceGraphId);
     const merge = () => withGraphRead(sourceGraphId, 'merge', () => this.mergeGraphNow(targetGraphId, request));
-    if (request.dryRun) return withGraphRead(targetGraphId, 'merge', merge);
+    if (request.dryRun) {
+      // A preview writes nothing, so it waits for no one, unless it is asked
+      // what became of a merge that may be running: that is known only once
+      // the changes to the target that came before it are done.
+      if (request.afterWrites) await withGraphWrite(targetGraphId, async () => undefined);
+      return this.previews.run(() => withGraphRead(targetGraphId, 'merge', merge), caller);
+    }
     // The only write on the target, from the head it is computed against (and
     // held to the versions expected) to the live store it leaves.
     return withGraphWrite(targetGraphId, merge);
@@ -1123,6 +1255,7 @@ export class GraphService {
       try {
         return await this.graphRepository.checkoutSharing(graphId, version, held);
       } catch (error) {
+        if (isCancellation(error)) throw error;
         throw new DataCorruptionError(
           `The merge was refused: ${error instanceof Error ? error.message : String(error)}`
         );
@@ -1130,6 +1263,8 @@ export class GraphService {
     };
     const targetData = await read(targetGraph.id, targetVersion);
     const sourceData = await read(sourceGraph.id, sourceVersion);
+    // A request that is out of time stops here rather than work on for nobody.
+    checkpoint();
 
     const found = await findMergeBase(
       this.graphRepository,
@@ -1148,12 +1283,15 @@ export class GraphService {
               : await read(readFrom.graphId, readFrom.version)
           );
         }
-      } catch {
+      } catch (error) {
+        if (isCancellation(error)) throw error;
         // The common version is damaged: nobody can say who changed what.
         bases = null;
         reason = 'unreadable';
       }
     }
+
+    checkpoint();
 
     // A blended payload can change any field of the record it resolves, so it
     // is read and checked before it is applied. Only a manual merge reads the

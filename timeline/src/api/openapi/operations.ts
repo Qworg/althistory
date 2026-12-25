@@ -282,11 +282,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'GET /api/graphs/:id/versions': {
-    summary: 'The version history of a graph.',
+    summary: 'The version history of a graph, newest first.',
     response: 'GraphVersion',
     responseIsList: true,
     auth: 'required',
-    query: [...LIMIT_OFFSET],
+    query: [
+      ...LIMIT_OFFSET,
+      {
+        name: 'q',
+        type: 'string',
+        description:
+          'Only the versions with this text (at most 200 characters) in their number (`v12`, `version 12`), name, description (as recorded, or as the app words it: `from a file`) or counts (`2 links added`). `pagination.total` then counts those.',
+      },
+    ],
   },
   'PUT /api/graphs/:id/versions/:version/label': {
     summary: 'Name a version, so it can be found again; an empty label clears the name.',
@@ -314,16 +322,27 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'POST /api/graphs/:id/branch': {
     summary: 'Branch a graph: copy it at its head, or at the `version` given, under a new name.',
+    headers: [
+      {
+        name: 'Idempotency-Key',
+        description:
+          'Optional: 8 to 200 characters, new for each branch (a UUID). Sent again with the same key, the request ' +
+          'answers with the branch it already made, or waits for the one it is making (503 `BRANCH_IN_PROGRESS` past a ' +
+          'minute), instead of making a second.',
+      },
+    ],
     request: 'BranchGraphRequest',
     requestRequired: true,
     response: 'Graph',
     status: 201,
     auth: 'required',
     responses: {
-      400: 'The name is missing, or the version is not a non-negative integer.',
+      400: 'The name is missing, the version is not a non-negative integer, or the Idempotency-Key is not one.',
       403: `The key lacks \`write:graphs\` or may not access the graph; or ${NEW_GRAPH_REFUSAL}`,
       404: 'The graph or the version does not exist.',
+      409: 'The Idempotency-Key was sent with another branch, or its branch has been renamed or deleted (code `IDEMPOTENCY_KEY_REUSED`; `details.branch` says which: `{ id, name, deleted }`).',
       500: 'A record of the graph as it is branched cannot be read (code `DATA_CORRUPTION`, which names it): no branch was made.',
+      503: 'An earlier request with this Idempotency-Key is still making the branch (code `BRANCH_IN_PROGRESS`): send the same request again after `Retry-After`.',
     },
   },
   'GET /api/graphs/:id/branches': {

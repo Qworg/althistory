@@ -89,3 +89,9 @@ export function announceBulkWrite(response: Response): void {
   const write = finishedBulkWrite(response)
   if (write) tellBulkWrite(write)
 }
+
+/** The same for a merge whose own answer was lost, once it is known to have been made. */
+export function announceLateMerge(graphId: string): void {
+  const write = bulkWriteOf({ method: 'post', url: `/graphs/${graphId}/merge` })
+  if (write) tellBulkWrite(write)
+}

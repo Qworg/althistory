@@ -4,7 +4,7 @@
  * React Query hooks for managing multiple graphs, versions, and branching.
  */
 
-import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   apiClient,
@@ -13,9 +13,12 @@ import {
   ACTIVATION_NEEDS_ALL_GRAPHS,
   ACTIVE_GRAPH_OUTSIDE_KEY_SCOPE,
   type ApiAccessProblem,
+  type GraphVersionWithEntities,
 } from '@/services/api'
 import { clearTabOwnChoice, getTabGraphId, isTabOwnChoice, setTabGraphId, subscribeTabGraph } from '@/services/activeGraph'
 import { getWaitingSwitch, isGraphSwitchHeld, setWaitingSwitch, subscribeDialogHold } from '@/services/dialogHold'
+import { newId } from '@/services/clientIdentity'
+import { forgetUnansweredBranch, keepUnansweredBranch, unansweredBranch } from '@/services/unansweredBranches'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
 import { releaseGraphWrites } from '@/offline/offlineSync'
@@ -308,13 +311,48 @@ export function useActiveGraph() {
 }
 
 /**
- * Hook to get graph version history
+ * A graph's version history, newest first, `limit` at a time: `data` is what
+ * was read so far, `total` how many there are, and `fetchNextPage` reads the
+ * next older ones. With `q`, only the versions the server finds for that text.
  */
-export function useGraphVersions(id: string | null | undefined, limit?: number) {
+export function useGraphVersions(id: string | null | undefined, limit?: number, q?: string) {
+  const query = useInfiniteQuery({
+    queryKey: q === undefined ? graphKeys.versions(id!) : ([...graphKeys.versions(id!), 'search', q] as const),
+    queryFn: ({ pageParam }) => apiClient.graphs.getVersionPage(id!, { limit, offset: pageParam, q }),
+    initialPageParam: 0,
+    getNextPageParam: (last, _pages, offset) => {
+      const next = offset + last.versions.length
+      return last.versions.length > 0 && next < last.total ? next : undefined
+    },
+    select: ({ pages }) => {
+      // One saved between two reads moves the rest down a place: listed once.
+      const byNumber = new Map(pages.flatMap((page) => page.versions).map((version) => [version.version, version]))
+      return { versions: [...byNumber.values()], total: pages[pages.length - 1]?.total ?? 0 }
+    },
+    enabled: !!id && q !== '',
+  })
+  return { ...query, data: query.data?.versions, total: query.data?.total }
+}
+
+/** The most versions the API gives at once. */
+const VERSIONS_AT_ONCE = 1000
+
+/** The newest `count` versions, however many, to add up what restoring the one below them undoes. */
+export function useVersionsSince(id: string | null | undefined, count: number) {
   return useQuery({
-    queryKey: graphKeys.versions(id!),
-    queryFn: () => apiClient.graphs.getVersions(id!, limit),
-    enabled: !!id,
+    queryKey: [...graphKeys.versions(id ?? ''), 'since', count] as const,
+    queryFn: async () => {
+      // By number: a version saved meanwhile moves the others down a place.
+      const read = new Map<number, GraphVersionWithEntities>()
+      for (let offset = 0; offset < count; offset += VERSIONS_AT_ONCE) {
+        const limit = Math.min(VERSIONS_AT_ONCE, count - offset)
+        const { versions } = await apiClient.graphs.getVersionPage(id!, { limit, offset })
+        for (const version of versions) read.set(version.version, version)
+        if (versions.length < limit) break
+      }
+      return [...read.values()]
+    },
+    enabled: !!id && count > 0,
   })
 }
 
@@ -473,19 +511,68 @@ export function useGraphContents(id: string, version: number | null) {
   })
 }
 
+/** A branch as the server answers it. */
+export interface BranchMade extends Graph {
+  /**
+   * Set when it had been made already, by an earlier request whose answer was
+   * lost, and the graph has changed since: the version it starts from.
+   */
+  madeFrom?: number
+}
+
+/** A graph's newest version; null when it has none or cannot be asked. */
+async function newestVersion(id: string): Promise<number | null> {
+  try {
+    return (await apiClient.graphs.getVersions(id, 1))[0]?.version ?? null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Hook to branch a graph: POST /graphs/:id/branch with `{ name, description? }`.
  * The branch records its parent and fork point, so it can be compared with and
  * merged back into the graph it came from. (A plain copy, `useGraphCopy`, does
  * not.)
+ *
+ * A branch asked for again before it is known to be made, unchanged and of the
+ * graph as it was, is sent with the same key: the server answers with the one
+ * it made, and makes no second. Of a graph known to have changed since, it is
+ * another branch. A 409 drops the key too: it cannot make this branch.
  */
 export function useBranchGraph() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: BranchGraphRequest }) => 
-      apiClient.graphs.branch(id, data),
-    onSuccess: (newBranch, { id }) => {
+    mutationFn: async ({ id, data }: { id: string; data: BranchGraphRequest }): Promise<BranchMade> => {
+      const asked = JSON.stringify([id, data.branchName, data.description, data.version])
+      const before = unansweredBranch(asked)
+      // A past version stays what it is; the newest one moves on.
+      const fromNewest = data.version === undefined
+      const head = before && fromNewest ? await newestVersion(id) : null
+      const again = before !== null && (before.head === null || head === null || before.head === head)
+      const key = again ? before.key : newId()
+      keepUnansweredBranch(asked, { key, head: again ? before.head : head })
+      if (!before && fromNewest) {
+        // Asked beside the branch, which does not wait for it.
+        void newestVersion(id).then((now) => {
+          if (unansweredBranch(asked)?.key === key) keepUnansweredBranch(asked, { key, head: now })
+        })
+      }
+      try {
+        const branch = await apiClient.graphs.branch(id, data, key)
+        forgetUnansweredBranch(asked)
+        const from = branch.branchPoint
+        return again && head !== null && typeof from === 'number' && from < head ? { ...branch, madeFrom: from } : branch
+      } catch (error) {
+        if ((error as { status?: unknown } | null)?.status === 409) forgetUnansweredBranch(asked)
+        throw error
+      }
+    },
+    onSuccess: (made, { id }) => {
+      // The graph as every other reader knows it.
+      const newBranch: BranchMade = { ...made }
+      delete newBranch.madeFrom
       queryClient.invalidateQueries({ queryKey: graphKeys.lists() })
       queryClient.invalidateQueries({ queryKey: graphKeys.branches(id) })
       queryClient.setQueryData(graphKeys.detail(newBranch.id), newBranch)
