@@ -3259,6 +3259,9 @@ export class ImportService {
       }
       const newId = link.id;
       const sanitizedRel = this.sanitizeObject(link.data);
+      // Not of the format, but a document may give a link metadata: kept, as an event's is.
+      const { metadata: given } = sanitizedRel as { metadata?: unknown };
+      const originalMetadata = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
       const storedCrossRefs = storedCrossRefsFor('relationship', link.originalId);
 
       relationshipsToImport.push({
@@ -3273,7 +3276,7 @@ export class ImportService {
           // An end in another graph (the plan has dropped an id that names the target graph).
           causeGraphId: link.data.causeGraphId,
           effectGraphId: link.data.effectGraphId,
-          ...(storedCrossRefs ? { metadata: { crossGraphRefs: storedCrossRefs } } : {}),
+          ...(storedCrossRefs ? { metadata: { ...originalMetadata, crossGraphRefs: storedCrossRefs } } : {}),
         },
       });
       imported.relationships++;
