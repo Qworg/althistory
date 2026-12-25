@@ -1342,7 +1342,8 @@ describe('ImportService', () => {
 
   it('counts the records of a running import as they are written (#171)', async () => {
     const document = createValidExport();
-    document.data.events = Array.from({ length: 60 }, (_, i) => ({
+    // Many: their files are written 32 at a time, and those of a batch are done almost at once.
+    document.data.events = Array.from({ length: 1200 }, (_, i) => ({
       ...document.data.events[0],
       id: `event-${i + 1}`,
     }));
@@ -1358,7 +1359,7 @@ describe('ImportService', () => {
       const job = await importService.getImportJob(jobId);
       if (job?.records) counts.push(job.records.done);
       if (job?.status === 'processing' && job.records && job.progressMessage === 'Applying import...') {
-        expect(job.records.total).toBeGreaterThanOrEqual(62);
+        expect(job.records.total).toBeGreaterThanOrEqual(1202);
         expect(job.progress).toBe(Math.floor(35 + (55 * job.records.done) / job.records.total));
         seen.add(job.records.done);
       }

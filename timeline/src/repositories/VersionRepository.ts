@@ -701,9 +701,9 @@ export class VersionRepository {
 
     // Their objects first, several files at a time: each is flushed to disk,
     // which takes far longer than writing it.
-    const hashes = await this.storeObjects(graphId, [...changes.added, ...changes.modified], () =>
-      control?.onProgress?.(written++, total)
-    );
+    const toStore = [...changes.added, ...changes.modified];
+    if (toStore.length > 0) control?.onProgress?.(0, total);
+    const hashes = await this.storeObjects(graphId, toStore, () => control?.onProgress?.(++written, total));
 
     // Handle added entities
     for (const [index, entity] of changes.added.entries()) {
@@ -1106,7 +1106,7 @@ export class VersionRepository {
 
   /**
    * Store an object for each entity, several at a time, and return their
-   * hashes in order. `onEach` runs before each is stored; an error it throws (a
+   * hashes in order. `onEach` runs once each is stored; an error it throws (a
    * cancelled job), and a request's time running out, stop the rest. What is
    * stored by then is named by nothing.
    */
@@ -1124,8 +1124,8 @@ export class VersionRepository {
         const { type, data } = entities[index]!;
         try {
           checkpoint();
-          onEach();
           hashes[index] = await this.storeObject(graphId, { type, data });
+          if (!stopped) onEach();
         } catch (error) {
           stopped = true;
           throw error;

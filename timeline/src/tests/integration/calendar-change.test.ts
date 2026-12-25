@@ -24,6 +24,7 @@ import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
 import type { AlthistoryExport } from '@/services/ExportService';
 import { ImportService } from '@/services/ImportService';
 import { createIngestRouter } from '@/api/routes/ingest';
+import type { VersionRepository } from '@/repositories/VersionRepository';
 import type { HeadReplacedHook } from '@/services/LiveStoreSyncService';
 import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
 
@@ -43,6 +44,8 @@ const world = (months: string[], change: object = {}, dayLength = 108_000): Worl
     },
   ],
 });
+/** `commit`'s user, merge parent and expected version: none is said. */
+const NONE = [undefined, undefined, undefined] as const;
 const MONTHS = ['Lowtide', 'Greywater', 'Thaw', 'Seedtide'];
 const VAEL = world(MONTHS);
 /** The same months in days of 24 hours, not 30: every written date exists, at another moment. */
@@ -548,6 +551,31 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       { onContents: ({ events }, calendar) => inFile.push(events, calendar?.dayLength) }
     );
     expect(inFile).toEqual([held, VAEL.dayLength]);
+  });
+
+  it('counts a record of a version as written only once it is, though many are written at once (#171)', async () => {
+    const { graphId } = await history();
+    // SAFETY: only the store of the versions is reached into, to see what it has written.
+    const { versionRepository } = container.graphRepository as unknown as { versionRepository: VersionRepository };
+    let stored = 0;
+    const storeObject = versionRepository.storeObject.bind(versionRepository);
+    const spy = vi.spyOn(versionRepository, 'storeObject').mockImplementation(async (...args) => {
+      const hash = await storeObject(...args);
+      stored += 1;
+      return hash;
+    });
+    const added = Array.from({ length: 70 }, (_, index) => ({
+      type: 'event' as const,
+      id: `tide-${index}`,
+      data: { id: `tide-${index}`, description: `Tide ${index}`, timestamp: '1312-01-01T00:00:00.000Z' },
+    }));
+    const seen: Array<[done: number, stored: number]> = [];
+    await versionRepository.commit(graphId, { added, modified: [], deleted: [] }, 'update', 'Tides', ...NONE, {
+      onProgress: (done) => void seen.push([done, stored]),
+    });
+    spy.mockRestore();
+    expect(seen.map(([done]) => done)).toEqual(Array.from({ length: 71 }, (_, done) => done));
+    expect(seen.filter(([done, written]) => done > written)).toEqual([]);
   });
 
   it('offers only what would be done in a refusal (L5), and clips long names (L4)', async () => {

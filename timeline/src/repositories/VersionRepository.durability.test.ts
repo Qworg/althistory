@@ -71,7 +71,8 @@ describe('VersionRepository durability', () => {
       const made = await commit((done) => seen.push(done));
       expect(most).toBeGreaterThan(8);
       expect(most).toBeLessThanOrEqual(32);
-      expect(seen).toEqual(many.map((_, n) => n));
+      // From none of them to all of them.
+      expect(seen).toEqual([0, ...many.map((_, n) => n + 1)]);
       const { events } = await repository.checkout('g1', made.version);
       expect(Object.keys(events)).toHaveLength(200);
       for (const { id, data } of many) expect(events[id]).toMatchObject(data);
