@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useId } from 'react'
 import { LoadFailed } from '@/components/ui/LoadFailed'
+import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
 import { useActiveGraph, useBranchGraph, useSwitchGraph, type BranchMade } from '@/hooks/useGraphs'
 import { StillWorking } from '@/components/ui/Waiting'
@@ -192,6 +193,9 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const fieldClass =
     'w-full px-3 py-2 border border-line bg-card text-ink rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-selected'
 
+  // The demo branches a graph in the browser; the other copies are the server's.
+  const onlyOnServer = (type: CopyType) => DEMO_MODE && type !== 'branch'
+
   const options: { value: CopyType; label: string; detail: string }[] = [
     {
       value: 'branch',
@@ -285,10 +289,13 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     checked={selectedCopyType === option.value}
                     onChange={(e) => setSelectedCopyType(e.target.value as CopyType)}
                     className="mt-1 accent-[var(--accent-selected)]"
-                    disabled={isBusy}
+                    disabled={isBusy || onlyOnServer(option.value)}
                   />
                   <span>
-                    <span className="block text-sm font-medium text-ink">{option.label}</span>
+                    <span className="block text-sm font-medium text-ink">
+                      {option.label}
+                      {onlyOnServer(option.value) && <span className="font-normal text-ink-muted"> ({NOT_IN_DEMO_TITLE.toLowerCase()})</span>}
+                    </span>
                     <span className="block text-sm text-ink-secondary">{option.detail}</span>
                   </span>
                 </label>

@@ -5,7 +5,10 @@
  */
 
 // React import not needed with new JSX transform
-import { ImportResult, EntityCounts } from '@/types'
+import { ImportResult, EntityCounts, ImportPreview } from '@/types'
+import { CountRows } from './CountRows'
+import { listed } from './importCounts'
+import { ImportErrors } from './ImportProblems'
 import { ImportWarnings } from './ImportWarnings'
 import { NoCausesHint } from './NoCausesHint'
 import { RestoreReplaced } from './RestoreReplaced'
@@ -39,24 +42,10 @@ export interface ImportExecuteStepProps {
   isOpening?: boolean
   /** Why the imported graph could not be opened. */
   openError?: string | null
+  /** Into a graph there is: what the import will do to it, with the choices made. */
+  changes?: Pick<ImportPreview, 'toCreate' | 'toUpdate' | 'toDelete' | 'toSkip' | 'errors'> | null
   /** Set when the import replaces a graph: the last step then says what that deletes, and where the current state is kept. */
   replaces?: { graphName: string; deletes: EntityCounts; currentVersion: number | null } | null
-}
-
-/** "19 events, 4 arcs and 26 links", leaving out what there is none of; null when there is nothing. */
-function listed({ events, arcs, relationships, pressures }: EntityCounts): string | null {
-  const parts = (
-    [
-      [events, 'event', 'events'],
-      [arcs, 'arc', 'arcs'],
-      [relationships, 'link', 'links'],
-      [pressures, 'pressure', 'pressures'],
-    ] as const
-  )
-    .filter(([count]) => count > 0)
-    .map(([count, one, many]) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`)
-  if (parts.length === 0) return null
-  return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`
 }
 
 /** What replacing a graph does to it, said before it is done. */
@@ -74,39 +63,6 @@ function ReplaceWarning({ graphName, deletes, currentVersion }: NonNullable<Impo
         What the file and “{graphName}” both hold is made as the file has it. The current state stays in Version history
         {currentVersion !== null ? ` (version ${currentVersion})` : ''}.
       </p>
-    </div>
-  )
-}
-
-function CountSummary({ title, counts }: { title: string; counts: EntityCounts }) {
-  const total = counts.events + counts.arcs + counts.relationships + counts.pressures
-  if (total === 0) return null
-
-  return (
-    <div className="flex justify-between items-center py-2">
-      <span className="text-sm text-ink-secondary">{title}</span>
-      <div className="flex space-x-3 text-sm">
-        {counts.events > 0 && (
-          <span>
-            <span className="font-medium">{counts.events}</span> events
-          </span>
-        )}
-        {counts.arcs > 0 && (
-          <span>
-            <span className="font-medium">{counts.arcs}</span> arcs
-          </span>
-        )}
-        {counts.relationships > 0 && (
-          <span>
-            <span className="font-medium">{counts.relationships}</span> relationships
-          </span>
-        )}
-        {counts.pressures > 0 && (
-          <span>
-            <span className="font-medium">{counts.pressures}</span> pressures
-          </span>
-        )}
-      </div>
     </div>
   )
 }
@@ -131,6 +87,7 @@ export function ImportExecuteStep({
   onOpenGraph,
   isOpening = false,
   openError = null,
+  changes = null,
 }: ImportExecuteStepProps) {
   const hasStarted = isExecuting || result !== null || error !== null
   const isSuccess = result?.success === true
@@ -248,11 +205,17 @@ export function ImportExecuteStep({
           {/* Import Summary */}
           <div className="bg-subtle rounded-lg p-4">
             <h4 className="text-sm font-medium text-ink mb-3">Import Summary</h4>
-            <div className="divide-y divide-line">
-              <CountSummary title="Imported" counts={result.imported} />
-              <CountSummary title="Skipped" counts={result.skipped} />
-              {result.deleted && <CountSummary title="Deleted" counts={result.deleted} />}
-            </div>
+            <CountRows
+              rows={[
+                // A server from before it told the two apart says only what came in.
+                ['Imported', result.created ? undefined : result.imported],
+                ['Created', result.created],
+                [replaces ? 'Already there, made as the file has it' : 'Updated', result.updated],
+                ['Deleted', result.deleted],
+                ['Skipped', result.skipped],
+              ]}
+              none="Nothing changed."
+            />
             <NoCausesHint imported={result.imported} skipped={result.skipped} />
           </div>
 
@@ -289,22 +252,7 @@ export function ImportExecuteStep({
           </div>
 
           {/* Detailed Errors */}
-          {result?.errors && result.errors.length > 0 && (
-            <div className="bg-red-50 rounded-lg p-4">
-              <h4 className="text-sm font-medium text-red-800 mb-2">
-                Errors ({result.errors.length})
-              </h4>
-              <ul className="space-y-2 text-sm text-red-700 max-h-48 overflow-y-auto">
-                {result.errors.map((err, index) => (
-                  <li key={index} className="flex items-start space-x-2">
-                    <span className="font-medium">{err.code}:</span>
-                    <span>{err.message}</span>
-                    <span className="text-red-500 text-xs">{err.path}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <ImportErrors title="What is wrong" errors={result?.errors ?? []} />
         </div>
       )}
 
@@ -336,6 +284,20 @@ export function ImportExecuteStep({
           </div>
         </div>
       )}
+
+      {!hasStarted && changes && (
+        <div className="rounded-lg bg-subtle px-4 py-2">
+          <CountRows
+            rows={[
+              ['To Create', changes.toCreate],
+              [replaces ? 'Already in the graph' : 'To Update', changes.toUpdate],
+              ['To Delete', changes.toDelete],
+              ['Already in the Graph, Kept', changes.toSkip],
+            ]}
+          />
+        </div>
+      )}
+      {!hasStarted && <ImportErrors title="This import would be refused" errors={changes?.errors ?? []} />}
 
       {openError && (
         <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-ink">

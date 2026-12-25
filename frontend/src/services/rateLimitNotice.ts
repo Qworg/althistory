@@ -12,6 +12,7 @@
  */
 
 import { useGlobalStore } from '@/stores/globalStore'
+import { DEMO_MODE, DEMO_UNSUPPORTED } from '@/demo/flag'
 import type { ErrorState } from '@/types'
 
 /** The parts of a failed axios response this module reads. */
@@ -110,10 +111,12 @@ export function isRefusal(error: unknown): boolean {
  * stands (a 4xx) is not a network error, whatever the caller expected: a
  * malformed request (400, 422) is a validation error, any other 4xx (401,
  * 403, 404, 409...) a refused request. Nor is a 5xx: the server was reached
- * and failed. Anything else keeps `fallback`.
+ * and failed. What the demo cannot do is said to be that. Anything else keeps
+ * `fallback`.
  */
 export function apiErrorType(error: unknown, fallback: ErrorState['type']): ErrorState['type'] {
-  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined
+  const { status, code } = (typeof error === 'object' && error !== null ? error : {}) as { status?: unknown; code?: unknown }
+  if (DEMO_MODE && code === DEMO_UNSUPPORTED) return 'demo'
   if (typeof status !== 'number' || status < 400) return fallback
   if (status >= 500) return 'server'
   return status === 400 || status === 422 ? 'validation' : 'request'

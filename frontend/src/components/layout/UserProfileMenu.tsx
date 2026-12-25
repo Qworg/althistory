@@ -6,7 +6,7 @@ import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { useHelpStore } from '@/components/help/helpStore'
 import type { LayoutMode, UserPreferences } from '@/types'
 import { useSystemAsksForContrast } from '@/hooks/useMediaQuery'
-import { DEMO_MODE } from '@/demo/flag'
+import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { lazyChunk } from '@/utils/lazyChunk'
 import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 
@@ -348,7 +348,9 @@ export function UserProfileMenu({ variant = 'header', compact = false, touch = f
               {...gated(managing)}
             >
               API Keys
-              {!managing.allowed && <span className="block text-xs text-ink-muted">Needs a key with Admin</span>}
+              {!managing.allowed && (
+                <span className="block text-xs text-ink-muted">{DEMO_MODE ? NOT_IN_DEMO_TITLE : 'Needs a key with Admin'}</span>
+              )}
             </button>
             <button
               className="w-full flex items-center justify-between text-left text-sm text-ink-secondary hover:text-ink transition-colors"

@@ -698,6 +698,15 @@ describe('BranchMergeModal', () => {
     expect(screen.getByRole('button', { name: 'Preview merge' })).toBeInTheDocument()
   })
 
+  it('takes an empty answer to a preview as an error, and asks once', async () => {
+    mergeDetailedMock.mockResolvedValue(undefined as never)
+    renderWithProviders(<BranchMergeModal {...defaultProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('The server’s answer was empty')
+    expect(screen.getByRole('button', { name: 'Preview merge' })).toBeEnabled()
+    expect(mergeDetailedMock).toHaveBeenCalledTimes(1)
+  })
+
   describe('on a large graph (#171)', () => {
     const clean = { success: true, dryRun: true, conflicts: [], changes: [], targetVersion: 4, sourceVersion: 1, upToDate: false }
     const noAnswer = Object.assign(new Error('The server did not answer in time.'), { status: 0, code: 'TIMEOUT' })

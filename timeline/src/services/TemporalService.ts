@@ -128,7 +128,7 @@ export class TemporalService {
       }
 
       // Apply default pagination to prevent excessive results
-      const effectiveLimit = limit || Math.min(this.config.performance.maxQueryResults, 1000);
+      const effectiveLimit = Math.min(limit || 1000, this.config.performance.maxQueryResults);
       const effectiveOffset = offset || 0;
 
       // Query database with performance monitoring
@@ -183,7 +183,7 @@ export class TemporalService {
       }
 
       // Apply default pagination
-      const effectiveLimit = limit || Math.min(this.config.performance.maxQueryResults, 1000);
+      const effectiveLimit = Math.min(limit || 1000, this.config.performance.maxQueryResults);
       const effectiveOffset = offset || 0;
 
       // Query database

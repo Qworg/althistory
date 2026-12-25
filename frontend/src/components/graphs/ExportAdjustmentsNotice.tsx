@@ -11,6 +11,7 @@
 
 import { memo } from 'react'
 import type { ExportAdjustments, ExportAdjustmentCounts } from '@/types'
+import { describeUnreadable } from './exportWords'
 
 /** The most records listed by name; the file has them all. */
 const MAX_LISTED = 50
@@ -31,8 +32,21 @@ const WORDS: ReadonlyArray<[keyof ExportAdjustmentCounts, one: string, many: str
 function describeAdjustments(counts: ExportAdjustmentCounts): string[] {
   return WORDS.flatMap(([name, one, many]) => {
     const count = counts[name] ?? 0
-    return count > 0 ? [`${count.toLocaleString()} ${count === 1 ? one : many}`] : []
+    return count > 0 ? [`${count.toLocaleString('en-US')} ${count === 1 ? one : many}`] : []
   })
+}
+
+/** The same of a document to read, which has no originals to keep and says itself how it differs. */
+export function DocumentAdjustmentsNotice({ counts, className }: { counts: ExportAdjustmentCounts; className?: string }) {
+  const unreadable = counts.unreadable ?? 0
+  const differs = describeAdjustments(counts).length > 0
+  if (unreadable === 0 && !differs) return null
+  return (
+    <p className={className}>
+      {unreadable > 0 && `${describeUnreadable(unreadable)} This document does not have ${unreadable === 1 ? 'it' : 'them'}. `}
+      {differs && `This document ${unreadable > 0 ? 'also ' : ''}differs from the graph. It says how, at its start.`}
+    </p>
+  )
 }
 
 interface ExportAdjustmentsNoticeProps {
@@ -55,10 +69,7 @@ export const ExportAdjustmentsNotice = memo(function ExportAdjustmentsNotice({
       <p className="font-medium">This file differs from the graph</p>
       {unreadable > 0 && (
         <p className="mt-1">
-          {unreadable === 1
-            ? '1 record could not be read, because its file on the server is damaged or missing. This file does not have it.'
-            : `${unreadable.toLocaleString()} records could not be read, because their files on the server are damaged or missing. This file does not have them.`}{' '}
-          Keep any older export or backup that does.
+          {describeUnreadable(unreadable)} This file does not have {unreadable === 1 ? 'it' : 'them'}. Keep any older export or backup that does.
         </p>
       )}
       {lines.length > 0 && (
@@ -89,7 +100,7 @@ export const ExportAdjustmentsNotice = memo(function ExportAdjustmentsNotice({
               <li key={index}>{reason}</li>
             ))}
             {reasons.length > MAX_LISTED && (
-              <li>And {(reasons.length - MAX_LISTED).toLocaleString()} more, under metadata.adjustments in the file</li>
+              <li>And {(reasons.length - MAX_LISTED).toLocaleString('en-US')} more, under metadata.adjustments in the file</li>
             )}
           </ul>
         </details>

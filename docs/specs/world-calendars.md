@@ -86,6 +86,42 @@ the rest kept. An import does the same: a graph exported with such a calendar
 keeps its years without the names. Given as a new calendar (the API, the
 editor, the tools), it is refused.
 
+## An example
+
+A set with one calendar: a year of two months with a festival between them,
+which is a day longer every sixth year, in a day of thirty Earth hours. The
+CLI takes it with `--calendar-file`, the API as a graph's `calendar`, and the
+MCP tools as `calendar`.
+
+```json
+{
+  "version": 2,
+  "dayLength": 108000,
+  "primary": "reckoning",
+  "calendars": [
+    {
+      "id": "reckoning",
+      "name": "the Reckoning",
+      "parts": [
+        { "name": "Lowtide", "days": 30 },
+        { "name": "Midyear's Day", "days": 1, "intercalary": true },
+        { "name": "Longnight", "days": 30 }
+      ],
+      "leapRules": [{ "every": 6, "part": 1, "days": 1 }],
+      "epoch": 0,
+      "eras": [{ "label": "AR", "from": 1 }],
+      "week": { "days": ["Firstfast", "Netday", "Saltday"], "skipsIntercalary": true },
+      "time": { "hoursPerDay": 20, "minutesPerHour": 100, "secondsPerMinute": 100 }
+    }
+  ]
+}
+```
+
+A leap rule's `part` is a place in `parts`, counted from 0. Only `leapRules`,
+`eras`, `beforeEra`, `week`, `time` and `notation` may be left out of a calendar.
+[`vael-calendars.json`](../examples/vael-calendars.json) is a longer one: the
+two calendars of the example world, Vael.
+
 ## Dates in and out
 
 **Req 13. Conversion.** For every position *t* and every calendar,

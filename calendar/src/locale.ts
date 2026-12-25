@@ -60,20 +60,36 @@ const DATE_OPTIONS: Intl.DateTimeFormatOptions = {
  * its era: a formatter writes the year of its era, so 44 BCE is "44" and,
  * without "BC", reads as 44 CE.
  */
+const formatters = new Map<string, Intl.DateTimeFormat>()
+
+/**
+ * One formatter for each locale and way to write a date, kept: making one takes
+ * hundreds of times as long as using it, and a graph has thousands of dates.
+ */
+function formatterOf(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify([locale, options])
+  let formatter = formatters.get(key)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options)
+    formatters.set(key, formatter)
+  }
+  return formatter
+}
+
 /**
  * A date written as Intl writes it, for a date a Date cannot hold. Within a
- * Date's range this is `toLocaleDateString` itself, so real history reads as it
+ * Date's range this is what `toLocaleDateString` writes, so real history reads as it
  * always did. Beyond it the month, day and time are formatted on a stand-in
  * date in a leap year of the same era (2000 CE, or 401 BCE), and the year
  * the locale put there is replaced by the real one, in the locale's digits.
  */
 function intlDate(date: Date, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
-  if (!(date instanceof AxisDate)) return date.toLocaleDateString(locale, options)
+  if (!(date instanceof AxisDate)) return formatterOf(locale, options).format(date)
   return formatBeyondRange(date, locale, options)
 }
 
 function intlTime(date: Date, locale: string | undefined, options: Intl.DateTimeFormatOptions): string {
-  if (!(date instanceof AxisDate)) return date.toLocaleTimeString(locale, options)
+  if (!(date instanceof AxisDate)) return formatterOf(locale, options).format(date)
   return formatBeyondRange(date, locale, options)
 }
 
@@ -84,7 +100,7 @@ function formatBeyondRange(date: AxisDate, locale: string | undefined, options: 
   stand.setUTCHours(civil.hour, civil.minute, civil.second, civil.millisecond)
   const yearOfEra = civil.year >= 1 ? civil.year : 1 - civil.year
   const digits = new Intl.NumberFormat(locale, { useGrouping: false })
-  return new Intl.DateTimeFormat(locale, options)
+  return formatterOf(locale, options)
     .formatToParts(stand)
     .map((part) => (part.type === 'year' ? digits.format(yearOfEra) : part.value))
     .join('')

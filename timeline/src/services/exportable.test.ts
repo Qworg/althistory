@@ -169,7 +169,16 @@ describe('records that could not be read', () => {
 
   it('are told apart by an import from those the file keeps', () => {
     const { adjustments } = settle(data, { unreadable });
-    const messages = adjustmentWarnings({ adjustments }).map(({ message }) => message);
+    const warnings = adjustmentWarnings({ adjustments });
+    const messages = warnings.map(({ message }) => message);
+    expect(warnings.map(({ code }) => code)).toEqual([
+      'EXPORT_UNREADABLE',
+      'EXPORT_ADJUSTED',
+      'EXPORT_UNREADABLE',
+      'EXPORT_UNREADABLE',
+      'EXPORT_ADJUSTED',
+      'EXPORT_ADJUSTED',
+    ]);
     expect(messages[0]).toContain('could not read 2 of the records');
     expect(messages[1]).toContain('changed or left out 2 of its records');
     expect(messages).toContain(
@@ -178,6 +187,26 @@ describe('records that could not be read', () => {
     const alone = settle(graph({}), { unreadable: unreadable.slice(0, 1) }).adjustments!;
     expect(adjustmentCounts({ metadata: { adjustments: alone } })).toEqual({ unreadable: 1 });
     expect(adjustmentWarnings({ adjustments: alone })).toHaveLength(2);
+  });
+
+  it('are counted by the list of them, not by the number in the file', () => {
+    const { adjustments } = settle(data, { unreadable });
+    for (const said of [99, 1.5, 0, -1, 'x', undefined]) {
+      const odd = { ...adjustments!, counts: { ...adjustments!.counts, unreadable: said } };
+      expect(adjustmentCounts({ metadata: { adjustments: odd } })).toEqual(adjustments!.counts);
+      expect(adjustmentWarnings({ adjustments: odd })).toEqual(adjustmentWarnings({ adjustments }));
+    }
+    const none = { counts: { unreadable: 3 }, changed: [], leftOut: [] };
+    expect(adjustmentCounts({ metadata: { adjustments: none } })).toBeUndefined();
+    expect(adjustmentCounts({ metadata: { adjustments: { ...none, counts: { linksLeftOut: 1.5 } } } })).toBeUndefined();
+  });
+
+  it('are named on import before the records the file keeps', () => {
+    const changed = Array.from({ length: 150 }, (_, i) => ({ type: 'arc', id: `a${i}`, reasons: ['It is misplaced'] }));
+    const leftOut = [{ type: 'event', id: 'lost', reasons: ['Its file is damaged'], record: null }];
+    const warnings = adjustmentWarnings({ adjustments: { counts: {}, changed, leftOut } });
+    expect(warnings[2]).toMatchObject({ path: '$.metadata.adjustments.leftOut[0]', code: 'EXPORT_UNREADABLE' });
+    expect(warnings.at(-1)).toMatchObject({ code: 'EXPORT_ADJUSTED', message: expect.stringMatching(/^And 51 more/) });
   });
 
   it('change nothing when there are none', () => {
@@ -204,6 +233,7 @@ describe('what is said of the adjustments', () => {
     expect(warnings[1]).toEqual({
       path: '$.metadata.adjustments.changed[0]',
       message: 'The export changed arc "a0": It is misplaced',
+      code: 'EXPORT_ADJUSTED',
     });
     expect(warnings[101].message).toMatch(/50 more/);
     for (const odd of [undefined, 'x', [], { changed: 3 }, { changed: [null, 4] }, { eventsUnplaced: 1 }])

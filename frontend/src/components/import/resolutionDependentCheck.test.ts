@@ -18,7 +18,7 @@ describe('resolutionDependentCheck', () => {
     expect(shown.valid).toBe(true)
     expect(shown.errors).toEqual([])
     expect(shown.warnings).toEqual([
-      expect.objectContaining({ path: span.path, code: span.code, message: expect.stringMatching(/as the graph keeps its arcs/) }),
+      { path: span.path, code: span.code, message: span.message },
     ])
   })
 

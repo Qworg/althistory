@@ -54,8 +54,9 @@ export function ImportUploadStep({
     [maxFileSize, onError]
   )
 
+  /** `source` is the file's name, or null for pasted text. */
   const parseAndValidate = useCallback(
-    (content: string, source: string) => {
+    (content: string, source: string | null) => {
       try {
         const parsed = JSON.parse(content)
         
@@ -65,12 +66,22 @@ export function ImportUploadStep({
           return
         }
 
-        if (parsed.version === undefined) {
-          onError('This isn’t an althistory export: it has no "version" field. Export a graph from althistory (Graph › Export) and import that file.')
+        // What an export is made of first: another program's file can have a "version" too.
+        const readable = READABLE_EXPORT_VERSIONS.includes(parsed.version)
+        const lacks =
+          !parsed.metadata && !parsed.data
+            ? '"metadata" and no "data" section'
+            : parsed.version === undefined
+              ? '"version" field'
+              : !readable && !(parsed.metadata && parsed.data)
+                ? `"${parsed.data ? 'metadata' : 'data'}" section`
+                : null
+        if (lacks) {
+          onError(`This isn’t an althistory export: it has no ${lacks}. Export a graph from althistory (Graph › Export) and import that file.`)
           return
         }
 
-        if (!READABLE_EXPORT_VERSIONS.includes(parsed.version)) {
+        if (!readable) {
           onError(`This export is format version ${parsed.version}; this version of althistory reads versions ${READABLE_EXPORT_VERSIONS.join(' and ')}.`)
           return
         }
@@ -81,8 +92,14 @@ export function ImportUploadStep({
         }
 
         onUpload(parsed as AlthistoryExport)
-      } catch (err) {
-        onError(`${source} isn’t valid JSON (${err instanceof Error ? err.message : 'it could not be read'}). Check that the whole file was pasted.`)
+      } catch {
+        onError(
+          source === null
+            ? 'The pasted text is not JSON. Paste the whole of a file made with Graph › Export.'
+            : content.trimStart().startsWith('{')
+              ? `${source} is damaged or cut off, and cannot be read. Export the graph again with Graph › Export.`
+              : `${source} is not a JSON file. Choose a file made with Graph › Export.`
+        )
       }
     },
     [onUpload, onError]
@@ -164,10 +181,10 @@ export function ImportUploadStep({
 
   const handlePaste = useCallback(() => {
     if (!jsonInput.trim()) {
-      onError('Please enter JSON data')
+      onError('Paste the contents of an export file first.')
       return
     }
-    parseAndValidate(jsonInput, 'The pasted text')
+    parseAndValidate(jsonInput, null)
   }, [jsonInput, parseAndValidate, onError])
 
   const handleBrowseClick = useCallback(() => {

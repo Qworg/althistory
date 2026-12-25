@@ -37,14 +37,7 @@ export function resolutionDependentCheck(validation: ImportValidationResult, mod
     errors,
     warnings: [
       ...validation.warnings,
-      ...pending.map((error) => ({
-        path: error.path,
-        code: error.code,
-        message:
-          error.code === 'CAUSAL_PARADOX'
-            ? `${error.message}, at the dates the graph keeps. Overwriting or renaming the graph's events may put it in order: the import checks it again with the resolutions you choose.`
-            : `${error.message}, as the graph keeps its arcs. Overwriting or renaming the graph's arcs or events may change that: the import checks it again with the resolutions you choose.`,
-      })),
+      ...pending.map(({ path, code, message }) => ({ path, code, message })),
     ],
   }
 }
