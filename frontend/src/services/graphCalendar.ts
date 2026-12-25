@@ -16,7 +16,7 @@
  */
 
 import { CanceledError } from 'axios'
-import { type WorldCalendarSet, calendarStamp } from '@althistory/calendar'
+import { type WorldCalendarSet, calendarStamp, calendarsAgree } from '@althistory/calendar'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { isGraphScopedPath } from './activeGraph'
 
@@ -118,6 +118,26 @@ export function readsDates(method: string | undefined, url: string | undefined):
 /** Whether a write's body gives a date. */
 export function givesDate(body: unknown): boolean {
   return typeof body === 'object' && body !== null && DATE_FIELDS.some((field) => (body as Record<string, unknown>)[field] != null)
+}
+
+/**
+ * A write not sent, because the graph's calendars were taken anew after its
+ * dates were read: sent with the new stamp, the server could not tell. In the
+ * words of the server's own refusal.
+ */
+export class CalendarOutdatedError extends Error {
+  readonly status = 409
+  readonly code = CALENDAR_CHANGED
+  constructor() {
+    super("The graph's calendar has changed since this date was read, so it could now name another day. Nothing was saved. Check the date and try again.")
+    this.name = 'CalendarOutdatedError'
+  }
+}
+
+/** Whether dates read with `then` (undefined: not known) may be others in the calendars the app has for the graph now. */
+export function readWithOthers(graphId: string | null, then: WorldCalendarSet | null | undefined): boolean {
+  const now = calendarsReadFor(graphId)
+  return then !== undefined && now !== undefined && !calendarsAgree(then, now)
 }
 
 const listeners = new Set<(graphId: string) => void>()

@@ -409,6 +409,16 @@ class History {
   }
 }
 
+/**
+ * How the dates of a version are brought to where another has them: the moves
+ * of the changes of calendar between the two. None when that cannot be told,
+ * which is so when a merge brought together dates moved differently.
+ */
+export function dateMovesIn(reader: HistoryReader): (from: HistoryPoint, to: HistoryPoint) => Promise<DateMove[]> {
+  const history = new History(reader);
+  return async (from, to) => movesBetween(await history.movesOf(from), await history.movesOf(to)) ?? [];
+}
+
 /** The newest versions two versions both follow (see the file's comment). */
 export async function findMergeBase(
   reader: HistoryReader,

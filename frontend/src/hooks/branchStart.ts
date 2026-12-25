@@ -9,7 +9,8 @@
  */
 
 import type { UseQueryOptions } from '@tanstack/react-query'
-import { apiClient, type APIError } from '@/services/api'
+import { apiClient, type APIError, type GraphDivergence } from '@/services/api'
+import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
 import type { Event, Graph } from '@/types'
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar'
 
@@ -78,6 +79,30 @@ export function withStandIns(events: readonly Event[], unreadable: readonly stri
   const lost = new Set(unreadable)
   return [...events, ...branchEvents.filter((event) => lost.has(event.id))]
 }
+
+/**
+ * Where a branch departs, as the server finds it over every event of both
+ * (#171): for a history of which a page holds only a part. An event that is
+ * not in the part may be gone, or only not loaded. Under `'events'`, so every
+ * write asks again. `openGraphId` is the graph on screen, the branch or its
+ * parent: the dates of the answer are as that one's calendar writes them.
+ */
+export function wholeDivergenceQuery(branchId: string, openGraphId = branchId): UseQueryOptions<GraphDivergence, APIError> {
+  return {
+    queryKey: ['events', 'divergence', branchId, openGraphId === branchId ? 'branch' : 'parent'],
+    queryFn: ({ signal }) => apiClient.graphs.getDivergence(branchId, openGraphId, signal),
+    staleTime: 30_000,
+  }
+}
+
+/** The point of divergence the server's answer is of, in the words of any other. */
+export function wholePointOfDivergence({ first }: GraphDivergence): PointOfDivergence | null {
+  if (!first) return null
+  return analyzeEventDivergence(first.from ? [first.from] : [], first.to ? [first.to] : []).metrics.pointOfDivergence
+}
+
+/** Whether it is known where a branch departs, or that it does not. */
+export type DivergenceState = 'known' | 'loading' | 'failed'
 
 /** What the timeline says beside a divergence measured without some of the events. */
 export function unreadableStartNote(unreadable: number): string {

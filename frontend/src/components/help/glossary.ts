@@ -83,6 +83,13 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'How an event’s confidence is drawn on the timeline: firm from 0.75 (a filled mark), probable from 0.4 (a ring around a small core), speculative below that (an open, dashed ring). An event with no confidence recorded is drawn as firm.',
   },
   {
+    id: 'timeline-bars',
+    term: 'Bars on the timeline',
+    aliases: ['bar', 'density', 'too many events', 'not loaded'],
+    definition:
+      'Where there are too many events to draw one by one, each bar counts the events in its stretch of time. A dashed bar counts events that are not loaded yet. Choose a bar, or zoom in, to see the events themselves.',
+  },
+  {
     id: 'causal-order',
     term: 'Causal-order invariant',
     aliases: ['paradox', 'temporal paradox', 'causal order'],

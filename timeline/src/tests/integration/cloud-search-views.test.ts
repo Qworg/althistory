@@ -19,6 +19,7 @@ import { AppConfig, loadConfig } from '@/utils/config';
 import { getDatabaseManager, initializeDatabaseManager } from '@/utils/database';
 import { initializeSchema } from '@/utils/schema';
 import type { Event } from '@/models/Event';
+import { toInstant } from '@althistory/calendar';
 
 const relationship = { weight: 0.5, confidence: 0.9, evidence: 'Observed', relationship_type: 'direct' as const };
 
@@ -130,6 +131,33 @@ describe('server-side search and views in cloud mode (#106)', () => {
     ).toEqual(['ev-36', 'ev-37', 'ev-38', 'ev-39']);
   });
 
+  it('counts one graph by period, and samples it evenly, as local mode does (#171)', async () => {
+    const { a } = await seed();
+    const { eventRepository } = a;
+    const all = await eventRepository.periodCounts({}, 4);
+    // Forty days in four: the last event is in the last period.
+    expect([all.total, all.periods.map((period) => period.count)]).toEqual([40, [10, 10, 10, 10]]);
+    expect(all.first!.toISOString()).toBe('1900-01-01T00:00:00.000Z');
+    expect(all.last!.toISOString()).toBe('1900-02-09T00:00:00.000Z');
+    expect(await eventRepository.periodCounts({ text: 'nothing at all' }, 4)).toMatchObject({ total: 0, periods: [] });
+    expect((await eventRepository.periodCounts({ involving: ['Late Comer'] }, 1000)).periods).toHaveLength(5);
+
+    const sample = await eventRepository.findSpread({}, 4);
+    expect([sample.total, sample.events.map((event) => event.id)]).toEqual([40, ['ev-00', 'ev-13', 'ev-26', 'ev-39']]);
+
+    // A span longer than 64 bits of milliseconds hold a difference of.
+    for (const year of ['-280000000', '+280000000']) {
+      await eventRepository.create({
+        id: `deep${year}`,
+        description: 'Deep',
+        actor: 'Deep',
+        target: 'Deep',
+        timestamp: toInstant(`${year}-01-01T00:00:00.000Z`),
+      });
+    }
+    expect((await eventRepository.periodCounts({}, 3)).periods.map((period) => period.count)).toEqual([1, 40, 1]);
+  });
+
   it('summarises the actors of one graph', async () => {
     const { a } = await seed();
     const { actors, total } = await a.eventRepository.actorSummary({ limit: 3, offset: 0 });
@@ -233,6 +261,8 @@ describe('server-side search and views in cloud mode (#106)', () => {
       await a.eventRepository.findMatching({ actors: ['Actor 1'], targets: ['Target 1'] }, 10, 0);
       await a.eventRepository.findMatching({ involving: ['Late Comer'] }, 10, 0);
       await a.eventRepository.findByIds(['ev-01', 'ev-02']);
+      await a.eventRepository.findSpread({}, 10);
+      await a.eventRepository.periodCounts({}, 10);
       await a.eventRepository.actorSummary({ limit: 10, offset: 0 });
       await a.eventRepository.actorSummary({ limit: 10, offset: 0, names: ['Actor 1'] });
       await a.causalService.neighbourhood(['ev-25'], 2, 200);
@@ -249,6 +279,9 @@ describe('server-side search and views in cloud mode (#106)', () => {
       [/e\.actor IN \$actors/, ['actor']],
       [/\(e\.actor IN \$involving OR e\.target IN \$involving\)/, ['actor', 'target']],
       [/WHERE e\.id IN \$ids\s+RETURN e/, ['id']],
+      [/WITH collect\(e\) AS matched/, ['timestamp']],
+      [/RETURN min\(e\.timestamp\) AS first/, ['timestamp']],
+      [/RETURN period, count\(\*\) AS events/, ['timestamp']],
       [/UNWIND \(CASE WHEN e\.actor = e\.target[\s\S]*WITH e, name\s+WITH name, count\(e\)/, ['timestamp']],
       [/UNWIND \(CASE WHEN e\.actor = e\.target[\s\S]*WITH e, name\s+RETURN count\(DISTINCT name\)/, ['timestamp']],
       [/WHERE name IN \$names\s+WITH name, count\(e\)/, ['timestamp']],

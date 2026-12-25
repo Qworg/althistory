@@ -83,6 +83,13 @@ describe('a write that may give a date', () => {
     expect(sent[sent.length - 1]!.calendar).toBe('gregorian')
   })
 
+  it('says those it was made with, when that is known, though another graph is open by now', async () => {
+    useWorldCalendarStore.getState().setCalendar(null, 'opened-since')
+    await apiClient.events.update('e1', { timestamp: event.timestamp }, { ...scope, calendar: AR })
+    await apiClient.arcs.update('a1', { start_time: arc.start_time }, { ...scope, calendar: null })
+    expect(sent.map(({ calendar }) => calendar)).toEqual([calendarStamp(AR), 'gregorian'])
+  })
+
   it('tells the app when the graph has others', async () => {
     const outdated = vi.fn()
     const stop = onCalendarOutdated(outdated)
@@ -137,6 +144,47 @@ describe("a read of a graph's dates (#177)", () => {
     return result
   }
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+  it('is held back for the counts of its periods, its first view, its suggestions and where a branch departs', async () => {
+    const [NEW, OLD] = [calendarStamp(NE), calendarStamp(AR)]
+    const asked: string[] = []
+    axiosClient.defaults.adapter = async (config: { url: string; params?: { dates?: string; spread?: unknown; q?: unknown } }) => {
+      asked.push(`${config.url} ${config.params?.dates ?? ''}`.trim())
+      const moment = { id: 'e1', timestamp: server.at }
+      const data = config.url.endsWith('/periods')
+        ? { total: 1, first: server.at, last: server.at, periods: [] }
+        : config.url.endsWith('/divergence')
+          ? { first: { from: null, to: moment }, onlyInBranch: [], onlyInParent: [], unreadable: [] }
+          : [moment]
+      return {
+        data: { success: true, data, pagination: { total: 1, limit: 1, offset: 0 } },
+        status: 200, statusText: 'OK', headers: { 'x-graph-calendar': server.stamp }, config,
+      }
+    }
+    const graph = { graphId: 'opened-on' }
+    const reads: Array<() => Promise<unknown>> = [
+      () => apiClient.events.getPeriods({ periods: 4 }, graph).then(({ first }) => first),
+      () => apiClient.events.getPage({ limit: 1, offset: 0, spread: true }, graph).then(({ events }) => events[0]!.timestamp),
+      () => apiClient.events.getPage({ limit: 1, offset: 0, q: 'x' }, graph).then(({ events }) => events[0]!.timestamp),
+      // The open graph as the branch, and as the parent of another.
+      () => apiClient.graphs.getDivergence('opened-on', 'opened-on').then(({ first }) => first!.to!.timestamp),
+      () => apiClient.graphs.getDivergence('twig', 'opened-on').then(({ first }) => first!.to!.timestamp),
+    ]
+    for (const make of reads) {
+      server = { stamp: NEW, at: 'new' }
+      useWorldCalendarStore.getState().setCalendar(AR, 'opened-on')
+      let shown: unknown
+      void make().then((at) => (shown = at))
+      await pass(300)
+      expect(shown).toBeUndefined()
+      expect(outdated).toHaveBeenLastCalledWith('opened-on')
+      useWorldCalendarStore.getState().setCalendar(NE, 'opened-on')
+      await pass(1000)
+      expect(shown).toBe('new')
+    }
+    expect(NEW).not.toBe(OLD)
+    expect(asked).toEqual(expect.arrayContaining(['/graphs/opened-on/divergence branch', '/graphs/twig/divergence parent']))
+  })
 
   it('is given at once in the calendars the app has, from a server that does not say, or of another graph', async () => {
     const own = read()

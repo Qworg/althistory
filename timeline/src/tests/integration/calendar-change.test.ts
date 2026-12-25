@@ -1416,6 +1416,39 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       expect(await stampOf(graphId)).toBe('gregorian');
     });
 
+    it('is of the counts of its periods and of the first view too, whose moments are the new ones (#206)', async () => {
+      const { graphId } = await history();
+      const seen = async () => {
+        const [periods, spread, found] = await Promise.all([
+          call('get', '/api/events/stats/periods?periods=2', graphId).expect(200),
+          call('get', '/api/events?spread=true&limit=3', graphId).expect(200),
+          call('get', '/api/events?q=floods&limit=8', graphId).expect(200),
+        ]);
+        return {
+          stamps: [periods, spread, found].map(({ headers }) => headers['x-graph-calendar']),
+          ends: [periods.body.data.first, periods.body.data.last, periods.body.data.periods[0].start],
+          moments: spread.body.data.map(({ timestamp }: { timestamp: string }) => timestamp),
+          found: found.body.data.map(({ timestamp }: { timestamp: string }) => timestamp),
+        };
+      };
+      const check = async (calendar: WorldCalendarSet) => {
+        const { moments } = await state(graphId);
+        const [rise, flood, census] = ['The waters rise', 'The low city floods', 'A census'].map(
+          (name) => moments[name]
+        );
+        expect(await seen()).toEqual({
+          stamps: Array(3).fill(calendarStamp(calendar)),
+          ends: [rise, census, rise],
+          moments: [rise, flood, census],
+          found: [flood],
+        });
+        return rise;
+      };
+      const before = await check(VAEL);
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      expect(await check(SHORT_DAYS)).not.toBe(before);
+    });
+
     it('waits until the dates have followed a change, and says so when one began meanwhile', async () => {
       const { graphId, flood } = await history();
       const old = (await state(graphId)).moments['The low city floods'];
@@ -1453,6 +1486,63 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       await read();
       find.mockRestore();
       expect(answers[1]!.stamp).toBe('changing');
+    });
+  });
+
+  describe('where a branch departs from its parent (#206)', () => {
+    async function branched(edited: boolean) {
+      const made = await history();
+      const branch = (
+        await call('post', `/api/graphs/${made.graphId}/branch`, made.graphId, { name: 'Twig' }).expect(201)
+      ).body.data.id as string;
+      if (edited) await call('put', `/api/events/${made.flood}`, branch, { timestamp: 'Thaw 6, 312 AR' }).expect(200);
+      return { ...made, branch };
+    }
+    const written = (graphId: string, calendar = SHORT_DAYS) =>
+      change(graphId, { calendar, keepDates: 'written' }).expect(200);
+    /** The first change, its two dates as the graph asked for writes them. */
+    async function departs(branch: string, dates: 'branch' | 'parent', calendar: WorldCalendarSet) {
+      const { body, headers } = await call('get', `/api/graphs/${branch}/divergence?dates=${dates}`, branch).expect(
+        200
+      );
+      expect(headers['x-graph-calendar']).toBe(calendarStamp(calendar));
+      const { first } = body.data as { first: Record<'from' | 'to', { timestamp: string } | null> | null };
+      const say = (event: { timestamp: string } | null) =>
+        event && formatHistoricalTimestamp(event.timestamp, 'en-US', calendar);
+      return first && [say(first.from), say(first.to)];
+    }
+
+    it.each(['branch', 'parent', 'both'] as const)(
+      'is no event whose dates were only kept as written, and each is in the calendar named (%s changed)',
+      async (which) => {
+        for (const edited of [false, true]) {
+          const { graphId, branch } = await branched(edited);
+          const first = edited ? ['Thaw 4, 312 AR', 'Thaw 6, 312 AR'] : null;
+          const [own, others] = [which === 'parent' ? VAEL : SHORT_DAYS, which === 'branch' ? VAEL : SHORT_DAYS];
+          expect(await departs(branch, 'branch', VAEL)).toEqual(first);
+          if (which !== 'parent') await written(branch);
+          if (which !== 'branch') await written(graphId);
+          expect(await departs(branch, 'branch', own)).toEqual(first);
+          expect(await departs(branch, 'parent', others)).toEqual(first);
+        }
+      }
+    );
+
+    it('stays where the moments were kept, and is where the branch began for an event it removed', async () => {
+      const kept = await branched(false);
+      await change(kept.branch, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+      expect(await departs(kept.branch, 'branch', SHORT_DAYS)).toBeNull();
+
+      const { branch, rise } = await branched(true);
+      await written(branch);
+      await request(app).delete(`/api/events/${rise}`).set('X-API-Key', key).set('X-Graph-Id', branch).expect(200);
+      expect(await departs(branch, 'branch', SHORT_DAYS)).toEqual(['Lowtide 4, 312 AR, 13:50', null]);
+      expect(await departs(branch, 'parent', VAEL)).toEqual(['Lowtide 4, 312 AR, 13:50', null]);
+    });
+
+    it('takes no other answer to whose dates', async () => {
+      const { branch } = await branched(false);
+      await call('get', `/api/graphs/${branch}/divergence?dates=both`, branch).expect(400);
     });
   });
 

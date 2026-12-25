@@ -115,6 +115,21 @@ describe('a 5,000-event graph seen through the server (#106)', () => {
     expect(last.body.pagination.hasMore).toBe(false);
   });
 
+  it('counts every stretch of the history, and samples every one of them', async () => {
+    const { body } = await get('/api/events/stats/periods?periods=50').expect(200);
+    expect(body.data.total).toBe(EVENTS);
+    expect(body.data.periods).toHaveLength(50);
+    expect(body.data.periods.map((p: { count: number }) => p.count).every((n: number) => n >= 99 && n <= 101)).toBe(
+      true
+    );
+    const sample = await get('/api/events?spread=true&limit=500').expect(200);
+    const at = sample.body.data.map((e: { id: string }) => Number(e.id.slice(4)));
+    expect([at.length, at[0], at.at(-1)]).toEqual([500, 0, EVENTS - 1]);
+    expect(at.slice(1).every((n: number, i: number) => n - at[i] === 10 || n - at[i] === 11)).toBe(true);
+    const late = await get(`/api/events/stats/periods?periods=10&involving=${encodeURIComponent(LATE_ACTOR)}`);
+    expect(late.body.data).toMatchObject({ total: LATE.length, first: timeOf(LATE[0]!), last: timeOf(LATE.at(-1)!) });
+  });
+
   it('lists an actor that only acts past the first thousand, and its own events', async () => {
     const actors = await get('/api/events/stats/actors?q=late').expect(200);
     expect(actors.body.data).toEqual([

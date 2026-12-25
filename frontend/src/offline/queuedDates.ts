@@ -9,7 +9,6 @@
 
 import {
   type WorldCalendarSet,
-
   dateCalendarOf,
   datePrecisionOf,
   isoOfAxisTime,
@@ -29,15 +28,15 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined
 
 /** The write with the dates it was given, at the moments that have them in `to`; or why one cannot be kept. */
-export function withDatesIn(
-  mutation: QueuedMutation,
+export function withDatesIn<T extends Partial<Pick<QueuedMutation, 'body' | 'metadataPatch' | 'calendar'>>>(
+  mutation: T,
   to: WorldCalendarSet | null
-): { ok: true; mutation: QueuedMutation } | { ok: false; reason: string } {
+): { ok: true; mutation: T } | { ok: false; reason: string } {
   const from = mutation.calendar
   const body = record(mutation.body)
   if (from === undefined || !body || sameCalendarSet(from, to)) return { ok: true, mutation: { ...mutation, calendar: to } }
   const metadata = record(body.metadata) ?? mutation.metadataPatch?.set
-  const change = describeChange(mutation)
+  const change = 'url' in mutation ? describeChange(mutation as unknown as QueuedMutation) : 'The change'
   const moved: Record<string, unknown> = {}
   let known = metadata
   for (const field of FIELDS) {
@@ -63,7 +62,7 @@ export function withDatesIn(
       known = withDatePrecision(metadata, { precision: moment.precision ?? 'day', calendar: there.calendar })
     }
   }
-  const next: QueuedMutation = { ...mutation, calendar: to, body: { ...body, ...moved } }
+  const next: T = { ...mutation, calendar: to, body: { ...body, ...moved } }
   if (known !== metadata && known) {
     if (record(body.metadata)) next.body = { ...(next.body as object), metadata: known }
     else if (next.metadataPatch) next.metadataPatch = { ...next.metadataPatch, set: known }

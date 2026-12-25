@@ -6,6 +6,7 @@
  */
 
 import { storedCalendarSet } from '@althistory/calendar';
+import { stampDatedRead } from '../datedReads';
 import { bodyInstant } from '../worldDates';
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
 import {
@@ -33,7 +34,7 @@ import type { RequestContainer } from '../../container';
 import type { GraphStatus, IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
 import { loadConfig } from '../../utils/config';
-import { calendarMark, calendarsSettled } from '../../utils/graphWriteLock';
+import { calendarChangesBegun, calendarMark, calendarsSettled } from '../../utils/graphWriteLock';
 import { currentBudget } from '../../utils/requestBudget';
 
 export const graphRoutes = Router();
@@ -1191,6 +1192,44 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
     next(error);
   }
 });
+
+/**
+ * GET /graphs/:id/divergence - Where a branch departs from the graph it was made from.
+ *
+ * It tells of the parent as well, so the key must be allowed both. Its dates
+ * are in the calendars of one of them, as `X-Graph-Calendar` says.
+ */
+graphRoutes.get(
+  '/:id/divergence',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      res.locals.parentGraphId = (await req.container.graphService.getGraph(req.params.id)).parentGraphId;
+      next();
+    } catch (error) {
+      next(error);
+    }
+  },
+  authorizeGraphAccess((req) => req.res?.locals.parentGraphId as string | undefined) as RequestHandler,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const { dates = 'branch' } = req.query;
+      if (dates !== 'branch' && dates !== 'parent') {
+        throw new ValidationError("dates must be 'branch' or 'parent'", 'dates', dates);
+      }
+      const { graphService } = req.container;
+      const dated = dates === 'parent' ? (res.locals.parentGraphId as string | undefined) : req.params.id;
+      if (dated) {
+        const begun = calendarChangesBegun();
+        await stampDatedRead(req, res, await graphService.getGraph(dated), begun, () => graphService.getGraph(dated));
+      }
+      const data = await graphService.getBranchDivergence(req.params.id, dates);
+      res.json({ success: true, data, requestId: req.requestId });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 /**
  * GET /graphs/:id/storage - What a graph takes on disk
