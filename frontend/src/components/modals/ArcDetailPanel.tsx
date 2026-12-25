@@ -17,7 +17,7 @@ import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { QueuedEditNotice } from './QueuedEditNotice'
 import { useQueuedEdits } from './useQueuedEdits'
-import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
+import { changedFields, followChange, NO_CHANGE_ELSEWHERE, stillLost, withChange, type ElsewhereChange } from './changedElsewhere'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 
 export interface ArcDetailPanelProps {
@@ -57,6 +57,8 @@ export interface ArcDetailPanelProps {
   graphId?: string | null
   className?: string
 }
+
+const NONE_LOST: string[] = []
 
 /** What each field is called in the notice of a change made elsewhere. */
 const FIELD_NAMES: Partial<Record<keyof UpdateArcRequest, string>> = {
@@ -106,8 +108,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const worldCalendar = dates.calendar
   const toField = dates.fill
   const toIso = dates.toIso
-  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
-  const [editsLost, setEditsLost] = useState(false)
+  // The fields of an edit held that was refused or discarded: the form keeps their text, as a change not saved.
+  const [lostFields, setLostFields] = useState<string[]>(NONE_LOST)
   const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('arc', boundGraphId, () => {
     const before = known.current
     if (!readArc.current || !before) return
@@ -124,7 +126,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     toField(before.start_time, 'start')
     toField(before.end_time, 'end')
     known.current = now
-    if (changedFields(base, initialForm.current).length > 0) setEditsLost(true)
+    const lost = changedFields(base, initialForm.current)
+    if (lost.length > 0) setLostFields((before) => [...before, ...lost])
   })
 
   // The dates as they are now, for the switch below (read, not set, in an effect).
@@ -188,7 +191,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
     setErrors({})
     setElsewhere(NO_CHANGE_ELSEWHERE)
-    setEditsLost(false)
+    setLostFields(NONE_LOST)
     known.current = shown
     readArc.current = arc
   }, [arc, isOpen, toField, initialRange, opened])
@@ -219,6 +222,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     const { form, followed, kept } = followChange(formNow.current, base, next)
     known.current = now
     initialForm.current = next
+    setLostFields((lost) => stillLost(lost, form, next))
     if (followed.length > 0) {
       formNow.current = form
       setFormData(form)
@@ -242,7 +246,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
   const change: ElsewhereChange = arcGone ? { ...elsewhere, deleted: true } : elsewhere
 
   // Escape, × and Cancel ask before dropping what was typed.
-  const edited = isOpen && changedFields(formData, initialForm.current).length > 0
+  const editedFields: string[] = changedFields(formData, initialForm.current)
+  const edited = isOpen && editedFields.length > 0
+  const editsLost = lostFields.some((field) => editedFields.includes(field))
+  useEffect(() => {
+    // Sent again, taken back, or read as saved: a later change to the form is not that edit.
+    if (!editsLost) setLostFields(NONE_LOST)
+  }, [editsLost, lostFields])
   const { requestClose, dialog: discardDialog } = useDiscardGuard(edited, onClose)
 
   const handleInputChange = (field: keyof UpdateArcRequest, value: string | null) => {
@@ -497,7 +507,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
         }
       >
           <div className="space-y-6">
-            <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost && edited} />
+            <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost} />
             <ChangedElsewhereNotice what="arc" change={change} />
             {/* General Error */}
             {errors.general && (

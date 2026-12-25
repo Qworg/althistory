@@ -38,6 +38,12 @@ export function changedFields<T extends object>(form: T, base: T): Array<keyof T
   )
 }
 
+/** Of the fields whose edit was never saved, those the form still has otherwise than what it was read as now. */
+export function stillLost<T extends object>(lost: string[], form: T, base: T): string[] {
+  const changed: string[] = changedFields(form, base)
+  return lost.every((field) => changed.includes(field)) ? lost : lost.filter((field) => changed.includes(field))
+}
+
 /** What the notice in the form says: the fields that took a new value, and those whose edit was kept, with the value now stored. */
 export interface ElsewhereChange {
   deleted: boolean

@@ -8,7 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError } from '@/utils/errors';
-import { closeForRemoval, reopenGraph } from '@/utils/graphReaders';
+import { closeForRemoval, isGraphGone, reopenGraph } from '@/utils/graphReaders';
 import { logger } from '@/utils/logger';
 import {
   Graph,
@@ -436,6 +436,11 @@ export class GraphRepository {
       () => true,
       () => false
     );
+  }
+
+  /** Whether a graph of this id was removed for good, as far as is known: since the process started, or not to the end yet. */
+  async wasRemoved(id: string): Promise<boolean> {
+    return isGraphGone(id) || (await this.isBeingRemoved(id));
   }
 
   private async takeOffIndex(id: string, parentId?: string): Promise<void> {
@@ -872,8 +877,18 @@ export class GraphRepository {
    * Branch a graph, from its newest version or from `version`. That version is
    * the branch's branch point, and its content the branch's first version, so
    * a later merge starts from it (`services/mergeHistory.ts`).
+   *
+   * `id` is the branch's id, for a request that can be sent again; whatever a
+   * stopped try left under it, which no list names, is removed first. A try
+   * that fails or runs out of time leaves nothing.
    */
-  async branch(sourceGraphId: string, name: string, description?: string, version?: number): Promise<Graph> {
+  async branch(
+    sourceGraphId: string,
+    name: string,
+    description?: string,
+    version?: number,
+    id?: string
+  ): Promise<Graph> {
     await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
@@ -896,7 +911,7 @@ export class GraphRepository {
 
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
-    const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
+    const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null, id);
 
     // Copy the state at the recorded fork point, read before anything is
     // written. Strictly: a record left out because it cannot be read would be
@@ -904,8 +919,32 @@ export class GraphRepository {
     const sourceData = await this.checkout(sourceGraphId, forkVersion?.version, { strict: true });
 
     // Initialize version storage
+    checkpoint();
+    if (id !== undefined && !(await this.exists(id))) await this.versionRepository.clearUnlisted(id);
+    try {
+      await this.writeBranch(branchGraph, source, sourceData, forkVersion);
+    } catch (error) {
+      // Unlisted, so nobody can have opened it. Listed, it is whole.
+      const listed = await this.exists(branchGraph.id).catch(() => true);
+      if (!listed) await this.versionRepository.clearUnlisted(branchGraph.id).catch(() => undefined);
+      throw error;
+    }
+
+    // Update metadata
+    await this.refreshMetadata(branchGraph.id);
+
+    return (await this.findById(branchGraph.id)) ?? branchGraph;
+  }
+
+  /** Write a branch: its first version, its record and, last, its place in the list of graphs. */
+  private async writeBranch(
+    branchGraph: Graph,
+    source: Graph,
+    sourceData: ResolvedGraphData,
+    forkVersion: VersionRef | null
+  ): Promise<void> {
     await this.versionRepository.initializeGraph(branchGraph.id);
-    if (forkVersion) await this.versionRepository.shareObjects(sourceGraphId, forkVersion.version, branchGraph.id);
+    if (forkVersion) await this.versionRepository.shareObjects(source.id, forkVersion.version, branchGraph.id);
 
     const changes: EntityChanges = {
       added: [],
@@ -939,11 +978,6 @@ export class GraphRepository {
     await this.mutateIndex((index) => {
       index.graphs.push(branchGraph.id);
     });
-
-    // Update metadata
-    await this.refreshMetadata(branchGraph.id);
-
-    return (await this.findById(branchGraph.id)) ?? branchGraph;
   }
 
   /**

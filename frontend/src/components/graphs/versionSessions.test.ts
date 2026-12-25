@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { groupVersionSessions } from './versionSessions'
+import { describeRestore, groupVersionSessions } from './versionSessions'
 import type { GraphVersion } from '@/types'
 
 const at = (version: number, minutesAgo: number, label?: string): GraphVersion => ({
@@ -24,5 +24,32 @@ describe('groupVersionSessions', () => {
   it('keeps a named version on its own so it is never folded away', () => {
     const sessions = groupVersionSessions([at(4, 0), at(3, 1, 'Before the strike'), at(2, 2), at(1, 3)])
     expect(sessions.map((s) => s.versions.map((v) => v.version))).toEqual([[4], [3], [2, 1]])
+  })
+})
+
+describe('describeRestore', () => {
+  const event = (id: string) => ({ type: 'event', id })
+  const did = (version: number, entities: Partial<Record<'added' | 'modified' | 'deleted', Array<{ type: string; id: string }>>>) => ({
+    ...at(version, 0),
+    entities: { added: [], modified: [], deleted: [], ...entities },
+  })
+
+  it('counts what differs between the two versions, not what came and went between them (#171)', () => {
+    const versions = [
+      did(7, { deleted: [event('kept')], modified: [event('edited')] }),
+      did(6, { added: [event('back')] }),
+      did(5, { deleted: [event('brief'), event('back')], modified: [event('new')] }),
+      did(4, { added: [event('brief'), event('new')], modified: [event('edited'), event('kept')] }),
+      did(3, { added: [event('older')] }),
+    ]
+    expect(describeRestore(versions, 3)).toEqual([
+      'Brings back 1 event',
+      'Removes 1 event',
+      'Undoes 2 edits to what remains',
+    ])
+  })
+
+  it('adds the counts up when a version does not say which records it changed', () => {
+    expect(describeRestore([at(3, 0), at(2, 1)], 1)).toEqual(['Removes 2 links'])
   })
 })

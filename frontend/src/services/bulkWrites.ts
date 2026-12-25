@@ -77,8 +77,18 @@ function finishedBulkWrite({ config, data, status }: Response): BulkWrite | null
   return state === 'completed' ? started : null
 }
 
+function tell(write: BulkWrite): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: write }))
+}
+
 /** Tells the app of it (see `useKeepGraphEditHistory`). */
 export function announceBulkWrite(response: Response): void {
   const write = finishedBulkWrite(response)
-  if (write && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: write }))
+  if (write) tell(write)
+}
+
+/** The same for a merge whose own answer was lost, once it is known to have been made. */
+export function announceLateMerge(graphId: string): void {
+  const write = bulkWriteOf({ method: 'post', url: `/graphs/${graphId}/merge` })
+  if (write) tell(write)
 }

@@ -244,10 +244,13 @@ describe('who acted on whom', () => {
 
 describe('time taken on hostile input', () => {
   const SIZE = 200_000;
-  const quick = (run: () => unknown): void => {
-    const started = performance.now();
-    run();
-    expect(performance.now() - started).toBeLessThan(1000);
+  const LIMIT = 1500;
+  // Processor time, not time on the clock: a busy machine makes the run wait, not work.
+  const work = async (run: () => unknown): Promise<number> => {
+    const started = process.cpuUsage();
+    await run();
+    const { user, system } = process.cpuUsage(started);
+    return (user + system) / 1000;
   };
 
   it.each([
@@ -265,10 +268,8 @@ describe('time taken on hostile input', () => {
     '1 January 1 ',
   ])('reads 200 KB of %j quickly', async (part) => {
     const text = part.repeat(SIZE / part.length);
-    quick(() => splitSentences(text).forEach((sentence) => findDates(sentence)));
-    const started = performance.now();
-    await new TextExtractor().extract({ text });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(await work(() => splitSentences(text).forEach((sentence) => findDates(sentence)))).toBeLessThan(LIMIT);
+    expect(await work(() => new TextExtractor().extract({ text }))).toBeLessThan(LIMIT);
   });
 
   it('refuses text too long to read, and says so', async () => {

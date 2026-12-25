@@ -6,7 +6,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState, useEffect } from 'react'
-import { apiClient } from '@/services/api'
+import { apiClient, type TransferProgress } from '@/services/api'
 import {
   ExportJob,
   CreateExportJobRequest,
@@ -45,16 +45,27 @@ export function useExportJobs(options?: { status?: string; limit?: number; offse
  * Hook to get a single export job with polling for active jobs
  */
 export function useExportJob(jobId: string | null | undefined) {
-  return useQuery({
+  const queryClient = useQueryClient()
+  const job = useQuery({
     queryKey: exportKeys.job(jobId!),
     queryFn: () => apiClient.export.getJob(jobId!),
     enabled: !!jobId,
     refetchInterval: (query) => {
       const data = query.state.data as ExportJob | undefined
-      const isActive = data?.status === 'pending' || data?.status === 'processing'
+      // One not read yet, or not once because the server was busy, is asked for again.
+      const isActive = !data || data.status === 'pending' || data.status === 'processing'
       return isActive ? 2000 : false // Poll every 2 seconds while active
     },
   })
+  // The list and its counts were read while it ran, and may have stopped asking.
+  const status = job.data?.status
+  const ended = status !== undefined && status !== 'pending' && status !== 'processing'
+  useEffect(() => {
+    if (!ended) return
+    void queryClient.invalidateQueries({ queryKey: exportKeys.jobs() })
+    void queryClient.invalidateQueries({ queryKey: exportKeys.stats() })
+  }, [ended, jobId, queryClient])
+  return job
 }
 
 /**
@@ -103,9 +114,11 @@ export function useCancelExportJob() {
  * Hook to download an export file
  */
 export function useDownloadExport() {
-  return useMutation({
+  // How far the download under way is; null when there is none, or nothing of it has come.
+  const [progress, setProgress] = useState<TransferProgress | null>(null)
+  const download = useMutation({
     mutationFn: async ({ jobId, filename }: { jobId: string; filename?: string }) => {
-      const blob = await apiClient.export.downloadJob(jobId)
+      const blob = await apiClient.export.downloadJob(jobId, setProgress).finally(() => setProgress(null))
       
       // Create download link
       const url = window.URL.createObjectURL(blob)
@@ -120,6 +133,7 @@ export function useDownloadExport() {
       return blob
     },
   })
+  return { ...download, progress }
 }
 
 /**
@@ -159,6 +173,7 @@ export function useExportManagement(graphId?: string) {
   const createJob = useCreateExportJob()
   const cancelJob = useCancelExportJob()
   const downloadExport = useDownloadExport()
+  const { mutateAsync: download } = downloadExport
   const syncExport = useSyncExport()
   const validateExport = useValidateExport()
 
@@ -203,8 +218,8 @@ export function useExportManagement(graphId?: string) {
 
   // Handle download
   const handleDownload = useCallback(async (jobId: string, filename?: string) => {
-    return downloadExport.mutateAsync({ jobId, filename })
-  }, [downloadExport])
+    return download({ jobId, filename })
+  }, [download])
 
   // Handle cancel
   const handleCancel = useCallback(async (jobId: string) => {
@@ -246,6 +261,7 @@ export function useExportManagement(graphId?: string) {
     isReloadingJobs: isFetchingJobs,
     isCreating: createJob.isPending,
     isDownloading: downloadExport.isPending,
+    downloadProgress: downloadExport.progress,
     isCancelling: cancelJob.isPending,
     isValidating: validateExport.isPending,
     isSyncExporting: syncExport.isPending,

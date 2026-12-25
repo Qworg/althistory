@@ -1166,10 +1166,47 @@ describe('JobService', () => {
       }
 
       expect(unhandled).toEqual([]);
-      // Cancelling a `processing` job has always ended it as `failed` (the
-      // terminal write cannot move a cancelled job to completed); what matters
-      // here is that no progress write escaped as an unhandled rejection.
-      expect(['cancelled', 'failed']).toContain(mockJob.status);
+      expect(mockJob.status).toBe('cancelled');
+    });
+  });
+
+  describe('an export whose end cannot be recorded', () => {
+    it('is logged and frees its place, instead of ending the process', async () => {
+      const mockJob = createMockJob({ status: 'pending' });
+      const nextJob = createMockJob({ id: 'job_after', status: 'pending' });
+      mockJobRepository.getNextPending
+        .mockResolvedValueOnce(mockJob)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(nextJob)
+        .mockResolvedValue(null);
+      // The disk is full: neither the export nor the job that says so can be written.
+      mockJobRepository.update.mockImplementation(async (job: AsyncJob) => {
+        if (job.id === mockJob.id && job.status === 'failed') throw new Error('ENOSPC: no space left on device');
+        return job;
+      });
+      mockExportService.exportToFile
+        .mockRejectedValueOnce(new Error('ENOSPC: no space left on device'))
+        .mockResolvedValue('/path/to/export.json');
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const completed = new Promise((resolve) => jobService.once('jobCompleted', resolve));
+        await jobService.initialize();
+        jobService.start();
+        // The worker goes on to the next export.
+        await completed;
+        await new Promise((resolve) => setImmediate(resolve));
+        jobService.stop();
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+
+      expect(mockJob.status).toBe('failed');
+      expect(unhandled).toEqual([]);
     });
   });
 
@@ -1757,6 +1794,27 @@ describe('JobService', () => {
   });
 
   describe('configuration', () => {
+    it('begins a new export at once, not at the next poll (#171)', async () => {
+      vi.useFakeTimers();
+      const job = createMockJob({ id: 'job_now', status: 'pending' });
+      mockGraphRepository.findById.mockResolvedValue({ id: 'graph_1', status: 'active' });
+      mockJobRepository.create.mockResolvedValue(job);
+      mockJobRepository.update.mockResolvedValue(job);
+      mockJobRepository.getNextPending.mockResolvedValue(null);
+      mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
+      jobService = new JobService({ dataDir: './test-data', pollIntervalMs: 60000 });
+      await jobService.initialize();
+      jobService.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      mockJobRepository.getNextPending.mockResolvedValueOnce(job).mockResolvedValue(null);
+      await jobService.createExportJob({ graphId: 'graph_1', scope: 'full' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(job.status).toBe('completed');
+      jobService.stop();
+      vi.useRealTimers();
+    });
+
     it('should use default configuration values', () => {
       const service = new JobService({ dataDir: './test' });
       // Service created with defaults

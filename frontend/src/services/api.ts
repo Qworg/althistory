@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { AxiosInstance, AxiosResponse, AxiosError, InternalAxiosRequestConfig } from 'axios'
+import type { AxiosInstance, AxiosRequestConfig, AxiosResponse, AxiosError, InternalAxiosRequestConfig } from 'axios'
 import {
   announceBrowserKey,
   currentApiKey,
@@ -11,7 +11,7 @@ import {
 } from './currentApiKey'
 import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
-import { serverErrorText } from './failureText'
+import { outOfTimeText, serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { announceBulkWrite } from './bulkWrites'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
@@ -130,6 +130,8 @@ interface APIErrorPayload {
     message?: string
     code?: string
     details?: unknown
+    /** On a 408: the limit that was reached, in milliseconds. */
+    timeout?: number
   }
 }
 
@@ -470,6 +472,56 @@ function sentKey(config: { headers?: unknown } | undefined): string | null {
 /** Client-side budget for a synchronous extraction; see `ingest` below. */
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
 
+/**
+ * How long a merge, its preview or a branch is waited for. The server's own
+ * limit (a minute, unless `MERGE_TIMEOUT_MS` raises a merge's) is reached long
+ * before this, and says that nothing was changed; giving up here could not say
+ * that.
+ */
+const WHOLE_GRAPH_WRITE_TIMEOUT_MS = 600_000
+
+/**
+ * How long a transfer of a whole graph may stand still, or its answer be
+ * waited for after it. The limit is on the silence and not on the length: a
+ * file of 40 MB takes minutes on a slow connection.
+ */
+const TRANSFER_SILENCE_MS = 120_000
+
+/** How far a transfer is, in bytes; `total` is null when the server does not say. */
+export interface TransferProgress {
+  loaded: number
+  total: number | null
+}
+
+/** Send a request that carries a whole graph up or down, and give up only once nothing has moved for a while. */
+async function transfer<T>(
+  send: (config: Pick<AxiosRequestConfig, 'timeout' | 'signal' | 'onUploadProgress' | 'onDownloadProgress'>) => Promise<T>,
+  onReceived?: (progress: TransferProgress) => void
+): Promise<T> {
+  const silence = new AbortController()
+  let timer = setTimeout(() => silence.abort(), TRANSFER_SILENCE_MS)
+  const moved = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => silence.abort(), TRANSFER_SILENCE_MS)
+  }
+  try {
+    return await send({
+      timeout: 0,
+      signal: silence.signal,
+      onUploadProgress: moved,
+      onDownloadProgress: ({ loaded, total }) => {
+        moved()
+        onReceived?.({ loaded, total: total ?? null })
+      },
+    })
+  } catch (error) {
+    if (silence.signal.aborted) throw new APIError('The server did not answer in time.', 0, 'TIMEOUT')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export class APIError extends Error {
   constructor(
     message: string,
@@ -502,6 +554,7 @@ function handleAPIError(error: AxiosError): never {
     // A refused request says what was refused and when to retry, not the
     // server's bare "Rate limit exceeded: 60/minute".
     if (status === 429) message = rateLimitedMessage(error.config ?? {})
+    if (status === 408) message = outOfTimeText(payload?.error?.timeout)
     // "Internal server error" says neither what happened nor what to do.
     if (status >= 500) message = serverErrorText(status, message)
     const code = payload?.error?.code || payload?.code
@@ -520,6 +573,9 @@ function handleAPIError(error: AxiosError): never {
       )
     }
     throw new APIError(message, status, code, details)
+  } else if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+    // The client stopped waiting; the server may well be working on it.
+    throw new APIError('The server did not answer in time.', 0, 'TIMEOUT')
   } else if (error.request) {
     // Network error
     throw new APIError('Network error - please check your connection', 0, 'NETWORK_ERROR')
@@ -1444,7 +1500,8 @@ class APIClient {
         },
 
         // Branching
-        branch: async (id: string, data: BranchGraphRequest): Promise<Graph> => {
+        /** `key`: the same one for the same branch, so that sending it again after no answer makes no second one. */
+        branch: async (id: string, data: BranchGraphRequest, key?: string): Promise<Graph> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = 
                     await this.client.post(`/graphs/${id}/branch`, {
@@ -1453,7 +1510,10 @@ class APIClient {
                         ...(data.version !== undefined ? { version: data.version } : {})
                         // Copying a graph of thousands of events can take longer than
                         // the default, and the branch is made whether or not we wait.
-                    }, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                    }, {
+                        timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS,
+                        ...(key ? { headers: { 'Idempotency-Key': key } } : {})
+                    })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1502,7 +1562,7 @@ class APIClient {
         ): Promise<GraphMergeResponse> => {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
-                    await this.client.post(`/graphs/${targetGraphId}/merge`, request)
+                    await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,
@@ -1573,6 +1633,23 @@ class APIClient {
                 const response: AxiosResponse<{ success: boolean; data: ServerVersionRef[] }> =
                     await this.client.get(`/graphs/${id}/versions`, { params: { limit } })
                 return response.data.data.map(withChangedEntities)
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Part of the version history, newest first, and how many there are; `q` keeps those with that text. */
+        getVersionPage: async (
+            id: string,
+            { limit, offset, q }: { limit?: number; offset?: number; q?: string }
+        ): Promise<{ versions: GraphVersionWithEntities[]; total: number }> => {
+            try {
+                const response: AxiosResponse<{ data: ServerVersionRef[] } & Partial<ListPage<unknown>>> =
+                    await this.client.get(`/graphs/${id}/versions`, {
+                        params: { limit, ...(offset ? { offset } : {}), ...(q ? { q } : {}) },
+                    })
+                const versions = response.data.data.map(withChangedEntities)
+                return { versions, total: response.data.pagination?.total ?? (offset ?? 0) + versions.length }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1668,11 +1745,12 @@ class APIClient {
             }
         },
 
-        downloadJob: async (jobId: string): Promise<Blob> => {
+        downloadJob: async (jobId: string, onProgress?: (progress: TransferProgress) => void): Promise<Blob> => {
             try {
-                const response = await this.client.get(`/export/jobs/${jobId}/download`, {
-                    responseType: 'blob'
-                })
+                const response = await transfer(
+                    (config) => this.client.get(`/export/jobs/${jobId}/download`, { ...config, responseType: 'blob' }),
+                    onProgress
+                )
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1686,9 +1764,10 @@ class APIClient {
                 // export options (see `createJob`).
                 const { graphId, ...body } = data
                 const response: AxiosResponse<{ success: boolean; data: AlthistoryExport; size: number }> = 
-                    await this.client.post('/export/sync', body, {
+                    await transfer((config) => this.client.post('/export/sync', body, {
+                        ...config,
                         headers: { 'X-Graph-Id': graphId },
-                    })
+                    }))
                 return { export: response.data.data, size: response.data.size }
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1698,7 +1777,7 @@ class APIClient {
         validate: async (exportData: AlthistoryExport): Promise<ExportValidationResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: ExportValidationResult }> = 
-                    await this.client.post('/export/validate', exportData)
+                    await transfer((config) => this.client.post('/export/validate', exportData, config))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1722,7 +1801,10 @@ class APIClient {
         validate: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportValidationResult> => {
             try {
                 const response: AxiosResponse<ImportValidationResult> = 
-                    await this.client.post('/import/validate', data, targetGraphId && mode !== 'create-new' ? { params: { targetGraphId, mode } } : undefined)
+                    await transfer((config) => this.client.post('/import/validate', data, {
+                        ...config,
+                        ...(targetGraphId && mode !== 'create-new' ? { params: { targetGraphId, mode } } : {}),
+                    }))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1732,7 +1814,7 @@ class APIClient {
         preview: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportPreview> => {
             try {
                 const response: AxiosResponse<ImportPreview> = 
-                    await this.client.post('/import/preview', { data, targetGraphId, mode })
+                    await transfer((config) => this.client.post('/import/preview', { data, targetGraphId, mode }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1750,14 +1832,14 @@ class APIClient {
             }
         ): Promise<ImportResult | { jobId: string; message: string; async: boolean }> => {
             try {
-                const response = await this.client.post('/import', {
+                const response = await transfer((config) => this.client.post('/import', {
                     data,
                     targetGraphId: options.targetGraphId,
                     mode: options.mode,
                     conflictResolution: options.conflictResolution,
                     manualResolutions: options.manualResolutions,
                     async: options.async
-                })
+                }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1789,7 +1871,7 @@ class APIClient {
         ): Promise<IncrementalValidationResponse> => {
             try {
                 const response: AxiosResponse<IncrementalValidationResponse> =
-                    await this.client.post('/import/validate-incremental', { graphId, additions })
+                    await transfer((config) => this.client.post('/import/validate-incremental', { graphId, additions }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)

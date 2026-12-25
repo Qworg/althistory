@@ -12,7 +12,8 @@
 export const CLIENT_KIND_HEADER = 'X-Althistory-Client'
 export const CLIENT_ID_HEADER = 'X-Client-Id'
 
-function newId(): string {
+/** An id nobody else has: this page load's, or a request's that may be sent again. */
+export function newId(): string {
   try {
     return crypto.randomUUID()
   } catch {

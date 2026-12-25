@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { ImportService } from './ImportService';
+import { withWarningGroups } from './importWarnings';
 import { AlthistoryExport, ExportService } from './ExportService';
 import { GraphRepository } from '../repositories/GraphRepository';
 import * as fs from 'fs/promises';
@@ -95,6 +96,45 @@ describe('ImportService', () => {
     } catch {
       // Ignore cleanup errors
     }
+  });
+
+  describe('warnings about a file the app itself wrote (#171)', () => {
+    it("does not warn about the importer's own stamps, and does about the same names in the author's metadata", async () => {
+      const document = createValidExport();
+      const stamps = {
+        importedAt: '2024-01-01T00:00:00Z',
+        sourceGraphId: 'g',
+        importMode: 'create-new',
+        originalId: 'x',
+      };
+      document.data.events[0].metadata = { imported: true, ...stamps };
+      document.data.arcs[0].metadata = { imported: true, ...stamps };
+      document.data.events[1].metadata = { originalId: 'my own note' };
+      const { valid, warnings } = await importService.validateFormat(document);
+      expect(valid).toBe(true);
+      expect(warnings.filter((warning) => warning.code === 'DEPRECATED_FIELD').map((warning) => warning.path)).toEqual([
+        '$.data.events[1].metadata.originalId',
+      ]);
+    });
+
+    it('groups warnings by code, with a count and the first five', () => {
+      const warning = (code: 'RENAMED_ID' | 'FUTURE_DATE', n: number) => ({
+        code,
+        message: `${code} ${n}`,
+        path: `$[${n}]`,
+      });
+      const warnings = [
+        ...Array.from({ length: 7 }, (_, n) => warning('RENAMED_ID', n)),
+        warning('FUTURE_DATE', 0),
+        warning('RENAMED_ID', 7),
+      ];
+      const { warnings: all, warningGroups } = withWarningGroups({ warnings });
+      expect(all).toBe(warnings);
+      expect(warningGroups).toEqual([
+        { code: 'RENAMED_ID', count: 8, first: warnings.slice(0, 5) },
+        { code: 'FUTURE_DATE', count: 1, first: [warning('FUTURE_DATE', 0)] },
+      ]);
+    });
   });
 
   describe('validateFormat', () => {
@@ -1290,6 +1330,47 @@ describe('ImportService', () => {
       // Cancel immediately
       expect(importService.cancelImport(jobId)).toBe('cancelling');
     });
+  });
+
+  it('does not know the job of an export: the two share a store (#171)', async () => {
+    const { jobRepository } = importService as unknown as {
+      jobRepository: { create: (job: object) => Promise<{ id: string }> };
+    };
+    const { id } = await jobRepository.create({ type: 'export', status: 'pending', metadata: {} });
+    expect(await importService.getImportJob(id)).toBeNull();
+  });
+
+  it('counts the records of a running import as they are written (#171)', async () => {
+    const document = createValidExport();
+    document.data.events = Array.from({ length: 60 }, (_, i) => ({
+      ...document.data.events[0],
+      id: `event-${i + 1}`,
+    }));
+    const { jobId, done } = await importService.executeImportAsync(document, {
+      mode: 'create-new',
+      conflictResolution: 'skip',
+    });
+    const seen = new Set<number>();
+    const counts: number[] = [];
+    let ended = false;
+    void done.then(() => (ended = true));
+    while (!ended) {
+      const job = await importService.getImportJob(jobId);
+      if (job?.records) counts.push(job.records.done);
+      if (job?.status === 'processing' && job.records && job.progressMessage === 'Applying import...') {
+        expect(job.records.total).toBeGreaterThanOrEqual(62);
+        expect(job.progress).toBe(Math.floor(35 + (55 * job.records.done) / job.records.total));
+        seen.add(job.records.done);
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    // The rebuild that follows does not count them again from 0.
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+    // More often than the every-5% the job's file is written.
+    expect(seen.size).toBeGreaterThan(11);
+    const finished = await importService.getImportJob(jobId);
+    expect(finished).toMatchObject({ status: 'completed', progress: 100 });
+    expect(finished).not.toHaveProperty('records');
   });
 
   describe('provenance recording', () => {

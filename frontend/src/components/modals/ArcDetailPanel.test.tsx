@@ -136,8 +136,18 @@ describe('ArcDetailPanel', () => {
         expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
         expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
         expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+        // The name taken back by hand: only the start is still an edit not saved.
+        await user.clear(screen.getByLabelText(/^name/i))
+        await user.type(screen.getByLabelText(/^name/i), 'Renamed offline')
+        expect(screen.getByTestId('queued-edit-notice')).toBeInTheDocument()
         await user.click(screen.getByRole('button', { name: 'Save Changes' }))
         await waitFor(() => expect(onSave).toHaveBeenCalledWith(body))
+
+        // Saved and read again: what is typed next is not the edit made offline.
+        rerender(panel({ ...arc, ...body }))
+        await waitFor(() => expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument())
+        await user.type(screen.getByLabelText(/^name/i), '!')
+        expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument()
       } finally {
         clearMutationQueue()
       }

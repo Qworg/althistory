@@ -272,6 +272,11 @@ class Application {
         '/api/ingest': this.config.performance.ingestTimeoutMs ?? 300000,
         // Filing a report is a few GitHub calls, each with its own 10 s deadline.
         '/api/feedback': 45000,
+        // A merge, or its preview, reads two whole graphs. Never less than any other request gets.
+        '/api/graphs/*/merge': Math.max(
+          this.config.performance.mergeTimeoutMs ?? 60000,
+          this.config.performance.queryTimeoutMs
+        ),
         // Each reads every record of a graph at a version, a file apiece: thousands in a large graph.
         '/api/graphs/*/data': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),
         '/api/graphs/*/branch': Math.max(WHOLE_GRAPH_BUDGET_MS, this.config.performance.queryTimeoutMs),

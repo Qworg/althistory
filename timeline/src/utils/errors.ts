@@ -154,6 +154,20 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/** An `Idempotency-Key` that was sent before, with another request or for a branch that has been deleted since. */
+export class IdempotencyKeyReusedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    message: string,
+    /** The branch the key made, as it is now. */
+    public readonly branch: { id: string; name: string; deleted: boolean }
+  ) {
+    super(message);
+  }
+}
+
 /** A restore, or a permanent deletion, asked of a graph that is not deleted. */
 export class GraphNotDeletedError extends AppError {
   readonly statusCode = 409;
@@ -260,6 +274,25 @@ export class GraphBusyError extends AppError {
     public readonly retryAfterSeconds: number
   ) {
     super('The graph is busy with another change. Nothing was saved. Try again in a few seconds.');
+  }
+}
+
+/**
+ * The branch an Idempotency-Key asks for is still being made by an earlier
+ * request with that key: nobody can say yet how it ends (#171). Not a timeout:
+ * a 408 says nothing was made.
+ */
+export class BranchInProgressError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'BRANCH_IN_PROGRESS';
+  readonly passThrough = true;
+
+  constructor(
+    /** Sent as `Retry-After`. */
+    public readonly retryAfterSeconds: number
+  ) {
+    super('The branch is still being made. Send the same request again to get it; no second one is made.');
   }
 }
 
@@ -653,6 +686,10 @@ export class ErrorHandler {
       details.graphId = error.graphId;
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;
+      details.retryAfterSeconds = error.retryAfterSeconds;
+    } else if (error instanceof IdempotencyKeyReusedError) {
+      details.branch = error.branch;
+    } else if (error instanceof BranchInProgressError) {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;

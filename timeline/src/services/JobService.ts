@@ -378,6 +378,8 @@ export class JobService extends EventEmitter {
     const estimatedTime = Math.ceil(estimatedSize / (1024 * 1024)) + 1;
 
     this.emit('jobCreated', { jobId: job.id, type: 'export' });
+    // Someone may be waiting for the file: it is begun now, not at the next poll (which still finds what this does not).
+    this.processNextJobs().catch((err) => this.logger.error('Job processing failed', err));
 
     return {
       jobId: job.id,
@@ -509,10 +511,13 @@ export class JobService extends EventEmitter {
       const promise = this.processJob(job);
       this.activeJobs.set(job.id, promise);
 
-      // Clean up when done
-      promise.finally(() => {
-        this.activeJobs.delete(job.id);
-      });
+      // Clean up when done. A job rejects only when its end could not be
+      // written (a full disk): unhandled, that would stop the whole server.
+      void promise
+        .catch((err) => this.logger.error('Could not record the end of an export job', err, { jobId: job.id }))
+        .finally(() => {
+          this.activeJobs.delete(job.id);
+        });
     }
   }
 

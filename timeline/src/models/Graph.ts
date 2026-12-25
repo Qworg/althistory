@@ -189,10 +189,11 @@ export class Graph implements IGraph {
   }
 
   /**
-   * Creates a branch of this graph
+   * Creates a branch of this graph, with a new id unless one is given
    */
-  branch(name: string, description?: string, branchPoint?: number | null): Graph {
+  branch(name: string, description?: string, branchPoint?: number | null, id?: string): Graph {
     return new Graph({
+      ...(id === undefined ? {} : { id }),
       name,
       description,
       parentGraphId: this.id,
@@ -377,6 +378,11 @@ export interface MergeGraphRequest {
    * applies nothing, it is well-defined even when `manualResolutions` is empty.
    */
   dryRun?: boolean;
+  /**
+   * With `dryRun`: wait first for the changes to the target that are running or
+   * waiting, a merge among them. Asked by a caller that lost a merge's answer.
+   */
+  afterWrites?: boolean;
   /**
    * The versions the caller's preview compared (`targetVersion` and
    * `sourceVersion` of its answer; `null` for a graph with no version yet).

@@ -21,9 +21,13 @@ const readers = new Map<string, Map<symbol, GraphUse>>();
 /** The graphs being removed for good, or removed since the process started. */
 const gone = new Set<string>();
 
+export function isGraphGone(graphId: string): boolean {
+  return gone.has(graphId);
+}
+
 /** Refuse a graph that is being, or has been, removed for good. */
 export function assertGraphNotGone(graphId: string): void {
-  if (gone.has(graphId)) throw new NotFoundError('Graph not found', 'Graph', graphId);
+  if (isGraphGone(graphId)) throw new NotFoundError('Graph not found', 'Graph', graphId);
 }
 
 /** Count a read of the whole graph from now until the function returned is called. */
