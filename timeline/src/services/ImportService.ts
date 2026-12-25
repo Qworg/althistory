@@ -44,6 +44,7 @@ import {
   ExportedRelationship,
   ExportedPressure,
   CrossGraphRef,
+  withCurrentPressures,
 } from './ExportService';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
@@ -150,6 +151,8 @@ export type ImportWarningCode =
   | 'PRESSURE_LEFT_OUT'
   | 'ARC_LEFT_OUT'
   | 'EXPORT_ADJUSTED'
+  /** The export could not read these records, so the file does not have them. */
+  | 'EXPORT_UNREADABLE'
   | 'REFERENCE_NOT_FOUND'
   | 'ALREADY_IN_GRAPH'
   | 'LIVE_STORE_NOT_REBUILT';
@@ -219,6 +222,24 @@ export interface ImportOptions {
   userId?: string;
 }
 
+/** What a plan does with each record of its document, counted: the preview's numbers and the result's. */
+function plannedCounts(plan: ImportPlan): Record<'created' | 'updated' | 'skipped', EntityCounts> {
+  const none = (): EntityCounts => ({ events: 0, arcs: 0, relationships: 0, pressures: 0 });
+  const counts = { created: none(), updated: none(), skipped: none() };
+  const planned = {
+    events: plan.events,
+    arcs: plan.arcs,
+    relationships: plan.links,
+    pressures: plan.pressures,
+  } as const;
+  for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
+    for (const { action } of planned[kind]) {
+      counts[action === 'skip' ? 'skipped' : action === 'overwrite' ? 'updated' : 'created'][kind]++;
+    }
+  }
+  return counts;
+}
+
 /** Pass on that a graph's version is damaged, where another failure to read it means it holds nothing yet. */
 function rethrowDamage(error: unknown): void {
   if (error instanceof DataCorruptionError) throw error;
@@ -242,7 +263,12 @@ export interface ImportResult {
   success: boolean;
   graphId: string;
   graphVersion: number;
+  /** Everything it wrote: `created` and `updated` together. */
   imported: EntityCounts;
+  /** Of `imported`: what the graph did not hold. */
+  created: EntityCounts;
+  /** Of `imported`: what replaced a record the graph held. */
+  updated: EntityCounts;
   skipped: EntityCounts;
   deleted: EntityCounts;
   errors: ImportError[];
@@ -793,8 +819,7 @@ export class ImportService {
 
     // Validate metadata
     this.validateMetadata(importData.metadata, errors, warnings);
-    for (const warning of adjustmentWarnings(importData.metadata))
-      warnings.push({ ...warning, code: 'EXPORT_ADJUSTED' });
+    warnings.push(...adjustmentWarnings(importData.metadata));
 
     // Validate data section
     if (!importData.data || typeof importData.data !== 'object') {
@@ -2172,10 +2197,19 @@ export class ImportService {
    * The graph an import is judged against. A record that cannot be read is left
    * out of it, and stays in the graph as it is unless the document brings it
    * anew. For a `replace` its id is there, so that it is taken out with the rest.
+   * Its pressures say what the app and an export of it say, so that the graph's
+   * own export is not taken for a change to them.
    */
   private async loadExistingGraph(graphId: string, mode?: ImportMode): Promise<ExistingGraphData> {
     const unreadable: UnreadableRecord[] = [];
-    const data = await this.graphRepository.checkout(graphId, undefined, { unreadable });
+    const stored = await this.graphRepository.checkout(graphId, undefined, { unreadable });
+    const data =
+      Object.keys(stored.pressures).length === 0
+        ? stored
+        : withCurrentPressures(
+            stored,
+            storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar) ?? undefined
+          );
     const entities = (kind: keyof ExistingGraphData, type: EntityType): StoredEntity[] => [
       ...this.toEntityList(data[kind]),
       ...unreadable
@@ -2568,18 +2602,11 @@ export class ImportService {
     };
     const { plan } = resolved;
     if (!plan) return preview;
-    const planned = {
-      events: plan.events,
-      arcs: plan.arcs,
-      relationships: plan.links,
-      pressures: plan.pressures,
-    } as const;
+    const counts = plannedCounts(plan);
+    preview.toCreate = counts.created;
+    preview.toUpdate = counts.updated;
+    preview.toSkip = counts.skipped;
     for (const kind of ['events', 'arcs', 'relationships', 'pressures'] as const) {
-      for (const { action } of planned[kind]) {
-        if (action === 'skip') preview.toSkip[kind]++;
-        else if (action === 'overwrite') preview.toUpdate[kind]++;
-        else preview.toCreate[kind]++;
-      }
       preview.toDelete[kind] = plan.deletes[kind].length;
     }
     return preview;
@@ -2916,6 +2943,8 @@ export class ImportService {
       graphId: options.graphId || '',
       graphVersion: 0,
       imported: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      created: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+      updated: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
       errors: [],
@@ -2936,6 +2965,7 @@ export class ImportService {
         return { ...emptyResult(), errors: resolved.errors, warnings: resolved.warnings };
       }
       const { plan, document } = resolved;
+      const { created, updated } = plannedCounts(plan);
       this.stopIfAsked(jobId);
 
       let targetGraphId = options.graphId;
@@ -2969,6 +2999,8 @@ export class ImportService {
         graphId: targetGraphId!,
         graphVersion: applied.graphVersion,
         imported: applied.imported,
+        created,
+        updated,
         skipped: applied.skipped,
         deleted: applied.deleted,
         warnings: [...resolved.warnings, ...(applied.warning ? [applied.warning] : [])],

@@ -295,8 +295,10 @@ filters would take one is not known.
 
 The export says so when it is made: in the app under the download, on the CLI's
 stderr (and as `adjustments` in its answer), and as `summary.adjustments` of an
-export job. An import of the document names each entry in its warnings
-(`EXPORT_ADJUSTED`), and the originals are not imported: keep the file, which is
+export job. `POST /api/export/count` and a job's `summary.counts` have an
+`unreadable` too, when there are any. An import of the document names each entry in its warnings:
+`EXPORT_UNREADABLE` for a record that could not be read, `EXPORT_ADJUSTED` for
+every other. The originals of those are not imported: keep the file, which is
 the only place that has them, or correct the graph and export it again.
 `GET /api/temporal/constraints` names the same records in the graph itself.
 
@@ -340,6 +342,7 @@ auth and graph scoping. Query parameters:
 
 | Parameter | Values | Default | Meaning |
 | --- | --- | --- | --- |
+| `format` | `json` \| `readable` \| `html` | `json` | The file to make. `json` is the document described here; the others are [for reading](#a-document-to-read). |
 | `scope` | `full` \| `filtered` | `full` | `filtered` applies `filters` and records them in `metadata.filters`. |
 | `filters` | filter object | — | **Required** for `filtered`, **rejected** for `full`. A `timeRange` bound that is a day, a month or a year alone is the whole of it, at either end. |
 | `version` | number | head | Export a committed version instead of the current graph. |
@@ -365,6 +368,9 @@ parent must be in the document), and the pressures that name an arc it holds, or
 that name no arc and rest on an event it holds, each naming only the arcs and
 events the document holds.
 
+`POST /api/export/count` takes the same body and answers how many `events`,
+`arcs`, `relationships` and `pressures` the file would hold, without making it.
+
 A graph above the server's entity threshold (10 000 by default) is exported
 as an **async job**: the route answers `202` with a job id instead of the
 document. Poll `GET /api/export/jobs/:id`, then download
@@ -375,7 +381,9 @@ From the CLI:
 ```bash
 althistory export <graph-id> --format json          # the document above
 althistory export <graph-id> -o export.json         # the same, to a file
-althistory export <graph-id> --format markdown      # LLM-friendly context
+althistory export <graph-id> --format markdown      # tables with ids, for a model or a script
+althistory export <graph-id> --format readable      # a document to read, as Markdown
+althistory export <graph-id> --format html          # the same, as a page to print
 althistory export <graph-id> --format dot           # Graphviz
 althistory export <graph-id> --format graphml       # GraphML for graph tools
 ```
@@ -390,6 +398,25 @@ and in direct mode the CLI builds it with the server's own code
 it), so the two differ only in `exportedAt`. Both render the other formats
 from that document. A graph that does not exist is refused with exit code `4`
 in either mode.
+
+### A document to read
+
+`format` `readable` (Markdown, `.md`) and `html` (a page that prints well)
+write the graph for people: its arcs as sections, one inside another, each
+event with its date (in the graph's own calendar, if it has one) and what
+caused it and what it led to, then its pressures and its sources. It has no
+ids, and text that Markdown or HTML would read as markup is escaped. An event
+in several arcs is told under the first, and the others name it and say where.
+It is not a backup: it says less than the JSON, and cannot be imported.
+
+A filtered document says which part of the graph it is. One of a graph whose
+records an export has to settle says how many it changed or left out, and one
+of a graph with records that could not be read says so first.
+
+`POST /api/export/sync` answers `{ format, content, adjustments? }` for these,
+`GET /api/export` and a job's download the file itself. `includeProvenance`
+and `embedReferences` are for `json` alone, and are a `400` with another
+format.
 
 ## Importing
 

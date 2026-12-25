@@ -36,93 +36,40 @@ describe('ConflictResolutionRow', () => {
   })
 
   describe('Rendering', () => {
-    it('should display error severity with correct styling', () => {
+    it('names the record and says what differs, without ids, codes or JSON (#185)', () => {
       render(
         <ConflictResolutionRow
-          conflict={errorConflict}
+          conflict={{
+            ...errorConflict,
+            existingEntity: { id: 'event-1', description: 'New event', actor: 'Ada', timestamp: '1843-01-01T00:00:00.000Z', created_at: 'x' },
+            incomingEntity: { id: 'event-1', description: 'New event', actor: 'Babbage', timestamp: '1843-01-01T00:00:00Z' },
+          }}
           resolution={undefined}
           onResolve={mockOnResolve}
         />
       )
-
-      const severityBadge = screen.getByText('error')
-      expect(severityBadge).toHaveClass('bg-red-100')
-      expect(severityBadge).toHaveClass('text-red-800')
+      const row = screen.getByRole('group', { name: 'New event' })
+      expect(row).toHaveTextContent('The graph has this event already, and it differs from the file’s.')
+      expect(row).toHaveTextContent('Actor: “Ada” in the graph, “Babbage” in the file')
+      expect(row).not.toHaveTextContent(/event-1|duplicate-id|error|Date:|[{}]/)
     })
 
-    it('should display warning severity with correct styling', () => {
+    it('names the arc an event would fall outside of, and does not compare the event with it (#185)', () => {
       render(
         <ConflictResolutionRow
-          conflict={warningConflict}
+          conflict={{
+            ...errorConflict,
+            type: 'temporal-violation',
+            existingEntity: { id: 'arc-1', name: 'The Engine Age', description: 'An age' },
+            message: 'Temporal violation: event "event-1" timestamp falls outside assigned arc "arc-1" boundaries',
+          }}
           resolution={undefined}
           onResolve={mockOnResolve}
         />
       )
-
-      const severityBadge = screen.getByText('warning')
-      expect(severityBadge).toHaveClass('bg-yellow-100')
-      expect(severityBadge).toHaveClass('text-yellow-800')
-    })
-
-    it('should display entity type badge', () => {
-      render(
-        <ConflictResolutionRow
-          conflict={errorConflict}
-          resolution={undefined}
-          onResolve={mockOnResolve}
-        />
-      )
-
-      expect(screen.getByText('event')).toBeInTheDocument()
-    })
-
-    it('should display conflict type badge', () => {
-      render(
-        <ConflictResolutionRow
-          conflict={errorConflict}
-          resolution={undefined}
-          onResolve={mockOnResolve}
-        />
-      )
-
-      expect(screen.getByText('duplicate-id')).toBeInTheDocument()
-    })
-
-    it('should display entity ID', () => {
-      render(
-        <ConflictResolutionRow
-          conflict={errorConflict}
-          resolution={undefined}
-          onResolve={mockOnResolve}
-        />
-      )
-
-      expect(screen.getByText('event-1')).toBeInTheDocument()
-    })
-
-    it('should display conflict message', () => {
-      render(
-        <ConflictResolutionRow
-          conflict={errorConflict}
-          resolution={undefined}
-          onResolve={mockOnResolve}
-        />
-      )
-
-      expect(screen.getByText('Event with this ID already exists')).toBeInTheDocument()
-    })
-
-    it('should show entity comparison when existingEntity is present', () => {
-      render(
-        <ConflictResolutionRow
-          conflict={errorConflict}
-          resolution={undefined}
-          onResolve={mockOnResolve}
-        />
-      )
-
-      expect(screen.getByText('Existing')).toBeInTheDocument()
-      expect(screen.getByText('Incoming')).toBeInTheDocument()
+      const row = screen.getByRole('group', { name: 'New event' })
+      expect(row).toHaveTextContent('It is dated outside the arc it is in, “The Engine Age”.')
+      expect(row).not.toHaveTextContent(/in the graph|arc-1/)
     })
 
     it('should not show entity comparison when existingEntity is absent', () => {
@@ -134,7 +81,8 @@ describe('ConflictResolutionRow', () => {
         />
       )
 
-      expect(screen.queryByText('Existing')).not.toBeInTheDocument()
+      expect(screen.getByRole('group', { name: 'Test Arc' })).toHaveTextContent('Arc dates may overlap')
+      expect(screen.queryByText(/in the graph/)).not.toBeInTheDocument()
     })
 
     it('should show suggested resolution', () => {

@@ -12,6 +12,7 @@ import {
   formatHistoricalEnd,
   isoOfAxisTime,
   parseWorldText,
+  rangeBound,
   readDateEntry,
   readWorldTimestamp,
   unreadDateReason,
@@ -41,6 +42,38 @@ function readsBackAsWritten(position: number, at: DatePrecision, side: DateBound
     expect(time).toBeGreaterThanOrEqual(position)
   }
 }
+
+describe('a bound of a range', () => {
+  it('is the moment the typed date names, on its side of what it names, with or without a world', () => {
+    fc.assert(
+      fc.property(arb.instant, precision, edge, fc.option(warb.calendarSet, { nil: null }), (date, at, side, world) => {
+        fc.pre(Math.abs(date.getTime()) < arb.MAX_TIME - 4e10)
+        const text = formatDateEntry(date, at, world, side)
+        const typed = readDateEntry(text, world, side)
+        const bound = rangeBound(typed.ok ? typed.iso : '', side, world)
+        // The instant the form sends is itself, at either edge.
+        expect(typed.ok && isoOfAxisTime(typed.time)).toBe(bound.toISOString())
+      }),
+      arb.runs(200)
+    )
+  })
+
+  it('without a time is the whole of its day, month or year', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 9998 }), fc.integer({ min: 1, max: 12 }), (year, month) => {
+        const pad = (value: number, width: number) => String(value).padStart(width, '0')
+        for (const [text, next] of [
+          [pad(year, 4), `${pad(year + 1, 4)}-01`],
+          [`${pad(year, 4)}-${pad(month, 2)}`, month === 12 ? `${pad(year + 1, 4)}-01` : `${pad(year, 4)}-${pad(month + 1, 2)}`],
+        ] as const) {
+          expect(rangeBound(text, 'start').toISOString()).toBe(`${text.length === 4 ? `${text}-01` : text}-01T00:00:00.000Z`)
+          expect(rangeBound(text, 'end').getTime() + 1).toBe(Date.parse(`${next}-01T00:00:00.000Z`))
+        }
+      }),
+      arb.runs(300)
+    )
+  })
+})
 
 describe('a typed date without a world', () => {
   it('reads back as written, at its precision, on the right side of the instant', () => {

@@ -15,25 +15,12 @@ import {
   dateCalendarOf,
   instantOfAxisTime,
   isoDatePart,
-  parseIsoInstant,
-  readWorldTimestamp,
+  rangeBound,
   toAxisTime,
-  toInstant,
   worldPeriod,
 } from '@althistory/calendar';
 
-/**
- * The moment a bound names, or an Invalid Date when it names none. Text is ISO
- * 8601, or in a graph with world calendars (`calendar`) a date in the world's
- * notation, where an ISO month or year is no period and names nothing.
- * Year-first text that is not ISO ("312"), and prose, name none either.
- */
-export function rangeBound(value: unknown, edge: 'start' | 'end', calendar?: WorldCalendarSet | null): Date {
-  if (typeof value !== 'string') return toInstant(value);
-  if (!calendar && !parseIsoInstant(value.trim())) return new Date(NaN);
-  const read = readWorldTimestamp(calendar, value, edge);
-  return read ? (instantOfAxisTime(read.time) ?? new Date(NaN)) : new Date(NaN);
-}
+export { rangeBound };
 
 /**
  * The first moment after a range that ends at `end`, for measuring it: past

@@ -149,74 +149,106 @@ const COUNT_WORDS: ReadonlyArray<[AdjustmentCount, one: string, many: string]> =
   ['pressuresLeftOut', 'pressure left out', 'pressures left out'],
 ];
 
-/** How many records the graph has that the export could not read, and so could not keep either. */
-export const unreadableCount = (counts: ExportAdjustments['counts']): number =>
-  typeof counts.unreadable === 'number' && counts.unreadable > 0 ? counts.unreadable : 0;
+/** Whether an entry of a document's `leftOut` is of a record nobody could read, and so nobody has. */
+export const isUnreadableEntry = (entry: unknown): entry is Record<string, unknown> & { record: null } =>
+  isRecord(entry) && entry.record === null;
 
 /** What an export changed or left out so that it can be imported, a line each: "2 arcs moved to the top level". */
 export function describeCounts(counts: ExportAdjustments['counts']): string[] {
   return COUNT_WORDS.flatMap(([name, one, many]) => {
     const count = counts[name];
-    return typeof count === 'number' && count > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
+    return Number.isInteger(count) && count! > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
   });
 }
 
 const isCounts = (value: unknown): value is ExportAdjustments['counts'] => isRecord(value);
 
-/** The counts of the adjustments a document records, if it records any. The document may be anyone's. */
+/**
+ * The counts of the adjustments a document records, if it records any. The
+ * document may be anyone's: how many records could not be read is what its
+ * list says, not its number.
+ */
 export function adjustmentCounts(document: unknown): ExportAdjustments['counts'] | undefined {
   const adjustments = isRecord(document) && isRecord(document.metadata) ? document.metadata.adjustments : undefined;
-  const counts = isRecord(adjustments) ? adjustments.counts : undefined;
-  return isCounts(counts) && (describeCounts(counts).length > 0 || unreadableCount(counts) > 0) ? counts : undefined;
+  if (!isRecord(adjustments)) return undefined;
+  const { unreadable: _said, ...counts } = isCounts(adjustments.counts) ? adjustments.counts : {};
+  const unreadable = Array.isArray(adjustments.leftOut) ? adjustments.leftOut.filter(isUnreadableEntry).length : 0;
+  if (describeCounts(counts).length === 0 && unreadable === 0) return undefined;
+  return { ...counts, ...(unreadable > 0 ? { unreadable } : {}) };
 }
 
 /** Entries of a document's adjustments an import names one by one. */
 const MAX_NAMED = 100;
 
-/** What an import of a document says of its adjustments: that the file alone has the originals, then each record. */
-export function adjustmentWarnings(metadata: unknown): Array<{ path: string; message: string }> {
+/** `EXPORT_UNREADABLE` of what the export could not read, which no file has; `EXPORT_ADJUSTED` of the rest. */
+export interface AdjustmentWarning {
+  path: string;
+  message: string;
+  code: 'EXPORT_ADJUSTED' | 'EXPORT_UNREADABLE';
+}
+
+/**
+ * What an import of a document says of its adjustments: what is lost, that the
+ * file alone has the other originals, then each record, the lost ones first.
+ */
+export function adjustmentWarnings(metadata: unknown): AdjustmentWarning[] {
   const adjustments = isRecord(metadata) ? metadata.adjustments : undefined;
   if (!isRecord(adjustments)) return [];
   const path = '$.metadata.adjustments';
   const entries = (['changed', 'leftOut'] as const).flatMap((list) => {
     const records = adjustments[list];
-    return (Array.isArray(records) ? records : []).flatMap((record: unknown, index) => {
+    return (Array.isArray(records) ? records : []).flatMap((record: unknown, index): AdjustmentWarning[] => {
       if (!isRecord(record)) return [];
       const reasons = Array.isArray(record.reasons) ? record.reasons.filter(isText) : [];
       const what = `${String(record.type)} "${String(record.id)}"`;
       const said = list === 'changed' ? `The export changed ${what}` : `The export left out ${what}`;
       return [
-        { path: `${path}.${list}[${index}]`, message: reasons.length > 0 ? `${said}: ${reasons.join('; ')}` : said },
+        {
+          path: `${path}.${list}[${index}]`,
+          message: reasons.length > 0 ? `${said}: ${reasons.join('; ')}` : said,
+          code: list === 'leftOut' && isUnreadableEntry(record) ? 'EXPORT_UNREADABLE' : 'EXPORT_ADJUSTED',
+        },
       ];
     });
   });
   if (entries.length === 0) return [];
   const more = entries.length - MAX_NAMED;
-  const unreadable = isCounts(adjustments.counts) ? Math.min(unreadableCount(adjustments.counts), entries.length) : 0;
-  const settled = entries.length - unreadable;
+  const lost = entries.filter(({ code }) => code === 'EXPORT_UNREADABLE');
+  const kept = entries.filter(({ code }) => code === 'EXPORT_ADJUSTED');
   return [
-    ...(unreadable > 0
+    ...(lost.length > 0
       ? [
           {
             path,
+            code: 'EXPORT_UNREADABLE' as const,
             message:
-              `The export could not read ${unreadable} of the records of the graph this file came from, so the file ` +
+              `The export could not read ${lost.length} of the records of the graph this file came from, so the file ` +
               'does not have them. Look for them in an older export or a backup',
           },
         ]
       : []),
-    ...(settled > 0
+    ...(kept.length > 0
       ? [
           {
             path,
+            code: 'EXPORT_ADJUSTED' as const,
             message:
               'The graph this file came from broke rules an import checks, so the export changed or left out ' +
-              `${settled} of its records. Keep the file: their originals are only in its metadata.adjustments`,
+              `${kept.length} of its records. Keep the file: their originals are only in its metadata.adjustments`,
           },
         ]
       : []),
-    ...entries.slice(0, MAX_NAMED),
-    ...(more > 0 ? [{ path, message: `And ${more} more, listed in the file's metadata.adjustments` }] : []),
+    ...[...lost, ...kept].slice(0, MAX_NAMED),
+    ...(more > 0
+      ? [
+          {
+            path,
+            // The lost ones come first: with any of the others there, those are what is cut off.
+            code: kept.length > 0 ? ('EXPORT_ADJUSTED' as const) : ('EXPORT_UNREADABLE' as const),
+            message: `And ${more} more, listed in the file's metadata.adjustments`,
+          },
+        ]
+      : []),
   ];
 }
 

@@ -117,6 +117,9 @@ what an earlier one held and what differs from now, and branches from it or
 restores it. A deleted graph stays under *Deleted* in the Graph Manager until
 you restore it or delete it permanently (with its backups and exports).
 
+*Graph › Export* writes the graph as a file another althistory can import
+(.json), or as something to read: a document (.md) or a page to print (.html).
+
 Two more items of the **Graph** menu help when a history is thin:
 
 - **Generate…** drafts a new history from an idea, a branch from an event, or
@@ -144,7 +147,7 @@ in the app and the API ([`api-integration.md`](api-integration.md#checking-a-his
 ./bin/althistory ingest url "https://en.wikipedia.org/wiki/Analytical_engine" -g <graphId>
 # With the app running that only stages it; write it with:
 ./bin/althistory ingest approve <jobId> -g <graphId>
-./bin/althistory export <graphId> --format markdown
+./bin/althistory export <graphId> --format readable   # or json, html, ...
 ./bin/althistory mcp          # stdio MCP server for Claude, Cursor and others
 ```
 

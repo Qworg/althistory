@@ -5,7 +5,10 @@
  */
 
 import { ImportConflict, ConflictResolution } from '@/types'
+import { countNoun } from '@/components/branch/branchUi'
 import { ConflictResolutionRow } from './ConflictResolutionRow'
+
+const plain = (count: number) => count.toLocaleString('en-US')
 
 export interface ImportConflictStepProps {
   conflicts: ImportConflict[]
@@ -45,7 +48,8 @@ export function ImportConflictStep({
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">Resolve Conflicts</h3>
         <p className="mt-1 text-sm text-ink-muted">
-          {conflicts.length} conflict(s) found. Resolve errors to continue.
+          {countNoun(conflicts.length, 'record')} in the file {conflicts.length === 1 ? 'clashes' : 'clash'} with the graph. Skip
+          keeps the graph’s version, Overwrite takes the file’s, Rename keeps both.
         </p>
       </div>
 
@@ -54,7 +58,7 @@ export function ImportConflictStep({
         <div className="flex items-center justify-between mb-2">
           <span className="text-sm font-medium text-ink-secondary">Resolution Progress</span>
           <span className="text-sm text-ink-muted">
-            {resolvedCount} / {conflicts.length} resolved
+            {plain(resolvedCount)} / {plain(conflicts.length)} resolved
           </span>
         </div>
         <div className="w-full bg-line rounded-full h-2">
@@ -66,34 +70,37 @@ export function ImportConflictStep({
           />
         </div>
         {!allErrorsResolved && errorConflicts.length > 0 && (
-          <p className="mt-2 text-xs text-red-600">
-            {errorConflicts.length - errorResolvedCount} error(s) still need resolution
+          <p className="mt-2 text-xs text-ink-secondary">
+            {plain(errorConflicts.length - errorResolvedCount)} still to choose
           </p>
         )}
       </div>
 
       {/* Bulk Actions */}
-      <div className="flex items-center justify-between bg-subtle rounded-lg p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-subtle rounded-lg p-3">
         <span className="text-sm text-ink-secondary">Apply to all conflicts:</span>
         <div className="flex space-x-2">
           <button
             type="button"
             onClick={() => onResolveAll('skip')}
-            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors"
+            disabled={isLoading}
+            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Skip All
           </button>
           <button
             type="button"
             onClick={() => onResolveAll('overwrite')}
-            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors"
+            disabled={isLoading}
+            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Overwrite All
           </button>
           <button
             type="button"
             onClick={() => onResolveAll('rename')}
-            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors"
+            disabled={isLoading}
+            className="px-3 py-1 text-sm bg-subtle text-ink-secondary hover:bg-line rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Rename All
           </button>
@@ -103,8 +110,8 @@ export function ImportConflictStep({
       {/* Error Conflicts */}
       {errorConflicts.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-red-800 mb-2">
-            Errors ({errorConflicts.length}) - Must Resolve
+          <h4 className="text-sm font-medium text-ink mb-2">
+            Needs a choice ({plain(errorConflicts.length)})
           </h4>
           <div className="space-y-3 max-h-64 overflow-y-auto">
             {errorConflicts.map((conflict) => (
@@ -113,6 +120,7 @@ export function ImportConflictStep({
                 conflict={conflict}
                 resolution={resolutions[conflict.id]}
                 onResolve={(resolution) => onResolve(conflict.id, resolution)}
+                disabled={isLoading}
               />
             ))}
           </div>
@@ -122,8 +130,8 @@ export function ImportConflictStep({
       {/* Warning Conflicts */}
       {warningConflicts.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium text-yellow-800 mb-2">
-            Warnings ({warningConflicts.length}) - Optional
+          <h4 className="text-sm font-medium text-ink mb-2">
+            Optional ({plain(warningConflicts.length)})
           </h4>
           <div className="space-y-3 max-h-64 overflow-y-auto">
             {warningConflicts.map((conflict) => (
@@ -132,6 +140,7 @@ export function ImportConflictStep({
                 conflict={conflict}
                 resolution={resolutions[conflict.id]}
                 onResolve={(resolution) => onResolve(conflict.id, resolution)}
+                disabled={isLoading}
               />
             ))}
           </div>
