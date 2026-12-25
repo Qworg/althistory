@@ -296,6 +296,8 @@ export interface EventPage {
 export interface EventPageQuery extends ServerEventFilter {
     limit: number
     offset: number
+    /** A sample in place of a page: `limit` of what matches, taken evenly from all of it (with `offset` 0). */
+    spread?: true
     /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
     startTime?: string
     endTime?: string
@@ -303,6 +305,18 @@ export interface EventPageQuery extends ServerEventFilter {
 
 /** A list parameter as the routes read it: `actor=a&actor=b`, not axios's `actor[]=a`. */
 const REPEATED_PARAMS = { indexes: null } as const
+
+/**
+ * How many events each stretch of a history holds (`GET /events/stats/periods`):
+ * the periods that hold any, oldest first, all of one length, laid end to end
+ * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
+ */
+export interface EventPeriods {
+    total: number
+    first: string | null
+    last: string | null
+    periods: Array<{ start: string; end: string; count: number }>
+}
 
 /** A name the graph's events give as actor or target (`GET /events/stats/actors`). */
 export interface ActorSummary {
@@ -731,6 +745,25 @@ class APIClient {
                 return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
                 // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How the events a filter matches lie in time, counted by the server over the whole graph. */
+        getPeriods: async (
+            query: ServerEventFilter & { periods: number },
+            options?: GraphScope & { signal?: AbortSignal }
+        ): Promise<EventPeriods> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: EventPeriods }> = await this.client.get('/events/stats/periods', {
+                    params: query,
+                    paramsSerializer: REPEATED_PARAMS,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                return response.data.data
+            } catch (error) {
                 if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }

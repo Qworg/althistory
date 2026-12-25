@@ -899,16 +899,25 @@ describe('TimelineView direct-manipulation handlers', () => {
           const event = drawn('e1')
           void currentTimelineProps().onEventDrag?.(event, new Date(toInstant(event.timestamp).getTime() + days * 86_400_000))
         })
-      const slow = (ms: number) => async (update: { id: string; data: object }) => {
-        await new Promise((resolve) => setTimeout(resolve, ms))
+      // The writes are answered when the test says so, however long the presses take on a busy machine.
+      let answer: () => void = () => {}
+      let answers: Promise<void> = Promise.resolve()
+      const answered = () => act(async () => answer())
+      const held = async (update: { id: string; data: object }) => {
+        await answers
         return keep(update)
+      }
+      const refused = (message: string) => async () => {
+        await answers
+        throw new Error(message)
       }
       const written = () => mocks.updateEvent.mock.calls.map(([{ data }]) => (data as { timestamp: string }).timestamp)
       const start = { ...events[0]!, timestamp: day(1) }
       beforeEach(() => {
         vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [start, ...events.slice(1)], isLoading: false, error: null }))
         // The answer is not in what was read until it is read again.
-        mocks.updateEvent.mockImplementation(slow(60))
+        answers = new Promise((resolve) => (answer = resolve))
+        mocks.updateEvent.mockImplementation(held)
       })
 
       it('starts each where the last put the mark, and undoes them as one', async () => {
@@ -916,6 +925,7 @@ describe('TimelineView direct-manipulation handlers', () => {
         for (let i = 0; i < 3; i++) await press(1)
         expect(drawn('e1').timestamp).toBe(day(4))
         expect(written()).toEqual([day(2)])
+        await answered()
         expect(await screen.findByText(/^Moved "Battle of Hastings" to .*4/)).toBeInTheDocument()
         expect(written()).toEqual([day(2), day(4)])
         mocks.updateEvent.mockClear()
@@ -927,11 +937,13 @@ describe('TimelineView direct-manipulation handlers', () => {
 
       it('takes an undo pressed before the save for one of these moves', async () => {
         renderView()
+        mocks.updateEvent.mockImplementationOnce(keep)
         await act(async () => void (await currentTimelineProps().onEventDrag?.(events[1]!, new Date('1066-12-20T00:00:00.000Z'))))
         mocks.updateEvent.mockClear()
         await press(1)
         await press(1)
         await ctrlZ()
+        await answered()
         await waitFor(() => expect(written()).toEqual([day(2), day(3), day(1)]))
         expect(await screen.findByText(/^Undone: moved "Battle of Hastings"/)).toBeInTheDocument()
         // The move before it is still there to undo.
@@ -940,14 +952,13 @@ describe('TimelineView direct-manipulation handlers', () => {
 
       it('does not take back the change before when the moves were not saved', async () => {
         renderView()
+        mocks.updateEvent.mockImplementationOnce(keep)
         await act(async () => void (await currentTimelineProps().onEventDrag?.(events[1]!, new Date('1066-12-20T00:00:00.000Z'))))
         mocks.updateEvent.mockClear()
-        mocks.updateEvent.mockImplementation(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 60))
-          throw new Error('server exploded')
-        })
+        mocks.updateEvent.mockImplementation(refused('server exploded'))
         await press(1)
         await ctrlZ()
+        await answered()
         expect(await screen.findByText(/Failed to move "Battle of Hastings": server exploded/)).toBeInTheDocument()
         await waitFor(() => expect(drawn('e1').timestamp).toBe(day(1)))
         expect(mocks.updateEvent).toHaveBeenCalledTimes(1)
@@ -958,6 +969,7 @@ describe('TimelineView direct-manipulation handlers', () => {
         await press(1)
         await press(-1)
         expect(drawn('e1').timestamp).toBe(day(1))
+        await answered()
         await waitFor(() => expect(written()).toEqual([day(2), day(1)]))
         await waitFor(() => expect(screen.queryByRole('button', { name: /^Undo/ })).not.toBeInTheDocument())
       })
@@ -966,14 +978,12 @@ describe('TimelineView direct-manipulation handlers', () => {
         const dated = { ...start, metadata: { datePrecision: 'year', arcId: 'a1' } }
         vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [dated, ...events.slice(1)], isLoading: false, error: null }))
         // The first write fails: the one after it must still say that only a year is no longer known.
-        mocks.updateEvent.mockImplementationOnce(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 60))
-          throw new Error('no')
-        })
+        mocks.updateEvent.mockImplementationOnce(refused('no'))
         renderView()
         await press(1)
         await press(1)
         expect(drawn('e1').metadata).toEqual({ arcId: 'a1' })
+        await answered()
         await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalledTimes(2))
         expect(mocks.updateEvent.mock.calls[1]![0]).toMatchObject({ data: { timestamp: day(3) }, metadataPatch: { datePrecision: undefined } })
         await screen.findByText(/^Moved/)
@@ -987,13 +997,14 @@ describe('TimelineView direct-manipulation handlers', () => {
         vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [{ ...start, timestamp: '1066-12-30T00:00:00.000Z' }], isLoading: false, error: null }))
         renderView()
         for (let i = 0; i < 8; i++) await press(1)
+        expect(drawn('e1').timestamp).toBe('1067-01-01T00:00:00.000Z')
+        await answered()
         await waitFor(() => expect(written()).toEqual(['1066-12-31T00:00:00.000Z', '1067-01-01T00:00:00.000Z']))
         expect(useGlobalStore.getState().errors).toHaveLength(1)
-        expect(drawn('e1').timestamp).toBe('1067-01-01T00:00:00.000Z')
       })
 
       it('does the same for an arc', async () => {
-        mocks.updateArc.mockImplementation(slow(60))
+        mocks.updateArc.mockImplementation(held)
         renderView()
         const grow = (days: number) =>
           act(async () => {
@@ -1002,6 +1013,7 @@ describe('TimelineView direct-manipulation handlers', () => {
           })
         for (let i = 0; i < 3; i++) await grow(1)
         expect(drawnArc('a1').end_time).toBe('1067-01-04T00:00:00.000Z')
+        await answered()
         await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(2))
         await screen.findByText(/^Resized/)
         await ctrlZ()
@@ -1015,6 +1027,7 @@ describe('TimelineView direct-manipulation handlers', () => {
         await press(1)
         await press(1)
         act(() => setTabGraphId('g2'))
+        await answered()
         await waitFor(() => expect(written()).toEqual([day(2), day(3)]))
         expect(mocks.updateEvent.mock.calls.map(([{ graphId }]) => graphId)).toEqual(['g1', 'g1'])
       })

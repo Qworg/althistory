@@ -79,6 +79,11 @@ export const queryKeys = {
       filter
         ? ([...queryKeys.events.all, 'window', graphPart(graphId), stretch, filter] as const)
         : ([...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const),
+    /** How many events each stretch of a history holds, over the whole of it or a stretch, under the filter, if any (#171). */
+    periods: (graphId: GraphKey, stretch: string | null, filter?: string | null) =>
+      [...queryKeys.events.all, 'periods', graphPart(graphId), stretch ?? 'whole', filter ?? null] as const,
+    /** The first of a graph's events that hold a text, for the search field's suggestions (#171). */
+    suggestions: (graphId: GraphKey, q: string) => [...queryKeys.events.all, 'suggestions', graphPart(graphId), q] as const,
     /** The names of a graph's events, the most involved first (`GET /events/stats/actors`, #106). */
     actors: (graphId: GraphKey, q?: string) => [...queryKeys.events.all, 'actors', graphPart(graphId), q ?? ''] as const,
     /** One actor's events, oldest first, a page each, under the filters given (#106). */
@@ -230,7 +235,7 @@ function windowWith(
   const events = [...window.events.filter((e) => e.id !== id), ...(joins && after ? [after] : [])]
   const loadedShift = (joins && inView(after) ? 1 : 0) - (inView(heldCopy) ? 1 : 0)
   const inViewNow = window.inView && { total: window.inView.total + shift, loaded: window.inView.loaded + loadedShift }
-  return { events, inView: inViewNow }
+  return { ...window, events, inView: inViewNow }
 }
 
 /**

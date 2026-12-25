@@ -6,13 +6,14 @@ import { useBaselineGhost } from './useBaselineGhost'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { apiClient } from '@/services/api'
 import type { Event, Graph } from '@/types'
+import { toInstant } from '@althistory/calendar'
 
 vi.mock('@/hooks/useGraphs', () => ({
   useActiveGraphId: vi.fn(),
   useGraph: vi.fn(),
 }))
 vi.mock('@/services/api', () => ({
-  apiClient: { events: { getAll: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
+  apiClient: { events: { getAll: vi.fn(), getPeriods: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
 }))
 
 function graph(id: string, name: string, parentGraphId?: string): Graph {
@@ -79,6 +80,8 @@ describe('useBaselineGhost', () => {
       divergence: new Date('1860-07-12T00:00:00Z'),
       // The event the point of divergence names: the timeline protects its label.
       divergenceEventId: 'ban',
+      counts: null,
+      partial: null,
     })
   })
 
@@ -154,5 +157,44 @@ describe('useBaselineGhost', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(apiClient.events.getAll).not.toHaveBeenCalled()
     expect(result.current).toMatchObject({ branch: null, baseline: null, ghost: undefined, pointOfDivergence: null })
+  })
+
+  it('finds no divergence in events of a large branch that are only not loaded, and counts a large baseline (#171)', async () => {
+    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+    const history = Array.from({ length: 3000 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
+    vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
+    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: history, unreadable: [] })
+    const counts = { total: 3000, first: history[0]!.timestamp, last: history[2999]!.timestamp, periods: [] }
+    vi.mocked(apiClient.events.getPeriods).mockResolvedValue(counts)
+    vi.mocked(useGraph).mockImplementation(
+      (id) => ({ data: id === 'clerks' ? { ...graphs.clerks!, branchPoint: 4 } : id ? graphs[id] : undefined }) as ReturnType<typeof useGraph>
+    )
+    const loadedUntil = toInstant(history[999]!.timestamp)
+    // The first page, and every tenth of the rest.
+    const loaded = history.filter((_, i) => i < 1000 || i % 10 === 0)
+    const { result, rerender } = renderHook(({ events }) => useBaselineGhost(events, { loadedUntil, filter: null }), {
+      wrapper,
+      initialProps: { events: loaded },
+    })
+    await waitFor(() => expect(result.current.ghost?.counts).toEqual(counts))
+    expect(vi.mocked(apiClient.events.getPeriods).mock.calls[0]![1]).toMatchObject({ graphId: 'engine' })
+    await waitFor(() => expect(result.current.ghost?.partial?.start).toHaveLength(3000))
+    expect(result.current.pointOfDivergence).toBeNull()
+
+    // One taken out of what is loaded whole is a change.
+    rerender({ events: loaded.filter((e) => e.id !== 'h400') })
+    await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h400'))
+  })
+
+  it('compares no further than a large baseline’s first page when the version it started from cannot be read (#171)', async () => {
+    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+    const history = Array.from({ length: 1500 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
+    vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
+    vi.mocked(apiClient.events.getPeriods).mockResolvedValue({ total: 1500, first: null, last: null, periods: [] })
+    const { result, rerender } = renderHook(({ events }) => useBaselineGhost(events), { wrapper, initialProps: { events: history } })
+    await waitFor(() => expect(result.current.ghost?.partial).toEqual({ start: null, until: toInstant(history[999]!.timestamp) }))
+    expect(result.current.pointOfDivergence).toBeNull()
+    rerender({ events: [...history.slice(0, 500), ...history.slice(501)] })
+    await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h500'))
   })
 })

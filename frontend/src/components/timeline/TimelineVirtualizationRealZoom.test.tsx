@@ -134,7 +134,7 @@ describe('windowing through the real zoom path', () => {
   })
 
   it('does not reduce a fully-visible dataset, and culls as marks leave the viewport', () => {
-    const eventCount = 400
+    const eventCount = 240
     render(<Timeline events={uniformEvents(eventCount, 4)} arcs={[]} width={800} height={400} />)
 
     // At fit-to-view every mark really is on screen, so every mark mounts.
@@ -171,7 +171,10 @@ describe('windowing through the real zoom path', () => {
       makeEvent('recent-e', '2024-01-05T00:00:00Z')
     ]
     render(<Timeline events={[...cluster, ...recent]} arcs={[]} width={800} height={400} />)
-    expect(renderedEventCount()).toBe(2005)
+    // Two thousand and five in view: a bar for each stretch that holds some, and no marks.
+    const bars = [...document.querySelectorAll('[data-timeline-period]')].map((bar) => bar.getAttribute('aria-label'))
+    expect(renderedEventCount()).toBe(0)
+    expect(bars.map((label) => Number(/: ([\d,]+) event/.exec(label!)![1]!.replace(',', '')))).toEqual([2000, 5])
 
     // Zoom on the sparse end, anchored on the right edge of the plot (the
     // extent's end), which the wheel keeps in place: the 2024 marks stay in view.

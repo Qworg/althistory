@@ -210,4 +210,52 @@ describe('FilterPanelContainer', () => {
     )
     getActors.mockRestore()
   })
+
+  describe('the events a search finds (#171)', () => {
+    const type = (text: string) => {
+      const field = screen.getByRole('combobox')
+      fireEvent.focus(field)
+      fireEvent.change(field, { target: { value: text } })
+      return field
+    }
+    beforeEach(() => useGlobalStore.setState({ selectedEvents: [], selectedArcs: ['a1'] }))
+
+    it('past a thousand, are the server’s: dated, with how many there are, one opened from the keyboard though it is not loaded', async () => {
+      const firstPage = Array.from({ length: 1000 }, (_, i) => ({ ...events[0]!, id: `p${i}` }))
+      vi.mocked(useEvents).mockReturnValue(eventsResult({ data: firstPage, isLoading: false, error: null }))
+      const loans = ['1492', '1777'].map((year) => ({
+        ...events[0]!, id: `loan-${year}`, actor: 'Bank of Lune', target: 'House of Arden', description: 'A loan is made', timestamp: `${year}-05-01T00:00:00.000Z`,
+      }))
+      const getPage = vi.spyOn(apiClient.events, 'getPage').mockResolvedValue({ events: loans, total: 12 })
+      vi.spyOn(apiClient.events, 'getActors').mockResolvedValue({ actors: [], total: 0 })
+      renderHarness()
+
+      const field = type('lune')
+      expect(await screen.findByTestId('search-matches')).toHaveTextContent('12 matches, the first 2 by date')
+      expect(getPage.mock.calls.map(([query]) => query)).toEqual([{ limit: 10, offset: 0, q: 'lune' }])
+      const list = screen.getByRole('listbox', { name: 'Search suggestions, 12 matches' })
+      expect(list.querySelectorAll('[role="option"]')[1]).toHaveTextContent(/A loan is made.*May 1, 1777.*Bank of Lune → House of Arden/)
+
+      fireEvent.keyDown(field, { key: 'ArrowDown' })
+      fireEvent.keyDown(field, { key: 'ArrowDown' })
+      expect(document.getElementById(field.getAttribute('aria-activedescendant')!)).toHaveTextContent('1777')
+      fireEvent.keyDown(field, { key: 'Enter' })
+      expect(useGlobalStore.getState()).toMatchObject({ selectedEvents: ['loan-1777'], selectedArcs: [] })
+      // What was typed is still searched for.
+      expect(field).toHaveValue('lune')
+      expect(useGlobalStore.getState().activeFilters.searchQuery).toBe('lune')
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      getPage.mockRestore()
+    })
+
+    it('are the loaded ones where that is the graph, found by actor too, and asks the server nothing', async () => {
+      const getPage = vi.spyOn(apiClient.events, 'getPage')
+      renderHarness()
+      type('harold')
+      expect(await screen.findByTestId('search-matches')).toHaveTextContent(/^1 match$/)
+      expect(screen.getByRole('listbox')).toHaveTextContent(/Battle of Hastings.*Oct 14, 1066/)
+      expect(getPage).not.toHaveBeenCalled()
+      getPage.mockRestore()
+    })
+  })
 })

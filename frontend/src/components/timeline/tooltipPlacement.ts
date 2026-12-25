@@ -17,10 +17,12 @@ export const EVENT_TOOLTIP_ROOM = 90
  * the plot, so theirs opens below. Past the middle of the canvas the tooltip
  * is anchored by its right edge so it never runs off the right side.
  *
+ * A bar's opens above it, over the empty track.
+ *
  * `roomBelowEvent` is the clear space under an event mark before the axis.
  */
 export function tooltipPlacement(
-  hovered: { kind: 'event' | 'arc'; x: number; y: number },
+  hovered: { kind: 'event' | 'arc' | 'period'; x: number; y: number },
   margin: { left: number; top: number },
   canvasWidth: number,
   roomBelowEvent = 0
@@ -30,6 +32,7 @@ export function tooltipPlacement(
   const horizontal: CSSProperties =
     x > canvasWidth / 2 ? { right: Math.max(0, canvasWidth - x + 8) } : { left: x + 8 }
   if (hovered.kind === 'arc') return { ...horizontal, top: y + 22 }
+  if (hovered.kind === 'period') return { ...horizontal, top: y - 18, transform: 'translateY(-100%)' }
   return roomBelowEvent >= EVENT_TOOLTIP_ROOM
     ? { ...horizontal, top: y + 14 }
     : { ...horizontal, top: y - 14, transform: 'translateY(-100%)' }

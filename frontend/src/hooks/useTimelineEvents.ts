@@ -6,22 +6,25 @@
  * thousand nothing changes: the timeline draws the same list every view
  * shares. Past it, three more sources are merged in:
  *
- * - the overview: a few pages spread evenly (by count) over the rest of the
- *   history, the last ending on the newest event, so the axis spans the whole
- *   history and every stretch of it shows some of its events. Its key holds
- *   no count, so a write does not swap it for nothing while it reloads (the
- *   axis would shrink, then grow back);
+ * - the overview: a page's worth of events taken evenly from all of the
+ *   history, the first and the newest among them, so the axis spans the whole
+ *   of it. Its key holds no count, so a write does not swap it for nothing
+ *   while it reloads (the axis would shrink, then grow back);
  * - the window: the events of the stretch in view (`startTime`/`endTime` on
  *   the same route), fetched once zooming and panning pause, with half a
  *   stretch's margin either side so a small pan needs nothing new, and kept
  *   inside the span the timeline draws (an event found past it would widen
  *   the axis). None is fetched while the whole span is in view: that is the
- *   overview's. A stretch that holds more than a page is read as small pages
- *   spread evenly across it, from its first event in view to its last, and
- *   the timeline says how many of its events it draws (all it has loaded in
- *   that stretch: the overview's and the first page's count too);
+ *   overview's. A stretch in view that holds more than a page gives a
+ *   sample taken evenly from it, and the timeline says how many of its events
+ *   it has;
  * - one wanted event (linked with `?event=`, or selected in another view)
  *   that none of those hold, fetched by its id.
+ *
+ * What is not loaded is counted (#171): the server says how many events each
+ * stretch of the history holds, over the whole of it and, finer, over a
+ * stretch in view that was not read whole. The timeline draws those counts,
+ * so a century whose events are not here does not look like one with none.
  *
  * The app's own event writes patch the overview and windows in place
  * (`patchTimelineEvents`, in useAPI; a created event joins the overview, so
@@ -31,8 +34,8 @@
  * With filters (the search, actors, targets or a date range: see
  * services/eventFilter), a graph past a thousand is filtered by the server,
  * so they cover the whole graph and not only what is loaded: the overview is
- * then the first page of the events they match, and pages spread over the
- * rest of them, and each window holds only matches. Those pages take the
+ * then taken from the events they match, and each window holds only matches,
+ * as the counts do. Those pages take the
  * writes in place as the unfiltered ones do, an event joining or leaving
  * them as the filter matches it. The first page every view shares stays
  * unfiltered (the view filters what it draws of it). Up to a thousand, the
@@ -41,7 +44,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { addInstantMs, compareInstants, msApart, toInstant } from '@althistory/calendar'
-import { apiClient } from '@/services/api'
+import { apiClient, type EventPeriods } from '@/services/api'
 import { eventFilterKey, eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 import type { Event, TimeRange } from '@/types'
 import { queryKeys } from './useAPI'
@@ -50,12 +53,9 @@ import { useEvents, VIEW_EVENT_LIMIT } from './useEvents'
 
 /** How long zooming and panning must pause before the window is fetched. */
 export const WINDOW_SETTLE_MS = 300
-/** Pages the overview is sampled with. */
-export const SAMPLE_PAGES = 4
-/** Pages a crowded stretch in view is sampled with: small, and evenly spread. */
-export const CROWDED_PAGES = 10
-/** The size of each of them: together, a page's worth. */
-export const CROWDED_PAGE_SIZE = Math.ceil(VIEW_EVENT_LIMIT / CROWDED_PAGES)
+/** Into how many periods the server counts the history, and a stretch of it (its answer names only those with events). */
+export const WHOLE_PERIODS = 1000
+export const WINDOW_PERIODS = 400
 /** A window's events are dropped this soon after the view leaves it. */
 const WINDOW_GC_MS = 30_000
 
@@ -65,10 +65,25 @@ export interface TimelineSample {
   total: number
 }
 
-/** A window's events, and, when the stretch in view held more than were read, how many it held and were read. */
+/**
+ * A window's events; when the stretch in view held more than were read, how
+ * many it held and were read; and the stretch every event of which was read,
+ * if any (ISO 8601 ends).
+ */
 export interface TimelineWindow {
   events: Event[]
   inView: { total: number; loaded: number } | null
+  whole?: { start: string; end: string } | null
+}
+
+/** What the server counts of a graph larger than a page, for the timeline to draw what is not loaded. */
+export interface TimelinePeriods {
+  /** Over the whole history (of the filters' matches). */
+  whole: EventPeriods
+  /** Finer, over a stretch around the view; null until it is read, or when the stretch is loaded whole. */
+  window: { counts: EventPeriods; stretch: TimeRange } | null
+  /** The stretch every event of which is loaded, if any. */
+  loadedWhole: TimeRange | null
 }
 
 /** How much of a larger graph the timeline holds. */
@@ -88,66 +103,22 @@ const boundsOf = (range: TimeRange): Bounds => ({ startTime: range.start.toISOSt
 /** What a page asks for besides its place: a window's bounds, a filter, or both. */
 type PageParams = ServerEventFilter
 
-/**
- * `pages` pages that together read about `budget` events of `[from, total)`
- * (of a window, when bounds are given), spread evenly by count: the first at
- * `from`, the last ending on the last event. `first`, when given, is the
- * page at `from` already read.
- */
-async function pagesAcross(
-  graphId: string | null,
-  bounds: PageParams | null,
-  from: number,
-  total: number,
-  pages: number,
-  budget: number,
-  signal: AbortSignal | undefined,
-  first?: Event[]
-): Promise<Event[]> {
-  const rest = total - from
-  if (rest <= 0) return []
-  const size = Math.min(rest, Math.max(1, Math.ceil(budget / pages)))
-  const offsets = new Set<number>()
-  if (rest <= size * pages) {
-    // The pages would hold all that is left: read it once, end to end, rather
-    // than in spread pages that overlap.
-    for (let offset = from; offset < total; offset += size) offsets.add(offset)
-  } else {
-    for (let i = 0; i < pages; i++) {
-      offsets.add(from + (pages === 1 ? 0 : Math.round((i * (rest - size)) / (pages - 1))))
-    }
-  }
-  const read = await Promise.all(
-    [...offsets].map((offset) =>
-      offset === from && first
-        ? first.slice(0, size)
-        : apiClient.events
-            .getPage(
-              { limit: Math.min(size, total - offset), offset, ...(bounds ?? {}) },
-              { graphId: graphId ?? undefined, signal }
-            )
-            .then((page) => page.events)
-    )
-  )
-  return read.flat()
-}
-
 async function readSample(
   graphId: string | null,
   filter: ServerEventFilter | null,
   signal: AbortSignal | undefined
 ): Promise<TimelineSample> {
-  if (filter) {
-    // The first page of the matches (the shared first page is not filtered), then pages over the rest.
-    const head = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...filter }, { graphId: graphId ?? undefined, signal })
-    if (head.total <= head.events.length) return { events: head.events, total: head.total }
-    const rest = await pagesAcross(graphId, filter, VIEW_EVENT_LIMIT, head.total, SAMPLE_PAGES, VIEW_EVENT_LIMIT, signal)
-    return { events: [...head.events, ...rest], total: head.total }
+  const scope = { graphId: graphId ?? undefined, signal }
+  const { events, total } = await apiClient.events.getPage(
+    { limit: VIEW_EVENT_LIMIT, offset: 0, spread: true, ...(filter ?? {}) },
+    scope
+  )
+  // One more page after the shared first is all of it: nothing need be sampled.
+  if (!filter && total > VIEW_EVENT_LIMIT && total <= 2 * VIEW_EVENT_LIMIT) {
+    const rest = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: VIEW_EVENT_LIMIT }, scope)
+    return { events: rest.events, total: rest.total }
   }
-  const head = await apiClient.events.getPage({ limit: 1, offset: 0 }, { graphId: graphId ?? undefined, signal })
-  if (head.total <= VIEW_EVENT_LIMIT) return { events: [], total: head.total }
-  const events = await pagesAcross(graphId, null, VIEW_EVENT_LIMIT, head.total, SAMPLE_PAGES, VIEW_EVENT_LIMIT, signal)
-  return { events, total: head.total }
+  return { events, total }
 }
 
 /**
@@ -165,9 +136,8 @@ function filteredBounds(range: TimeRange, filter: ServerEventFilter | null): Pag
 
 /**
  * The events of a window: the padded stretch whole when it holds a page or
- * less; else the stretch in view whole when it does; else small pages spread
- * evenly across the stretch in view. The stretch in view is first read as
- * the small page a crowded stretch starts with, so nothing read is dropped.
+ * less; else the stretch in view, whole when it does, or as a sample taken
+ * evenly from it.
  */
 async function readWindow(
   graphId: string | null,
@@ -177,26 +147,18 @@ async function readWindow(
   signal: AbortSignal | undefined
 ): Promise<TimelineWindow> {
   const scope = { graphId: graphId ?? undefined, signal }
+  const asText = ({ start, end }: TimeRange) => ({ start: start.toISOString(), end: end.toISOString() })
   const paddedBounds = filteredBounds(padded, filter)
-  if (!paddedBounds) return { events: [], inView: null }
+  if (!paddedBounds) return { events: [], inView: null, whole: asText(padded) }
   const around = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, ...paddedBounds }, scope)
-  if (around.total <= around.events.length) return { events: around.events, inView: null }
+  if (around.total <= around.events.length) return { events: around.events, inView: null, whole: asText(padded) }
   const bounds = filteredBounds(view, filter)
-  if (!bounds) return { events: around.events, inView: null }
-  const head = await apiClient.events.getPage({ limit: CROWDED_PAGE_SIZE, offset: 0, ...bounds }, scope)
-  if (head.total <= head.events.length) return { events: [...around.events, ...head.events], inView: null }
-  if (head.total <= VIEW_EVENT_LIMIT) {
-    const rest = await apiClient.events.getPage(
-      { limit: head.total - head.events.length, offset: head.events.length, ...bounds },
-      scope
-    )
-    return { events: [...around.events, ...head.events, ...rest.events], inView: null }
-  }
-  // The padded read is not reused here: it is the oldest thousand of the
-  // padded stretch, so what of it falls in view is one clump at the view's
-  // start, the very thing the evenly spread pages are there to avoid.
-  const events = await pagesAcross(graphId, bounds, 0, head.total, CROWDED_PAGES, VIEW_EVENT_LIMIT, signal, head.events)
-  return { events, inView: { total: head.total, loaded: events.length } }
+  if (!bounds) return { events: around.events, inView: null, whole: asText(view) }
+  const seen = await apiClient.events.getPage({ limit: VIEW_EVENT_LIMIT, offset: 0, spread: true, ...bounds }, scope)
+  if (seen.total <= seen.events.length) return { events: [...around.events, ...seen.events], inView: null, whole: asText(view) }
+  // The padded read is not used here: it is the oldest thousand of the
+  // padded stretch, a clump at the view's start.
+  return { events: seen.events, inView: { total: seen.total, loaded: seen.events.length }, whole: null }
 }
 
 /** The visible range with half its width either side, kept inside what an instant can be. */
@@ -339,6 +301,46 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     []
   )
 
+  // How many events each stretch holds: over the whole history, and over the
+  // window where some of it was not read. Every write asks again (they are
+  // not among the pages that take one in place); the last answer stands meanwhile.
+  const wholeCounts = useQuery({
+    queryKey: queryKeys.events.periods(graphId, null, filterKey),
+    queryFn: ({ signal }) =>
+      apiClient.events.getPeriods({ periods: WHOLE_PERIODS, ...(filter ?? {}) }, { graphId: graphId ?? undefined, signal }),
+    enabled: beyond,
+  })
+  const paddedKey = request ? [request.padded.start, request.padded.end].map((d) => d.toISOString()).join('/') : null
+  const windowSettled = windowData !== undefined && !windowQuery.isPlaceholderData
+  const countsWindow = windowSettled && request !== null && `${windowData.whole?.start}/${windowData.whole?.end}` !== paddedKey
+  const windowCounts = useQuery({
+    // (No stretch is the whole history's key, which is the query above.)
+    queryKey: queryKeys.events.periods(graphId, paddedKey ?? 'no window', filterKey),
+    queryFn: ({ signal }) =>
+      apiClient.events.getPeriods(
+        { periods: WINDOW_PERIODS, ...(filteredBounds(request!.padded, filter) ?? boundsOf(request!.padded)) },
+        { graphId: graphId ?? undefined, signal }
+      ),
+    enabled: countsWindow && filteredBounds(request!.padded, filter) !== null,
+    gcTime: WINDOW_GC_MS,
+  })
+  const wholeData = beyond ? wholeCounts.data : undefined
+  const windowCountData = countsWindow ? windowCounts.data : undefined
+  const readWhole = windowData?.whole ?? null
+  const periods: TimelinePeriods | null = useMemo(
+    () =>
+      wholeData
+        ? {
+            whole: wholeData,
+            window: windowCountData && request ? { counts: windowCountData, stretch: request.padded } : null,
+            loadedWhole: readWhole ? { start: toInstant(readWhole.start), end: toInstant(readWhole.end) } : null,
+          }
+        : null,
+    [wholeData, windowCountData, request, readWhole]
+  )
+
+  const loadedUntil = useMemo(() => (capped ? toInstant(baseEvents![baseEvents!.length - 1]!.timestamp) : null), [capped, baseEvents])
+
   const loadedIds = useMemo(() => {
     const ids = new Set<string>()
     for (const list of [baseEvents, sample?.events, windowData?.events]) for (const e of list ?? []) ids.add(e.id)
@@ -386,6 +388,10 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     query: base,
     events,
     coverage,
+    /** Up to when every event is loaded, in a graph larger than a page: the end of the shared first page. */
+    loadedUntil,
+    /** How many events each stretch holds, when not all are loaded; null while nothing is known of it. */
+    periods,
     onVisibleRangeChange,
     /** The wanted event is still being looked for (its id is not among those loaded yet). */
     wantedPending: wantedMissing && (overview.isLoading || wanted.isFetching),

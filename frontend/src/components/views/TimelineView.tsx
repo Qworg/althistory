@@ -1,8 +1,8 @@
 import { reportApiError } from '@/services/rateLimitNotice'
 import { type DatePrecision, compareInstants, datePrecisionOf, toInstant } from '@althistory/calendar'
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router'
-import { Timeline } from '@/components/timeline/Timeline'
+import { Timeline, type TimelineDrawnAs } from '@/components/timeline/Timeline'
 import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
 import { usePressureStore } from '@/stores/pressureStore'
@@ -188,6 +188,10 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
+  // The server's counts of what is not loaded are of the filters it knows, once
+  // it has answered for them; the confidence filter is only the view's.
+  const countsApply = !searchingServer && activeFilters.confidenceThreshold === 0
+  const [drawnAs, setDrawnAs] = useState<TimelineDrawnAs>('marks')
   // The filters the events drawn answer for: the canvas moves to the matches
   // when it changes, so it waits for the server's where they are its to find.
   // (The date bounds are in the server's part: a deep one is no plain Date.)
@@ -207,7 +211,9 @@ export function TimelineView() {
     ])
     return extent ? { start: extent[0], end: extent[1] } : null
   }, [events, arcs])
-  useEffect(() => {
+  // Before the canvas says what is in view (an effect of its own, which runs
+  // first): it would be asked for as a window with no span to keep to.
+  useLayoutEffect(() => {
     drawnSpanRef.current = drawnSpan
   }, [drawnSpan])
   const { onVisibleRangeChange } = timelineEvents
@@ -301,13 +307,20 @@ export function TimelineView() {
   // Timeline's `ghost`), and the point of divergence is named under the title.
   // The divergence is measured over the unfiltered events (see the hook); the
   // ghost's marks follow the same filters as the branch's own.
-  const baselineGhost = useBaselineGhost(fetchedEvents)
+  const baselineGhost = useBaselineGhost(fetchedEvents, {
+    loadedUntil: timelineEvents.loadedUntil,
+    filter: timelineEvents.filteredByServer ? serverFilter : null,
+  })
   const ghost = useMemo(
     () =>
       baselineGhost.ghost
-        ? { ...baselineGhost.ghost, events: filterEvents(baselineGhost.ghost.events, activeFilters) }
+        ? {
+            ...baselineGhost.ghost,
+            events: filterEvents(baselineGhost.ghost.events, activeFilters),
+            counts: countsApply ? baselineGhost.ghost.counts : null,
+          }
         : undefined,
-    [baselineGhost.ghost, activeFilters]
+    [baselineGhost.ghost, activeFilters, countsApply]
   )
   const [showBranchComparison, setShowBranchComparison] = useState(false)
   // Whether the filter panel is open: with it open, the empty selection rail
@@ -417,10 +430,11 @@ export function TimelineView() {
   // empty band; the canvas grows itself when arcs are expanded.
   // The causal links as the canvas draws them: between events of this graph
   // that the filters left on screen.
+  const graphLinks = useMemo(() => relationships.filter((r) => !r.isCrossGraph), [relationships])
   const timelineLinks = useMemo<TimelineLink[]>(() => {
     const visible = new Set(events.map((e) => e.id))
-    return relationships
-      .filter((r) => !r.isCrossGraph && visible.has(r.cause_event_id) && visible.has(r.effect_event_id))
+    return graphLinks
+      .filter((r) => visible.has(r.cause_event_id) && visible.has(r.effect_event_id))
       .map((r) => ({
         id: r.id,
         causeId: r.cause_event_id,
@@ -428,7 +442,7 @@ export function TimelineView() {
         type: r.relationship_type,
         weight: r.weight,
       }))
-  }, [relationships, events])
+  }, [graphLinks, events])
 
   // The link types and confidence tiers the canvas draws: the key lists only
   // what is there.
@@ -1298,7 +1312,7 @@ export function TimelineView() {
                       </span>
                     </>
                   ) : (
-                    'no changes from it yet'
+                    timelineEvents.loadedUntil ? 'no changes from it among the events loaded' : 'no changes from it yet'
                   )}
                 </span>
                 <button
@@ -1361,6 +1375,9 @@ export function TimelineView() {
             onEventContextMenu={handleEventContextMenu}
             onArcContextMenu={handleArcContextMenu}
             links={timelineLinks}
+            periods={countsApply ? timelineEvents.periods : null}
+            searched={activeFilters.searchQuery.trim() !== ''}
+            onDrawnAsChange={setDrawnAs}
           />
         </div>
 
@@ -1374,6 +1391,9 @@ export function TimelineView() {
           isTracing={Boolean(selectedEvent)}
           undoKey={editKeys.undo}
           coverage={timelineEvents.coverage}
+          totalLinks={graphLinks.length}
+          drawnAs={drawnAs}
+          unloadedDrawn={countsApply && timelineEvents.periods !== null}
           pressureTypes={legendPressureTypes}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}

@@ -32,13 +32,14 @@ export type MarkKey = string
 export const eventMarkKey = (id: string): MarkKey => `event:${id}`
 export const arcMarkKey = (id: string): MarkKey => `arc:${id}`
 
+/** The event or arc a key names; null for a bar of the timeline's (it is a stretch of time, not a thing to edit). */
 export function parseMarkKey(key: MarkKey): { kind: 'event' | 'arc'; id: string } | null {
   if (key.startsWith('event:')) return { kind: 'event', id: key.slice('event:'.length) }
   if (key.startsWith('arc:')) return { kind: 'arc', id: key.slice('arc:'.length) }
   return null
 }
 
-interface NavItem {
+export interface NavItem {
   key: MarkKey
   /**
    * Start and end of the mark as exact axis times (equal for an event): past
@@ -60,10 +61,10 @@ export type NavMove = 'prev' | 'next' | 'first' | 'last' | 'up' | 'down'
 const order = (a: AxisTime | string, b: AxisTime | string): number => (a < b ? -1 : a > b ? 1 : 0)
 const byTime = (a: NavItem, b: NavItem) => order(a.start, b.start) || order(a.end, b.end) || order(a.key, b.key)
 
-export function buildNavModel(
-  events: ReadonlyArray<{ id: string; timestamp: string }>,
+/** The arc rows' lanes, top to bottom. */
+export function arcLanes(
   arcs: ReadonlyArray<{ id: string; start_time: string; end_time: string; renderLevel: number }>
-): NavModel {
+): NavItem[][] {
   const rows = new Map<number, NavItem[]>()
   for (const arc of arcs) {
     const start = toAxisTime(arc.start_time)
@@ -73,20 +74,42 @@ export function buildNavModel(
     row.push({ key: arcMarkKey(arc.id), start, end })
     rows.set(arc.renderLevel, row)
   }
-  const lanes: NavItem[][] = [...rows.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([, row]) => row.sort(byTime))
+  return [...rows.entries()].sort(([a], [b]) => a - b).map(([, row]) => row.sort(byTime))
+}
 
-  const track: NavItem[] = []
+/** The event track's lane: the events, and any bars drawn among them, in time order. */
+export function eventLane(events: ReadonlyArray<{ id: string; timestamp: string }>, bars: readonly NavItem[] = []): NavItem[] {
+  const track: NavItem[] = bars.map(({ key, start, end }) => ({ key, start, end }))
   for (const event of events) {
     const t = toAxisTime(event.timestamp)
     if (t !== null) track.push({ key: eventMarkKey(event.id), start: t, end: t })
   }
-  if (track.length > 0) lanes.push(track.sort(byTime))
+  return track.sort(byTime)
+}
 
+export function navModelOf(arcRows: NavItem[][], track: NavItem[]): NavModel {
+  const lanes = track.length > 0 ? [...arcRows, track] : arcRows
   const index = new Map<MarkKey, { lane: number; position: number }>()
   lanes.forEach((lane, laneIndex) => lane.forEach((item, position) => index.set(item.key, { lane: laneIndex, position })))
   return { lanes, index }
+}
+
+export function buildNavModel(
+  events: ReadonlyArray<{ id: string; timestamp: string }>,
+  arcs: ReadonlyArray<{ id: string; start_time: string; end_time: string; renderLevel: number }>
+): NavModel {
+  return navModelOf(arcLanes(arcs), eventLane(events))
+}
+
+/** The item of a lane nearest in time to `at`, among those that meet `view`; the earlier of two as near. */
+export function nearestItem(lane: readonly NavItem[], at: AxisTime, view: { start: AxisTime; end: AxisTime }): MarkKey | null {
+  let best: { key: MarkKey; distance: AxisTime } | null = null
+  for (const item of lane) {
+    if (item.end < view.start || item.start > view.end) continue
+    const d = distance(item, at)
+    if (best === null || d < best.distance) best = { key: item.key, distance: d }
+  }
+  return best?.key ?? null
 }
 
 /** The span [start, end] (exact axis times) of a mark in the model, or null. */

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useId, useMemo, useRef } from 'react'
 import { useDebounce } from '@/hooks/useDebounce'
 
 export interface SearchSuggestion {
@@ -6,13 +6,30 @@ export interface SearchSuggestion {
   text: string
   type: 'event' | 'arc' | 'actor' | 'target'
   description?: string
+  /** An event's date, as shown. */
+  date?: string
 }
+
+/** The events a search finds: the first of them, oldest first, and how many there are. */
+export interface FoundEvents {
+  /** The text they are the answer to. */
+  query: string
+  events: SearchSuggestion[]
+  total: number
+}
+
+/** The most arcs, actors and targets suggested under the events found. */
+const OTHERS_BESIDE_EVENTS = 5
 
 interface SearchInterfaceProps {
   value: string
   onChange: (value: string) => void
   onSuggestionSelect?: (suggestion: SearchSuggestion) => void
   suggestions?: SearchSuggestion[]
+  /** The events the text finds, listed first, as they come (the caller searched); null while there is no answer. */
+  found?: FoundEvents | null
+  /** Go to an event picked from the list. The text searched for then stays as it is. */
+  onEventOpen?: (suggestion: SearchSuggestion) => void
   placeholder?: string
   className?: string
   showSuggestions?: boolean
@@ -66,6 +83,8 @@ export function SearchInterface({
   onChange,
   onSuggestionSelect,
   suggestions = [],
+  found,
+  onEventOpen,
   placeholder = 'Search...',
   className = '',
   showSuggestions = true,
@@ -73,15 +92,30 @@ export function SearchInterface({
 }: SearchInterfaceProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(-1)
-  const [filteredSuggestions, setFilteredSuggestions] = useState<SearchSuggestion[]>([])
+  const [matching, setMatching] = useState<SearchSuggestion[]>([])
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
   const debouncedValue = useDebounce(value, 300)
+  const foundNow = found && debouncedValue.trim() !== '' && found.query === debouncedValue.trim() ? found : null
+  const filteredSuggestions = useMemo(
+    () => (foundNow && foundNow.events.length > 0 ? [...foundNow.events, ...matching.slice(0, OTHERS_BESIDE_EVENTS)] : matching),
+    [foundNow, matching]
+  )
+  const matches = foundNow && foundNow.total > 0 ? `${foundNow.total.toLocaleString()} ${foundNow.total === 1 ? 'match' : 'matches'}` : null
+  const listId = useId()
+  const listShown = isOpen && showSuggestions && filteredSuggestions.length > 0
+  // Focus stays in the field: the option the arrow keys are on is named by
+  // aria-activedescendant, so it is read as they move.
+  const optionId = (index: number) => `${listId}-option-${index}`
+  const activeOption = listShown && highlightedIndex >= 0 ? optionId(highlightedIndex) : undefined
+  useEffect(() => {
+    if (activeOption) document.getElementById(activeOption)?.scrollIntoView?.({ block: 'nearest' })
+  }, [activeOption])
 
   // Filter suggestions based on search value
   useEffect(() => {
     if (!debouncedValue.trim()) {
-      setFilteredSuggestions([])
+      setMatching([])
       return
     }
 
@@ -90,7 +124,7 @@ export function SearchInterface({
       suggestion.description?.toLowerCase().includes(debouncedValue.toLowerCase())
     )
     
-    setFilteredSuggestions(filtered.slice(0, 10)) // Limit to 10 suggestions
+    setMatching(filtered.slice(0, 10)) // Limit to 10 suggestions
   }, [debouncedValue, suggestions])
 
   // Reset highlighted index when suggestions change
@@ -116,10 +150,15 @@ export function SearchInterface({
   }
 
   const handleSuggestionClick = (suggestion: SearchSuggestion) => {
-    onChange(suggestion.text)
-    setIsOpen(false)
-    onSuggestionSelect?.(suggestion)
+    // Back in the field first: that opens the list, which is done with.
     inputRef.current?.focus()
+    setIsOpen(false)
+    if (suggestion.type === 'event' && onEventOpen) {
+      onEventOpen(suggestion)
+      return
+    }
+    onChange(suggestion.text)
+    onSuggestionSelect?.(suggestion)
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -220,7 +259,9 @@ export function SearchInterface({
           placeholder={placeholder}
           className="w-full pl-10 pr-10 py-2 border border-line rounded-md bg-card text-ink shadow-sm focus:outline-none focus:ring-2 focus:ring-selected focus:border-selected"
           aria-label="Search"
-          aria-expanded={isOpen}
+          aria-expanded={listShown}
+          aria-controls={listShown ? listId : undefined}
+          aria-activedescendant={activeOption}
           aria-haspopup="listbox"
           aria-autocomplete="list"
           role="combobox"
@@ -276,17 +317,25 @@ export function SearchInterface({
       </div>
 
       {/* Suggestions dropdown */}
-      {isOpen && showSuggestions && filteredSuggestions.length > 0 && (
-        <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-60 overflow-auto">
+      {listShown && (
+        <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-72 overflow-auto">
+          {matches && foundNow && (
+            <p className="border-b border-line px-4 py-1.5 text-xs text-ink-secondary" aria-hidden="true" data-testid="search-matches">
+              <span className="font-medium text-ink">{matches}</span>
+              {foundNow.total > foundNow.events.length && `, the first ${foundNow.events.length} by date`}
+            </p>
+          )}
           <ul
             ref={listRef}
+            id={listId}
             role="listbox"
-            aria-label="Search suggestions"
+            aria-label={matches ? `Search suggestions, ${matches}` : 'Search suggestions'}
             className="py-1"
           >
             {filteredSuggestions.map((suggestion, index) => (
               <li
                 key={suggestion.id}
+                id={optionId(index)}
                 role="option"
                 aria-selected={index === highlightedIndex}
                 className={`px-4 py-2 cursor-pointer flex items-start space-x-3 ${
@@ -303,6 +352,9 @@ export function SearchInterface({
                   <div className="text-sm font-medium">
                     {highlightMatch(suggestion.text, debouncedValue)}
                   </div>
+                  {suggestion.date && (
+                    <div className="font-mono-code text-xs text-ink-secondary mt-0.5">{suggestion.date}</div>
+                  )}
                   {suggestion.description && (
                     <div className="text-xs text-ink-muted mt-0.5 truncate">
                       {highlightMatch(suggestion.description, debouncedValue)}
