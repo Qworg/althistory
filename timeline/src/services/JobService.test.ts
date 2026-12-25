@@ -1173,6 +1173,46 @@ describe('JobService', () => {
     });
   });
 
+  describe('an export whose end cannot be recorded', () => {
+    it('is logged and frees its place, instead of ending the process', async () => {
+      const mockJob = createMockJob({ status: 'pending' });
+      const nextJob = createMockJob({ id: 'job_after', status: 'pending' });
+      mockJobRepository.getNextPending
+        .mockResolvedValueOnce(mockJob)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(nextJob)
+        .mockResolvedValue(null);
+      // The disk is full: neither the export nor the job that says so can be written.
+      mockJobRepository.update.mockImplementation(async (job: AsyncJob) => {
+        if (job.id === mockJob.id && job.status === 'failed') throw new Error('ENOSPC: no space left on device');
+        return job;
+      });
+      mockExportService.exportToFile
+        .mockRejectedValueOnce(new Error('ENOSPC: no space left on device'))
+        .mockResolvedValue('/path/to/export.json');
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const completed = new Promise((resolve) => jobService.once('jobCompleted', resolve));
+        await jobService.initialize();
+        jobService.start();
+        // The worker goes on to the next export.
+        await completed;
+        await new Promise((resolve) => setImmediate(resolve));
+        jobService.stop();
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+
+      expect(mockJob.status).toBe('failed');
+      expect(unhandled).toEqual([]);
+    });
+  });
+
   describe('progress reporting', () => {
     it('persists progress instead of only emitting it', async () => {
       const mockJob = createMockJob({ status: 'pending' });
