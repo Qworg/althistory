@@ -36,7 +36,7 @@ import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, PointOfDivergence } from '@/utils/divergenceAnalysis'
 import { alignDates } from '@/utils/sameDates'
-import { branchPointOf, branchStartQuery, calendarsOf, divergenceBase } from './branchStart'
+import { branchPointOf, branchStartQuery, calendarsOf, divergenceBase, withStandIns } from './branchStart'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
 
@@ -64,6 +64,8 @@ export interface BaselineGhostState {
   baselineEvents: Event[]
   /** The earliest point where the branch departs from its baseline. */
   pointOfDivergence: PointOfDivergence | null
+  /** How many events of the version it started from could not be read, and so are not compared. */
+  unreadableAtStart: number
   /** The Timeline's `ghost` prop, or undefined when there is nothing to draw. */
   ghost: TimelineGhost | undefined
 }
@@ -92,14 +94,21 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
   const { data: started, isError: startFailed } = start
   const branchCalendar = useMemo(() => calendarsOf(activeGraph), [activeGraph])
   const parentCalendar = useMemo(() => calendarsOf(baseline), [baseline])
+  const { base, unreadable } = useMemo(
+    () =>
+      divergenceBase(
+        branchPoint,
+        { data: started, isError: startFailed },
+        baselineEvents && { events: baselineEvents, calendar: parentCalendar }
+      ),
+    [branchPoint, started, startFailed, baselineEvents, parentCalendar]
+  )
 
   const pointOfDivergence = useMemo(() => {
-    const parentNow = baselineEvents && { events: baselineEvents, calendar: parentCalendar }
-    const base = divergenceBase(branchPoint, { data: started, isError: startFailed }, parentNow)
     if (!parentId || !base) return null
-    const events = alignDates(base.events, base.calendar, branchEvents, branchCalendar)
+    const events = withStandIns(alignDates(base.events, base.calendar, branchEvents, branchCalendar), unreadable, branchEvents)
     return analyzeEventDivergence(events, branchEvents).metrics.pointOfDivergence
-  }, [parentId, branchPoint, started, startFailed, baselineEvents, parentCalendar, branchCalendar, branchEvents])
+  }, [parentId, base, unreadable, branchCalendar, branchEvents])
   const placedEvents = useMemo(
     () => baselineEvents && [...alignDates(baselineEvents, parentCalendar, branchEvents, branchCalendar)],
     [baselineEvents, parentCalendar, branchEvents, branchCalendar]
@@ -121,6 +130,7 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
     baseline: parentId ? baseline ?? null : null,
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,
+    unreadableAtStart: unreadable.length,
     ghost,
   }
 }

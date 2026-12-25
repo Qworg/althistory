@@ -8,6 +8,10 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',
+    // Vitest's own 5 s is too short for the tests that draw a whole view, a form
+    // or an axe audit in jsdom when the machine is busy: they need 1-3 s of
+    // processor time, and wait for it. A test that hangs still fails.
+    testTimeout: 30_000,
     coverage: {
       provider: 'v8',
       // `all` counts every source file that matches `include`, including ones

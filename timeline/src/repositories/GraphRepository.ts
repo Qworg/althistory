@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError } from '@/utils/errors';
-import { closeForRemoval, reopenGraph } from '@/utils/graphReaders';
+import { closeForRemoval, isGraphGone, reopenGraph } from '@/utils/graphReaders';
 import { logger } from '@/utils/logger';
 import {
   Graph,
@@ -29,6 +29,9 @@ import {
   MergeParent,
   EntityType,
   CalendarChange,
+  UnreadableRecord,
+  GraphStorage,
+  StorageUse,
   TreeObject,
 } from '../models/Graph';
 import {
@@ -443,6 +446,11 @@ export class GraphRepository {
     );
   }
 
+  /** Whether a graph of this id was removed for good, as far as is known: since the process started, or not to the end yet. */
+  async wasRemoved(id: string): Promise<boolean> {
+    return isGraphGone(id) || (await this.isBeingRemoved(id));
+  }
+
   private async takeOffIndex(id: string, parentId?: string): Promise<void> {
     let wasActive = false;
     await this.mutateIndex((index) => {
@@ -817,7 +825,7 @@ export class GraphRepository {
   ): Promise<ResolvedGraphData> {
     // Options are forwarded only when given, so a plain checkout keeps its two-argument call.
     const read = (at: number): Promise<ResolvedGraphData> =>
-      options.strict || options.missing
+      options.strict || options.unreadable
         ? this.versionRepository.checkout(graphId, at, options)
         : this.versionRepository.checkout(graphId, at);
     if (version !== undefined) {
@@ -913,8 +921,18 @@ export class GraphRepository {
    * Branch a graph, from its newest version or from `version`. That version is
    * the branch's branch point, and its content the branch's first version, so
    * a later merge starts from it (`services/mergeHistory.ts`).
+   *
+   * `id` is the branch's id, for a request that can be sent again; whatever a
+   * stopped try left under it, which no list names, is removed first. A try
+   * that fails or runs out of time leaves nothing.
    */
-  async branch(sourceGraphId: string, name: string, description?: string, version?: number): Promise<Graph> {
+  async branch(
+    sourceGraphId: string,
+    name: string,
+    description?: string,
+    version?: number,
+    id?: string
+  ): Promise<Graph> {
     await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
@@ -942,7 +960,8 @@ export class GraphRepository {
       description,
       forkVersion ? forkVersion.version : null,
       // Of that version, as its dates are: the source may have been given another since.
-      ...(forkVersion ? [await this.calendarAt(sourceGraphId, forkVersion.version)] : [])
+      forkVersion ? await this.calendarAt(sourceGraphId, forkVersion.version) : undefined,
+      id
     );
 
     // Copy the state at the recorded fork point, read before anything is
@@ -951,8 +970,32 @@ export class GraphRepository {
     const sourceData = await this.checkout(sourceGraphId, forkVersion?.version, { strict: true });
 
     // Initialize version storage
+    checkpoint();
+    if (id !== undefined && !(await this.exists(id))) await this.versionRepository.clearUnlisted(id);
+    try {
+      await this.writeBranch(branchGraph, source, sourceData, forkVersion);
+    } catch (error) {
+      // Unlisted, so nobody can have opened it. Listed, it is whole.
+      const listed = await this.exists(branchGraph.id).catch(() => true);
+      if (!listed) await this.versionRepository.clearUnlisted(branchGraph.id).catch(() => undefined);
+      throw error;
+    }
+
+    // Update metadata
+    await this.refreshMetadata(branchGraph.id);
+
+    return (await this.findById(branchGraph.id)) ?? branchGraph;
+  }
+
+  /** Write a branch: its first version, its record and, last, its place in the list of graphs. */
+  private async writeBranch(
+    branchGraph: Graph,
+    source: Graph,
+    sourceData: ResolvedGraphData,
+    forkVersion: VersionRef | null
+  ): Promise<void> {
     await this.versionRepository.initializeGraph(branchGraph.id);
-    if (forkVersion) await this.versionRepository.shareObjects(sourceGraphId, forkVersion.version, branchGraph.id);
+    if (forkVersion) await this.versionRepository.shareObjects(source.id, forkVersion.version, branchGraph.id);
 
     const changes: EntityChanges = {
       added: [],
@@ -986,11 +1029,6 @@ export class GraphRepository {
     await this.mutateIndex((index) => {
       index.graphs.push(branchGraph.id);
     });
-
-    // Update metadata
-    await this.refreshMetadata(branchGraph.id);
-
-    return (await this.findById(branchGraph.id)) ?? branchGraph;
   }
 
   /**
@@ -1012,8 +1050,13 @@ export class GraphRepository {
     // That very version, so the summary describes the tree it is labelled
     // with; only its events are read, the other kinds are counted from it.
     const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
-    const missing: Array<{ type: EntityType; id: string }> = [];
-    const data = await this.versionRepository.checkoutSelected(graphId, latest.version, { events: 'all' }, { missing });
+    const unreadable: UnreadableRecord[] = [];
+    const data = await this.versionRepository.checkoutSelected(
+      graphId,
+      latest.version,
+      { events: 'all' },
+      { unreadable }
+    );
 
     const summary = emptySummary(latest.treeHash);
     for (const event of Object.values(data.events)) contribute(summary, event as Record<string, unknown>, 1);
@@ -1023,7 +1066,7 @@ export class GraphRepository {
     // a moment's read error cannot drop an actor for good, and an object lost
     // for good costs each later commit one lookup, not a recount (the version
     // store indexes its packs, so a hash in none of them reads no pack again).
-    for (const { type, id } of missing) {
+    for (const { type, id } of unreadable) {
       if (type !== 'event') continue;
       const hash = own(tree.events, id);
       // Both reads are of one version, so this should not happen; if it does, keep
@@ -1069,6 +1112,50 @@ export class GraphRepository {
    */
   async gc(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     return this.versionRepository.gc(graphId);
+  }
+
+  /**
+   * What the graph takes on disk. It asks for the size of each file and reads
+   * none. `live` names the files of its live store, under the data directory.
+   */
+  async getStorage(graphId: string, live: string[] = []): Promise<GraphStorage> {
+    const none = (): StorageUse => ({ files: 0, bytes: 0 });
+    const parts = { objects: none(), versions: none(), packs: none(), live: none(), other: none() };
+    let sharedBytes = 0;
+    const add = async (part: StorageUse, file: string): Promise<void> => {
+      // One removed since it was listed (packed, a temporary file) is not counted.
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) return;
+      // Small files take a whole block; Windows does not say how many.
+      const bytes = stat.blocks === undefined ? stat.size : stat.blocks * 512;
+      part.files += 1;
+      part.bytes += bytes;
+      if (stat.nlink > 1) sharedBytes += bytes;
+    };
+    const graphDir = path.join(this.dataDir, 'graphs', graphId);
+    for (const [part, dir] of [
+      [parts.objects, path.join(graphDir, 'objects')],
+      [parts.versions, path.join(graphDir, 'versions')],
+      [parts.packs, path.join(graphDir, 'packs')],
+      [parts.other, graphDir],
+    ] as const) {
+      const files = await fs.promises.readdir(dir).catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+      for (let i = 0; i < files.length; i += 100) {
+        await Promise.all(files.slice(i, i + 100).map((file) => add(part, path.join(dir, file))));
+      }
+    }
+    for (const file of live) await add(parts.live, path.join(this.dataDir, file));
+
+    const all = Object.values(parts);
+    return {
+      files: all.reduce((sum, part) => sum + part.files, 0),
+      bytes: all.reduce((sum, part) => sum + part.bytes, 0),
+      sharedBytes,
+      parts,
+    };
   }
 
   // Private helper methods

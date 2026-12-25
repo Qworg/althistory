@@ -112,21 +112,21 @@ describe('while the graph is read whole', () => {
     const graph = await graphOf(30);
     // The read stops where it takes the records, until the deletion has been asked for.
     // On the prototype: each service has a repository of its own over the same files.
-    const { getObject } = VersionRepository.prototype;
+    const { getObjects } = VersionRepository.prototype;
     let reached!: () => void;
     const reading = new Promise<void>((resolve) => (reached = resolve));
     let open!: () => void;
     const gate = new Promise<void>((resolve) => (open = resolve));
-    const spy = vi.spyOn(VersionRepository.prototype, 'getObject').mockImplementation(async function (
+    const spy = vi.spyOn(VersionRepository.prototype, 'getObjects').mockImplementation(async function (
       this: VersionRepository,
       graphId,
-      hash
+      hashes
     ) {
       if (graphId === graph) {
         reached();
         await gate;
       }
-      return getObject.call(this, graphId, hash);
+      return getObjects.call(this, graphId, hashes);
     });
     const result = Promise.resolve(read(graph));
     await reading;
@@ -143,16 +143,19 @@ describe('while the graph is read whole', () => {
 });
 
 describe('a record that cannot be read', () => {
-  it('fails a copy, an export and a branch, which would pass for the whole graph', async () => {
+  it('fails a copy and a branch, which would pass for the whole graph; an export goes through and names it', async () => {
     const graph = await graphOf(3);
     const lost = await addEvent(graph, 'the lost one');
     await loseEvent(graph, lost);
     const before = (await api.container.graphRepository.findAll({ limit: 1000 })).total;
 
     const exported = await api.send('get', '/api/export', graph);
-    expect(exported.status).toBe(500);
-    expect(exported.body.error).toMatchObject({ code: 'DATA_CORRUPTION' });
-    expect(exported.body.error.message).toContain(lost);
+    expect(exported.status).toBe(200);
+    expect(exported.body.data.events).toHaveLength(3);
+    expect(exported.body.metadata.adjustments).toMatchObject({
+      counts: { unreadable: 1 },
+      leftOut: [{ type: 'event', id: lost, record: null }],
+    });
 
     const branched = await api.send('post', `/api/graphs/${graph}/branch`, null, { name: 'A branch' });
     expect(branched.status).toBe(500);
@@ -161,7 +164,10 @@ describe('a record that cannot be read', () => {
     const copy = await api.send('post', '/api/graphs/copy', null, { sourceGraphId: graph, targetName: 'The copy' });
     await Promise.all(runningCopies());
     const state = await api.send('get', `/api/graphs/copy/${copy.body.data.id}`, null);
-    expect(state.body.data).toMatchObject({ status: 'failed' });
+    expect(state.body.data).toMatchObject({
+      status: 'failed',
+      error_message: expect.stringContaining(`event ${lost}`),
+    });
     expect((await api.container.graphRepository.findAll({ limit: 1000 })).total).toBe(before);
   });
 

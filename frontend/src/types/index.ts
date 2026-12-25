@@ -639,6 +639,8 @@ export interface GraphMergeRequest {
   manualResolutions?: Record<string, ManualResolution>
   /** Preview the merge without committing it. */
   dryRun?: boolean
+  /** With `dryRun`: answered only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while they are not). */
+  afterWrites?: boolean
   /** The versions the preview compared: the merge is refused when either graph has moved on. */
   expectedTargetVersion?: number | null
   expectedSourceVersion?: number | null
@@ -748,7 +750,8 @@ export type ExportAdjustmentCounts = Partial<
     | 'eventsLeftOut'
     | 'arcsLeftOut'
     | 'linksLeftOut'
-    | 'pressuresLeftOut',
+    | 'pressuresLeftOut'
+    | 'unreadable',
     number
   >
 >
@@ -757,7 +760,8 @@ export type ExportAdjustmentCounts = Partial<
 export interface ExportAdjustments {
   counts: ExportAdjustmentCounts
   changed: Array<{ type: string; id: string; reasons: string[]; original: Record<string, unknown> }>
-  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> }>
+  /** `record` is null for one the server could not read. */
+  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> | null }>
 }
 
 /**
@@ -925,6 +929,8 @@ export interface ImportJob {
   progress: number
   /** Human-readable progress message from backend */
   progressMessage?: string
+  /** While its records are being written: how many of them are. */
+  records?: { done: number; total: number }
   createdAt: string
   startedAt?: string
   completedAt?: string

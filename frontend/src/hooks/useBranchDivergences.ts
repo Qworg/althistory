@@ -24,7 +24,7 @@ import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraphs } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
 import { alignDates } from '@/utils/sameDates'
-import { branchPointOf, branchStartQuery, calendarsOf, divergenceBase } from './branchStart'
+import { branchPointOf, branchStartQuery, calendarsOf, divergenceBase, withStandIns } from './branchStart'
 import { branchLabel } from '@/components/graphs/graphTree'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
@@ -40,6 +40,8 @@ export interface BranchDivergence {
   date: Date | null
   /** The point of divergence the date is of (its event says how precisely the date is known). */
   point: PointOfDivergence | null
+  /** How many events of the version it started from could not be read, and so are not compared. */
+  unreadableAtStart: number
 }
 
 export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDivergence[] {
@@ -84,12 +86,15 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
         const start = starts[index]
         const here = calendarsOf(active)
         const parentNow = { events: baselineEvents, calendar: here }
-        const base = start ? divergenceBase(branchPointOf(branch), start, parentNow) : parentNow
+        const { base, unreadable } = start
+          ? divergenceBase(branchPointOf(branch), start, parentNow)
+          : { base: parentNow, unreadable: [] }
+        const placed = events && alignDates(events, calendarsOf(branch), baselineEvents, here)
         const point =
-          events && base
+          placed && base
             ? analyzeEventDivergence(
-                alignDates(base.events, base.calendar, baselineEvents, here),
-                alignDates(events, calendarsOf(branch), baselineEvents, here)
+                withStandIns(alignDates(base.events, base.calendar, baselineEvents, here), unreadable, placed),
+                placed
               ).metrics.pointOfDivergence
             : null
         return {
@@ -97,6 +102,7 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
           label: active ? branchLabel(branch, active) : branch.name,
           date: point ? toInstant(point.timestamp) : null,
           point,
+          unreadableAtStart: unreadable.length,
         }
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dataKey stands for `results`

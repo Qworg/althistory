@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { UseMutationResult } from '@tanstack/react-query'
 import { setBrowserKey } from '@/test/browserKey'
 import { ImportWizard } from './ImportWizard'
+import { useSwitchGraph } from '@/hooks/useGraphs'
 import {
   useValidateImport,
   usePreviewImport,
@@ -17,6 +19,14 @@ import type {
 import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { ImportValidationResult, ImportPreview, ImportResult, AlthistoryExport } from '@/types'
+
+// The graph list, and opening a graph: their own tests are elsewhere.
+const listed = vi.hoisted(() => ({ names: [] as string[] }))
+vi.mock('@/hooks/useGraphs', async (original) => ({
+  ...(await original<typeof import('@/hooks/useGraphs')>()),
+  useGraphs: () => ({ data: { graphs: listed.names.map((name) => ({ id: name, name })), total: listed.names.length } }),
+  useSwitchGraph: vi.fn(),
+}))
 
 // Mock the hooks
 vi.mock('@/hooks/useImport', () => ({
@@ -200,16 +210,24 @@ describe('ImportWizard', () => {
     vi.mocked(useValidateImport).mockReturnValue(mockValidateMutation)
     vi.mocked(usePreviewImport).mockReturnValue(mockPreviewMutation)
     vi.mocked(useExecuteImport).mockReturnValue(mockExecuteMutation)
+    listed.names = []
+    // The dialog's own look at whether its graph changed meanwhile: it did not.
+    vi.spyOn(apiClient.graphs, 'getById').mockReturnValue(new Promise(() => {}))
+    vi.mocked(useSwitchGraph).mockReturnValue({ mutateAsync: switchTo, isPending: false } as never)
   })
+
+  const switchTo = vi.fn()
 
   const renderComponent = (props = {}) => {
     return render(
-      <ImportWizard
-        isOpen={true}
-        onClose={mockOnClose}
-        onImportComplete={mockOnImportComplete}
-        {...props}
-      />
+      <QueryClientProvider client={new QueryClient()}>
+        <ImportWizard
+          isOpen={true}
+          onClose={mockOnClose}
+          onImportComplete={mockOnImportComplete}
+          {...props}
+        />
+      </QueryClientProvider>
     )
   }
 
@@ -677,6 +695,36 @@ describe('ImportWizard', () => {
       await user.click(await screen.findByRole('button', { name: 'Continue to Import' }))
     }
 
+    describe('a new graph (#171)', () => {
+      it('says what it makes, under a name no other graph has, and ends with opening it', async () => {
+        listed.names = ['Test Graph', 'Test Graph (2)']
+        renderComponent()
+        await toExecute()
+        expect(screen.getByText(/^This makes a new graph, “Test Graph \(3\)”, with /)).toHaveTextContent(
+          'Your other graphs stay as they are.'
+        )
+        await user.click(screen.getByRole('button', { name: 'Start Import' }))
+        expect(await screen.findByText(/The new graph “Test Graph \(3\)” is ready/)).toBeInTheDocument()
+        expect(vi.mocked(mockExecuteMutation.mutateAsync).mock.calls[0]![0].data.metadata.graphName).toBe('Test Graph (3)')
+        await user.click(screen.getByRole('button', { name: 'Open the imported graph' }))
+        expect(switchTo).toHaveBeenCalledWith(successfulImportResult.graphId)
+        expect(mockOnClose).toHaveBeenCalledTimes(1)
+      })
+
+      it('stays, and says why, when the graph cannot be opened; Not now leaves the open graph', async () => {
+        switchTo.mockRejectedValueOnce(new APIError('Graph is gone', 404))
+        renderComponent()
+        await toExecute()
+        await user.click(screen.getByRole('button', { name: 'Start Import' }))
+        await user.click(await screen.findByRole('button', { name: 'Open the imported graph' }))
+        expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t open the imported graph: Graph is gone')
+        expect(mockOnClose).not.toHaveBeenCalled()
+        await user.click(screen.getByRole('button', { name: 'Not now' }))
+        expect(mockOnClose).toHaveBeenCalledTimes(1)
+        expect(switchTo).toHaveBeenCalledTimes(1)
+      })
+    })
+
     it('Back from the import step skips a Conflicts step the preview never had', async () => {
       renderComponent()
       await toExecute()
@@ -760,6 +808,31 @@ describe('ImportWizard', () => {
           expect(list).toHaveTextContent('and 2 more')
           // The Back that follows goes one step, to the choices: not "Start Over".
           expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument()
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
+      it('counts the records while they are written (#171)', async () => {
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 51, records: { done: 2100, total: 7029 } } as never)
+        try {
+          await startAsync()
+          expect(await screen.findByText('2,100 of 7,029 records')).toBeInTheDocument()
+          expect(screen.getByRole('progressbar', { name: 'Import in progress' })).toHaveAttribute('aria-valuenow', '51')
+        } finally {
+          getJob.mockRestore()
+        }
+      })
+
+      it('says what the import does once its records are in, instead of counting them again (#171)', async () => {
+        const getJob = vi
+          .spyOn(apiClient.import, 'getJob')
+          .mockResolvedValue({ id: 'job-1', status: 'processing', progress: 93, progressMessage: 'Building the new graph...' } as never)
+        try {
+          await startAsync()
+          expect(await screen.findByText('Building the new graph...')).toBeInTheDocument()
         } finally {
           getJob.mockRestore()
         }

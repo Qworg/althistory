@@ -134,6 +134,7 @@ const defaultFilters: FilterState = {
 const notABranch: BaselineGhostState = {
   branch: null,
   baseline: null,
+  unreadableAtStart: 0,
   baselineEvents: [],
   pointOfDivergence: null,
   ghost: undefined,
@@ -398,6 +399,7 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: { timestamp: ban.timestamp, event: ban, type: 'event_added', description: '' },
       ghost: { label: 'Baseline: The Engine Age', events, divergence: new Date(ban.timestamp) },
@@ -415,6 +417,7 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: { timestamp: banned.timestamp, event: banned, type: 'event_added', description: '' },
       ghost: { label: 'Baseline: The Engine Age', events, divergence: new Date(banned.timestamp) },
@@ -456,12 +459,19 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: null,
       ghost: { label: 'Baseline: The Engine Age', events, divergence: null },
     })
     renderView()
     expect(screen.getByTestId('branch-context')).toHaveTextContent('Branch of The Engine Age · no changes from it yet')
+  })
+
+  it('says when part of the version it started from cannot be read', () => {
+    vi.mocked(useBaselineGhost).mockReturnValue({ ...useBaselineGhost([]), unreadableAtStart: 3 })
+    renderView()
+    expect(screen.getByText(/^3 events of the version it started from cannot be read/)).toBeInTheDocument()
   })
 
   it('shows no branch line on a baseline graph', () => {

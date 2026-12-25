@@ -14,7 +14,7 @@ import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
 import { QueuedEditNotice } from './QueuedEditNotice'
 import { useQueuedEdits } from './useQueuedEdits'
 import { EventLiveValues } from './EventLiveValues'
-import { changedFields, followChange, newCalendarNote, NO_CHANGE_ELSEWHERE, withChange, withoutFields, type ElsewhereChange } from './changedElsewhere'
+import { changedFields, followChange, newCalendarNote, NO_CHANGE_ELSEWHERE, stillLost, withChange, withoutFields, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 import { describeWriteFailure } from '@/services/failureText'
 
@@ -284,6 +284,8 @@ const EMPTY_FORM: EventFormData = {
   causeEvidence: '',
 }
 
+const NONE_LOST: string[] = []
+
 /** What each field is called in the notice of a change made elsewhere. */
 const FIELD_NAMES: Partial<Record<keyof EventFormData, string>> = {
   description: 'description',
@@ -356,14 +358,15 @@ export function EventDetailModal({
   // The copy `baseEvent` was made from: that one has the edits queued offline laid over it.
   const readEvent = useRef<Event | null>(event)
   const unread = useRef(false)
-  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
-  const [editsLost, setEditsLost] = useState(false)
+  // The fields of an edit held that was refused or discarded: the form keeps their text, as a change not saved.
+  const [lostFields, setLostFields] = useState<string[]>(NONE_LOST)
   const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId, () => {
     if (!readEvent.current) return
     const base = baseForm.current
     baseEvent.current = withEdits(readEvent.current)
     baseForm.current = formOf(baseEvent.current, fieldCalendar.current)
-    if (changedFields(base, baseForm.current).length > 0) setEditsLost(true)
+    const lost = changedFields(base, baseForm.current)
+    if (lost.length > 0) setLostFields((before) => [...before, ...lost])
   })
   const fieldCalendar = useRef(worldCalendar)
   const takeSwitch = useCalendarSwitch()
@@ -441,7 +444,7 @@ export function EventDetailModal({
     setFormData(filled)
     setElsewhere(NO_CHANGE_ELSEWHERE)
     setCalendarNote(null)
-    setEditsLost(false)
+    setLostFields(NONE_LOST)
     setErrors({})
     setShowDeleteConfirm(false)
   }, [eventId, isOpen, initialTimestamp, initialPrecision, opened])
@@ -458,6 +461,7 @@ export function EventDetailModal({
     const { form, followed, kept } = followChange(formNow.current, baseForm.current, next)
     baseEvent.current = now
     baseForm.current = next
+    setLostFields((lost) => stillLost(lost, form, next))
     if (followed.length > 0) {
       formNow.current = form
       // For a calendar that comes in the same commit: the switch above then finds this text, not the one before it.
@@ -486,6 +490,11 @@ export function EventDetailModal({
   const dirtyFields = changedFields(formData, baseForm.current).filter(
     (field) => field !== 'causeType' || formData.causeId !== ''
   )
+  const editsLost = lostFields.some((field) => (dirtyFields as string[]).includes(field))
+  useEffect(() => {
+    // Sent again, taken back, or read as saved: a later change to the form is not that edit.
+    if (!editsLost) setLostFields(NONE_LOST)
+  }, [editsLost, lostFields])
   const { requestClose, dialog: discardDialog } = useDiscardGuard(isOpen && dirtyFields.length > 0, onClose)
 
   const validateForm = (): boolean => {
@@ -677,7 +686,7 @@ export function EventDetailModal({
       {event && hasQueryClient && boundGraphId && (
         <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} onUnread={markUnread} />
       )}
-      <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost && dirtyFields.length > 0} />
+      <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost} />
       <ChangedElsewhereNotice what="event" change={elsewhere} />
       {/* noValidate: the browser's own "Please fill out this field."
           bubbles are replaced by the messages under each field. */}

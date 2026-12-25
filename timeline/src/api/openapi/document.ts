@@ -83,7 +83,7 @@ const CALENDAR_CHANGED_RESPONSE =
 const ERROR_RESPONSES: Record<string, string> = {
   400: 'The request was malformed or failed validation.',
   404: 'The graph, entity or job does not exist.',
-  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a change of calendar or a rollback `CALENDAR_TIMEOUT_MS`, 60 seconds). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
+  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a change of calendar or a rollback `CALENDAR_TIMEOUT_MS` and for a merge `MERGE_TIMEOUT_MS`, 60 seconds each). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
 };
@@ -544,6 +544,45 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['version', 'operation', 'timestamp'],
   },
+  StorageUse: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: { type: 'integer', description: 'The space the files take on disk, in bytes (whole blocks).' },
+    },
+    required: ['files', 'bytes'],
+  },
+  GraphStorage: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: {
+        type: 'integer',
+        description: 'The space all of it takes on disk, in bytes. Backups and export files are not counted.',
+      },
+      sharedBytes: {
+        type: 'integer',
+        description:
+          'How much of `bytes` is in files with other hard links: those a branch shares with its original, or a ' +
+          'backup made of links. Adding up several graphs counts these more than once, and deleting this graph does ' +
+          'not free them while the other links are there.',
+      },
+      parts: {
+        type: 'object',
+        properties: {
+          objects: { $ref: '#/components/schemas/StorageUse' },
+          versions: { $ref: '#/components/schemas/StorageUse' },
+          packs: { $ref: '#/components/schemas/StorageUse' },
+          live: { $ref: '#/components/schemas/StorageUse' },
+          other: { $ref: '#/components/schemas/StorageUse' },
+        },
+        description:
+          '`objects`: the records, and the trees of recent versions. `versions`: the recent versions. `packs`: older ' +
+          'versions, compressed. `live`: the graph as it is now (local mode). `other`: its metadata.',
+      },
+    },
+    required: ['files', 'bytes', 'sharedBytes', 'parts'],
+  },
   VersionLabelRequest: {
     type: 'object',
     properties: {
@@ -585,6 +624,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'that is not in conflict takes or declines that change.',
       },
       dryRun: { type: 'boolean', description: 'Report what the merge would do, and write nothing.' },
+      afterWrites: {
+        type: 'boolean',
+        description:
+          'With `dryRun`: answer only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while ' +
+          'they are not). For a merge whose answer was lost: `upToDate` then says whether it was made.',
+      },
       expectedTargetVersion: {
         type: 'integer',
         nullable: true,
@@ -1141,13 +1186,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       progress: { type: 'number' },
       progressMessage: { type: 'string' },
+      records: {
+        type: 'object',
+        description: 'While its records are being written: how many of them are.',
+        properties: { done: { type: 'integer' }, total: { type: 'integer' } },
+      },
       cancellable: {
         type: 'boolean',
         description:
           'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
       },
       cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
-      result: { type: 'object' },
+      result: {
+        type: 'object',
+        properties: {
+          warnings: { type: 'array', items: { type: 'object' } },
+          warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+        },
+      },
       error: { type: 'string' },
     },
   },
@@ -1371,6 +1427,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       valid: { type: 'boolean' },
       errors: { type: 'array', items: { type: 'object' } },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
     },
     required: ['valid'],
   },
@@ -2024,6 +2081,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+    },
+  },
+  ImportWarningGroups: {
+    type: 'array',
+    description: 'The same warnings by their code: how many of each there are, and the first five of them.',
+    items: {
+      type: 'object',
+      properties: {
+        code: { type: 'string' },
+        count: { type: 'integer' },
+        first: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['code', 'count', 'first'],
     },
   },
   ImportCounts: {

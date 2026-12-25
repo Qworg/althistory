@@ -117,6 +117,11 @@ export interface AppConfig {
      * read every date of the graph and may move them all.
      */
     calendarTimeoutMs?: number;
+    /**
+     * Request budget for a merge and its preview (`POST /api/graphs/:id/merge`),
+     * which read two whole graphs and the version they last shared.
+     */
+    mergeTimeoutMs?: number;
     maxQueryResults: number;
     cacheExpirationMs: number;
   };
@@ -225,6 +230,7 @@ export function loadConfig(): AppConfig {
         graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
         ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
         calendarTimeoutMs: parseInt(process.env.CALENDAR_TIMEOUT_MS || '60000', 10),
+        mergeTimeoutMs: parseInt(process.env.MERGE_TIMEOUT_MS || '60000', 10),
         maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
         cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
       },
@@ -453,6 +459,11 @@ function validateConfig(config: AppConfig): void {
   const calendarMs = config.performance.calendarTimeoutMs;
   if (calendarMs !== undefined && !(calendarMs >= 100)) {
     throw new ConfigurationError('Calendar timeout must be at least 100ms', 'CALENDAR_TIMEOUT_MS');
+  }
+
+  const mergeMs = config.performance.mergeTimeoutMs;
+  if (mergeMs !== undefined && !(mergeMs >= 100)) {
+    throw new ConfigurationError('Merge timeout must be at least 100ms', 'MERGE_TIMEOUT_MS');
   }
 
   const waitMs = config.performance.graphWriteWaitMs;

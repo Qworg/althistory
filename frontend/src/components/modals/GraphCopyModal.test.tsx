@@ -257,6 +257,31 @@ describe('GraphCopyModal', () => {
     expect(mockOnClose).toHaveBeenCalled()
   })
 
+  it('says that a branch had been made already, or opens it under its new name (#171)', async () => {
+    const user = userEvent.setup()
+    branchMutateAsync
+      .mockRejectedValueOnce(
+        Object.assign(new Error('x'), {
+          status: 409,
+          code: 'IDEMPOTENCY_KEY_REUSED',
+          details: { branch: { id: 'b1', name: 'The relief', deleted: false } },
+        })
+      )
+      .mockResolvedValueOnce({ id: 'graph-branch', name: 'Clerks Prevail', madeFrom: 5 })
+    vi.mocked(useGraphCopy).mockReturnValue({
+      ...mockUseGraphCopy,
+      copyState: { ...mockUseGraphCopy.copyState, copyName: 'Clerks Prevail' }
+    })
+    render(<GraphCopyModal isOpen={true} onClose={mockOnClose} />, { wrapper: createWrapper() })
+    await user.click(screen.getByRole('button', { name: 'Create branch' }))
+    await user.click(await screen.findByRole('button', { name: 'Open “The relief”' }))
+    expect(switchMutate).toHaveBeenCalledWith('b1')
+
+    await user.click(screen.getByRole('button', { name: 'Create branch' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('had been made already, from version 5 of The Engine Age')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('reports a failed branch and keeps the form', async () => {
     const user = userEvent.setup()
     branchMutateAsync.mockRejectedValueOnce(new Error('Source graph not found'))

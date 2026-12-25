@@ -30,7 +30,7 @@
 import { toAxisTime } from '@althistory/calendar';
 import { GraphRepository } from '@/repositories/GraphRepository';
 import { EntityChanges, TreeSelection } from '@/repositories/VersionRepository';
-import type { VersionRef } from '@/models/Graph';
+import type { UnreadableRecord, VersionRef } from '@/models/Graph';
 import { EntityType } from '@/models/Graph';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
@@ -856,7 +856,7 @@ export class GraphWriteVersioningService {
           : type === 'relationship'
             ? state.deletesLinks === true || liveLinks.has(id)
             : false;
-    const missing: Array<{ type: EntityType; id: string }> = [];
+    const unreadable: UnreadableRecord[] = [];
     // Only what the batch can touch is read from the head, so the cost follows
     // the batch and not the graph: the entities it names, and the links it
     // writes by id; every link only when it deletes an event or a link (the
@@ -877,12 +877,12 @@ export class GraphWriteVersioningService {
       relationships: readsAllLinks ? 'all' : [...liveLinks, ...crossGraphLinks.keys()],
       pressures: deletesArc || deletesEvent ? 'all' : [...(state.pressures?.keys() ?? [])],
     };
-    const options = { strict: mustResolve, missing };
+    const options = { strict: mustResolve, unreadable };
     const head = this.graphRepository.checkoutSelected
       ? await this.graphRepository.checkoutSelected(graphId, selection, options)
       : await this.graphRepository.checkout(graphId, undefined, options);
     // In the tree, though its object could not be read.
-    const lost = new Set(missing.map((entry) => `${entry.type}:${entry.id}`));
+    const lost = new Set(unreadable.map((entry) => `${entry.type}:${entry.id}`));
     const inHead = (type: EntityType, entities: Record<string, unknown>, id: string): boolean =>
       entities[id] !== undefined || lost.has(`${type}:${id}`);
     const changes: EntityChanges = { added: [], modified: [], deleted: [] };
@@ -954,7 +954,7 @@ export class GraphWriteVersioningService {
     for (const [id, pressure] of state.pressures ?? []) write('pressure', id, pressure, head.pressures[id]);
     // The live store detached every link of a deleted event.
     const goneEvents = new Set(changes.deleted.filter((entity) => entity.type === 'event').map((entity) => entity.id));
-    if (goneEvents.size > 0 && missing.some((entry) => entry.type === 'relationship')) {
+    if (goneEvents.size > 0 && unreadable.some((entry) => entry.type === 'relationship')) {
       // `deletesLinks` makes every link strict; a caller that deleted an event
       // without saying so cannot be versioned without knowing its links.
       throw new Error(`Cannot version a deleted event in graph ${graphId}: a link object in its head cannot be read`);

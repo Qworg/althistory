@@ -10,8 +10,6 @@ import type { CalendarChangeReport, Graph } from '@/types'
 import { GraphCalendarDialog } from './GraphCalendarDialog'
 import { NoActiveGraph } from './NoActiveGraph'
 
-vi.setConfig({ testTimeout: 20_000 })
-
 const show = (ui: React.ReactElement) =>
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>)
 const NO_DATES: CalendarChangeReport = { dates: 0, events: 0, arcs: 0, changed: 0, examples: [], writtenDates: { possible: true, moved: 0, problemCount: 0, problems: [] } }

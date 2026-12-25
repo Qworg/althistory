@@ -643,6 +643,25 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     expect((await state(graphId)).dates).toEqual({ ...before.dates, 'In the branch': 'Thaw 12, 312 AR' });
   });
 
+  it('makes one branch of an old version for a key sent twice, with the calendar of that version', async () => {
+    const { graphId } = await history();
+    const before = await state(graphId);
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    const ask = async () =>
+      (
+        await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Once', version })
+          .set('Idempotency-Key', 'a-branch-of-the-old-days')
+          .expect(201)
+      ).body.data.id as string;
+    const branch = await ask();
+    expect(await state(branch)).toEqual(before);
+    // The answer was lost, and the calendar changed again before it was asked for once more.
+    await change(graphId, { calendar: VAEL, keepDates: 'written' }).expect(200);
+    expect(await ask()).toBe(branch);
+    expect(await state(branch)).toEqual(before);
+  });
+
   it('comes back from a deletion with the calendar it had, and refuses dates read with another', async () => {
     const { graphId, rise } = await history();
     const timestamp = (await state(graphId)).moments['The waters rise'];

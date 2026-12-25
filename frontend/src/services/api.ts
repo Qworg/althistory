@@ -1,5 +1,5 @@
 import axios from 'axios'
-import type { AxiosInstance, AxiosResponse, AxiosError, InternalAxiosRequestConfig } from 'axios'
+import type { AxiosInstance, AxiosRequestConfig, AxiosResponse, AxiosError, InternalAxiosRequestConfig } from 'axios'
 import {
   announceBrowserKey,
   currentApiKey,
@@ -140,7 +140,7 @@ interface APIErrorPayload {
     message?: string
     code?: string
     details?: unknown
-    /** On a 408: the budget the request ran out of, in milliseconds. */
+    /** On a 408: the limit that was reached, in milliseconds. */
     timeout?: number
   }
 }
@@ -483,11 +483,54 @@ function sentKey(config: { headers?: unknown } | undefined): string | null {
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
 
 /**
- * How long a change of a graph's calendar, or its dry run, is waited for: past
- * the server's own budget (`CALENDAR_TIMEOUT_MS`, a minute by default), which
- * answers that nothing was changed; giving up before it would leave that open.
+ * How long a merge, its preview, a branch, or a change of a graph's calendar
+ * and its dry run is waited for. The server's own limit (a minute, unless
+ * `MERGE_TIMEOUT_MS` or `CALENDAR_TIMEOUT_MS` raises it) is reached long before this, and says that nothing was changed; giving up here could not say
+ * that.
  */
 const WHOLE_GRAPH_WRITE_TIMEOUT_MS = 600_000
+
+/**
+ * How long a transfer of a whole graph may stand still, or its answer be
+ * waited for after it. The limit is on the silence and not on the length: a
+ * file of 40 MB takes minutes on a slow connection.
+ */
+const TRANSFER_SILENCE_MS = 120_000
+
+/** How far a transfer is, in bytes; `total` is null when the server does not say. */
+export interface TransferProgress {
+  loaded: number
+  total: number | null
+}
+
+/** Send a request that carries a whole graph up or down, and give up only once nothing has moved for a while. */
+async function transfer<T>(
+  send: (config: Pick<AxiosRequestConfig, 'timeout' | 'signal' | 'onUploadProgress' | 'onDownloadProgress'>) => Promise<T>,
+  onReceived?: (progress: TransferProgress) => void
+): Promise<T> {
+  const silence = new AbortController()
+  let timer = setTimeout(() => silence.abort(), TRANSFER_SILENCE_MS)
+  const moved = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => silence.abort(), TRANSFER_SILENCE_MS)
+  }
+  try {
+    return await send({
+      timeout: 0,
+      signal: silence.signal,
+      onUploadProgress: moved,
+      onDownloadProgress: ({ loaded, total }) => {
+        moved()
+        onReceived?.({ loaded, total: total ?? null })
+      },
+    })
+  } catch (error) {
+    if (silence.signal.aborted) throw new APIError('The server did not answer in time.', 0, 'TIMEOUT')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export class APIError extends Error {
   constructor(
@@ -1455,7 +1498,8 @@ class APIClient {
         },
 
         // Branching
-        branch: async (id: string, data: BranchGraphRequest): Promise<Graph> => {
+        /** `key`: the same one for the same branch, so that sending it again after no answer makes no second one. */
+        branch: async (id: string, data: BranchGraphRequest, key?: string): Promise<Graph> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = 
                     await this.client.post(`/graphs/${id}/branch`, {
@@ -1464,7 +1508,10 @@ class APIClient {
                         ...(data.version !== undefined ? { version: data.version } : {})
                         // Copying a graph of thousands of events can take longer than
                         // the default, and the branch is made whether or not we wait.
-                    }, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                    }, {
+                        timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS,
+                        ...(key ? { headers: { 'Idempotency-Key': key } } : {})
+                    })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1513,7 +1560,7 @@ class APIClient {
         ): Promise<GraphMergeResponse> => {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
-                    await this.client.post(`/graphs/${targetGraphId}/merge`, request)
+                    await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,
@@ -1538,24 +1585,20 @@ class APIClient {
         },
 
         /**
-         * A graph's events as they stood at one of its versions (`GET
-         * /graphs/:id/data?version=`): a branch's parent at its branch point
-         * is the history the branch started from. A version's events carry no
-         * created/updated times; they read as empty. With them, the world
-         * calendars their dates are in: the graph's at that version, which it
-         * may have changed since (undefined from an older server).
+         * A graph's events as they stood at one of its versions: a branch's
+         * parent at its branch point is the history the branch started from. A
+         * version's events carry no created/updated times; they read as empty.
+         * With them, the world calendars their dates are in: the graph's at
+         * that version, which it may have changed since (undefined from an
+         * older server). `unreadable` holds the ids of the events the version
+         * has but the server could not read.
          */
-        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; calendar?: WorldCalendarSet | null }> => {
-            try {
-                const response: AxiosResponse<{ success: boolean; data: { events: Array<Omit<Event, 'created_at' | 'updated_at'> & Partial<Event>>; calendar?: unknown } }> =
-                    await this.client.get(`/graphs/${id}/data`, { params: { version } })
-                const { events, calendar } = response.data.data
-                return {
-                    events: events.map((event) => ({ created_at: '', updated_at: '', ...event })),
-                    ...(calendar === undefined ? {} : { calendar: storedCalendarSet(calendar) })
-                }
-            } catch (error) {
-                handleAPIError(error as AxiosError)
+        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; calendar?: WorldCalendarSet | null; unreadable: string[] }> => {
+            const { events, calendar, unreadable = [] } = await this.graphs.getContents(id, version)
+            return {
+                events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
+                ...(calendar === undefined ? {} : { calendar }),
+                unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
             }
         },
 
@@ -1595,6 +1638,23 @@ class APIClient {
                 const response: AxiosResponse<{ success: boolean; data: ServerVersionRef[] }> =
                     await this.client.get(`/graphs/${id}/versions`, { params: { limit } })
                 return response.data.data.map(withChangedEntities)
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Part of the version history, newest first, and how many there are; `q` keeps those with that text. */
+        getVersionPage: async (
+            id: string,
+            { limit, offset, q }: { limit?: number; offset?: number; q?: string }
+        ): Promise<{ versions: GraphVersionWithEntities[]; total: number }> => {
+            try {
+                const response: AxiosResponse<{ data: ServerVersionRef[] } & Partial<ListPage<unknown>>> =
+                    await this.client.get(`/graphs/${id}/versions`, {
+                        params: { limit, ...(offset ? { offset } : {}), ...(q ? { q } : {}) },
+                    })
+                const versions = response.data.data.map(withChangedEntities)
+                return { versions, total: response.data.pagination?.total ?? (offset ?? 0) + versions.length }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1690,11 +1750,12 @@ class APIClient {
             }
         },
 
-        downloadJob: async (jobId: string): Promise<Blob> => {
+        downloadJob: async (jobId: string, onProgress?: (progress: TransferProgress) => void): Promise<Blob> => {
             try {
-                const response = await this.client.get(`/export/jobs/${jobId}/download`, {
-                    responseType: 'blob'
-                })
+                const response = await transfer(
+                    (config) => this.client.get(`/export/jobs/${jobId}/download`, { ...config, responseType: 'blob' }),
+                    onProgress
+                )
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1708,9 +1769,10 @@ class APIClient {
                 // export options (see `createJob`).
                 const { graphId, ...body } = data
                 const response: AxiosResponse<{ success: boolean; data: AlthistoryExport; size: number }> = 
-                    await this.client.post('/export/sync', body, {
+                    await transfer((config) => this.client.post('/export/sync', body, {
+                        ...config,
                         headers: { 'X-Graph-Id': graphId },
-                    })
+                    }))
                 return { export: response.data.data, size: response.data.size }
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1720,7 +1782,7 @@ class APIClient {
         validate: async (exportData: AlthistoryExport): Promise<ExportValidationResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: ExportValidationResult }> = 
-                    await this.client.post('/export/validate', exportData)
+                    await transfer((config) => this.client.post('/export/validate', exportData, config))
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1744,7 +1806,10 @@ class APIClient {
         validate: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportValidationResult> => {
             try {
                 const response: AxiosResponse<ImportValidationResult> = 
-                    await this.client.post('/import/validate', data, targetGraphId && mode !== 'create-new' ? { params: { targetGraphId, mode } } : undefined)
+                    await transfer((config) => this.client.post('/import/validate', data, {
+                        ...config,
+                        ...(targetGraphId && mode !== 'create-new' ? { params: { targetGraphId, mode } } : {}),
+                    }))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1754,7 +1819,7 @@ class APIClient {
         preview: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportPreview> => {
             try {
                 const response: AxiosResponse<ImportPreview> = 
-                    await this.client.post('/import/preview', { data, targetGraphId, mode })
+                    await transfer((config) => this.client.post('/import/preview', { data, targetGraphId, mode }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1772,14 +1837,14 @@ class APIClient {
             }
         ): Promise<ImportResult | { jobId: string; message: string; async: boolean }> => {
             try {
-                const response = await this.client.post('/import', {
+                const response = await transfer((config) => this.client.post('/import', {
                     data,
                     targetGraphId: options.targetGraphId,
                     mode: options.mode,
                     conflictResolution: options.conflictResolution,
                     manualResolutions: options.manualResolutions,
                     async: options.async
-                })
+                }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1811,7 +1876,7 @@ class APIClient {
         ): Promise<IncrementalValidationResponse> => {
             try {
                 const response: AxiosResponse<IncrementalValidationResponse> =
-                    await this.client.post('/import/validate-incremental', { graphId, additions })
+                    await transfer((config) => this.client.post('/import/validate-incremental', { graphId, additions }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)

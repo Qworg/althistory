@@ -38,6 +38,7 @@ export function answerGraphReads({ active = testGraph(), graphs }: { active?: Gr
     list.find((graph) => graph.id === id) ?? testGraph({ id, name: id })
   )
   vi.spyOn(apiClient.graphs, 'getVersions').mockResolvedValue([])
+  vi.spyOn(apiClient.graphs, 'getVersionPage').mockResolvedValue({ versions: [], total: 0 })
 }
 
 type FeedbackConfig = Awaited<ReturnType<typeof apiClient.feedback.getConfig>>

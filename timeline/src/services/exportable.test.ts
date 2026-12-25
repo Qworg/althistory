@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ResolvedGraphData } from '../repositories/VersionRepository';
-import { adjustmentWarnings, describeCounts, settleGraph } from './exportable';
+import { adjustmentCounts, adjustmentWarnings, describeCounts, settleGraph } from './exportable';
 
 const graph = (parts: Record<string, unknown>): ResolvedGraphData =>
   ({ events: {}, arcs: {}, relationships: {}, pressures: {}, ...parts }) as unknown as ResolvedGraphData;
@@ -130,6 +130,61 @@ describe('settleGraph', () => {
   it('judges a filtered export by all the graph’s arcs', () => {
     const data = graph({ events: { out: event('out', '1700-01-01', { arcId: 'v' }) } });
     expect(settle(data, { arcs: graph({ arcs }).arcs }).adjustments!.counts).toEqual({ eventsUnplaced: 1 });
+  });
+});
+
+describe('records that could not be read', () => {
+  const data = graph({
+    events: { a: event('a', '1900-01-01') },
+    arcs: { k: arc('k', '1950', '1960', { level: 1, parent_arc_id: 'lost-arc' }) },
+    relationships: { l: link('a', 'lost') },
+  });
+  const unreadable = [
+    { type: 'event' as const, id: 'lost' },
+    { type: 'arc' as const, id: 'lost-arc' },
+  ];
+
+  it('are named as left out with no record, and what named them says why it changed', () => {
+    const { adjustments, data: settled } = settle(data, { unreadable });
+    expect(adjustments!.counts).toEqual({ unreadable: 2, arcsLifted: 1, linksLeftOut: 1 });
+    expect(adjustments!.leftOut).toEqual([
+      {
+        type: 'event',
+        id: 'lost',
+        reasons: ['The event lost could not be read: its file is damaged or missing'],
+        record: null,
+      },
+      expect.objectContaining({ type: 'arc', id: 'lost-arc', record: null }),
+      {
+        type: 'relationship',
+        id: 'l',
+        reasons: ['Link l names the event lost, which could not be read'],
+        record: { id: 'l', ...link('a', 'lost') },
+      },
+    ]);
+    expect(adjustments!.changed[0].reasons[0]).toContain('names a parent that could not be read');
+    expect(Object.keys(settled.relationships)).toEqual([]);
+    expect(settle(data, { unreadable, filtered: true }).adjustments!.leftOut[0].reasons[0]).toContain('filters');
+  });
+
+  it('are told apart by an import from those the file keeps', () => {
+    const { adjustments } = settle(data, { unreadable });
+    const messages = adjustmentWarnings({ adjustments }).map(({ message }) => message);
+    expect(messages[0]).toContain('could not read 2 of the records');
+    expect(messages[1]).toContain('changed or left out 2 of its records');
+    expect(messages).toContain(
+      'The export left out event "lost": The event lost could not be read: its file is damaged or missing'
+    );
+    const alone = settle(graph({}), { unreadable: unreadable.slice(0, 1) }).adjustments!;
+    expect(adjustmentCounts({ metadata: { adjustments: alone } })).toEqual({ unreadable: 1 });
+    expect(adjustmentWarnings({ adjustments: alone })).toHaveLength(2);
+  });
+
+  it('change nothing when there are none', () => {
+    const whole = graph({ events: { a: event('a', '1900-01-01') } });
+    const settled = settle(whole, { unreadable: [] });
+    expect(settled.data).toBe(whole);
+    expect(settled.adjustments).toBeUndefined();
   });
 });
 

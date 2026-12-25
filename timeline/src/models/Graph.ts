@@ -189,16 +189,19 @@ export class Graph implements IGraph {
   }
 
   /**
-   * Creates a branch of this graph. `calendar` is the one it had at the branch
-   * point, where its dates may have moved with another since.
+   * Creates a branch of this graph, with a new id unless one is given. `calendar`
+   * is the one it had at the branch point, where its dates may have moved with
+   * another since.
    */
   branch(
     name: string,
     description?: string,
     branchPoint?: number | null,
-    calendar: WorldCalendarSet | null = this.calendar ?? null
+    calendar: WorldCalendarSet | null = this.calendar ?? null,
+    id?: string
   ): Graph {
     return new Graph({
+      ...(id === undefined ? {} : { id }),
       name,
       description,
       parentGraphId: this.id,
@@ -391,6 +394,11 @@ export interface MergeGraphRequest {
    */
   dryRun?: boolean;
   /**
+   * With `dryRun`: wait first for the changes to the target that are running or
+   * waiting, a merge among them. Asked by a caller that lost a merge's answer.
+   */
+  afterWrites?: boolean;
+  /**
    * The versions the caller's preview compared (`targetVersion` and
    * `sourceVersion` of its answer; `null` for a graph with no version yet).
    * When either graph has moved on, nothing is merged and the answer is a
@@ -424,6 +432,12 @@ export interface CrossGraphCausalRelationship {
 /**
  * Git-like versioning types
  */
+/** A record a version names that cannot be read: its file is missing or damaged. */
+export interface UnreadableRecord {
+  type: EntityType;
+  id: string;
+}
+
 export type EntityType = 'event' | 'arc' | 'relationship' | 'pressure';
 
 export interface ContentObject {
@@ -518,6 +532,30 @@ export interface PackFile {
   objects: Record<string, ContentObject>;
   trees: Record<string, TreeObject>;
   versions: VersionRef[];
+}
+
+/** Files of a graph on disk: how many, and the space they take there. */
+export interface StorageUse {
+  files: number;
+  bytes: number;
+}
+
+/** What a graph takes on disk (backups and exports are not counted). */
+export interface GraphStorage extends StorageUse {
+  /** How much of `bytes` is in files with other hard links (a branch's or its original's, or a backup made of links). */
+  sharedBytes: number;
+  parts: {
+    /** Records, and the trees of the versions not packed yet. */
+    objects: StorageUse;
+    /** The versions not packed yet. */
+    versions: StorageUse;
+    /** Older versions with their trees and records, compressed. */
+    packs: StorageUse;
+    /** The graph as it is now, as local mode serves it. */
+    live: StorageUse;
+    /** Its metadata. */
+    other: StorageUse;
+  };
 }
 
 /**

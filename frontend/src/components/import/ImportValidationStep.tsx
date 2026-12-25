@@ -6,8 +6,9 @@
 
 // React import not needed with new JSX transform
 import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
-import { ImportValidationResult, ImportError, ImportWarning, GraphCalendar, ImportMode } from '@/types'
+import { ImportValidationResult, ImportError, GraphCalendar, ImportMode } from '@/types'
 import { formatHistoricalDate } from '@/utils/historicalTime'
+import { ImportWarnings } from './ImportWarnings'
 
 export interface ImportValidationStepProps {
   validation: ImportValidationResult
@@ -48,25 +49,6 @@ function ErrorItem({ error }: { error: ImportError }) {
         <span className="font-medium text-red-800">{error.code}</span>
         <span className="text-red-700">: {error.message}</span>
         <span className="text-red-500 text-sm block">{error.path}</span>
-      </div>
-    </li>
-  )
-}
-
-function WarningItem({ warning }: { warning: ImportWarning }) {
-  return (
-    <li className="flex items-start space-x-2">
-      <svg className="h-5 w-5 text-yellow-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 20 20">
-        <path
-          fillRule="evenodd"
-          d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z"
-          clipRule="evenodd"
-        />
-      </svg>
-      <div>
-        <span className="font-medium text-yellow-800">{warning.code}</span>
-        <span className="text-yellow-700">: {warning.message}</span>
-        <span className="text-yellow-500 text-sm block">{warning.path}</span>
       </div>
     </li>
   )
@@ -155,7 +137,7 @@ export function ImportValidationStep({
               {valid ? 'Validation Passed' : 'Validation Failed'}
             </h3>
             <p className={`mt-1 text-sm ${valid ? 'text-green-700' : 'text-red-700'}`}>
-              {errors.length} error(s), {warnings.length} warning(s)
+              {errors.length.toLocaleString('en-US')} error(s), {warnings.length.toLocaleString('en-US')} warning(s)
             </p>
           </div>
         </div>
@@ -218,19 +200,7 @@ export function ImportValidationStep({
         </div>
       )}
 
-      {/* Warnings */}
-      {warnings.length > 0 && (
-        <div className="bg-yellow-50 rounded-lg p-4">
-          <h4 className="text-sm font-medium text-yellow-800 mb-2">
-            Warnings ({warnings.length})
-          </h4>
-          <ul className="space-y-2 max-h-48 overflow-y-auto">
-            {warnings.map((warning, index) => (
-              <WarningItem key={index} warning={warning} />
-            ))}
-          </ul>
-        </div>
-      )}
+      <ImportWarnings warnings={warnings} />
 
       {/* Actions */}
       <div className="flex justify-between pt-4 border-t border-line">

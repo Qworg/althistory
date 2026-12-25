@@ -100,8 +100,7 @@ describe('ImportExecuteStep', () => {
     it('should show information banner', () => {
       renderComponent()
       
-      expect(screen.getByText(/All validations passed/)).toBeInTheDocument()
-      expect(screen.getByText(/This action will create a new version/)).toBeInTheDocument()
+      expect(screen.getByText(/saves it as a new version\. The current state stays in Version history/)).toBeInTheDocument()
     })
 
     it('says what replacing deletes and where the current state is kept (#180)', async () => {
@@ -231,8 +230,8 @@ describe('ImportExecuteStep', () => {
       renderComponent({ result: successfulResult })
       
       expect(screen.getByText('Import Successful')).toBeInTheDocument()
-      expect(screen.getByText('Graph version: 5')).toBeInTheDocument()
-      expect(screen.getByText('Graph ID: graph-123')).toBeInTheDocument()
+      expect(screen.getByText(/^Saved as version 5 of the open graph\./)).toBeInTheDocument()
+      expect(screen.queryByText(/graph-123/)).not.toBeInTheDocument()
     })
 
     it('should show import summary', () => {
@@ -263,7 +262,8 @@ describe('ImportExecuteStep', () => {
       renderComponent({ result: successfulResult })
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('ORPHAN_REF: Orphan reference resolved')).toBeInTheDocument()
+      expect(screen.getByText('ORPHAN_REF')).toBeInTheDocument()
+      expect(screen.getByText(/^Orphan reference resolved/)).toBeInTheDocument()
     })
 
     it('should show Done button', () => {

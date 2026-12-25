@@ -23,6 +23,13 @@ function asWritten(edit: QueuedMutation): QueuedMutation {
   return there.ok ? there.mutation : edit
 }
 
+/** The same for every event, or every arc, of a graph. */
+export function queuedEditsIn(kind: 'event' | 'arc', graphId: string | null): QueuedMutation[] {
+  return getQueuedMutations().filter(
+    (mutation) => mutation.method === 'PUT' && mutation.graphId === graphId && mutation.entityKey?.startsWith(`${kind}:`)
+  )
+}
+
 /** `record` as it will be once `edits` are sent; the record itself when there are none. */
 export function withQueuedEdits<T extends { metadata?: unknown }>(record: T, edits: readonly QueuedMutation[]): T {
   return edits.map(asWritten).reduce<T>((shown, { body, metadataPatch }) => {

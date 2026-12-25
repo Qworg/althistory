@@ -1769,7 +1769,7 @@ describe('GraphService', () => {
 
       await graphService.getGraphData('graph_123', 1);
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1, { missing: [] });
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1, { unreadable: [] });
     });
 
     it('should throw NotFoundError when graph does not exist', async () => {

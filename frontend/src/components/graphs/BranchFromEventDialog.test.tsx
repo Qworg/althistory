@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BranchFromEventDialog } from './BranchFromEventDialog'
 import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
@@ -154,6 +154,35 @@ describe('BranchFromEventDialog', () => {
     expect(name.endsWith('…')).toBe(true)
   })
 
+  it('says that the branch had been made already, and what it lacks (#171)', async () => {
+    const user = userEvent.setup()
+    mutateAsync.mockResolvedValueOnce({ id: 'b1', name: 'Clerks Prevail', madeFrom: 5 })
+    render(<BranchFromEventDialog event={event} isOpen onClose={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Create branch' }))
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent('Branch Clerks Prevail had been made already, from version 5 of The Engine Age.')
+    expect(status).toHaveTextContent('What was changed in The Engine Age since then is not in it')
+    expect(status).not.toHaveTextContent(/created|is unchanged/)
+  })
+
+  it('opens the branch that was made and renamed since (#171)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    mutateAsync.mockRejectedValueOnce(
+      Object.assign(new Error('x'), {
+        status: 409,
+        code: 'IDEMPOTENCY_KEY_REUSED',
+        details: { branch: { id: 'b1', name: 'The relief', deleted: false } },
+      })
+    )
+    render(<BranchFromEventDialog event={event} isOpen onClose={onClose} />)
+    await user.click(screen.getByRole('button', { name: 'Create branch' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('It was made and has been renamed since, to “The relief”.')
+    await user.click(screen.getByRole('button', { name: 'Open “The relief”' }))
+    expect(switchMutate).toHaveBeenCalledWith('b1')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
   it('branches the active graph with the edited name and description', async () => {
     const user = userEvent.setup()
     render(<BranchFromEventDialog event={event} isOpen onClose={vi.fn()} />)
@@ -224,6 +253,29 @@ describe('BranchFromEventDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Create branch' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
     expect(mutateAsync).toHaveBeenCalledTimes(2)
+  })
+
+  it('says that it is still working when the server takes long (#171)', async () => {
+    vi.useFakeTimers()
+    try {
+      mockHooks({ isPending: true })
+      render(<BranchFromEventDialog event={event} isOpen onClose={vi.fn()} />)
+      expect(screen.queryByText(/Still working/)).not.toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.getByRole('status')).toHaveTextContent('Still working. A large graph can take a minute.')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not say that nothing was changed when no answer came (#171)', async () => {
+    const user = userEvent.setup()
+    mutateAsync.mockRejectedValueOnce(Object.assign(new Error('The server did not answer in time.'), { status: 0 }))
+    render(<BranchFromEventDialog event={event} isOpen onClose={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Create branch' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('not known yet whether the branch was made')
+    expect(alert).not.toHaveTextContent('Nothing was changed')
   })
 
   it('closes on Escape', async () => {

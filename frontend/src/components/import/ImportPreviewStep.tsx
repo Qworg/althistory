@@ -7,6 +7,7 @@
 import { useId } from 'react'
 import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
 import { ImportPreview, ImportMode, EntityCounts } from '@/types'
+import { ImportWarnings } from './ImportWarnings'
 
 export interface ImportPreviewStepProps {
   preview: ImportPreview
@@ -217,26 +218,7 @@ export function ImportPreviewStep({
         </div>
       )}
 
-      {/* Warnings */}
-      {warnings.length > 0 && (
-        <div className="bg-yellow-50 rounded-lg p-4">
-          <h4 className="text-sm font-medium text-yellow-800 mb-2">
-            Warnings ({warnings.length})
-          </h4>
-          <ul className="space-y-1 text-sm text-yellow-700 max-h-32 overflow-y-auto">
-            {warnings.slice(0, 5).map((warning, index) => (
-              <li key={index}>
-                {warning.code}: {warning.message}
-              </li>
-            ))}
-            {warnings.length > 5 && (
-              <li className="text-yellow-600">
-                And {warnings.length - 5} more warnings...
-              </li>
-            )}
-          </ul>
-        </div>
-      )}
+      <ImportWarnings warnings={warnings} />
 
       {/* Actions */}
       <div className="flex justify-between pt-4 border-t border-line">

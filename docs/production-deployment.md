@@ -204,6 +204,17 @@ live stores are saved before each write is answered and are repaired from the
 version head at startup; see the durability notes in
 [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
 
+Every edit records a version, and versions are kept for good, so `/data` grows
+with use. Plan for about 7 KB for each edit of a graph of a few thousand
+entities (about 12 KB while it is among the last 100 to 200), and about 4 KB
+for each entity a graph holds. `GET /api/graphs/:id/storage` says what a graph
+takes. Take a copy of `/data` (with the app stopped) before an upgrade: a
+release that stores version trees as differences reads all that older ones
+wrote, but an older one cannot open versions it records. The ways back are
+that copy, or an export of each graph made with the newer release. See "What
+the history takes on disk" and "Going back to an older release is not
+supported" in [`timeline/README.md`](../timeline/README.md#durability-in-local-mode).
+
 In cloud mode a rollback, merge, import or branch commits its version and then
 rebuilds the graph's Neo4j data from it: the graph's `Event`, `Arc` and
 `InferredPressure` nodes (every label a graph copy writes) are deleted a label
