@@ -37,7 +37,7 @@ export interface AtomicWriteOptions {
  */
 export async function writeFileAtomically(
   target: string,
-  content: string,
+  content: string | Uint8Array,
   { syncDirectory: syncTheDirectory = true, durable = true, mode }: AtomicWriteOptions = {}
 ): Promise<void> {
   const temporary = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;

@@ -977,6 +977,20 @@ describe('ExportPanel, for a graph with records an import would refuse', () => {
     expect(screen.getByText('Arc "K" does not lie within its parent "P"')).toBeInTheDocument()
   })
 
+  it('says first which records could not be read, and never that nothing is lost', () => {
+    const jobWith = (id: string, adjustments: Record<string, number>) => ({
+      ...mockCompletedJob, id, result: { ...mockCompletedJob.result, summary: { scope: 'full', adjustments } },
+    })
+    vi.mocked(useExportManagement).mockReturnValue(
+      createMockExportManagement({ completedJobs: [jobWith('a', { unreadable: 2 }), jobWith('b', { unreadable: 1, linksLeftOut: 1 })] })
+    )
+    render(<ExportPanel collapsible={false} />)
+    expect(screen.getByText(/^2 records could not be read.*This file does not have them/)).toBeInTheDocument()
+    expect(screen.getByText(/^1 record could not be read.*This file does not have it/)).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing is lost/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^Nothing else is lost/)).toBeInTheDocument()
+  })
+
   it('says it of a file prepared in the background, and nothing of one that is the graph as it is', () => {
     const job = { ...mockCompletedJob, result: { ...mockCompletedJob.result, summary: { scope: 'full', adjustments: { linksLeftOut: 1 } } } }
     vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: [job, { ...mockCompletedJob, id: 'job3' }] }))

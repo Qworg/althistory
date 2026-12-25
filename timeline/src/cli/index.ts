@@ -26,6 +26,7 @@ import { calendarFrom, partialCalendarFrom } from './utils/calendarOptions';
 import { readUserFileSync } from './utils/userPath';
 import { DEFAULT_PATH_DEPTH, MAX_PATH_DEPTH } from './utils/causalPaths';
 import { numberArgument } from './utils/argumentChecks';
+import { unreadableNotice } from './engine/unreadable';
 import { adjustmentNotice } from './export/GraphExporter';
 
 /** The flags with --calendar-file read: its text is the whole calendar set ("File not found", exit 4, for a path that names none). */
@@ -303,6 +304,8 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       try {
         const engine = await ctx.getEngine();
         const diff = await engine.diffGraph(sourceId, targetId);
+        // On stderr, as an export's: the answer on stdout names them too.
+        process.stderr.write(unreadableNotice(diff));
         const output = formatOutput(diff, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
         });
@@ -326,6 +329,26 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const engine = await ctx.getEngine();
         const res = await engine.listVersions(id, Number(cmdOpts.limit));
         const output = formatOutput(opts.plain || opts.ndjson ? res.versions : res, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: id,
+        });
+        process.stdout.write(output + '\n');
+      } finally {
+        await ctx.shutdown();
+      }
+    });
+
+  graphCmd
+    .command('storage <id>')
+    .description('Show what a graph takes on disk, in bytes: its records, its version history and its live store')
+    .action(async (id: string) => {
+      const opts = program.opts<GlobalCLIOptions>();
+      const ctx = context(opts);
+      const start = Date.now();
+      try {
+        const engine = await ctx.getEngine();
+        const res = await engine.getGraphStorage(id);
+        const output = formatOutput(res, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: id,
         });

@@ -1164,6 +1164,22 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
 });
 
 /**
+ * GET /graphs/:id/storage - What a graph takes on disk
+ */
+graphRoutes.get(
+  '/:id/storage',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const data = await req.container.graphService.getStorage(req.params.id);
+      res.json({ success: true, data, requestId: req.requestId });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
  * POST /graphs/:id/gc - Run garbage collection on a graph
  */
 graphRoutes.post('/:id/gc', ...writeGraphAuth, async (req: RequestWithContainer, res: Response, next: NextFunction) => {

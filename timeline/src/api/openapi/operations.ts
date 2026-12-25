@@ -391,8 +391,16 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       404: 'The graph or the version does not exist.',
     },
   },
+  'GET /api/graphs/:id/storage': {
+    summary: 'What a graph takes on disk: its records, its version history and, in local mode, its live store.',
+    response: 'GraphStorage',
+    auth: 'required',
+    responses: { 404: 'The graph does not exist.' },
+  },
   'POST /api/graphs/:id/gc': {
-    summary: 'Collect the objects no version of a graph refers to any more.',
+    summary:
+      'Collect the objects no version of a graph refers to any more. `freedBytes` leaves out files with other hard ' +
+      'links, which stay on the disk under those names.',
     response: 'GenericObject',
     auth: 'required',
   },
