@@ -151,8 +151,9 @@ describe('describeChanges', () => {
     ])
   })
 
-  it('does not count inferred pressures', () => {
-    expect(describeChanges([entities('g1', 'create', [['pressure', 'p1']])], names)).toEqual([])
+  it('counts a pressure that was kept, and not one that only follows its events', () => {
+    expect(describeChanges([entities('g1', 'create', [['pressure', 'p1']])], names)).toEqual(['An agent (Claude) added 1 pressure to “The Tide War”'])
+    expect(describeChanges([entities('g1', 'delete', [['event', 'e1'], ['pressure', 'p1']])], names)).toEqual(['An agent (Claude) removed 1 event from “The Tide War”'])
   })
 
   it('describes a replaced graph and a graph that was made, changed or deleted', () => {

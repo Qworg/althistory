@@ -212,4 +212,17 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
     // The picker holds the most involved only, and says so.
     expect(screen.getByTestId('actor-picker-limit')).toHaveTextContent('1,000 most involved of the graph’s 1,800')
   })
+
+  it('asks the server whether an actor the filters hide is in the graph at all (#181)', async () => {
+    useGlobalStore.getState().setFilters({ ...useGlobalStore.getState().activeFilters, searchQuery: 'nothing like this' })
+    vi.mocked(apiClient.events.getActors).mockImplementation(async (query) => ({
+      actors: query?.name?.[0] === 'Quiet One' ? [{ name: 'Quiet One', events: 3, asActor: 3, asTarget: 0, first: all[0]!.timestamp, last: all[2]!.timestamp }] : [],
+      total: 9,
+    }))
+    const { unmount } = renderView('/actors?actor=Quiet%20One')
+    await waitFor(() => expect(screen.getByTestId('empty-graph-filtered')).toHaveTextContent('No events of Quiet One match the filters'))
+    unmount()
+    renderView('/actors?actor=No%20One')
+    await waitFor(() => expect(screen.getByTestId('unknown-actor')).toHaveTextContent('No one is called “No One”'))
+  })
 })

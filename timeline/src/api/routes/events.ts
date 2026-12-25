@@ -17,6 +17,7 @@ import {
   placedEvent,
   sameValue,
 } from '@/services/entityRules';
+import { assertIdNotAPressures, keptPressureIds } from '@/services/keptPressures';
 
 const logger = createLogger('EventRoutes');
 
@@ -181,6 +182,7 @@ eventRoutes.post(
         causalService,
       } = await req.container.graphScopedRepositories(requireGraphId(req));
       await assertIdNotALinks(eventData.id, causalService);
+      await assertIdNotAPressures(eventData.id, keptPressureIds(req.container.graphRepository, requireGraphId(req)));
       // An arc it names must be one of the graph's, and hold its date.
       await assertEventPlacement(placementReaders(req, arcRepository), placedEvent(eventData));
       const event = await repository.create(eventData);
@@ -482,7 +484,9 @@ eventRoutes.delete(
         throw new ValidationError('Event ID is required', 'id', id);
       }
 
-      const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const { eventRepository: repository, causalService } = await req.container.graphScopedRepositories(
+        requireGraphId(req)
+      );
 
       // Check if event exists first
       const existingEvent = await repository.findById(id);
@@ -490,6 +494,13 @@ eventRoutes.delete(
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 
+      // What the version needs of the head is read before anything is deleted.
+      const record = await req.container.graphWriteVersioningService.planDeletion(requireGraphId(req), 'event', id, {
+        liveLinks: async () =>
+          (await causalService.getAllRelationships())
+            .filter((link) => link.cause_event_id === id || link.effect_event_id === id)
+            .flatMap((link) => (link.id ? [link.id] : [])),
+      });
       const deleted = await repository.delete(id);
 
       // Another request deleted it since it was read above.
@@ -497,7 +508,7 @@ eventRoutes.delete(
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 
-      await req.container.graphWriteVersioningService.recordDeletion(requireGraphId(req), 'event', id);
+      await record();
 
       res.json({
         success: true,

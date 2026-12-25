@@ -10,6 +10,7 @@ import { restoreDeletedArc } from '@/services/restoreDeletedArc';
 import { checkTextLimits } from '@/utils/inputLimits';
 import { assertUpdateBody, graphWrite } from '../entityWrites';
 import { assertEntityFields, assertIdNotALinks, sameValue } from '@/services/entityRules';
+import { assertIdNotAPressures, keptPressureIds } from '@/services/keptPressures';
 
 const logger = createLogger('ArcRoutes');
 
@@ -93,6 +94,7 @@ arcRoutes.post(
         causalService,
       } = await req.container.graphScopedRepositories(requireGraphId(req));
       await assertIdNotALinks(arcData.id, causalService);
+      await assertIdNotAPressures(arcData.id, keptPressureIds(req.container.graphRepository, requireGraphId(req)));
       // A parent that is not an arc, or a level that does not fit it, is a 400
       // before anything is written. A parent named as `parent_arc_id` is recorded
       // where the CLI records one, in `metadata.parentArcId`.

@@ -1078,8 +1078,7 @@ export class VersionRepository {
       if (!hash) continue;
       const obj = await this.getObject(graphId, hash);
       if (obj) result[id] = obj.data;
-      else if (strict)
-        throw new Error(`The head of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
+      else if (strict) throw new UnreadableRecordsError(graphId, [{ type, id }]);
     }
     return result;
   }
