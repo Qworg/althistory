@@ -6,6 +6,18 @@
  */
 export const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true'
 
+/** Heads what the demo refuses, in a notice, a note and a tooltip alike. */
+export const NOT_IN_DEMO_TITLE = 'Not available in the demo'
+
+/** The code of the refusal the demo's API gives (`server.ts`). */
+export const DEMO_UNSUPPORTED = 'DEMO_UNSUPPORTED'
+
+/** What a control for something the demo cannot do is held back with (`gated`). */
+export const NOT_IN_DEMO = {
+  allowed: false,
+  reason: `${NOT_IN_DEMO_TITLE}: it needs the althistory server.`,
+} as const
+
 /** Where the demo sends people who want the real thing. */
 export const REPO_URL = 'https://github.com/Qworg/althistory'
 

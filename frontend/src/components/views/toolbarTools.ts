@@ -6,6 +6,7 @@
  * them, rather than mounting a second copy of each dialog of its own.
  */
 
+import { DEMO_MODE, NOT_IN_DEMO } from '@/demo/flag'
 import { keyAccess, newGraphAccess, type KeyAccess } from '@/hooks/useKeyAccess'
 import type { ApiKey, Permission } from '@/types'
 
@@ -21,10 +22,17 @@ export const TOOLBAR_NEEDS: Record<string, readonly Permission[]> = {
 }
 
 /**
+ * Toolbar actions the demo cannot carry out. Extracting from text is not here:
+ * its form opens, to be looked at, and says at the top that it goes no further.
+ */
+const NOT_IN_DEMO_ACTIONS = new Set(['import-data', 'export-data', 'graph-calendar', 'simulate-forward'])
+
+/**
  * Whether the key may use a toolbar action. A copy is a new graph, and so is
  * an import with no graph open to import into.
  */
 export function toolbarAccess(info: ApiKey | null, actionId: string, hasGraph: boolean): KeyAccess {
+  if (DEMO_MODE && NOT_IN_DEMO_ACTIONS.has(actionId)) return NOT_IN_DEMO
   const needs = TOOLBAR_NEEDS[actionId] ?? []
   const makesGraph = actionId === 'copy-graph' || (actionId === 'import-data' && !hasGraph)
   return makesGraph ? newGraphAccess(info, ...needs) : keyAccess(info, ...needs)

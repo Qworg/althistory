@@ -27,11 +27,8 @@ export function DemoBanner() {
         <span className="font-semibold text-ink">Demo.</span> Select an event to trace what it caused, open{' '}
         <span className="font-medium text-ink">Compare branches</span>, or fork the history yourself with{' '}
         <span className="font-medium text-ink">Branch or copy</span> in the Graph menu.
-        <span className="hidden md:inline">
-          {' '}
-          It all runs in your browser and lasts until you close the tab; bringing in history, exporting and merging
-          need the server.
-        </span>
+        It all runs in your browser and lasts until you close the tab. Only in your own copy: bringing in history, new
+        graphs, copies, exporting, merging, simulating and restoring versions.
       </p>
       <div className="flex items-center gap-3">
         <button

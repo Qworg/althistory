@@ -31,6 +31,7 @@ import { useModelConfigured } from '@/hooks/useModelConfigured'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
+import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { NoCausesHint } from '@/components/import/NoCausesHint'
 import {
   useApproveIngestion,
@@ -588,6 +589,12 @@ export function IngestionWizard({
 
       {step === 'source' && (
         <div>
+          {DEMO_MODE && (
+            <p role="note" className="mb-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink">
+              <span className="font-semibold">{NOT_IN_DEMO_TITLE}.</span> You can look at the form, but nothing can be
+              extracted here: that takes your own copy of althistory.
+            </p>
+          )}
           <p className="mb-4 text-sm text-ink-secondary">
             Extract events from Wikipedia, Wikidata or pasted text, review them, then import
             only the rows you select.

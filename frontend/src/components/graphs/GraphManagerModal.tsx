@@ -4,7 +4,7 @@
  * Full-featured modal for managing graphs: create, edit, delete, branch, merge.
  */
 
-import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useEmptyGraphAccess, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { 
   useGraphManagement, 
@@ -550,6 +550,7 @@ const GraphsTab = memo(function GraphsTab({
 }: GraphsTabProps) {
   const changing = useKeyAccess('write:graphs')
   const making = useNewGraphAccess()
+  const makingEmpty = useEmptyGraphAccess()
   // When an edit form closes (saved or cancelled), focus goes back to the
   // row's own button rather than dropping to the page.
   const lastEditedId = useRef<string | null>(null)
@@ -569,7 +570,7 @@ const GraphsTab = memo(function GraphsTab({
         <div className="flex items-center gap-2">
           <button
             onClick={onCreate}
-            {...gated(making)}
+            {...gated(makingEmpty)}
             className="px-3 py-1.5 text-sm bg-baseline text-on-accent rounded hover:bg-baseline/90"
           >
             New Graph
