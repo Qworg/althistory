@@ -11,6 +11,7 @@ import { measureLabelWidth } from './labelWidth'
 import { useFontEpoch } from './useFontEpoch'
 import { PLATE_ASCENT, PLATE_DESCENT, PLATE_PAD, planPinnedText, type PlacedLabelBox } from './pinnedLabel'
 import { layoutEventLabels, truncateLabel, TIMELINE_LABEL_CONFIG, type EventLabelPlacement, type LabelLayoutConfig } from './eventLabelLayout'
+import { actorEventLabels } from './actorEventLabel'
 import { paddedExtent } from './timelineExtent'
 import { DEFAULT_ACTOR_MARGIN, actorAxisMaxTicks } from './timelineLayout'
 import { compareInstants, msApart, toAxisTime, toInstant } from '@althistory/calendar'
@@ -39,6 +40,8 @@ export interface ActorTimelineProps {
   height?: number
   margin?: { top: number; right: number; bottom: number; left: number }
   onEventSelect?: (event: Event) => void
+  /** The event selected, where the caller holds the selection (null: none); left out, the chart keeps its own. */
+  selectedEventId?: string | null
   onTimeRangeChange?: (range: TimeRange) => void
   className?: string
 }
@@ -104,6 +107,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   height = 400,
   margin: marginProp = DEFAULT_MARGIN,
   onEventSelect,
+  selectedEventId: selectedByCaller,
   onTimeRangeChange,
   className = ''
 }) => {
@@ -150,6 +154,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     selectedEventId: null,
     hoveredEventId: null
   })
+  const selectedId = selectedByCaller !== undefined ? selectedByCaller : state.selectedEventId
   // The mark under the pointer or keyboard focus, which the tooltip describes.
   const [tooltipFor, setTooltipFor] = useState<PlacedEvent | null>(null)
 
@@ -367,6 +372,9 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     return floor
   }, [arcLabels])
 
+  // Named by what happened, without the actor's own name on every one.
+  const eventLabels = useMemo(() => actorEventLabels(events, actor, worldCalendar), [events, actor, worldCalendar])
+
   // Each mark is named by its event's title, placed by the same collision-free
   // layout the main timeline uses, one lane at a time. The role is carried by
   // the lane, the colour and the mark's accessible name -- it used to be a bare
@@ -386,7 +394,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
         groupEvents.map(event => ({
           id: event.id,
           x: timeScale(toInstant(event.timestamp)),
-          description: event.description,
+          description: eventLabels.get(event.id) ?? event.description,
         })),
         innerWidth,
         ACTOR_LABEL_CONFIG
@@ -405,7 +413,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
         const below = layoutEventLabels(
           groupEvents
             .filter(event => unplaced.has(event.id))
-            .map(event => ({ id: event.id, x: timeScale(toInstant(event.timestamp)), description: event.description })),
+            .map(event => ({ id: event.id, x: timeScale(toInstant(event.timestamp)), description: eventLabels.get(event.id) ?? event.description })),
           innerWidth,
           ACTOR_LABEL_BELOW_CONFIG
         )
@@ -415,7 +423,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
       }
     }
     return placements
-  }, [events.length, groups, layoutMode, innerHeight, innerWidth, timeScale, yScale, arcLabelFloor])
+  }, [events.length, groups, layoutMode, innerHeight, innerWidth, timeScale, yScale, arcLabelFloor, eventLabels])
 
   // The selected mark's name when the layout had no room for it (see
   // markLabels): on a plate over the marks, where it hides least (pinnedLabel.ts).
@@ -424,7 +432,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   const fontEpoch = useFontEpoch()
   const pinnedSelection = useMemo(() => {
     void fontEpoch
-    const selected = events.find((event) => event.id === state.selectedEventId)
+    const selected = events.find((event) => event.id === selectedId)
     if (!selected || markLabels.has(selected.id)) return null
     const x = timeScale(toInstant(selected.timestamp))
     if (!(x >= 0 && x <= innerWidth)) return null
@@ -443,13 +451,13 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     const found = planPinnedText(
       { x, markY: y, innerWidth, rows: [-16, -30, 24, 38], labels },
       [32, 24, 18, 14].map((chars) => {
-        const text = truncateLabel(selected.description, chars)
+        const text = truncateLabel(eventLabels.get(selected.id) ?? selected.description, chars)
         return { text, width: measureLabelWidth(text, 12, 600) }
       })
     )
     return found ? { id: selected.id, x, y, text: found.text, plan: found.plan } : null
     // fontEpoch: widths are measured again once the fonts have loaded.
-  }, [events, state.selectedEventId, markLabels, timeScale, innerWidth, yFor, fontEpoch])
+  }, [events, selectedId, markLabels, timeScale, innerWidth, yFor, fontEpoch, eventLabels])
 
   // The labels drawn: the layout's, less any the selection's plate hides whole.
   const shownLabels = useMemo(() => {
@@ -832,7 +840,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
                       // focus).
                       if (!(x >= -1 && x <= innerWidth + 1)) return null
                       const y = yFor(event)
-                      const isSelected = state.selectedEventId === event.id
+                      const isSelected = selectedId === event.id
                       const isHovered = state.hoveredEventId === event.id
                       const roleColor = ROLE_COLOR[event.role]
                       const placed = { event, x, y }

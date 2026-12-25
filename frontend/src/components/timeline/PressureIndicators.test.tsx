@@ -87,7 +87,7 @@ describe('PressureIndicators', () => {
   })
 
   it('renders its confidence gradient in JSX and references it', () => {
-    const { container } = render(<Harness />)
+    const { container } = render(<Harness pressures={[pressure('p1', { status: 'kept' })]} />)
     const gradient = container.querySelector('linearGradient')
     expect(gradient).not.toBeNull()
     const overlay = container.querySelector('.confidence-indicator')
@@ -152,6 +152,14 @@ describe('PressureIndicators', () => {
     expect(onPressureHover).toHaveBeenLastCalledWith(null)
   })
 
+  it('leaves no tooltip behind on touch, where a tap opens the pressure', () => {
+    const { container } = render(<Harness touch pressures={[pressure('p1')]} />)
+    const group = container.querySelector('.pressure-indicator')!
+    fireEvent.mouseEnter(group)
+    fireEvent.focus(group)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('shows the tooltip on keyboard focus too', () => {
     render(<Harness />)
     const bar = screen.getByRole('button', { name: /Economic pressure/ })
@@ -175,6 +183,17 @@ describe('PressureIndicators', () => {
     expect(document.querySelector('.pressure-tooltip')).not.toBeNull()
     unmount()
     expect(document.querySelector('.pressure-tooltip')).toBeNull()
+  })
+
+  // Req 4.4: a suggestion is marked in its looks and in words; keeping it takes the mark off.
+  it('draws a suggested pressure dashed and calls it suggested, and a kept one whole', () => {
+    const { container } = render(<Harness pressures={[pressure('p1'), pressure('p2', { status: 'kept' })]} />)
+    const bar = (id: string) => container.querySelector(`[data-pressure-id="${id}"] .pressure-bar`)!
+    expect(bar('p1')).toHaveAttribute('stroke-dasharray')
+    expect(bar('p2')).not.toHaveAttribute('stroke-dasharray')
+    const [suggested, kept] = screen.getAllByRole('button', { name: /Economic pressure/ })
+    expect(suggested).toHaveAccessibleName(/suggested, tentative/)
+    expect(kept).not.toHaveAccessibleName(/suggested|tentative/)
   })
 
   it('draws a top-level arc\'s indicator inside the plot, on the arc\'s own lane', () => {
@@ -214,6 +233,82 @@ describe('PressureIndicators', () => {
       expect(x + w).toBeLessThanOrEqual(width - handle)
     })
     expect(container.querySelectorAll('.pressure-type-indicator')).toHaveLength(count)
+  })
+
+  // #182: a bar 10 to 12 px high was all a finger had.
+  it.each([1, 2, 4])('gives a finger 44 px targets for %i pressures on one arc, side by side, each under its own mark', (count) => {
+    const wide = (date: Date) => (date.getTime() - Date.parse(arc.start_time)) / 1e7
+    const onPressureClick = vi.fn()
+    const { container } = render(
+      <Harness touch timeScale={wide} onPressureClick={onPressureClick} pressures={Array.from({ length: count }, (_, i) => pressure(`p${i}`))} />
+    )
+    const targets = [...container.querySelectorAll('.pressure-target')].map((element) => ({
+      element,
+      id: element.closest('[data-pressure-id]')!.getAttribute('data-pressure-id'),
+      x: Number(element.getAttribute('x')),
+      width: Number(element.getAttribute('width')),
+    }))
+    expect(targets).toHaveLength(count)
+    for (const { element, id, width } of targets) {
+      expect(width).toBeGreaterThanOrEqual(44)
+      expect(element).toHaveAttribute('height', '44')
+      // The arc keeps the upper half of its bar.
+      expect(element).toHaveAttribute('y', '48')
+      fireEvent.click(element)
+      expect(onPressureClick).toHaveBeenLastCalledWith(expect.objectContaining({ id }))
+    }
+    const across = [...targets].sort((a, b) => a.x - b.x)
+    across.slice(1).forEach((target, i) => expect(target.x).toBeGreaterThanOrEqual(across[i]!.x + across[i]!.width - 0.001))
+    // A line runs the whole length of the arc under each: its share is no period.
+    const lines = [...container.querySelectorAll('.pressure-whole')]
+    expect(lines).toHaveLength(count === 1 ? 0 : count)
+    for (const line of lines) {
+      expect(Number(line.getAttribute('width'))).toBeCloseTo(targets.reduce((sum, { width }) => sum + width, 0), 1)
+      expect(line).toHaveAttribute('pointer-events', 'none')
+    }
+    // Each bar is drawn in the share that opens it.
+    for (const { element, x, width } of targets) {
+      const bar = element.parentElement!.querySelector('.pressure-bar')!
+      expect(Number(bar.getAttribute('x'))).toBeGreaterThanOrEqual(x - 0.001)
+      expect(Number(bar.getAttribute('x')) + Number(bar.getAttribute('width'))).toBeLessThanOrEqual(x + width + 0.001)
+    }
+  })
+
+  it.each([
+    ['both ends', -400, 1200],
+    ['its start', -900, 1000],
+    ['its end', 200, 1500],
+  ])('shares out only the part on screen of an arc zoomed past %s', (_what, start, width) => {
+    const [from, to] = [Date.parse(arc.start_time), Date.parse(arc.end_time)]
+    const zoomed = (date: Date) => start + ((date.getTime() - from) / (to - from)) * width
+    const { container } = render(<Harness touch plotWidth={320} timeScale={zoomed} pressures={['a', 'b'].map((id) => pressure(id))} />)
+    const seen = [Math.max(0, start), Math.min(320, start + width)]
+    const groups = [...container.querySelectorAll('[data-pressure-id]')]
+    expect(groups).toHaveLength(2)
+    for (const group of groups) {
+      const span = (selector: string) => {
+        const element = group.querySelector(selector)!
+        return [Number(element.getAttribute('x')), Number(element.getAttribute('x')) + Number(element.getAttribute('width'))] as const
+      }
+      const [target, bar] = [span('.pressure-target'), span('.pressure-bar')]
+      expect(target[0]).toBeGreaterThanOrEqual(seen[0]!)
+      expect(target[1]).toBeLessThanOrEqual(seen[1]!)
+      expect(target[1] - target[0]).toBeGreaterThanOrEqual(44)
+      // What is drawn of a pressure is what opens it, and its mark is in the middle of that.
+      expect(bar).toEqual(target)
+      const mark = group.querySelector('.pressure-type-indicator')!
+      expect(Number(mark.getAttribute('cx'))).toBeCloseTo((target[0] + target[1]) / 2, 1)
+    }
+  })
+
+  it('gives the pressure of an arc narrower than a finger a whole target, centred on it', () => {
+    const narrow = (date: Date) => 100 + (date.getTime() - Date.parse(arc.start_time)) / 2.6e8 // 10 px
+    const { container } = render(<Harness touch timeScale={narrow} />)
+    const target = container.querySelector('.pressure-target')!
+    const middle = (narrow(new Date(arc.start_time)) + narrow(new Date(arc.end_time))) / 2
+    expect(target).toHaveAttribute('width', '44')
+    expect(Number(target.getAttribute('x')) + 22).toBeCloseTo(middle, 1)
+    expect(container.querySelector('.pressure-type-indicator')).not.toBeNull()
   })
 
   it('leaves the handles of a short arc free too', () => {

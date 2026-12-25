@@ -178,9 +178,7 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
   const adjustments = isRecord(metadata.adjustments) ? metadata.adjustments : {};
   const adjusted = adjustmentCounts(document);
   const unreadable = (Array.isArray(adjustments.leftOut) ? adjustments.leftOut : []).flatMap((entry: unknown) =>
-    isUnreadableEntry(entry)
-      ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }]
-      : []
+    isUnreadableEntry(entry) ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }] : []
   );
 
   return {

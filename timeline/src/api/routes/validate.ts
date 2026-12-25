@@ -19,6 +19,7 @@ import {
   requireGraphId,
   resolveGraphContext,
   authorizeGraphAccess,
+  authorize,
   authorizeAny,
   asyncHandler,
   scopeToGraphWhenNamed,
@@ -42,7 +43,10 @@ import {
   suppliedIdProblem,
 } from '@/services/entityRules';
 import { isArcLevel } from '@/models/Arc';
+import { missingGraphs } from '@/services/exportable';
+import { sharedHistoryCheck } from '@/services/historyCheck';
 import { stronglyConnected, successors } from '@/services/importPlan';
+import { EMPTY_GRAPH, liveGraph } from '@/services/storedGraph';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 
 export const validateRoutes = Router();
@@ -266,6 +270,39 @@ interface IncrementalValidationResponse {
     relationships: number;
   };
 }
+
+/**
+ * Check the stored graph
+ * GET /api/validate/graph
+ *
+ * What a person would want to know of a history as it stands: rules it breaks,
+ * loops of causes, long gaps, events and arcs left on their own. `POST` judges
+ * a dataset in the body instead. It names events, arcs and links, so it needs
+ * all three permissions.
+ */
+validateRoutes.get(
+  '/graph',
+  authenticate as RequestHandler,
+  requireAuth as RequestHandler,
+  authorize('read:events', 'read:arcs', 'read:relationships') as RequestHandler,
+  rateLimit() as RequestHandler,
+  resolveGraphContext(),
+  authorizeGraphAccess((req) => req.graphId) as RequestHandler,
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const graphId = requireGraphId(req);
+    const { graphRepository } = req.container;
+    // The feed has a number for every change it announces, to an entity or a graph: while it stands, so does the graph.
+    const state = `${graphId}@${req.container.changeFeedService.cursor}`;
+    const calendar = await requestCalendar(req);
+    const exists = async (id: string): Promise<boolean> => (await graphRepository.findById(id)) !== null;
+    const check = await sharedHistoryCheck(state, async () => {
+      const head = (await graphRepository.readHead(graphId))?.data ?? EMPTY_GRAPH;
+      const live = await liveGraph(await req.container.graphScopedRepositories(graphId));
+      return { graphId, head, live, calendar, missingGraphs: await missingGraphs(head, graphId, exists) };
+    });
+    res.json({ graphId, ...check });
+  })
+);
 
 /**
  * Validate a graph dataset

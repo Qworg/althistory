@@ -44,6 +44,7 @@ import {
   ExportedRelationship,
   ExportedPressure,
   CrossGraphRef,
+  withCurrentPressures,
 } from './ExportService';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
@@ -2196,10 +2197,19 @@ export class ImportService {
    * The graph an import is judged against. A record that cannot be read is left
    * out of it, and stays in the graph as it is unless the document brings it
    * anew. For a `replace` its id is there, so that it is taken out with the rest.
+   * Its pressures say what the app and an export of it say, so that the graph's
+   * own export is not taken for a change to them.
    */
   private async loadExistingGraph(graphId: string, mode?: ImportMode): Promise<ExistingGraphData> {
     const unreadable: UnreadableRecord[] = [];
-    const data = await this.graphRepository.checkout(graphId, undefined, { unreadable });
+    const stored = await this.graphRepository.checkout(graphId, undefined, { unreadable });
+    const data =
+      Object.keys(stored.pressures).length === 0
+        ? stored
+        : withCurrentPressures(
+            stored,
+            storedCalendarSet((await this.graphRepository.findById(graphId))?.calendar) ?? undefined
+          );
     const entities = (kind: keyof ExistingGraphData, type: EntityType): StoredEntity[] => [
       ...this.toEntityList(data[kind]),
       ...unreadable

@@ -924,17 +924,61 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'GET /api/inference/pressures': {
-    summary: 'The pressures inferred over the graph.',
+    summary:
+      'The pressures of the graph, the surest first: those it keeps (`status` `kept`), and those its events suggest ' +
+      '(`suggested`), found by rule in all of its events each time and stored nowhere. A suggestion is always ' +
+      '`tentative`, a kept pressure when its confidence is below 0.5. The time a rule looks at at once follows the ' +
+      "graph's own scale: four times the usual gap between two events.",
     response: 'InferredPressure',
     responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: [
       { name: 'type', type: 'string', description: 'Only the pressures of this type.' },
+      { name: 'status', type: 'string', description: '`kept` or `suggested`: only those.' },
       { name: 'minStrength', type: 'number', description: 'Only the pressures this strong.' },
-      { name: 'minConfidence', type: 'number', description: 'Only the pressures this sure.' },
+      {
+        name: 'minConfidence',
+        type: 'number',
+        description:
+          'Only the pressures this sure. Left out, suggestions below 0.3 are, and every kept pressure is given.',
+      },
       ...LIMIT_OFFSET,
     ],
+  },
+  'POST /api/inference/pressures': {
+    summary:
+      'Keep a pressure in the graph: one it suggested, sent back as it was given, or one in your own words. It is ' +
+      'versioned, exported, copied and merged like an event, and linked to the events and arcs it names. Without ' +
+      '`affected_arc_ids` those are the arcs its events are placed in, or else the arcs that span all of its time.',
+    request: 'KeepPressureRequest',
+    response: 'InferredPressure',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'An event or an arc it names is not in the graph.',
+      409: 'The pressure is kept already.',
+    },
+  },
+  'DELETE /api/inference/pressures/:id': {
+    summary: 'Take a kept pressure out of the graph. Its events and arcs stay as they are.',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    responses: { 404: 'The graph keeps no pressure with this id.' },
+  },
+  'POST /api/inference/pressures/:id/restore': {
+    summary:
+      'Take back the removal of a kept pressure: it returns under the same id, without the events and arcs that have ' +
+      'left the graph since.',
+    response: 'RestoredPressure',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    status: 201,
+    responses: {
+      404: 'The graph’s history has no removal of a pressure with this id.',
+      409: 'The pressure is in the graph already.',
+    },
   },
   'GET /api/inference/actor-relationships': {
     summary:
@@ -1040,6 +1084,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
 
   // --- validate ------------------------------------------------------------
+  'GET /api/validate/graph': {
+    summary:
+      'Check the stored graph as a person would want it checked. `findings` are grouped by `kind` and come in three ' +
+      'levels: `problem` (a rule of `GET /api/temporal/constraints` is broken, or `causal_loop`: causes lead round to ' +
+      'themselves), `thin` (`long_gap`, long beside the usual gap of this history; `no_links`, `event_unlinked`, ' +
+      '`no_arcs`, `event_without_arc`, `arc_empty`, `arc_uneven`) and `idea` (`new_arc`, `arc_same_span`). Each item ' +
+      'names the events and arcs it is about, with their dates; at most 50 of a kind are listed and `total` counts ' +
+      'them all. Needs `read:events`, `read:arcs` and `read:relationships`.',
+    response: 'HistoryCheck',
+    envelope: 'bare',
+    auth: 'required',
+    graphScoped: true,
+  },
   'POST /api/validate/graph': {
     summary:
       'Validate a whole graph given in the body, by the rules an import applies. What an import takes and a write ' +
@@ -1392,7 +1449,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/generate/jobs/:id/cancel': {
     summary:
       'Cancel a generation job. It stops before its next write; what it already wrote stays in the ' +
-      'graph. A job that already finished is returned as it is.',
+      'graph, except a branch that is still being copied, which is removed. `unwinding` is set until ' +
+      'the run has stopped. A job that already finished is returned as it is.',
     response: 'GenerationJob',
     envelope: 'bare',
     auth: 'required',

@@ -191,6 +191,27 @@ describe('ActorTimeline', () => {
     })
   })
 
+  // #181: "Thu 31, Fri 01 … Wed 0", with no month or year, and cut off at the right.
+  it('says which month and year a span of a few days is in, with every label whole', () => {
+    const crisis = [
+      actorEvent('e1', 'actor', 'Britain', '1913-12-31T06:00:00.000Z'),
+      actorEvent('e2', 'target', 'France', '1914-01-04T00:00:00.000Z'),
+    ]
+    for (const width of [340, 800, 1100]) {
+      const { container, unmount } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={crisis} arcs={[]} width={width} />)
+      expect(container.querySelector('.axis-day-caption')!.textContent).toMatch(/Dec (31, )?1913 – Jan (4, |5, )?1914/)
+      const left = Number(/translate\(([\d.]+)/.exec(container.querySelector('.actor-timeline-plot')!.getAttribute('transform')!)![1])
+      for (const tick of container.querySelectorAll('.x-axis .tick')) {
+        const text = tick.querySelector('text')!
+        const x = left + Number(/translate\(([-\d.]+)/.exec(tick.getAttribute('transform')!)![1]) + Number(text.getAttribute('x') ?? 0)
+        const length = (text.textContent ?? '').length * 7.2 // as drawn, 6.6 to 7.1 a character
+        const right = text.getAttribute('text-anchor') === 'end' ? x : text.getAttribute('text-anchor') === 'start' ? x + length : x + length / 2
+        expect(right).toBeLessThanOrEqual(width - 1)
+      }
+      unmount()
+    }
+  })
+
   describe('across 1 CE', () => {
     it('labels the whole tick set in the typed syntax, not d3\'s astronomical or decade styles', () => {
       const roman = [
@@ -506,6 +527,31 @@ describe('ActorTimeline', () => {
         expect(texts).not.toContain('T')
       }
       expect(screen.getByRole('button', { name: /Treaty with Spain.*\(U\.S\. as target\)$/ })).toBeInTheDocument()
+    })
+
+    // #181: ninety-one marks that all read "Bank of Morrow 5…".
+    it('are labelled with what happened, not with the actor\'s own name on every one', () => {
+      const bank = (id: string, description: string, timestamp: string): ActorEventData => ({ ...actorEvent(id, 'actor', 'The Crown', timestamp), actor: 'Bank of Morrow', description })
+      const { container } = render(
+        <ActorTimeline
+          actor="Bank of Morrow"
+          layoutMode="chronological"
+          width={1200}
+          arcs={[]}
+          events={[bank('e1', 'Bank of Morrow lends to the Crown', '1800-01-01T00:00:00.000Z'), bank('e2', 'The Bank of Morrow stops paying in gold', '1850-01-01T00:00:00.000Z')]}
+        />
+      )
+      expect(Array.from(container.querySelectorAll('.actor-event-label')).map((t) => t.textContent)).toEqual(['lends to the Crown', 'stops paying in gold'])
+      // The accessible name still says it all.
+      expect(screen.getByRole('button', { name: /^Bank of Morrow lends to the Crown/ })).toBeInTheDocument()
+    })
+
+    it('marks the event its caller has selected', () => {
+      const { container, rerender } = render(<ActorTimeline actor="U.S." layoutMode="chronological" events={twoEvents} arcs={[]} selectedEventId={twoEvents[1]!.id} />)
+      const selected = () => Array.from(container.querySelectorAll('.actor-event[aria-pressed="true"]')).map((mark) => mark.getAttribute('data-event-id'))
+      expect(selected()).toEqual([twoEvents[1]!.id])
+      rerender(<ActorTimeline actor="U.S." layoutMode="chronological" events={twoEvents} arcs={[]} selectedEventId={null} />)
+      expect(selected()).toEqual([])
     })
 
     it('places labels without overprinting, dropping those that do not fit', () => {

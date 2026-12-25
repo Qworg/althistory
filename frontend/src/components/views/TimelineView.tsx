@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router'
 import { Timeline } from '@/components/timeline/Timeline'
 import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
+import { isKept } from '@/utils/pressureVisualization'
 import { usePressureStore } from '@/stores/pressureStore'
 import { PressureWithContext } from '@/types/pressure'
 import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
@@ -64,7 +65,7 @@ import { useRevealSelectionAboveSheet } from './revealAboveSheet'
 import { useActiveGraphId, useSwitchGraph } from '@/hooks/useGraphs'
 import { useBranchDivergences } from '@/hooks/useBranchDivergences'
 import { BranchFromEventDialog } from '@/components/graphs/BranchFromEventDialog'
-import { timelineContentHeight } from '@/components/timeline/timelineLayout'
+import { COARSE_POINTER, timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
@@ -380,6 +381,11 @@ export function TimelineView() {
         : [],
     [visiblePressures, visualConfig.showIndicators]
   )
+  const pressuresShareAnArc = useMemo(() => {
+    if (!COARSE_POINTER || !visualConfig.showIndicators) return false
+    const onArcs = visiblePressures.flatMap((pressure) => pressure.affectedArcs.map((arc) => arc.id))
+    return new Set(onArcs).size < onArcs.length
+  }, [visiblePressures, visualConfig.showIndicators])
 
   const handlePressureEvidenceHighlight = useCallback((eventIds: Set<string>) => {
     usePressureStore.getState().setHighlightedEvidence(eventIds)
@@ -1332,6 +1338,8 @@ export function TimelineView() {
           undoKey={editKeys.undo}
           coverage={timelineEvents.coverage}
           pressureTypes={legendPressureTypes}
+          hasSuggestedPressures={visualConfig.showIndicators && visiblePressures.some((pressure) => !isKept(pressure))}
+          hasSharedPressures={pressuresShareAnArc}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}
         />
@@ -1430,6 +1438,7 @@ export function TimelineView() {
                 <button
                   type="button"
                   onClick={() => setDeleteConfirm({ type: 'event', item: inspectedEvent })}
+                  {...gated(editEvents)}
                   className="px-2.5 py-1 text-xs font-medium rounded-md border border-danger/40 bg-card text-danger hover:bg-danger/10"
                 >
                   Delete

@@ -1069,8 +1069,7 @@ export class VersionRepository {
       if (!hash) continue;
       const obj = await this.getObject(graphId, hash);
       if (obj) result[id] = obj.data;
-      else if (strict)
-        throw new Error(`The head of graph ${graphId} names ${type} ${id}, whose object ${hash} cannot be read`);
+      else if (strict) throw new UnreadableRecordsError(graphId, [{ type, id }]);
     }
     return result;
   }
@@ -1109,6 +1108,7 @@ export class VersionRepository {
     const tree = await this.getTree(fromGraphId, ref.treeHash, { keep: false });
     const hashes = [tree.events, tree.arcs, tree.relationships, tree.pressures].flatMap((kind) => Object.values(kind));
     for (const hash of new Set(hashes)) {
+      checkpoint();
       await fs.promises
         .link(this.getObjectPath(fromGraphId, hash), this.getObjectPath(toGraphId, hash))
         .catch(() => undefined);

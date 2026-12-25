@@ -243,7 +243,9 @@ Jan 1, 1834 to Dec 31, 1834
     expect(adjusted({ linksLeftOut: 2 })).toContain('Its JSON export has each original');
     expect(markdown(file({}))).not.toMatch(/not complete|differs/);
     // The list says how many, not the number beside it.
-    expect(markdown(file({}, { adjustments: { counts: { unreadable: 99 }, leftOut: [] } }))).not.toContain('not complete');
+    expect(markdown(file({}, { adjustments: { counts: { unreadable: 99 }, leftOut: [] } }))).not.toContain(
+      'not complete'
+    );
   });
 
   it('names in the tables for a model what could not be read', () => {

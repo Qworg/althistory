@@ -369,6 +369,8 @@ class Settler {
   private readonly changed = new Map<string, ChangedRecord>();
   private readonly leftOut = new Map<string, LeftOutRecord>();
   private readonly counts: ExportAdjustments['counts'] = {};
+  /** See `timeOf`. */
+  private readonly times = new Map<string, Date>();
   /** Why a record cannot be in a document, by `kind:id`, though `everyFault` keeps it to look at the rest. */
   private readonly unusable = new Map<string, string>();
   /** Each kind's records as the document will have them; one that is left out is not here. */
@@ -393,13 +395,18 @@ class Settler {
     };
   }
 
-  run(): SettledGraph {
+  /** Settle the graph, with a pause between the rules, where a caller may let others in. */
+  *run(): Generator<undefined, SettledGraph> {
     this.nameUnreadable();
     this.settleIds();
     this.settleEvents();
+    yield;
     this.settleArcs();
+    yield;
     this.settlePlacement();
+    yield;
     this.settleLinks();
+    yield;
     this.settleLoops();
     this.settleScores();
     this.settlePressures();
@@ -774,7 +781,13 @@ class Settler {
   private timeOf(eventId: string): Date | undefined {
     const timestamp = this.now.events.get(eventId)?.timestamp;
     if (typeof timestamp !== 'string') return undefined;
-    return toInstant(readImportedTime(timestamp, this.options.calendar, 'start')?.iso ?? timestamp);
+    // An event is asked for once for each of its links, and reading a date is the slow part.
+    let time = this.times.get(timestamp);
+    if (!time) {
+      time = toInstant(readImportedTime(timestamp, this.options.calendar, 'start')?.iso ?? timestamp);
+      this.times.set(timestamp, time);
+    }
+    return time;
   }
 
   private settleLinks(): void {
@@ -944,5 +957,17 @@ function leadsTo(next: ReadonlyMap<string, readonly string[]>, from: string, to:
 
 /** Every rule of the importer `data` breaks, and the data as an import takes it. */
 export function settleGraph(data: ResolvedGraphData, options: SettleOptions): SettledGraph {
+  const steps = settleGraphInSteps(data, options);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+/** The same, for a caller that lets other requests in between the steps. */
+export function settleGraphInSteps(
+  data: ResolvedGraphData,
+  options: SettleOptions
+): Generator<undefined, SettledGraph> {
   return new Settler(data, options).run();
 }

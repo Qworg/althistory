@@ -229,4 +229,71 @@ describe('moving a graph out and in', () => {
       expect(result.imported[kind]).toBe(result.created[kind] + result.updated[kind]);
     }
   });
+
+  it('carries a kept pressure in the words the app shows, in every file, count and preview (#174)', async () => {
+    const event = (id: string, actor: string, description: string, year: number) => ({
+      id,
+      description,
+      actor,
+      target: 'All',
+      timestamp: `${year}-03-01T00:00:00.000Z`,
+      metadata: { arcId: 'crisis' },
+    });
+    const crisis = {
+      ...arc('crisis', 'The crisis', 0, null),
+      start_time: '1840-01-01T00:00:00.000Z',
+      end_time: '1845-01-01T00:00:00.000Z',
+    };
+    const { graphId: source } = await api.importNew({
+      ...DOCUMENT,
+      data: {
+        events: [
+          event('tax', 'Crown', 'A new tax', 1841),
+          event('bank', 'Bank', 'The bank closes', 1842),
+          event('debt', 'Crown', 'The debt grows', 1843),
+        ],
+        arcs: [crisis],
+        causalRelationships: [],
+        inferredPressures: [],
+      },
+    } as unknown as AlthistoryExport);
+    const pressures = async (query: string) =>
+      (await api.send('get', `/api/inference/pressures${query}`, source).expect(200)).body.data;
+    const [suggested] = await pressures('');
+    await api.send('post', '/api/inference/pressures', source, suggested).expect(201);
+    // What is stored still says "to Mar 1, 1843"; what is shown does not.
+    await api.send('delete', '/api/events/debt', source).expect(200);
+    const [{ description: shown }] = await pressures('?status=kept');
+    expect(shown).not.toBe(suggested.description);
+
+    const counts = { events: 2, arcs: 1, relationships: 0, pressures: 1 };
+    const counted = await api.send('post', '/api/export/count', source, { scope: 'full' }).expect(200);
+    expect(counted.body.data).toEqual(counts);
+    for (const format of ['readable', 'html']) {
+      const sync = await api.send('post', '/api/export/sync', source, { scope: 'full', format }).expect(200);
+      const { jobId, summary } = await finished({ graphId: source, scope: 'full', format }, source);
+      expect(summary.counts).toEqual(counts);
+      const file = await api.send('get', `/api/export/jobs/${jobId}/download`, null).expect(200);
+      for (const text of [sync.body.data.content as string, file.text]) {
+        expect(text).toContain(shown);
+        expect(text).not.toContain(suggested.description);
+      }
+    }
+    // A part of the graph says it of the events that part has.
+    const crown = { scope: 'filtered', filters: { actors: ['Crown'] } };
+    const part = await api.send('post', '/api/export/count', source, crown).expect(200);
+    expect(part.body.data).toEqual({ ...counts, events: 1 });
+    const read = await api.send('post', '/api/export/sync', source, { ...crown, format: 'readable' }).expect(200);
+    expect(read.body.data.content).toContain('Economic pressure detected in cluster');
+    expect(read.body.data.content).not.toContain('1842');
+
+    // Back into the graph it came from, it is the same record, and not one to settle.
+    const data = await api.exportOf(source);
+    const body = { targetGraphId: source, mode: 'merge', conflictResolution: 'overwrite', data };
+    const preview = await api.send('post', '/api/import/preview', null, body).expect(200);
+    const same = preview.body.conflicts.find((one: { entityType: string }) => one.entityType === 'pressure');
+    expect(same).toMatchObject({ identical: true, existingEntity: { description: shown } });
+    const imported = await api.importNew(data);
+    expect(imported.created).toEqual(counts);
+  });
 });

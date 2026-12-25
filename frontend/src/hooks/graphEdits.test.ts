@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { setTabGraphId } from '@/services/activeGraph'
-import type { Arc, CausalRelationship, Event } from '@/types'
+import type { Arc, CausalRelationship, Event, InferredPressure } from '@/types'
 import { clearMutationQueue, enqueueMutation, getQueuedMutations, removeMutation } from '@/offline/mutationQueue'
 import type { QueuedWrite } from '@/offline/waiting'
 import * as edits from './graphEdits'
@@ -371,6 +371,35 @@ describe('a link', () => {
     links.set('raced', { ...drawn, evidence: 'theirs' })
     expect(await edits.linkCreated(ctx, drawn, 'a → b').undo()).toEqual(standsAside(/changed elsewhere/))
     expect(links.size).toBe(1)
+  })
+})
+
+describe('a pressure', () => {
+  const pressure: InferredPressure = { id: 'p1', description: 'Taxes', confidence_score: 0.7, pressure_type: 'economic', evidence_event_ids: ['a'] }
+  let kept: string[]
+  beforeEach(() => {
+    kept = ['p1']
+    vi.spyOn(apiClient.inference, 'getPressures').mockImplementation(async () => kept.map((id) => ({ ...pressure, id })))
+    vi.spyOn(apiClient.inference, 'removePressure').mockImplementation(async (id) => void (kept = kept.filter((each) => each !== id)))
+    vi.spyOn(apiClient.inference, 'restorePressure').mockImplementation(async (id) => void kept.push(id))
+  })
+
+  it('that was kept is taken out by undo and back by redo, in the graph it was kept in', async () => {
+    const entry = edits.pressureKept(ctx, pressure)
+    expect(entry).toMatchObject({ needs: 'write:events', description: 'kept "Economic pressure"' })
+    expect(await entry.undo()).toBe(true)
+    expect(kept).toEqual([])
+    expect(await entry.redo()).toBe(true)
+    expect(kept).toEqual(['p1'])
+    expect(apiClient.inference.restorePressure).toHaveBeenCalledWith('p1', { graphId: 'g1' })
+  })
+
+  it('that was removed comes back, and one that is gone already is said to be', async () => {
+    kept = []
+    expect(await edits.pressureRemoved(ctx, pressure).undo()).toBe(true)
+    expect(kept).toEqual(['p1'])
+    kept = []
+    expect(await edits.pressureKept(ctx, pressure).undo()).toEqual(standsAside(/no longer exists/))
   })
 })
 

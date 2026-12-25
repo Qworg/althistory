@@ -779,8 +779,10 @@ describe('BranchMergeModal', () => {
       const busy = Object.assign(new Error('busy'), { status: 503, code: 'GRAPH_BUSY', details: { retryAfterSeconds: 0.05 } })
       await mergeUnheard(busy)
       cleanup()
+      // On a slow machine it may have asked again before it was closed.
+      const asked = mergeDetailedMock.mock.calls.length
       await new Promise(resolve => setTimeout(resolve, 150))
-      expect(mergeDetailedMock).toHaveBeenCalledTimes(3)
+      expect(mergeDetailedMock).toHaveBeenCalledTimes(asked)
     })
 
     it('does not say that nothing was merged while it cannot know', async () => {
