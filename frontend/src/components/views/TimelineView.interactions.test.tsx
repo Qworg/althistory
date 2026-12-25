@@ -17,6 +17,7 @@ import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 import { formatHistoricalEnd, formatHistoricalTimestamp } from '@/utils/historicalTime'
 import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
+import { toMetadataPatch } from '@/offline/metadataPatch'
 import { apiClient } from '@/services/api'
 import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
@@ -808,6 +809,81 @@ describe('TimelineView direct-manipulation handlers', () => {
       expect(await screen.findByText(/^Undone: moved "Battle of Hastings".*Queued: it is not sent yet$/)).toBeInTheDocument()
       expect(apiClient.events.getById).not.toHaveBeenCalled()
       clearMutationQueue()
+    })
+
+    describe('what waits in the queue is drawn, and edited from there', () => {
+      const drawn = (id: string) => currentTimelineProps().events.find((e) => e.id === id)!
+      const drawnArc = (id: string) => currentTimelineProps().arcs.find((a) => a.id === id)!
+      const move = (id: string, to: string) => act(async () => void (await currentTimelineProps().onEventDrag?.(drawn(id), new Date(to))))
+      const [first, second, third] = ['1066-10-14T09:00:00.000Z', '1066-11-01T00:00:00.000Z', '1066-11-05T00:00:00.000Z']
+      const queued = (kind: 'event' | 'arc') => async ({ id, data, metadataPatch }: { id: string; data: Record<string, unknown>; metadataPatch?: Record<string, unknown> }) => {
+        // With a patch, the metadata itself is not sent (useUpdateEvent).
+        const body = { ...data }
+        delete body.metadata
+        return {
+          delivery: 'queued',
+          mutation: enqueueMutation({
+            method: 'PUT', url: `/${kind}s/${id}`, entityKey: `${kind}:${id}`, graphId: null, body,
+            ...(metadataPatch ? { metadataPatch: toMetadataPatch(metadataPatch) } : {}),
+          }),
+        }
+      }
+      beforeEach(() => {
+        clearMutationQueue()
+        mocks.updateEvent.mockImplementation(queued('event'))
+        mocks.updateArc.mockImplementation(queued('arc'))
+      })
+      afterEach(() => clearMutationQueue())
+
+      it('takes two queued moves back one at a time, each to where it began', async () => {
+        renderView()
+        await move('e1', second)
+        expect(drawn('e1').timestamp).toBe(second)
+        await move('e1', third)
+        expect(drawn('e1').timestamp).toBe(third)
+        await ctrlZ()
+        await waitFor(() => expect(drawn('e1').timestamp).toBe(second))
+        await ctrlZ()
+        await waitFor(() => expect(drawn('e1').timestamp).toBe(first))
+        // And a move after an undo that waits starts where the undo put it.
+        await move('e1', third)
+        await ctrlZ()
+        await waitFor(() => expect(drawn('e1').timestamp).toBe(first))
+      })
+
+      it('resizes an arc from where a queued move put it, not over that move', async () => {
+        renderView()
+        const moved = { start: new Date('1066-08-01T00:00:00.000Z'), end: new Date('1067-02-01T00:00:00.000Z') }
+        await act(async () => void (await currentTimelineProps().onArcResize?.(drawnArc('a1'), moved)))
+        expect(drawnArc('a1')).toMatchObject({ start_time: moved.start.toISOString(), end_time: moved.end.toISOString() })
+        // The canvas gives both ends, the one not dragged as it is drawn.
+        const end = new Date('1067-03-01T00:00:00.000Z')
+        await act(async () => void (await currentTimelineProps().onArcResize?.(drawnArc('a1'), { start: new Date(drawnArc('a1').start_time), end })))
+        expect(mocks.updateArc).toHaveBeenLastCalledWith({ id: 'a1', data: { start_time: moved.start.toISOString(), end_time: end.toISOString() } })
+        await ctrlZ()
+        await waitFor(() => expect(drawnArc('a1').end_time).toBe(moved.end.toISOString()))
+        expect(drawnArc('a1').start_time).toBe(moved.start.toISOString())
+      })
+
+      it('puts the mark back when the queued move is refused or discarded, and keeps the order by date', async () => {
+        renderView()
+        expect(currentTimelineProps().events.map(({ id }) => id)).toEqual(['e1', 'e2', 'e3'])
+        await move('e1', '1066-12-28T00:00:00.000Z')
+        expect(currentTimelineProps().events.map(({ id }) => id)).toEqual(['e3', 'e2', 'e1'])
+        act(() => clearMutationQueue())
+        expect(drawn('e1').timestamp).toBe(first)
+      })
+
+      it('opens the form on the queued move, and says there when it was not saved', async () => {
+        renderView()
+        await move('e1', second)
+        act(() => currentTimelineProps().onEventSelect?.(drawn('e1')))
+        await userEvent.setup().click(within(screen.getByRole('region', { name: 'Selection inspector' })).getByRole('button', { name: 'Edit' }))
+        const form = within(screen.getByRole('dialog'))
+        expect(form.getByTestId('queued-edit-notice')).toHaveTextContent(/not sent yet/)
+        act(() => clearMutationQueue())
+        expect(form.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+      })
     })
 
     it('keeps what a drag could tell of the date: a year picked over a century', async () => {
