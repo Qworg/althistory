@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parse } from 'dotenv';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -38,7 +39,7 @@ describe('start-local.sh and the .env.local files', () => {
     for (const directory of ['scripts', 'bin', 'timeline/node_modules', 'frontend/node_modules']) {
       fs.mkdirSync(file(directory), { recursive: true });
     }
-    for (const name of ['start-local.sh', 'scripts/local-env.mjs']) {
+    for (const name of ['start-local.sh', 'scripts/local-env.mjs', 'scripts/read-env.mjs']) {
       fs.copyFileSync(path.join(REPOSITORY, name), file(name));
     }
     fs.writeFileSync(file('bin/npm'), '#!/bin/sh\necho "npm $* key=${VITE_API_KEY-unset}"\n', { mode: 0o755 });
@@ -130,6 +131,104 @@ describe('start-local.sh and the .env.local files', () => {
     expect(said).not.toMatch(/ak_(one|two)/);
   });
 
+  /** Runs the settings script where it is expected to stop, and returns what it said. */
+  const refused = (): string => {
+    const run = spawnSync(process.execPath, [file('scripts/local-env.mjs'), root], { env: env(), encoding: 'utf8' });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe('');
+    return run.stderr;
+  };
+
+  // With a blank after the `=`, Node's own reader gives a setting the next line for its value.
+  it.each([' ', '\t', '', '  # none'])('keeps the settings after a blank one written as "="%j', (blank) => {
+    for (const eol of ['\n', '\r\n']) {
+      const text = [
+        `NEO4J_PASSWORD=${blank}`,
+        'LOCAL_DATA_DIR=/srv/history',
+        `REDIS_PASSWORD=${blank}`,
+        'LOCAL_EXECUTION_ENABLED=false',
+        `ADMIN_API_KEY=${blank}`,
+        `ANTHROPIC_API_KEY=${MODEL_KEY}`,
+        '',
+      ].join(eol);
+      write('timeline/.env.local', text);
+      fs.rmSync(file('frontend/.env.local'), { force: true });
+      prepare();
+      const { backend, frontend } = settings();
+      expect(read('timeline/.env.local')).toBe(`${text}ADMIN_API_KEY=${backend.ADMIN_API_KEY}${eol}`);
+      expect(backend).toMatchObject({ LOCAL_DATA_DIR: '/srv/history', LOCAL_EXECUTION_ENABLED: 'false' });
+      expect(backend.ADMIN_API_KEY).toMatch(/^ak_[0-9a-f]{64}$/);
+      expect(frontend.VITE_API_KEY).toBe(backend.ADMIN_API_KEY);
+    }
+  });
+
+  it("reads with the backend's dotenv when it is installed", () => {
+    fs.mkdirSync(file('timeline/node_modules/dotenv'));
+    write('timeline/node_modules/dotenv/index.js', "exports.parse = () => ({ LOCAL_DATA_DIR: 'x' });");
+    write('timeline/.env.local', 'LOCAL_DATA_DIR=./y\n');
+    // The stand-in reads no added line, so the script finds that nothing can be added.
+    expect(refused()).toContain('cannot be added to');
+  });
+
+  it.each([
+    ['a line that is not read as a setting', 'LOCAL_DATA_DIR\n'],
+    ['an exported one', 'export LOCAL_DATA_DIR /srv/history\n'],
+    ['a value that a later blank hides', 'LOCAL_DATA_DIR=/srv/history\nLOCAL_DATA_DIR=\n'],
+    ['one inside a quoted value', 'NOTE="a\nLOCAL_DATA_DIR=/srv/history\nb"\n'],
+  ])('changes neither file over %s, and names it', (_what, text) => {
+    write('timeline/.env.local', text);
+    const said = refused();
+    expect(said).toContain('timeline/.env.local has a line for LOCAL_DATA_DIR');
+    expect(said).not.toContain('/srv');
+    expect(read('timeline/.env.local')).toBe(text);
+    expect(fs.existsSync(file('frontend/.env.local'))).toBe(false);
+  });
+
+  it('leaves both files alone when only the second cannot be added to', () => {
+    write('timeline/.env.local', 'A=1\n');
+    write('frontend/.env.local', 'VITE_API_KEY\n');
+    refused();
+    expect([read('timeline/.env.local'), read('frontend/.env.local')]).toEqual(['A=1\n', 'VITE_API_KEY\n']);
+  });
+
+  it.each([MODEL_KEY, "it's mine", `ANTHROPIC_API_KEY=${MODEL_KEY}`])(
+    "does not put a key that is not this app's in the frontend's file, and says why",
+    (key) => {
+      write('timeline/.env.local', `ADMIN_API_KEY="${key}"\n`);
+      const said = prepare();
+      expect(settings().backend.ADMIN_API_KEY).toBe(key);
+      expect(settings().frontend).toEqual({ VITE_API_BASE_URL: '/api' });
+      expect(said).toContain('was not copied to frontend/.env.local');
+      expect(said).not.toContain(key);
+
+      const run = spawnSync('bash', [file('start-local.sh')], { env: env({ ADMIN_API_KEY: key }), encoding: 'utf8' });
+      expect(run.stdout).toContain('npm run dev key=unset');
+      expect(run.stdout + run.stderr).not.toContain(key);
+    }
+  );
+
+  it('takes the file from others before the key is in it', () => {
+    write('timeline/.env.local', 'A=1\n');
+    fs.chmodSync(file('timeline/.env.local'), 0o644);
+    const said = prepare();
+    expect(mode('timeline/.env.local')).toBe(0o600);
+    expect(said.indexOf('Made timeline/.env.local readable by you only')).toBeLessThan(said.indexOf('Added'));
+    expect(said).toContain('Made timeline/.env.local');
+  });
+
+  it('leaves a stricter mode as it is, and says when it keeps a setting out', () => {
+    write('timeline/.env.local', 'A=1\n');
+    fs.chmodSync(file('timeline/.env.local'), 0o400);
+    expect(refused()).toContain('cannot be written (mode 400)');
+    expect([read('timeline/.env.local'), mode('timeline/.env.local')]).toEqual(['A=1\n', 0o400]);
+
+    fs.chmodSync(file('timeline/.env.local'), 0o600);
+    prepare();
+    fs.chmodSync(file('timeline/.env.local'), 0o400);
+    expect(prepare()).toContain('nothing added');
+    expect(mode('timeline/.env.local')).toBe(0o400);
+  });
+
   it("sends the environment's ADMIN_API_KEY for the run, as the backend uses it", () => {
     const run = spawnSync('bash', [file('start-local.sh')], {
       env: env({ ADMIN_API_KEY: 'ak_shell' }),
@@ -137,5 +236,61 @@ describe('start-local.sh and the .env.local files', () => {
     });
     expect(run.stdout).toContain('npm run dev key=ak_shell');
     expect(read('timeline/.env.local') + read('frontend/.env.local')).not.toContain('ak_shell');
+  });
+});
+
+describe("the setup script's reading of an .env file", () => {
+  it("is dotenv's, which the backend uses", async () => {
+    const module = pathToFileURL(path.join(REPOSITORY, 'scripts/read-env.mjs')).href;
+    const { readAsDotenv } = (await import(module)) as { readAsDotenv: (text: string) => Record<string, string> };
+
+    const odd = [
+      'A=',
+      'A= ',
+      'A=\t',
+      'A = ',
+      'A=  # note',
+      'A=# note',
+      'A="" ',
+      "A='' ",
+      'A="x" # n',
+      'A= x',
+      'export A= ',
+    ];
+    const odder = [
+      'A="a',
+      "A=x'y",
+      'A="a\\nb"',
+      'A=`x`',
+      'A:1',
+      'A: 1',
+      'A.B-C=1',
+      'A="x"y',
+      'A=\'x\' "z"',
+      '=x',
+      'A',
+      '\uFEFFA=1',
+    ];
+    for (const line of [...odd, ...odder]) {
+      for (const eol of ['\n', '\r\n', '\r']) {
+        const text = `${line}${eol}B=two${eol}`;
+        expect(readAsDotenv(text), JSON.stringify(text)).toEqual(parse(text));
+      }
+    }
+
+    // Random texts of the characters that mean something, the same ones each run.
+    const pieces = ['A', 'B', 'A.b', 'export ', '=', '=', ':', ' ', '\t', '\n', '\n', '\r\n', '\r'];
+    pieces.push('"', "'", '`', '#', '\\', '\\n', '$', 'x', '\u00A0');
+    let seed = 187;
+    const next = (below: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 16) % below;
+    };
+    for (let run = 0; run < 20_000; run += 1) {
+      const text = Array.from({ length: next(24) }, () => pieces[next(pieces.length)]).join('');
+      if (JSON.stringify(readAsDotenv(text)) !== JSON.stringify(parse(text))) {
+        expect(readAsDotenv(text), JSON.stringify(text)).toEqual(parse(text));
+      }
+    }
   });
 });

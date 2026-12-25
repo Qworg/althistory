@@ -170,7 +170,11 @@ node "$SCRIPT_DIR/scripts/local-env.mjs" "$SCRIPT_DIR"
 # so for this run the UI sends that one too. (--tailscale set VITE_API_KEY to
 # nothing above: there the UI carries no key at all.)
 if [ -n "${ADMIN_API_KEY:-}" ] && [ -z "${VITE_API_KEY+set}" ]; then
-    export VITE_API_KEY="$ADMIN_API_KEY"
+    # Vite serves that value to every browser, so only a key of this app's.
+    case "$ADMIN_API_KEY" in
+        ak_*) export VITE_API_KEY="$ADMIN_API_KEY" ;;
+        *) echo -e "${YELLOW}ADMIN_API_KEY in this shell does not start with ak_, so the UI does not send it.${NC}" ;;
+    esac
 fi
 
 # Check if node_modules exist, if not run npm install

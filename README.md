@@ -59,7 +59,9 @@ Then open http://localhost:5173. On first run the script writes
 `timeline/.env.local` and `frontend/.env.local` (mode 600) with an admin API
 key generated for this install; the frontend sends it with every request. If
 you made either file yourself, with a model key in it say, the script adds the
-settings that are missing, tells you which, and leaves what is there alone.
+settings that are missing, tells you which, and leaves what is there alone. It
+copies the admin key from one file to the other only when it looks like one of
+this app's (`ak_...`), because every browser can read the frontend's.
 
 Local mode needs no API key for the entity routes by default, so the backend
 listens on `127.0.0.1` only. To use the app from your other devices on a
