@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { FilterPanelContainer, ActiveFiltersBar } from './FilterPanelContainer'
@@ -245,6 +245,30 @@ describe('FilterPanelContainer', () => {
       expect(field).toHaveValue('lune')
       expect(useGlobalStore.getState().activeFilters.searchQuery).toBe('lune')
       expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      getPage.mockRestore()
+    })
+
+    it('are those loaded when the server does not answer, and say so, with a way to try again', async () => {
+      const firstPage = Array.from({ length: 1000 }, (_, i) => ({ ...events[0]!, id: `p${i}`, actor: i === 3 ? 'Bank of Lune' : 'A' }))
+      vi.mocked(useEvents).mockReturnValue(eventsResult({ data: firstPage, isLoading: false, error: null }))
+      const getPage = vi.spyOn(apiClient.events, 'getPage').mockRejectedValue(new Error('down'))
+      vi.spyOn(apiClient.events, 'getActors').mockResolvedValue({ actors: [], total: 0 })
+      renderHarness()
+
+      const field = type('lune')
+      expect(await screen.findByTestId('not-searched')).toHaveTextContent('The whole graph could not be searched. These are the matches among the events loaded.')
+      expect(screen.getByTestId('search-matches')).toHaveTextContent('1 match')
+      // The list stays for its button.
+      const again = screen.getByRole('button', { name: 'Try again' })
+      act(() => { field.focus(); again.focus() })
+      await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+      expect(again).toBeInTheDocument()
+
+      getPage.mockResolvedValue({ events: [events[0]!], total: 12 })
+      fireEvent.click(again)
+      expect(await screen.findByRole('listbox', { name: 'Search suggestions, 12 matches' })).toBeInTheDocument()
+      expect(screen.queryByTestId('not-searched')).toBeNull()
+      expect(field).toHaveFocus()
       getPage.mockRestore()
     })
 

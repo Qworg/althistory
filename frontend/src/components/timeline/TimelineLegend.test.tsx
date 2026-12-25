@@ -60,6 +60,31 @@ describe('TimelineLegend', () => {
     expect(screen.getByText('600 events · 0 arcs')).toBeInTheDocument()
   })
 
+  it('says nothing is missing when all in view is shown, at the zoom cap too (#171)', () => {
+    render(<TimelineLegend {...base} coverage={{ total: 1207, loaded: 1207, window: { total: 1207, loaded: 1207, atMaxZoom: true } }} />)
+    expect(screen.queryByTestId('timeline-coverage')).not.toBeInTheDocument()
+  })
+
+  it('counts what the confidence filter leaves, and says it is of the events loaded (#171)', () => {
+    const counts = { events: 1400, arcs: 0, links: 0 }
+    const coverage = { total: 4000, loaded: 1750, window: null }
+    const { rerender } = render(<TimelineLegend {...base} counts={counts} coverage={coverage} confidenceFiltered drawnAs="bars" />)
+    expect(screen.getByText('1,400 of 4,000 events · 0 arcs')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('in its stretch of time: 1,400 events of the confidence chosen, among the 1,750 of 4,000 events that are loaded.')
+    rerender(<TimelineLegend {...base} counts={counts} coverage={coverage} confidenceFiltered />)
+    expect(screen.getByRole('status')).toHaveTextContent('Showing 1,400 events of the confidence chosen, among the 1,750 of 4,000 events that are loaded. More load as you zoom in or pan.')
+  })
+
+  it('does not promise that events load when they do not (#171)', () => {
+    const partly = { ...base, coverage: { total: 5200, loaded: 2000, window: null }, drawnAs: 'marks-and-bars' as const, unloadedDrawn: true }
+    const { rerender } = render(<TimelineLegend {...partly} unanswered="offline" />)
+    expect(screen.getByRole('status')).toHaveTextContent('The rest are counted by the dashed bars, and cannot load while you are offline.')
+    rerender(<TimelineLegend {...partly} unanswered="failed" />)
+    expect(screen.getByRole('status')).toHaveTextContent('The rest are counted by the dashed bars, and could not be loaded: zoom or pan to try again.')
+    rerender(<TimelineLegend {...partly} drawnAs="marks" unanswered="offline" />)
+    expect(screen.getByRole('status')).not.toHaveTextContent('More load')
+  })
+
   it('keys the bars only while there are some', async () => {
     const user = userEvent.setup()
     const { rerender } = render(<TimelineLegend {...base} />)

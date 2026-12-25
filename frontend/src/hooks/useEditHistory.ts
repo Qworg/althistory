@@ -71,6 +71,8 @@ interface HistoryState {
   busy: boolean
   /** The undos and redos asked for while one is under way, run after it in turn. */
   waiting: Array<'past' | 'future'>
+  /** The step being saved: once it is, there is one to take the other way. */
+  running: 'past' | 'future' | null
   /** What was made before the step under way is being recorded: it does not end what was asked for after it. */
   finishing: boolean
   /** Moves on when the history is forgotten, so that a step under way then does not write into the new one. */
@@ -121,7 +123,7 @@ function settle(held: HistoryState): void {
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
   if (held && Object.is(held.key, key)) return held
-  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, waiting: [], finishing: false, epoch: 0, views: new Set() }
+  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, running: null, waiting: [], finishing: false, epoch: 0, views: new Set() }
   if (name) kept.set(name, fresh)
   return fresh
 }
@@ -181,6 +183,12 @@ export interface EditHistory {
   lastMessage: string | null
   /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. `madeIn` as for {@link record}. */
   clear: (because?: string | (() => string | null), madeIn?: unknown) => void
+}
+
+/** Whether there is a step to take, now or once those asked for are done. */
+function canStep(held: HistoryState, from: 'past' | 'future'): boolean {
+  const back = from === 'past' ? 'future' : 'past'
+  return held[from].length > 0 || held.running === back || held.waiting.includes(back)
 }
 
 /**
@@ -300,6 +308,7 @@ export function useEditHistory({
       else for (const view of held.views) view()
     }
     held.busy = true
+    held.running = from
     try {
       const finished = underWayRef.current?.finish()
       if (finished) {
@@ -312,11 +321,14 @@ export function useEditHistory({
         }
       }
       for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
+        held.running = next
+        redraw()
         if (!(await runStep(held, next))) held.waiting = []
         redraw()
       }
     } finally {
       held.busy = false
+      held.running = null
       settle(held)
       // What it put back is among those to undo now: the buttons say so.
       redraw()
@@ -336,11 +348,11 @@ export function useEditHistory({
       const key = event.key.toLowerCase()
       const isUndo = key === 'z' && !event.shiftKey
       const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && event.ctrlKey && !event.shiftKey)
-      if (isUndo && (history.current.past.length > 0 || underWayRef.current?.any())) {
+      if (isUndo && (canStep(history.current, 'past') || underWayRef.current?.any())) {
         event.preventDefault()
         taken.add(event)
         void undo()
-      } else if (isRedo && history.current.future.length > 0) {
+      } else if (isRedo && canStep(history.current, 'future')) {
         event.preventDefault()
         taken.add(event)
         void redo()
@@ -358,8 +370,8 @@ export function useEditHistory({
     amend,
     undo,
     redo,
-    canUndo: history.current.past.length > 0 || (underWay?.any() ?? false),
-    canRedo: history.current.future.length > 0,
+    canUndo: canStep(history.current, 'past') || (underWay?.any() ?? false),
+    canRedo: canStep(history.current, 'future'),
     undoAccess,
     redoAccess,
     lastMessage: messageOf(history.current.message),

@@ -292,6 +292,15 @@ first moment.
 starts from the graph as it was at that version, and a merge between the two
 counts from there.
 
+`GET /api/graphs/:id/divergence` says where a branch departs from the graph it
+was made from, over every event of both: `first` holds the earliest event the
+branch tells otherwise (another description, actor, target or time), as it was
+(`from`, null when the branch added it) and as the branch has it (`to`, null
+when it removed it), or is null when nothing differs. `onlyInBranch` and
+`onlyInParent` are the ids only one of the two has now, and `unreadable` those
+that differ but cannot be read. The key must be allowed both graphs. A graph
+that is not a branch answers `400`; a deleted parent answers `404`.
+
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
 `500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
 the record, and nothing is made. An export goes through, so that the rest can be
@@ -904,7 +913,7 @@ still gets a `requestId`.
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |

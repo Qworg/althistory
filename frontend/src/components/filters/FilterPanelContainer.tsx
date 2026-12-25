@@ -14,6 +14,7 @@ import { useArcs } from '@/hooks/useArcs'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useActiveGraphId } from '@/hooks/useGraphs'
 import { queryKeys } from '@/hooks/useAPI'
+import { unanswered } from '@/hooks/useTimelineEvents'
 import { apiClient } from '@/services/api'
 import { matchesEventFilter } from '@/services/eventFilter'
 import { formatEventDate } from '@/utils/historicalTime'
@@ -41,23 +42,26 @@ const LISTED_EVENTS = 10
 /**
  * The events the search finds, oldest first, and how many: among those loaded
  * when that is the whole graph, else as the server finds them (`q`), so that a
- * match far from what is loaded is listed too. Null until there is an answer.
+ * match far from what is loaded is listed too. When it does not answer, those
+ * among the events loaded, which say so. Null until there is an answer.
  */
 function useFoundEvents(text: string, events: Event[], capped: boolean): FoundEvents | null {
   const graphId = useActiveGraphId()
   const calendar = useWorldCalendar()
   const query = useDebounce(text, 300).trim()
-  const { data: page } = useQuery({
+  const asked = useQuery({
     queryKey: queryKeys.events.suggestions(graphId, query),
     queryFn: ({ signal }) =>
       apiClient.events.getPage({ limit: LISTED_EVENTS, offset: 0, q: query }, { graphId: graphId ?? undefined, signal }),
     enabled: capped && query !== '',
   })
+  const { data: page, error, refetch } = asked
+  const why = capped && query !== '' ? unanswered(asked) : null
   return useMemo(() => {
     if (query === '') return null
     let first: Event[]
     let total: number
-    if (capped) {
+    if (capped && !why) {
       if (!page) return null
       first = page.events
       total = page.total
@@ -73,6 +77,7 @@ function useFoundEvents(text: string, events: Event[], capped: boolean): FoundEv
     return {
       query,
       total,
+      ...(why ? { notSearched: { why, error, retry: () => void refetch() } } : {}),
       events: first.map((event) => ({
         id: suggestionId('event', event.id),
         text: event.description,
@@ -81,7 +86,7 @@ function useFoundEvents(text: string, events: Event[], capped: boolean): FoundEv
         date: formatEventDate(event, undefined, calendar),
       })),
     }
-  }, [query, capped, page, events, calendar])
+  }, [query, capped, page, events, calendar, why, error, refetch])
 }
 
 /**

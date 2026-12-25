@@ -339,7 +339,6 @@ describe('useTimelineEvents', () => {
       await waitFor(() => expect(result.current.timeline.periods).not.toBeNull())
       expect(vi.mocked(apiClient.events.getPeriods).mock.calls.map(([q]) => q)).toEqual([{ periods: WHOLE_PERIODS }])
       expect(result.current.timeline.periods).toMatchObject({ whole: { total: 5000 }, window: null, loadedWhole: null })
-      expect(result.current.timeline.loadedUntil).toEqual(toInstant(at(999)))
 
       await act(async () => {
         await result.current.create.mutateAsync({ description: 'made', actor: 'A', target: 'B', timestamp: at(4321) })
@@ -383,7 +382,6 @@ describe('useTimelineEvents', () => {
       const small = setup()
       await waitFor(() => expect(small.result.current.events).toHaveLength(40))
       expect(small.result.current.periods).toBeNull()
-      expect(small.result.current.loadedUntil).toBeNull()
       expect(apiClient.events.getPeriods).not.toHaveBeenCalled()
     })
   })

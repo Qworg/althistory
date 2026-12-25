@@ -1,6 +1,7 @@
 import { reportApiError } from '@/services/rateLimitNotice'
 import { type DatePrecision, compareInstants, datePrecisionOf, toInstant } from '@althistory/calendar'
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from 'react'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { onlineManager } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { Timeline, type TimelineDrawnAs } from '@/components/timeline/Timeline'
 import { PressureExploration } from '@/components/timeline/PressureExploration'
@@ -74,6 +75,7 @@ import { useBaselineGhost } from '@/hooks/useBaselineGhost'
 import { unreadableStartNote } from '@/hooks/branchStart'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
+import { NotSearched } from '../ui/NotSearched'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
 import { computeRipple, RIPPLE_DEPTH, type TimelineLink } from '@/components/timeline/timelineLinks'
 import {
@@ -192,6 +194,8 @@ export function TimelineView() {
   // it has answered for them; the confidence filter is only the view's.
   const countsApply = !searchingServer && activeFilters.confidenceThreshold === 0
   const [drawnAs, setDrawnAs] = useState<TimelineDrawnAs>('marks')
+  // By the queries' own account of it: offline they wait, and nothing loads.
+  const online = useSyncExternalStore((changed) => onlineManager.subscribe(changed), () => onlineManager.isOnline())
   // The filters the events drawn answer for: the canvas moves to the matches
   // when it changes, so it waits for the server's where they are its to find.
   // (The date bounds are in the server's part: a deep one is no plain Date.)
@@ -308,7 +312,7 @@ export function TimelineView() {
   // The divergence is measured over the unfiltered events (see the hook); the
   // ghost's marks follow the same filters as the branch's own.
   const baselineGhost = useBaselineGhost(fetchedEvents, {
-    loadedUntil: timelineEvents.loadedUntil,
+    largerThanPage: timelineEvents.largerThanPage,
     filter: timelineEvents.filteredByServer ? serverFilter : null,
   })
   const ghost = useMemo(
@@ -331,7 +335,7 @@ export function TimelineView() {
   // Where this history's own branches split off it: marked on the canvas and
   // listed (with a way in) under it. Measured over the unfiltered events, like
   // the ghost's divergence, so a filter cannot move a split.
-  const branchDivergences = useBranchDivergences(fetchedEvents)
+  const branchDivergences = useBranchDivergences(fetchedEvents, timelineEvents.largerThanPage)
   const branchMarks = useMemo(
     () =>
       branchDivergences.flatMap(({ branch, label, date }) => (date ? [{ id: branch.id, label, date }] : [])),
@@ -1255,6 +1259,16 @@ export function TimelineView() {
   const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // The sheet covers the status line under the canvas, and its Undo: it shows them then.
+  // What is drawn is only what is loaded, and the server did not say more.
+  const notSearched = timelineEvents.overviewUnanswered && (
+    <NotSearched
+      why={timelineEvents.overviewUnanswered}
+      searched={timelineEvents.filteredByServer}
+      error={timelineEvents.overviewError}
+      onRetry={() => void timelineEvents.retryOverview()}
+      className="rounded-md border border-line bg-subtle px-3 py-2"
+    />
+  )
   const statusInSheet = hasInspector && inspectorIsSheet
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
@@ -1312,7 +1326,7 @@ export function TimelineView() {
                       </span>
                     </>
                   ) : (
-                    timelineEvents.loadedUntil ? 'no changes from it among the events loaded' : 'no changes from it yet'
+                    { known: 'no changes from it yet', loading: 'comparing the two…', failed: 'where it departs could not be read' }[baselineGhost.divergenceState]
                   )}
                 </span>
                 <button
@@ -1339,11 +1353,14 @@ export function TimelineView() {
             <div className="mx-auto max-w-prose py-12 text-center" role="status" aria-busy="true" data-testid="timeline-searching">
               <p className="text-sm text-ink-secondary">Searching the whole graph for events that match the filters…</p>
             </div>
+          ) : notSearched ? (
+            <div className="mx-auto max-w-prose py-12">{notSearched}</div>
           ) : (
             <EmptyGraphState kind="filtered" onClearFilters={clearFilters} />
           )
         ) : (
         <>
+        {notSearched && !searchingServer && <div className="mb-3">{notSearched}</div>}
         <div className="mb-2">
           <Timeline
             events={events}
@@ -1394,6 +1411,8 @@ export function TimelineView() {
           totalLinks={graphLinks.length}
           drawnAs={drawnAs}
           unloadedDrawn={countsApply && timelineEvents.periods !== null}
+          unanswered={online ? timelineEvents.windowUnanswered : 'offline'}
+          confidenceFiltered={activeFilters.confidenceThreshold > 0}
           pressureTypes={legendPressureTypes}
           linkTypes={legendLinkTypes}
           tiers={legendTiers}
@@ -1402,14 +1421,16 @@ export function TimelineView() {
           <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
             <span className="text-ink-muted">Branches from this history</span>
             <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Branches from this history">
-              {branchDivergences.map(({ branch, label, point, unreadableAtStart }) => (
+              {branchDivergences.map(({ branch, label, point, unreadableAtStart, state }) => (
                 <li key={branch.id} className="inline-flex flex-wrap items-center gap-1.5">
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
                     <path d="M6 1.5 L10.5 6 L6 10.5 L1.5 6 Z" fill="var(--surface-card)" stroke="var(--accent-divergence)" strokeWidth="1.75" />
                   </svg>
                   <span className="font-medium text-ink">{label}</span>
                   <span className="font-mono-code text-ink-muted">
-                    {point ? `diverges ${formatDivergenceDate(point)}` : 'not diverged yet'}
+                    {point
+                      ? `diverges ${formatDivergenceDate(point)}`
+                      : { known: 'not diverged yet', loading: 'comparing…', failed: 'could not be compared' }[state]}
                   </span>
                   <button
                     type="button"

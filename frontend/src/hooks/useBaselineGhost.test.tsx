@@ -6,14 +6,13 @@ import { useBaselineGhost } from './useBaselineGhost'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { apiClient } from '@/services/api'
 import type { Event, Graph } from '@/types'
-import { toInstant } from '@althistory/calendar'
 
 vi.mock('@/hooks/useGraphs', () => ({
   useActiveGraphId: vi.fn(),
   useGraph: vi.fn(),
 }))
 vi.mock('@/services/api', () => ({
-  apiClient: { events: { getAll: vi.fn(), getPeriods: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
+  apiClient: { events: { getAll: vi.fn(), getPeriods: vi.fn() }, graphs: { getEventsAt: vi.fn(), getDivergence: vi.fn() } },
 }))
 
 function graph(id: string, name: string, parentGraphId?: string): Graph {
@@ -81,7 +80,7 @@ describe('useBaselineGhost', () => {
       // The event the point of divergence names: the timeline protects its label.
       divergenceEventId: 'ban',
       counts: null,
-      partial: null,
+      differing: null,
     })
   })
 
@@ -159,42 +158,49 @@ describe('useBaselineGhost', () => {
     expect(result.current).toMatchObject({ branch: null, baseline: null, ghost: undefined, pointOfDivergence: null })
   })
 
-  it('finds no divergence in events of a large branch that are only not loaded, and counts a large baseline (#171)', async () => {
-    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+  describe('a history larger than a page (#171)', () => {
     const history = Array.from({ length: 3000 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
-    vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
-    vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: history, unreadable: [] })
-    const counts = { total: 3000, first: history[0]!.timestamp, last: history[2999]!.timestamp, periods: [] }
-    vi.mocked(apiClient.events.getPeriods).mockResolvedValue(counts)
-    vi.mocked(useGraph).mockImplementation(
-      (id) => ({ data: id === 'clerks' ? { ...graphs.clerks!, branchPoint: 4 } : id ? graphs[id] : undefined }) as ReturnType<typeof useGraph>
-    )
-    const loadedUntil = toInstant(history[999]!.timestamp)
-    // The first page, and every tenth of the rest.
-    const loaded = history.filter((_, i) => i < 1000 || i % 10 === 0)
-    const { result, rerender } = renderHook(({ events }) => useBaselineGhost(events, { loadedUntil, filter: null }), {
-      wrapper,
-      initialProps: { events: loaded },
+    beforeEach(() => {
+      vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+      vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
+      vi.mocked(apiClient.events.getPeriods).mockResolvedValue({ total: 3000, first: null, last: null, periods: [] })
+      vi.mocked(useGraph).mockImplementation(
+        (id) => ({ data: id === 'clerks' ? { ...graphs.clerks!, branchPoint: 4 } : id ? graphs[id] : undefined }) as ReturnType<typeof useGraph>
+      )
     })
-    await waitFor(() => expect(result.current.ghost?.counts).toEqual(counts))
-    expect(vi.mocked(apiClient.events.getPeriods).mock.calls[0]![1]).toMatchObject({ graphId: 'engine' })
-    await waitFor(() => expect(result.current.ghost?.partial?.start).toHaveLength(3000))
-    expect(result.current.pointOfDivergence).toBeNull()
 
-    // One taken out of what is loaded whole is a change.
-    rerender({ events: loaded.filter((e) => e.id !== 'h400') })
-    await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h400'))
-  })
+    it('is compared whole by the server: an event that is only not loaded is no change', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({ first: null, onlyInBranch: [], onlyInParent: [], unreadable: [] })
+      // h5 is not among what is loaded of the branch.
+      const loaded = history.slice(0, 1000).filter((e) => e.id !== 'h5')
+      const { result } = renderHook(() => useBaselineGhost(loaded, { largerThanPage: true }), { wrapper })
+      await waitFor(() => expect(result.current.divergenceState).toBe('known'))
+      await waitFor(() => expect(result.current.ghost?.counts?.total).toBe(3000))
+      expect(vi.mocked(apiClient.events.getPeriods).mock.calls[0]![1]).toMatchObject({ graphId: 'engine' })
+      expect(result.current.pointOfDivergence).toBeNull()
+      expect(result.current.ghost?.differing).toEqual({ own: new Set(), dropped: new Set() })
+      // The whole starting version is not read for it.
+      expect(apiClient.graphs.getEventsAt).not.toHaveBeenCalled()
+    })
 
-  it('compares no further than a large baseline’s first page when the version it started from cannot be read (#171)', async () => {
-    vi.mocked(useActiveGraphId).mockReturnValue('clerks')
-    const history = Array.from({ length: 1500 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
-    vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
-    vi.mocked(apiClient.events.getPeriods).mockResolvedValue({ total: 1500, first: null, last: null, periods: [] })
-    const { result, rerender } = renderHook(({ events }) => useBaselineGhost(events), { wrapper, initialProps: { events: history } })
-    await waitFor(() => expect(result.current.ghost?.partial).toEqual({ start: null, until: toInstant(history[999]!.timestamp) }))
-    expect(result.current.pointOfDivergence).toBeNull()
-    rerender({ events: [...history.slice(0, 500), ...history.slice(501)] })
-    await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h500'))
+    it('departs where the server says, among events that are not loaded too', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({
+        first: { from: history[2500]!, to: { ...history[2500]!, timestamp: history[2600]!.timestamp } },
+        onlyInBranch: ['new'], onlyInParent: ['h2700'], unreadable: ['h2'],
+      })
+      const { result } = renderHook(() => useBaselineGhost(history.slice(0, 1000), { largerThanPage: true }), { wrapper })
+      await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h2500'))
+      expect(result.current.ghost).toMatchObject({ divergenceEventId: 'h2500', differing: { own: new Set(['new']), dropped: new Set(['h2700']) } })
+      expect(result.current.unreadableAtStart).toBe(1)
+    })
+
+    it('claims no change when the server does not answer', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockRejectedValue(new Error('down'))
+      const { result } = renderHook(() => useBaselineGhost([], { largerThanPage: true }), { wrapper })
+      expect(result.current.divergenceState).toBe('loading')
+      await waitFor(() => expect(result.current.divergenceState).toBe('failed'))
+      expect(result.current.pointOfDivergence).toBeNull()
+      expect(result.current.ghost?.differing).toEqual({ own: new Set(), dropped: new Set() })
+    })
   })
 })

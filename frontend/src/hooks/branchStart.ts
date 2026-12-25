@@ -9,7 +9,8 @@
  */
 
 import type { UseQueryOptions } from '@tanstack/react-query'
-import { apiClient, type APIError } from '@/services/api'
+import { apiClient, type APIError, type GraphDivergence } from '@/services/api'
+import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
 import type { Event, Graph } from '@/types'
 
 /** The parent's events at the branch point, and the ids of those it had that the server could not read. */
@@ -59,6 +60,29 @@ export function divergenceBase(
   const lost = new Set(unreadable)
   return { events: [...events, ...branchEvents.filter((event) => lost.has(event.id))], unreadable: unreadable.length }
 }
+
+/**
+ * Where a branch departs, as the server finds it over every event of both
+ * (#171): for a history of which a page holds only a part. An event that is
+ * not in the part may be gone, or only not loaded. Under `'events'`, so every
+ * write asks again.
+ */
+export function wholeDivergenceQuery(branchId: string): UseQueryOptions<GraphDivergence, APIError> {
+  return {
+    queryKey: ['events', 'divergence', branchId],
+    queryFn: ({ signal }) => apiClient.graphs.getDivergence(branchId, signal),
+    staleTime: 30_000,
+  }
+}
+
+/** The point of divergence the server's answer is of, in the words of any other. */
+export function wholePointOfDivergence({ first }: GraphDivergence): PointOfDivergence | null {
+  if (!first) return null
+  return analyzeEventDivergence(first.from ? [first.from] : [], first.to ? [first.to] : []).metrics.pointOfDivergence
+}
+
+/** Whether it is known where a branch departs, or that it does not. */
+export type DivergenceState = 'known' | 'loading' | 'failed'
 
 /** What the timeline says beside a divergence measured without some of the events. */
 export function unreadableStartNote(unreadable: number): string {

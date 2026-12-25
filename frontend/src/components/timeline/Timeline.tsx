@@ -20,6 +20,7 @@ import { computeTimeWindow, filterArcsInWindow, filterPressuresInWindow } from '
 import {
   barText,
   countBefore,
+  CROWDED_EVENTS,
   countsFor,
   crowdedAbove,
   eventsByTime,
@@ -104,12 +105,11 @@ export interface TimelineGhost {
   /** How many events each stretch of the baseline holds, when `events` is only a part of it. */
   counts?: EventPeriods | null
   /**
-   * Set when the baseline or the branch is larger than what is loaded of it:
-   * the version the branch started from, whole, to tell the branch's own
-   * events by (null when it could not be read); and up to when both are loaded whole, past which a baseline
-   * event that is not here says nothing.
+   * The ids of the events only the branch and only the baseline has, when
+   * either is larger than what is loaded of it: an event that is not among
+   * those loaded may still be there.
    */
-  partial?: { start: readonly Event[] | null; until: Date } | null
+  differing?: { own: ReadonlySet<string>; dropped: ReadonlySet<string> } | null
 }
 
 /** How the canvas draws its events: each as a mark, stretches of them as bars, or marks with bars for what is not loaded. */
@@ -532,7 +532,7 @@ const Timeline = memo(function Timeline({
   // domain resets the viewport). Its `events` array should be stable.
   const ghostEvents = ghost?.events
   const hasGhost = ghostEvents !== undefined
-  const ghostPartial = ghost?.partial ?? null
+  const differing = ghost?.differing ?? null
   const divergence = ghost?.divergence ?? null
   const hasBranchMarks = (branchMarks?.length ?? 0) > 0
   // The band at the top holds the open branch's divergence and its branches' marks.
@@ -548,6 +548,7 @@ const Timeline = memo(function Timeline({
   // drawn as bars keeps the band at every zoom, linked or not.
   const mayDrawBars = periods !== null || events.length > crowdedAbove(width - margin.left - margin.right, searched, false)
   const hasBand = hasLinks || mayDrawBars
+  const fullOnAnyCanvas = periods !== null || events.length > CROWDED_EVENTS
   const layout = useMemo(
     () =>
       computeTimelineLayout({
@@ -856,23 +857,25 @@ const Timeline = memo(function Timeline({
       const at = toAxisTime(toInstant(ev.timestamp))
       return at !== null && at >= divergenceTime
     }
+    if (differing) {
+      const among = (list: readonly Event[], ids: ReadonlySet<string>) =>
+        new Set(list.filter((ev) => ids.has(ev.id) && after(ev)).map((ev) => ev.id))
+      return { branchOwn: among(events, differing.own), dropped: among(ghostEvents, differing.dropped) }
+    }
     const activeIds = new Set(events.map(ev => ev.id))
     const activeSignatures = new Set(events.map(eventSignature))
-    const baseline = ghostPartial ? [...ghostEvents, ...(ghostPartial.start ?? [])] : ghostEvents
-    const baselineIds = new Set(baseline.map(ev => ev.id))
-    const baselineSignatures = new Set(baseline.map(eventSignature))
-    const known = (ev: Event) => !ghostPartial || compareInstants(toInstant(ev.timestamp), ghostPartial.until) < 0
+    const baselineIds = new Set(ghostEvents.map(ev => ev.id))
+    const baselineSignatures = new Set(ghostEvents.map(eventSignature))
     const branchOwn = new Set<string>()
     for (const ev of events) {
-      if (ghostPartial && !ghostPartial.start && !known(ev)) continue
       if (after(ev) && !baselineIds.has(ev.id) && !baselineSignatures.has(eventSignature(ev))) branchOwn.add(ev.id)
     }
     const dropped = new Set<string>()
     for (const ev of ghostEvents) {
-      if (after(ev) && known(ev) && !activeIds.has(ev.id) && !activeSignatures.has(eventSignature(ev))) dropped.add(ev.id)
+      if (after(ev) && !activeIds.has(ev.id) && !activeSignatures.has(eventSignature(ev))) dropped.add(ev.id)
     }
     return { branchOwn, dropped }
-  }, [ghostEvents, ghostPartial, events, divergenceTime])
+  }, [ghostEvents, differing, events, divergenceTime])
   const branchOwnIds = ghostComparison?.branchOwn
 
   // ── Marks or bars ────────────────────────────────────────────────────────
@@ -1881,13 +1884,14 @@ const Timeline = memo(function Timeline({
     if (openedRef.current === null && recalledRef.current?.view) openedRef.current = openingKey
     // Not before the canvas is measured: once applied (or found not to
     // apply) for a history, it is not tried again at the real width.
-    // (A history too full for marks opens whole: its bars are wide enough to tap.)
     if (widthMeasured && opensZoomedForTouch() && openedRef.current !== openingKey) {
       openedRef.current = openingKey
       const k = Math.min(maxZoom, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
       // Not over a view the user zoomed or panned to: one the extent change
       // kept, or one zoomed on a wide canvas that a resize has made narrow.
-      if (k > 1.2 && !mayDrawBars && !viewKeptRef.current && !userZoomedRef.current) {
+      // Nor for a history too full for marks on any canvas, which opens whole:
+      // its bars are wide enough to tap.
+      if (k > 1.2 && !fullOnAnyCanvas && !viewKeptRef.current && !userZoomedRef.current) {
         let tx = 0
         const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
         if (divergenceAt) {
@@ -1907,7 +1911,7 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey, mayDrawBars])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey, fullOnAnyCanvas])
 
   // The stretch d3's transform shows now. It is ahead of `visibleTimeRange`
   // inside a commit that changed the extent: the effects above have set it.
@@ -2112,9 +2116,15 @@ const Timeline = memo(function Timeline({
     if (focusPendingMark()) return
     const active = document.activeElement
     if (focusWithinRef.current && (active === null || active === document.body)) {
-      const at = focusTimeRef.current
+      // A bar opened to the pixel starts at the view's edge, give or take the
+      // scale's rounding: a pixel out is in.
+      const asked = focusTimeRef.current
+      const pixel = (viewSpan.end - viewSpan.start) / BigInt(Math.max(1, Math.round(innerWidth))) + 1n
+      const at = asked === null || asked < viewSpan.start - pixel || asked > viewSpan.end + pixel
+        ? null
+        : asked < viewSpan.start ? viewSpan.start : asked > viewSpan.end ? viewSpan.end : asked
       const track = navModel.lanes[navModel.lanes.length - 1]
-      const heir = at !== null && track && at >= viewSpan.start && at <= viewSpan.end ? nearestItem(track, at, viewSpan) : null
+      const heir = at !== null && track ? nearestItem(track, at, viewSpan) : null
       const found = heir ? svgRef.current?.querySelector(`[data-mark-key="${CSS.escape(heir)}"]`) : null
       if (found instanceof SVGElement) found.focus({ preventScroll: true })
       else svgRef.current?.focus({ preventScroll: true })
@@ -2132,8 +2142,6 @@ const Timeline = memo(function Timeline({
       barOpenedAtRef.current = Date.now()
       focusWithinRef.current = false
       if (document.activeElement instanceof SVGElement) document.activeElement.blur()
-    } else {
-      focusTimeRef.current = bar.start
     }
     const [d0, d1] = xScaleRef.current.domain()
     const inView = msApart(d0, d1)
@@ -2142,6 +2150,8 @@ const Timeline = memo(function Timeline({
     const range = msApart(start, end) > inView / 2
       ? { start: addInstantMs(middle, -inView / 8), end: addInstantMs(middle, inView / 8) }
       : { start, end }
+    // Where the view will begin: the first bar may start before the history does.
+    if (!byPointer) focusTimeRef.current = toAxisTime(compareInstants(range.start, d0) < 0 ? d0 : range.start)
     showRangeRef.current(range, byPointer)
   }, [])
 
@@ -2449,8 +2459,8 @@ const Timeline = memo(function Timeline({
     if (ghostLabel === undefined || !ghostEvents) return base
     const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
     const diverges = divergenceAt ? `, diverging ${formatHistoricalTimestamp(divergenceAt)}` : ''
-    return `${base}. Branch of ${ghostLabel}${diverges}; the baseline's ${ghostEvents.length} events are drawn faintly beneath for comparison`
-  }, [events.length, periods, drawnAs, arcs.length, ghostLabel, ghostEvents, divergenceTime])
+    return `${base}. Branch of ${ghostLabel}${diverges}; the baseline's ${ghostCounts?.total ?? ghostEvents.length} events are drawn faintly beneath for comparison`
+  }, [events.length, periods, drawnAs, arcs.length, ghostLabel, ghostEvents, ghostCounts, divergenceTime])
 
   return (
     <div ref={containerRef} className={`timeline-container relative ${className}`}>

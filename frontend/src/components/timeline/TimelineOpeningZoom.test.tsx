@@ -94,6 +94,15 @@ describe('the timeline\'s opening zoom', () => {
     expect(zoomK()).toBeCloseTo((40 * 44) / plotWidth(310), 2)
   })
 
+  it.each([[250, true], [301, false]])('of %i events on a phone, zoomed so that they can be read: %s (#171)', (count, zoomed) => {
+    device(390, true)
+    const many = Array.from({ length: count }, (_, i) => ({ ...events[0]!, id: `e${i}`, timestamp: new Date(Date.UTC(1840, 0, 1 + i * 30)).toISOString() }))
+    render(<Timeline events={many} arcs={[]} width={310} />)
+    expect(zoomK() > 1.2).toBe(zoomed)
+    // Past that many they are bars, wide enough to tap.
+    expect(document.querySelectorAll('[data-timeline-period]').length > 0).toBe(!zoomed)
+  })
+
   it('opens zoomed on a touch screen whose canvas is narrow, at any window width', () => {
     device(1280, true)
     render(<Timeline events={events} arcs={arcs} width={568} />)

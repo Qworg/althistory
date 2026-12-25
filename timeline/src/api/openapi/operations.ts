@@ -372,6 +372,17 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       404: 'The graph or the version does not exist.',
     },
   },
+  'GET /api/graphs/:id/divergence': {
+    summary:
+      'Where a branch departs from the graph it was made from: over every event of both, at the cost of what differs. ' +
+      'The key must be allowed the parent graph too.',
+    response: 'BranchDivergence',
+    auth: 'required',
+    responses: {
+      400: 'The graph is not a branch.',
+      404: 'The graph, or the one it was made from, does not exist or was deleted.',
+    },
+  },
   'GET /api/graphs/:id/storage': {
     summary: 'What a graph takes on disk: its records, its version history and, in local mode, its live store.',
     response: 'GraphStorage',

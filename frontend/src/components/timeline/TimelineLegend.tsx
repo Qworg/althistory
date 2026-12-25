@@ -3,7 +3,7 @@ import { memo, useId, useState } from 'react'
 import { LINK_DASH, type LinkType } from './timelineLinks'
 import { DEFAULT_PRESSURE_COLORS } from '@/types/pressure'
 import { PressureTypeMark } from './PressureIndicators'
-import type { TimelineEventsCoverage } from '@/hooks/useTimelineEvents'
+import type { TimelineEventsCoverage, Unanswered } from '@/hooks/useTimelineEvents'
 import type { TimelineDrawnAs } from './Timeline'
 
 export type LegendPressureType = keyof typeof DEFAULT_PRESSURE_COLORS
@@ -91,6 +91,10 @@ export interface TimelineLegendProps {
   drawnAs?: TimelineDrawnAs
   /** Stretches with events that are not loaded are drawn, as bars with their counts. */
   unloadedDrawn?: boolean
+  /** Why events that are not loaded do not load, when they do not. */
+  unanswered?: Unanswered
+  /** The confidence filter is on. It is the view's own: it is applied to the events loaded, and `counts` are of what it leaves. */
+  confidenceFiltered?: boolean
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
   /** The link types the canvas draws (the key lists only these); all by default. */
@@ -120,35 +124,53 @@ function BarsSwatch({ hollow = false }: { hollow?: boolean }) {
   )
 }
 
+/** Why what is not loaded does not load as the user moves about; empty when it does. */
+const whyNotLoaded = { offline: 'cannot load while you are offline', failed: 'could not be loaded: zoom or pan to try again' } as const
+
 /**
  * What the canvas shows of the events, when it is not simply all of them:
  * null when it is.
  */
-function eventsShown(
-  coverage: TimelineEventsCoverage | null | undefined,
-  drawnAs: TimelineDrawnAs,
-  unloadedDrawn: boolean,
+function eventsShown({
+  coverage,
+  drawnAs,
+  unloadedDrawn,
+  hasLinks,
+  unanswered,
+  certainOnly,
+}: {
+  coverage: TimelineEventsCoverage | null | undefined
+  drawnAs: TimelineDrawnAs
+  unloadedDrawn: boolean
   hasLinks: boolean
-): string | null {
+  unanswered: Unanswered
+  /** How many events pass the confidence filter, which is applied to those loaded only; null when it is off. */
+  certainOnly: number | null
+}): string | null {
   const matching = coverage?.filtered ? ' that match the filters' : ''
-  const partial = coverage && (coverage.window || coverage.loaded < coverage.total) ? coverage : null
+  const window = coverage?.window && coverage.window.loaded < coverage.window.total ? coverage.window : null
+  const partial = coverage && (window || coverage.loaded < coverage.total) ? coverage : null
   const of = partial && `${partial.loaded.toLocaleString()} of ${partial.total.toLocaleString()} events${matching}`
+  const sure = partial && certainOnly !== null ? `${plural(certainOnly, 'event', 'events')} of the confidence chosen, among the ${of} that are loaded` : null
+  const loads = unanswered ? whyNotLoaded[unanswered] : null
   if (drawnAs === 'bars') {
     const links = hasLinks ? ' and their links' : ''
-    return `Too many events here to draw one by one: each bar counts those in its stretch of time${
-      partial && !unloadedDrawn ? `, of the ${of} that are loaded` : ''
-    }. Zoom in, or choose a bar, to see the events${links}.`
+    const which = sure ? `: ${sure}` : partial && !unloadedDrawn ? `, of the ${of} that are loaded` : ''
+    return `Too many events here to draw one by one: each bar counts those in its stretch of time${which}. Zoom in, or choose a bar, to see the events${links}.${
+      partial && loads ? ` Those not loaded ${loads}.` : ''
+    }`
   }
   if (!partial) return null
-  if (partial.window?.atMaxZoom) {
-    return `Showing ${partial.window.loaded.toLocaleString()} of the ${partial.window.total.toLocaleString()} events${matching} in view. The timeline zooms in no further; the CLI and export include every event.`
+  if (sure) return `Showing ${sure}. ${loads ? `The rest ${loads}.` : 'More load as you zoom in or pan.'}`
+  if (window?.atMaxZoom) {
+    return `Showing ${window.loaded.toLocaleString()} of the ${window.total.toLocaleString()} events${matching} in view. The timeline zooms in no further; the CLI and export include every event.`
   }
   if (unloadedDrawn && drawnAs === 'marks') {
-    return `Every event in view is shown; ${of} are loaded. More load as you zoom out or pan.`
+    return `Every event in view is shown; ${of} are loaded. ${loads ? `The rest ${loads}.` : 'More load as you zoom out or pan.'}`
   }
   return unloadedDrawn
-    ? `Showing ${of}. The rest are counted by the dashed bars, and load as you zoom in or pan.`
-    : `Showing ${of}; blank stretches may not be loaded yet. More load as you zoom in or pan.`
+    ? `Showing ${of}. The rest are counted by the dashed bars, and ${loads ?? 'load as you zoom in or pan'}.`
+    : `Showing ${of}; blank stretches may not be loaded yet. ${loads ? `The rest ${loads}.` : 'More load as you zoom in or pan.'}`
 }
 
 /** A short sample of a trace colour, for the tracing line. */
@@ -183,14 +205,16 @@ export const TimelineLegend = memo(function TimelineLegend({
   totalLinks,
   drawnAs = 'marks',
   unloadedDrawn = false,
+  unanswered = null,
+  confidenceFiltered = false,
 }: TimelineLegendProps) {
   const readOnly = useReadOnlyKey()
   const [open, setOpen] = useState(false)
   const keyId = useId()
-  const shown = eventsShown(coverage, drawnAs, unloadedDrawn, hasLinks)
+  const shown = eventsShown({ coverage, drawnAs, unloadedDrawn, hasLinks, unanswered, certainOnly: confidenceFiltered ? counts.events : null })
   // The bars count every event; the marks are only what is loaded.
   const barsHoldAll = drawnAs === 'bars' && unloadedDrawn && !!coverage
-  const eventCounts = barsHoldAll ? [coverage.total, undefined] as const : [coverage?.loaded ?? counts.events, coverage?.total ?? totals?.events] as const
+  const eventCounts = barsHoldAll ? [coverage.total, undefined] as const : [confidenceFiltered ? counts.events : coverage?.loaded ?? counts.events, coverage?.total ?? totals?.events] as const
   const linkCounts = barsHoldAll && !coverage.filtered && totalLinks !== undefined
     ? [totalLinks, undefined] as const
     : [counts.links, coverage ? totalLinks : undefined] as const

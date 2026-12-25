@@ -86,6 +86,15 @@ export interface TimelinePeriods {
   loadedWhole: TimeRange | null
 }
 
+/** Why the server has not answered: there is no connection, or it could not; null when it has, or may still. */
+export type Unanswered = 'offline' | 'failed' | null
+
+/** What the server did not answer, and why: offline a query waits, unasked, until there is a connection again. */
+export function unanswered(query: { data?: unknown; isPlaceholderData: boolean; isError: boolean; fetchStatus: string }): Unanswered {
+  if (query.data !== undefined && !query.isPlaceholderData) return null
+  return query.fetchStatus === 'paused' ? 'offline' : query.isError ? 'failed' : null
+}
+
 /** How much of a larger graph the timeline holds. */
 export interface TimelineEventsCoverage {
   /** Every event of the graph. */
@@ -339,7 +348,9 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     [wholeData, windowCountData, request, readWhole]
   )
 
-  const loadedUntil = useMemo(() => (capped ? toInstant(baseEvents![baseEvents!.length - 1]!.timestamp) : null), [capped, baseEvents])
+  const overviewUnanswered = capped ? unanswered(overview) : null
+  const windowUnanswered = beyond && request ? unanswered(windowQuery) : null
+  const { refetch: refetchOverview } = overview
 
   const loadedIds = useMemo(() => {
     const ids = new Set<string>()
@@ -388,8 +399,12 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     query: base,
     events,
     coverage,
-    /** Up to when every event is loaded, in a graph larger than a page: the end of the shared first page. */
-    loadedUntil,
+    /** Why nothing is known of the graph past its first page: the filters, if any, reach only the events loaded. */
+    overviewUnanswered,
+    overviewError: overview.error,
+    /** Why the events of the stretch in view are not loaded. */
+    windowUnanswered,
+    retryOverview: refetchOverview,
     /** How many events each stretch holds, when not all are loaded; null while nothing is known of it. */
     periods,
     onVisibleRangeChange,
@@ -398,7 +413,7 @@ export function useTimelineEvents(wantedEventId: string | null, filters: ServerE
     /** The filters are being applied by the server, over the whole graph (a graph past a page). */
     filteredByServer: filter !== null,
     /** The server's matches for the filters are on their way (the view shows what is loaded meanwhile). */
-    filtering: filter !== null && (overview.isLoading || overview.isPlaceholderData),
+    filtering: filter !== null && !overviewUnanswered && (overview.isLoading || overview.isPlaceholderData),
     /** The graph is larger than a page: its filters are the server's, once they settle. */
     largerThanPage: capped,
   }

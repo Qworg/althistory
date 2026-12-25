@@ -1,4 +1,6 @@
 import { useState, useEffect, useId, useMemo, useRef } from 'react'
+import { NotSearched } from '../ui/NotSearched'
+import type { Unanswered } from '@/hooks/useTimelineEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 
 export interface SearchSuggestion {
@@ -16,6 +18,8 @@ export interface FoundEvents {
   query: string
   events: SearchSuggestion[]
   total: number
+  /** Set when the server did not answer: these are only the matches among the events loaded. */
+  notSearched?: { why: NonNullable<Unanswered>; error: unknown; retry: () => void }
 }
 
 /** The most arcs, actors and targets suggested under the events found. */
@@ -102,8 +106,11 @@ export function SearchInterface({
     [foundNow, matching]
   )
   const matches = foundNow && foundNow.total > 0 ? `${foundNow.total.toLocaleString()} ${foundNow.total === 1 ? 'match' : 'matches'}` : null
+  const notSearched = foundNow?.notSearched
+  const popoverRef = useRef<HTMLDivElement>(null)
   const listId = useId()
   const listShown = isOpen && showSuggestions && filteredSuggestions.length > 0
+  const popoverShown = listShown || (isOpen && showSuggestions && notSearched !== undefined)
   // Focus stays in the field: the option the arrow keys are on is named by
   // aria-activedescendant, so it is read as they move.
   const optionId = (index: number) => `${listId}-option-${index}`
@@ -146,7 +153,11 @@ export function SearchInterface({
 
   const handleInputBlur = () => {
     // Delay closing to allow for suggestion clicks
-    setTimeout(() => setIsOpen(false), 150)
+    // (or for a move to the button in the list, which stays while it has focus).
+    setTimeout(() => {
+      const at = document.activeElement
+      if (at !== inputRef.current && !popoverRef.current?.contains(at)) setIsOpen(false)
+    }, 150)
   }
 
   const handleSuggestionClick = (suggestion: SearchSuggestion) => {
@@ -317,15 +328,31 @@ export function SearchInterface({
       </div>
 
       {/* Suggestions dropdown */}
-      {listShown && (
-        <div data-overlay-open className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-72 overflow-auto">
+      {popoverShown && (
+        <div
+          ref={popoverRef}
+          onBlur={handleInputBlur}
+          data-overlay-open
+          className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-72 overflow-auto"
+        >
+          {notSearched && (
+            <NotSearched
+              why={notSearched.why}
+              error={notSearched.error}
+              onRetry={() => {
+                inputRef.current?.focus()
+                notSearched.retry()
+              }}
+              className="border-b border-line px-4 py-2 text-xs"
+            />
+          )}
           {matches && foundNow && (
             <p className="border-b border-line px-4 py-1.5 text-xs text-ink-secondary" aria-hidden="true" data-testid="search-matches">
               <span className="font-medium text-ink">{matches}</span>
               {foundNow.total > foundNow.events.length && `, the first ${foundNow.events.length} by date`}
             </p>
           )}
-          <ul
+          {listShown && <ul
             ref={listRef}
             id={listId}
             role="listbox"
@@ -366,7 +393,7 @@ export function SearchInterface({
                 </span>
               </li>
             ))}
-          </ul>
+          </ul>}
         </div>
       )}
 

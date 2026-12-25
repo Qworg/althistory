@@ -311,6 +311,17 @@ const REPEATED_PARAMS = { indexes: null } as const
  * the periods that hold any, oldest first, all of one length, laid end to end
  * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
  */
+/** Where a branch departs from its parent (`GET /api/graphs/:id/divergence`). */
+export interface GraphDivergence {
+    /** The earliest event that happens otherwise, was added (`from` null) or removed (`to` null); null for none. */
+    first: { from: Event | null; to: Event | null } | null
+    /** The ids of the events only one of the two has, as both are now. */
+    onlyInBranch: string[]
+    onlyInParent: string[]
+    /** Changed events that cannot be read, and so were not compared. */
+    unreadable: string[]
+}
+
 export interface EventPeriods {
     total: number
     first: string | null
@@ -1537,6 +1548,24 @@ class APIClient {
             return {
                 events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
                 unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
+            }
+        },
+
+        /**
+         * Where a branch departs from its parent, over every event of both:
+         * the server compares the two without sending either.
+         */
+        getDivergence: async (id: string, signal?: AbortSignal): Promise<GraphDivergence> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: GraphDivergence }> =
+                    await this.client.get(`/graphs/${id}/divergence`, { signal, timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                const { first, ...rest } = response.data.data
+                // As in getEventsAt: a version's events carry no created/updated times.
+                const timed = (event: Event | null) =>
+                    event && { ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' }
+                return { ...rest, first: first && { from: timed(first.from), to: timed(first.to) } }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
             }
         },
 

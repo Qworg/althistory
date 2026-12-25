@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { Timeline } from './Timeline'
+import { forgetTimelineViews } from './timelineViewMemory'
 import type { TimelineLink } from './timelineLinks'
 import type { Arc, Event } from '@/types'
 import type { TimelinePeriods } from '@/hooks/useTimelineEvents'
@@ -119,6 +120,20 @@ describe('a timeline too full for marks', () => {
     expect(document.activeElement).toHaveAttribute('data-mark-key', `event:e${before}`)
   })
 
+  it('hands focus into every bar that Enter opens, though its start is a rounding before the view', () => {
+    const lost: number[] = []
+    for (let n = 0, all = 1; n < all; n++) {
+      const { unmount } = render(<Timeline events={events} arcs={[]} width={1000} />)
+      all = bars().length
+      act(() => bars()[n]!.focus())
+      press('Enter')
+      if (!document.activeElement?.closest('[data-mark-key]')) lost.push(n)
+      unmount()
+      forgetTimelineViews()
+    }
+    expect(lost).toEqual([])
+  })
+
   it('goes to the ends of the history with Home and End, and on past the edge of the view', () => {
     render(<Timeline events={daily(20_000)} arcs={[]} width={1000} />)
     for (let i = 0; i < 2; i++) wheel(-50)
@@ -213,7 +228,6 @@ describe('the baseline of a branch among bars', () => {
 
   it('takes nothing for dropped that is only not loaded, and no event of the start for the branch’s own', () => {
     // The branch holds all 3,000 days; its first thousand are loaded, and some of the rest.
-    const start = daily(3000)
     const branch = [...daily(1000), event('e2500', 2500), { ...event('new', 2600), description: 'Of the branch' }]
     render(
       <Timeline
@@ -225,12 +239,13 @@ describe('the baseline of a branch among bars', () => {
           events: daily(1000),
           divergence: new Date(iso(10)),
           counts: counts(3000).whole,
-          partial: { start, until: new Date(iso(999)) },
+          differing: { own: new Set(['new']), dropped: new Set() },
         }}
       />
     )
     expect(marks()).toEqual(['new'])
     const band = [...document.querySelectorAll('.timeline-ghost-period')]
     expect(band.reduce((sum, bar) => sum + Number(bar.getAttribute('data-count')), 0)).toBe(3000)
+    expect(canvas().getAttribute('aria-label')).toContain("the baseline's 3000 events are drawn")
   })
 })

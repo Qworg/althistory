@@ -5,8 +5,8 @@
  * rather than that nothing matches.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { TimelineView } from './TimelineView'
 import { useEvents } from '@/hooks/useEvents'
@@ -111,6 +111,55 @@ describe('TimelineView searching a graph past a thousand events (#106)', () => {
     answer({ events: [], total: 0 })
     expect(await screen.findByTestId('empty-graph-filtered')).toBeInTheDocument()
     expect(screen.queryByTestId('timeline-searching')).toBeNull()
+  })
+
+  it('says the whole graph could not be searched, with a way to try again (#171)', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    let fails = true
+    getPage.mockImplementation((query: EventPageQuery) =>
+      query.q && fails ? Promise.reject(new Error('down')) : Promise.resolve({ events: all.slice(4990, 4992), total: 2 })
+    )
+    render(
+      <QueryClientProvider client={client}>
+        <BrowserRouter>
+          <TimelineView />
+        </BrowserRouter>
+      </QueryClientProvider>
+    )
+    const notice = await screen.findByTestId('not-searched')
+    expect(notice).toHaveTextContent('The whole graph could not be searched. These are the matches among the events loaded.')
+    // Nothing loaded matches, but it is not known that nothing does.
+    expect(screen.queryByTestId('empty-graph-filtered')).toBeNull()
+    expect(screen.queryByTestId('timeline-searching')).toBeNull()
+
+    // Some loaded match: 99 and 990 to 999.
+    act(() => useGlobalStore.setState({ activeFilters: { ...filters, searchQuery: 'Event 99' } }))
+    await waitFor(() => expect(screen.getByTestId('timeline')).toHaveTextContent('11'))
+    expect(await screen.findByTestId('not-searched')).toBeInTheDocument()
+
+    fails = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByTestId('not-searched')).toBeNull())
+  })
+
+  it('offline, says so instead of searching for ever, and searches once back online (#171)', async () => {
+    onlineManager.setOnline(false)
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      render(
+        <QueryClientProvider client={client}>
+          <BrowserRouter>
+            <TimelineView />
+          </BrowserRouter>
+        </QueryClientProvider>
+      )
+      expect(await screen.findByTestId('not-searched')).toHaveTextContent('You are offline: the rest is searched when you are back online.')
+      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+      act(() => onlineManager.setOnline(true))
+      expect(await screen.findByTestId('timeline-searching')).toBeInTheDocument()
+    } finally {
+      onlineManager.setOnline(true)
+    }
   })
 
   it('opened on the whole history, reads no window of it, and hands the canvas the counts only while they hold (#171)', async () => {
