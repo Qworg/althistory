@@ -400,6 +400,8 @@ export function notFoundHandler(req: Request, res: Response): void {
 export function requestLogger(req: RequestWithContainer, res: Response, next: NextFunction): void {
   const requestId = req.requestId || generateRequestId();
   const startTime = Date.now();
+  // Read now: once a router has taken the request, `req.path` is what is left under its mount.
+  const path = req.path;
 
   logger.info('Request start', {
     requestId,
@@ -407,7 +409,7 @@ export function requestLogger(req: RequestWithContainer, res: Response, next: Ne
     request: {
       method: req.method,
       url: req.url,
-      path: req.path,
+      path,
       userAgent: req.get('User-Agent'),
       ip: req.ip,
       contentType: req.get('Content-Type'),
@@ -423,7 +425,7 @@ export function requestLogger(req: RequestWithContainer, res: Response, next: Ne
       type: 'request_complete',
       request: {
         method: req.method,
-        path: req.path,
+        path,
       },
       response: {
         statusCode: res.statusCode,
