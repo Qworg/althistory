@@ -269,16 +269,21 @@ export function useEditHistory({
       held.waiting.push(from)
       return
     }
+    const redraw = () => {
+      if (history.current === held) rerender()
+      else for (const view of held.views) view()
+    }
     held.busy = true
     try {
       for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
         if (!(await runStep(held, next))) held.waiting = []
-        if (history.current === held) rerender()
-        else for (const view of held.views) view()
+        redraw()
       }
     } finally {
       held.busy = false
       settle(held)
+      // What it put back is among those to undo now: the buttons say so.
+      redraw()
     }
   }, [rerender])
   const undo = useCallback(() => step('past'), [step])
