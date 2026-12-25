@@ -938,7 +938,7 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, a date read with calendars the graph no longer has, or an import already running for that graph (or an idempotency key reused). |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, because a graph changed since its preview, or because one of the two moved its dates with a new calendar (`MERGE_CALENDARS_DIFFER`), the restore of an event, an arc, a link or a graph that is not deleted, a date read with calendars the graph no longer has, or an import already running for that graph (or an idempotency key reused). |
 | `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`), have longer ones; so has a change of calendar, `CALENDAR_TIMEOUT_MS`, 60 s). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |

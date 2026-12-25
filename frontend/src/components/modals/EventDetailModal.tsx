@@ -355,6 +355,7 @@ export function EventDetailModal({
   const baseEvent = useRef<Event | null>(event)
   // The copy `baseEvent` was made from: that one has the edits queued offline laid over it.
   const readEvent = useRef<Event | null>(event)
+  const unread = useRef(false)
   // An edit held was refused or discarded: the form keeps its text, as a change not saved.
   const [editsLost, setEditsLost] = useState(false)
   const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId, () => {
@@ -392,10 +393,11 @@ export function EventDetailModal({
     const current = dateText.current
     let next: string | null = null
     const base = baseForm.current
-    // The event as it is now: it is read again, and followed below, before the
-    // graph's new calendar is taken (useWorldCalendarSync).
-    const known = readEvent.current && withEdits(readEvent.current)
-    baseEvent.current = known
+    // The event as it is now: it is read again, and followed below, no later
+    // than the graph's new calendar is taken (useWorldCalendarSync). One that
+    // could not be read may have moved or not: its date stays as it is written.
+    const known = redated && unread.current ? null : readEvent.current && withEdits(readEvent.current)
+    if (known) baseEvent.current = known
     const untouched = current === base.timestamp
     if (redated) {
       setElsewhere((before) => withoutFields(before, [FIELD_NAMES.timestamp!]))
@@ -474,6 +476,9 @@ export function EventDetailModal({
   useEffect(() => {
     if (event) followEvent(event)
   }, [event, followEvent])
+  const markUnread = useCallback((now: boolean) => {
+    unread.current = now
+  }, [])
   const markDeleted = useCallback(() => setElsewhere((before) => ({ ...before, deleted: true })), [])
 
   // Escape, ×, the backdrop and Cancel ask before dropping what was typed.
@@ -670,7 +675,7 @@ export function EventDetailModal({
       }
     >
       {event && hasQueryClient && boundGraphId && (
-        <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} />
+        <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} onUnread={markUnread} />
       )}
       <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost && dirtyFields.length > 0} />
       <ChangedElsewhereNotice what="event" change={elsewhere} />

@@ -122,6 +122,16 @@ describe('a graph given another calendar while a form is open', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ description: 'The great flood' }))
   })
 
+  it('keeps the date of an event deleted meanwhile as it was written, and takes the calendar', async () => {
+    await openEvent(vi.fn())
+    vi.mocked(apiClient.graphs.getById).mockResolvedValue(graph(NEW))
+    vi.mocked(apiClient.events.getById).mockRejectedValue(new APIError('Event not found', 404))
+    await act(() => client.invalidateQueries({ queryKey: graphKeys.detail('vael') }))
+    await waitFor(() => expect(useWorldCalendarStore.getState().set).toEqual(NEW))
+    expect(screen.getByLabelText(/^date/i)).toHaveValue('Thaw 4, 312 AR')
+    expect(screen.getByTestId('changed-elsewhere-notice')).toHaveTextContent(/deleted/)
+  })
+
   it('draws the views anew once the form is closed, and keeps the keyboard in them', async () => {
     await openEvent(vi.fn())
     const before = screen.getByText(/^Shown:/).textContent
@@ -166,6 +176,21 @@ describe('a graph given another calendar while a form is open', () => {
     expect(written[1]).toContain('Thaw 12')
     // The arcs are read again before the calendar is taken.
     act(() => readAgain())
+    await changeCalendar()
+    expect(texts()).toEqual(written)
+  })
+
+  it('keeps the dates of an arc deleted meanwhile as they were written', async () => {
+    const before = salt(OLD)
+    const now = [before]
+    const none: Arc[] = []
+    function Panel({ close }: { close: () => void }) {
+      const set = useWorldCalendarStore((state) => state.set)
+      return <ArcDetailPanel arc={before} arcs={set?.dayLength === NEW.dayLength ? none : now} arcsAreLoaded isOpen graphId="vael" onClose={close} onSave={vi.fn()} />
+    }
+    await open((close) => <Panel close={close} />)
+    const texts = () => [/start/i, /end/i].map((label) => (screen.getByLabelText(label) as HTMLInputElement).value)
+    const written = texts()
     await changeCalendar()
     expect(texts()).toEqual(written)
   })

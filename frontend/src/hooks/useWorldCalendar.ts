@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
-import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { calendarsAgree, storedCalendarSet } from '@althistory/calendar'
 import { graphKeys, useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { onCalendarOutdated } from '@/services/graphCalendar'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { readDatesAside } from './readDatesAside'
 import { clearEditHistories } from './useEditHistory'
-import { queryKeys } from './useAPI'
 
 /**
  * Keeps the active world calendar (stores/worldCalendarStore.ts) equal to the
@@ -25,10 +25,10 @@ import { queryKeys } from './useAPI'
  * date. When the server says this tab has old calendars, the graph is read
  * again.
  *
- * Its new calendars are taken only once its events and arcs have been read
- * again too: until then this app holds moments of the old ones, and says so
- * with every write (`X-Graph-Calendar`), so a date it sends meanwhile is
- * refused rather than read as another day.
+ * Its new calendars are taken in one step with its events and arcs, read again
+ * aside (`readDatesAside`): until then the screen keeps the old moments in the
+ * old calendars, and every write says so (`X-Graph-Calendar`), so a date sent
+ * meanwhile is refused rather than read as another day.
  *
  * Mount once, at the layout.
  */
@@ -43,8 +43,8 @@ export function useWorldCalendarSync(): void {
   const graphGone = error ? isNotFound(error) : false
   const hasGraph = Boolean(graph && graph.id === activeGraphId)
   const queryClient = useQueryClient()
-  /** Counts the calendars heard of, so that only the last is taken. */
-  const heard = useRef(0)
+  /** Stops the reading for a calendar heard of and not taken yet: only the last is. */
+  const reading = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!activeGraphId || graphGone || (error && !hasGraph)) {
@@ -59,15 +59,16 @@ export function useWorldCalendarSync(): void {
       setCalendar(calendar, graph.id)
       return
     }
-    const turn = ++heard.current
-    void readDatesAgain(queryClient, () => heard.current === turn).then((read) => {
-      if (!read) return
+    const stop = readDatesAside(queryClient, () => {
+      reading.current = null
       clearEditHistories(graph.id, NO_UNDO_PAST_A_CALENDAR)
       setCalendar(calendar, graph.id)
     })
+    reading.current = stop
     return () => {
-      // Another graph, another calendar, or the app is gone.
-      if (heard.current === turn) heard.current += 1
+      // Another calendar, another graph, or the app is gone.
+      if (reading.current === stop) reading.current = null
+      stop(() => reading.current !== null)
     }
   }, [activeGraphId, graph, error, graphGone, hasGraph, setCalendar, queryClient])
 
@@ -78,30 +79,6 @@ export function useWorldCalendarSync(): void {
       }),
     [queryClient]
   )
-}
-
-/** How long after a failed read of the events they are read again, and at most. */
-const FIRST_RETRY_MS = 1_000
-const LAST_RETRY_MS = 30_000
-
-/**
- * Read what is on screen of the graph's events, arcs and links again, until it
- * was read or `wanted` says that nobody waits for it any more; whether it was.
- * What is not on screen is forgotten: it holds moments of the old calendars.
- */
-async function readDatesAgain(queryClient: QueryClient, wanted: () => boolean): Promise<boolean> {
-  const dated = [queryKeys.events.all, queryKeys.arcs.all, queryKeys.causal.all]
-  for (let wait = FIRST_RETRY_MS; wanted(); wait = Math.min(wait * 2, LAST_RETRY_MS)) {
-    try {
-      await Promise.all(dated.map((queryKey) => queryClient.refetchQueries({ queryKey, type: 'active' }, { throwOnError: true })))
-      if (!wanted()) return false
-      for (const queryKey of dated) queryClient.removeQueries({ queryKey, type: 'inactive' })
-      return true
-    } catch {
-      await new Promise((resolve) => setTimeout(resolve, wait))
-    }
-  }
-  return false
 }
 
 /** Said where the latest edit is told of. */

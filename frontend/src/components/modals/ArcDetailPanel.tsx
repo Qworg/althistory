@@ -148,10 +148,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     // field's memory of the time it shows.)
     const initial = initialForm.current
     // The arc as it is now: with the graph's dates kept as written through a
-    // new calendar, it has moved.
+    // new calendar, it has moved. Of one that is gone that is not known: its
+    // dates stay as they are written.
     const held = known.current
     const read = held && arcsNow.current.find(({ id }) => id === held.id)
-    const stored = switched.redated && held ? (read ? withEdits(read) : held) : null
+    const stored = switched.redated && read ? withEdits(read) : null
     if (stored && held) known.current = { ...held, start_time: stored.start_time, end_time: stored.end_time }
     const both = (edge: 'start' | 'end') => {
       const shown = dateTexts.current[edge]

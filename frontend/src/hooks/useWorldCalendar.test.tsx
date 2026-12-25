@@ -151,6 +151,100 @@ describe('useWorldCalendarSync', () => {
     await waitFor(() => expect(activeCalendar()?.dayLength).toBe(100_000), { timeout: 4000 })
   })
 
+  describe('with several reads on screen (#177)', () => {
+    const NEXT = { ...AR, dayLength: 100_000 }
+    const refused = (status: number) => Object.assign(new Error(`Refused ${status}`), { status })
+    const eventKey = queryKeys.events.detail('vael', 'e1')
+    type Read = ReturnType<typeof vi.fn<() => Promise<string>>>
+    let reads: Record<'events' | 'arcs' | 'links' | 'event', Read>
+    /** Each thing on screen, with the days of the calendar it was drawn in. */
+    let drawn: string[]
+
+    async function open() {
+      localStorage.setItem('active_graph_id', 'vael')
+      const read = () => vi.fn<() => Promise<string>>(async () => 'old')
+      reads = { events: read(), arcs: read(), links: read(), event: read() }
+      drawn = []
+      renderHook(
+        () => {
+          useWorldCalendarSync()
+          const calendar = useWorldCalendarStore((state) => state.calendar)
+          const events = useQuery({ queryKey: queryKeys.events.all, queryFn: reads.events })
+          const arcs = useQuery({ queryKey: queryKeys.arcs.all, queryFn: reads.arcs })
+          const links = useQuery({ queryKey: queryKeys.causal.all, queryFn: reads.links })
+          const event = useQuery({ queryKey: eventKey, queryFn: reads.event })
+          drawn.push([calendar?.dayLength, events.data, arcs.data, links.data, event.data].join(' '))
+        },
+        { wrapper }
+      )
+      await waitFor(() => expect(activeCalendar()).toEqual(AR))
+      await waitFor(() => expect(client.isFetching()).toBe(0))
+      drawn = []
+    }
+    const giveCalendar = () => act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', NEXT)))
+    const taken = (options?: { timeout: number }) => waitFor(() => expect(activeCalendar()?.dayLength).toBe(100_000), options)
+    const OLD = `${AR.dayLength} old old old old`
+
+    it('counts an answer that will not change as read: an event deleted, links the key may not read', async () => {
+      await open()
+      for (const read of [reads.events, reads.arcs]) read.mockResolvedValue('new')
+      reads.event.mockRejectedValue(refused(404))
+      reads.links.mockRejectedValue(refused(403))
+      giveCalendar()
+      await taken()
+      // What they showed was of the old calendar: it is not written in the new one.
+      expect([...new Set(drawn)]).toEqual([OLD, '100000 new new  '])
+      expect(client.getQueryState(eventKey)).toMatchObject({ status: 'error', error: { status: 404 } })
+      for (const read of Object.values(reads)) expect(read).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([0, 408, 429, 500, 503])('asks again after a %s, that read alone, and shows nothing new meanwhile', async (status) => {
+      await open()
+      for (const read of Object.values(reads)) read.mockResolvedValue('new')
+      reads.arcs.mockRejectedValueOnce(refused(status))
+      giveCalendar()
+      await waitFor(() => expect(reads.arcs).toHaveBeenCalledTimes(2))
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)))
+      expect([...new Set(drawn)]).toEqual([OLD])
+      await taken({ timeout: 4000 })
+      expect([...new Set(drawn)]).toEqual([OLD, '100000 new new new new'])
+      expect(reads.arcs).toHaveBeenCalledTimes(3)
+      expect(reads.events).toHaveBeenCalledTimes(2)
+    })
+
+    it('calls off a read begun meanwhile, and makes it once the calendar is taken', async () => {
+      await open()
+      let answer!: (arcs: string) => void
+      reads.arcs.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      reads.events.mockResolvedValue('new')
+      reads.links.mockResolvedValue('new')
+      reads.event.mockResolvedValue('new')
+      giveCalendar()
+      await waitFor(() => expect(reads.arcs).toHaveBeenCalledTimes(2))
+      // The live feed tells of an event added since.
+      reads.events.mockResolvedValue('newer')
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.events.all, exact: true }))
+      expect([...new Set(drawn)]).toEqual([OLD])
+      act(() => answer('new'))
+      await taken()
+      await waitFor(() => expect(client.getQueryData(queryKeys.events.all)).toBe('newer'))
+      expect([...new Set(drawn)]).toEqual([OLD, '100000 new new new new', '100000 newer new new new'])
+    })
+
+    it('goes on as usual when the graph gets its old calendar back meanwhile', async () => {
+      await open()
+      reads.arcs.mockReturnValueOnce(new Promise(() => {}))
+      giveCalendar()
+      await waitFor(() => expect(reads.arcs).toHaveBeenCalledTimes(2))
+      reads.events.mockResolvedValue('back')
+      await act(() => client.invalidateQueries({ queryKey: queryKeys.events.all, exact: true }))
+      expect(client.getQueryData(queryKeys.events.all)).toBe('old')
+      act(() => void client.setQueryData(graphKeys.detail('vael'), graph('vael', { ...AR })))
+      await waitFor(() => expect(client.getQueryData(queryKeys.events.all)).toBe('back'))
+      expect(activeCalendar()).toEqual(AR)
+    })
+  })
+
   it('reads the graph again when the server says its calendars are others', async () => {
     localStorage.setItem('active_graph_id', 'vael')
     renderHook(() => useWorldCalendarSync(), { wrapper })

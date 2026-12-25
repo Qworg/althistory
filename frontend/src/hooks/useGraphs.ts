@@ -419,6 +419,10 @@ export function useUpdateGraph() {
         // A version of its own; and with the dates kept as written, the events moved.
         queryClient.invalidateQueries({ queryKey: graphKeys.versions(updatedGraph.id) })
         refreshGraphContent(queryClient)
+        // Of a graph not on screen, what was read is of the calendar it had.
+        if (updatedGraph.id !== getTabGraphId()) {
+          for (const queryKey of GRAPH_CONTENT_ROOTS) queryClient.removeQueries({ queryKey: [...queryKey], type: 'inactive' })
+        }
       }
     },
   })

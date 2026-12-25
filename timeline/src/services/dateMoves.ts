@@ -64,6 +64,10 @@ function shortened(
   return kept;
 }
 
+/** Moves one after the other, as few; none where they end where they began, whatever was in between. */
+export const inOneGo = (way: readonly DateMove[]): DateMove[] =>
+  shortened(way, calendarsAgree).length === 0 ? [] : shortened(way, sameCalendarSet);
+
 /** The moves that take the dates of `then` to where those of `now` are; null when that cannot be told. */
 export function movesBetween(then: DateMoves, now: DateMoves): DateMove[] | null {
   let shared = 0;
@@ -72,9 +76,7 @@ export function movesBetween(then: DateMoves, now: DateMoves): DateMove[] | null
   const on = now.slice(shared);
   const isMove = (move: DateMove | string): move is DateMove => typeof move !== 'string';
   if (!back.every(isMove) || !on.every(isMove)) return null;
-  const way = [...back.map(({ from, to }) => ({ from: to, to: from })), ...on];
-  // Where it ends where it began, there is nothing to move, whatever was in between.
-  return shortened(way, calendarsAgree).length === 0 ? [] : shortened(way, sameCalendarSet);
+  return inOneGo([...back.map(({ from, to }) => ({ from: to, to: from })), ...on]);
 }
 
 /** Whether the dates of two versions are where the same calendar puts them. */

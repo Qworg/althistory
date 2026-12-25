@@ -838,6 +838,95 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       await merge(graphId, branch).expect(200);
       expect((await state(graphId)).dates).toMatchObject(MERGED);
     });
+
+    describe('when another branch brought what both have', () => {
+      const add = (to: string, description: string, timestamp: string) =>
+        call('post', '/api/events', to, { description, actor: 'A', target: 'B', timestamp }).expect(201);
+      const branchOf = async (graphId: string, name: string) =>
+        (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name }).expect(201)).body.data.id as string;
+      /** `early` left the trunk first; `late`, after the trunk got one more event, and gave it to `early`. */
+      async function siblings() {
+        const { graphId } = await history();
+        const early = await branchOf(graphId, 'Early');
+        await add(graphId, 'Later in the trunk', 'Thaw 12, 312 AR');
+        const late = await branchOf(graphId, 'Late');
+        await add(late, 'In the late branch', 'Thaw 15, 312 AR');
+        await written(early);
+        await merge(early, late).expect(409);
+        await written(late);
+        await merge(early, late).expect(200);
+        return { graphId, early, late };
+      }
+
+      it('refuses the merge into the trunk, which would date it all again', async () => {
+        const { graphId, early } = await siblings();
+        const before = await state(graphId);
+        const { body } = await merge(graphId, early).expect(409);
+        expect(body.error).toMatchObject({
+          code: 'MERGE_CALENDARS_DIFFER',
+          details: { moved: ['source'], calendarFrom: early, giveCalendarTo: graphId },
+        });
+        expect(await state(graphId)).toEqual(before);
+        // The other way too: the trunk's dates are not where the branch has them.
+        await add(graphId, 'Last in the trunk', 'Thaw 18, 312 AR');
+        await merge(early, graphId).expect(409);
+
+        await written(graphId);
+        await merge(graphId, early).expect(200);
+        const { dates } = await state(graphId);
+        expect(dates).toMatchObject({ ...before.dates, 'In the late branch': 'Thaw 15, 312 AR' });
+      });
+
+      it('refuses it through a chain of branches, and after one that was undone', async () => {
+        const { graphId, early, late } = await siblings();
+        const third = await branchOf(graphId, 'Third');
+        await written(third);
+        const { version } = (await container.graphRepository.getLatestVersion(third))!;
+        await merge(third, late).expect(200);
+        await call('post', `/api/graphs/${third}/rollback/${version}`, third, {}).expect(200);
+        await merge(third, early).expect(200);
+        const before = await state(graphId);
+        await merge(graphId, third).expect(409);
+        expect(await state(graphId)).toEqual(before);
+      });
+
+      it('refuses it where the two had the same calendar and had moved the dates otherwise', async () => {
+        const { graphId } = await history();
+        const early = await branchOf(graphId, 'Early');
+        await add(graphId, 'Later in the trunk', 'Thaw 12, 312 AR');
+        const late = await branchOf(graphId, 'Late');
+        await written(early);
+        // Here the moments stay: what `early` gets from it is where the trunk has it, and the rest is not.
+        await change(late, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+        await merge(early, late).expect(200);
+        const before = await state(graphId);
+        await merge(graphId, early).expect(409);
+        expect(await state(graphId)).toEqual(before);
+      });
+
+      it('takes an unrelated graph of another calendar again and again, with the warning', async () => {
+        const { graphId } = await history();
+        await written(graphId);
+        const other = (await container.graphService.createGraph({ name: 'Elsewhere', calendar: VAEL })).id;
+        for (const [name, date] of [
+          ['Far away', 'Thaw 2, 312 AR'],
+          ['Farther', 'Thaw 3, 312 AR'],
+        ] as const) {
+          await add(other, name, date);
+          const { body } = await merge(graphId, other).expect(200);
+          expect(body.warnings.map(({ code }: { code: string }) => code)).toContain('CALENDAR_MISMATCH');
+        }
+      });
+
+      it('merges where the dates have come back to where the trunk has them', async () => {
+        const { graphId, early } = await siblings();
+        const before = await state(graphId);
+        await written(early, VAEL);
+        const { body } = await merge(graphId, early).expect(200);
+        expect(body.warnings ?? []).toEqual([]);
+        expect((await state(graphId)).dates).toEqual({ ...before.dates, 'In the late branch': 'Thaw 15, 312 AR' });
+      });
+    });
   });
 
   describe('approving a review whose text was read before the change (M2)', () => {

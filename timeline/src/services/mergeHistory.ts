@@ -25,7 +25,7 @@
  */
 
 import type { IGraph, TreeObject, VersionRef } from '../models/Graph';
-import { type DateMoves, NOT_MOVED, moveOf, movedAlike } from './dateMoves';
+import { type DateMove, type DateMoves, NOT_MOVED, inOneGo, moveOf, movedAlike, movesBetween } from './dateMoves';
 
 /** One version of one graph; version -1 is the graph before its first version, which is empty. */
 export interface HistoryPoint {
@@ -266,31 +266,58 @@ class History {
     return [`${graphId}@${ref.version}`];
   }
 
-  /**
-   * Whether a graph's dates have moved from where they were when it had
-   * `base`: at that version, where it is one of its own line, or at the merge
-   * that took it in.
-   */
+  /** Whether the dates of `base`, which `head` follows, are elsewhere in `head`; also when that cannot be told. */
   async movedSince(base: HistoryPoint, head: HistoryPoint): Promise<boolean> {
+    return (await this.movesSince(base, head, new Set()))?.length !== 0;
+  }
+
+  /**
+   * How the dates `base` holds have moved by `head`: since that version, where
+   * it is one of the graph's own line; else since the merge that took it in,
+   * after what they moved on the way to it, in the graph merged and those that
+   * one took in. Null when that cannot be told.
+   */
+  private async movesSince(base: HistoryPoint, head: HistoryPoint, passed: Set<string>): Promise<DateMove[] | null> {
     const now = await this.movesOf(head);
-    const merges: HistoryPoint[] = [];
+    const followed = await this.ancestry(head);
+    /** The merges the graph still holds (not those undone), newest first: each follows all those after it here. */
+    const merges: Array<{ at: HistoryPoint; from: HistoryPoint }> = [];
     const seen = new Set<string>();
     let at: HistoryPoint | null = head;
     while (at && !seen.has(at.graphId)) {
-      if (at.graphId === base.graphId && base.version <= at.version) return !movedAlike(await this.movesOf(base), now);
+      if (at.graphId === base.graphId && base.version <= at.version) return movesBetween(await this.movesOf(base), now);
       seen.add(at.graphId);
       const { graphId, version }: HistoryPoint = at;
       const { refs } = await this.line(graphId);
       for (let place = placeOf(refs, version); place >= 0; place--) {
-        if (refs[place].mergeParent) merges.push({ graphId, version: refs[place].version });
+        const from = mergedIn(refs[place]);
+        const merge = { graphId, version: refs[place].version };
+        if (from && followed.has(keyOf(merge))) merges.push({ at: merge, from });
       }
       at = await this.fork(graphId);
     }
-    // Oldest first: the one that brought it.
-    for (const merge of merges.reverse()) {
-      if ((await this.ancestry(merge)).has(keyOf(base))) return !movedAlike(await this.movesOf(merge), now);
+    // The oldest that has it is the one that brought it.
+    let [low, high] = [0, merges.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if ((await this.ancestry(merges[middle].at)).has(keyOf(base))) low = middle + 1;
+      else high = middle;
     }
-    return true;
+    const brought = merges[low - 1];
+    // Twice through one merge: a damaged history that follows itself.
+    if (!brought || passed.has(keyOf(brought.at))) return null;
+    passed.add(keyOf(brought.at));
+    const before = { graphId: brought.at.graphId, version: brought.at.version - 1 };
+    if (!movedAlike(await this.movesOf(before), await this.movesOf(brought.from))) {
+      // The graph had some of its dates already, and had moved them another way than the one it merged.
+      const had = await this.ancestry(before);
+      for (const point of (await this.ancestry(base)).values()) {
+        if (point.version >= 0 && had.has(keyOf(point))) return null;
+      }
+    }
+    const onTheWay = await this.movesSince(base, brought.from, passed);
+    const since = movesBetween(await this.movesOf(brought.at), now);
+    return onTheWay && since && inOneGo([...onTheWay, ...since]);
   }
 
   /** The versions one follows directly, in its graph and in others. */
