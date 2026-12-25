@@ -25,6 +25,8 @@ import { NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { pressureWithin } from './CopyVersioning';
+import { isPressureType } from './keptPressures';
+import { currentDescription, type Dated } from './pressureDetection';
 import { withGraphRead } from '../utils/graphReaders';
 import { createLogger, ILogger } from '../utils/logger';
 import { rangeBound } from '../utils/rangeBound';
@@ -302,6 +304,23 @@ function endsFrom(end: AxisTime | null | undefined, moment: AxisTime): boolean {
 /** A graph an export refers to, and which of its records could not be read. */
 type ReferencedGraph = ResolvedGraphData & { unreadable: UnreadableRecord[] };
 
+/**
+ * The pressures as the app shows them: the detection's own sentence names the
+ * time of the events a pressure still rests on, not that of all it once did.
+ */
+function withCurrentPressures(data: ResolvedGraphData, calendar: WorldCalendarSet | undefined): ResolvedGraphData {
+  const said: ResolvedGraphData['pressures'] = {};
+  for (const [id, pressure] of Object.entries(data.pressures as Record<string, Record<string, unknown>>)) {
+    const { description, pressure_type: type, evidence_event_ids: named } = pressure;
+    if (typeof description !== 'string' || !isPressureType(type) || !Array.isArray(named)) continue;
+    const events = data.events as Record<string, unknown>;
+    const rests = named.flatMap((event) => (events[event as string] as Dated | undefined) ?? []);
+    const now = currentDescription(description, type, rests, calendar);
+    if (now !== description) said[id] = { ...pressure, description: now };
+  }
+  return Object.keys(said).length === 0 ? data : { ...data, pressures: { ...data.pressures, ...said } };
+}
+
 export class ExportService {
   private readonly graphRepository: GraphRepository;
   private readonly dataDir: string;
@@ -453,13 +472,14 @@ export class ExportService {
     calendar: WorldCalendarSet | undefined,
     said: Pick<SettleOptions, 'when' | 'everyFault' | 'unreadable' | 'filtered'> = {}
   ): Promise<SettledGraph> {
-    return settleGraph(scoped, {
+    const settled = settleGraph(scoped, {
       ...said,
       graphId,
       arcs: data.arcs,
       calendar,
       missingGraphs: await missingGraphs(scoped, graphId, (id) => this.graphIsThere(id)),
     });
+    return { ...settled, data: withCurrentPressures(settled.data, calendar) };
   }
 
   /** Whether the importer would find a graph a record names (a deleted one's record is still there). */

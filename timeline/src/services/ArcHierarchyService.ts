@@ -1363,6 +1363,9 @@ export class ArcHierarchyService {
     try {
       if (!(await session.delete(id))) return { deleted: false, moved: [], unassigned: [] };
       await session.finish();
+      // Not versioned (a damaged child arc or event in the head, say), so not done.
+      const summary = describeMoves(name, 'delete', session.lifted().length, session.eventIds().length);
+      await this.versioning.recordArcEdit(graphId, session.edit(summary), { undoneOnFailure: true });
     } catch (error) {
       await session
         .undo()
@@ -1371,8 +1374,6 @@ export class ArcHierarchyService {
         );
       throw error;
     }
-    const summary = describeMoves(name, 'delete', session.lifted().length, session.eventIds().length);
-    await this.versioning.recordArcEdit(graphId, session.edit(summary));
     return { deleted: true, moved: session.lifted(), unassigned: session.eventIds() };
   }
 

@@ -34,6 +34,7 @@ import type { UnreadableRecord, VersionRef } from '@/models/Graph';
 import { EntityType } from '@/models/Graph';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
+import { UnreadableRecordsError } from '@/utils/errors';
 import { createLogger, ILogger } from '@/utils/logger';
 import { StoredCausalRelationship } from './CausalService';
 import type { ChangeBody, ChangedEntity, ChangeRecord } from './ChangeFeedService';
@@ -628,10 +629,31 @@ export class GraphWriteVersioningService {
    * `parent_arc_id` to cascade, and a relationship delete is a leaf.
    */
   async recordDeletion(graphId: string, type: EntityType, id: string): Promise<void> {
+    await (
+      await this.planDeletion(graphId, type, id)
+    )();
+  }
+
+  /**
+   * Read all that `recordDeletion` needs, and return what records it. A route
+   * plans before it deletes from the live store: a head that cannot be read
+   * then refuses the delete, instead of leaving the two stores apart.
+   *
+   * `liveLinks` names the event's links in the live store. It is asked only
+   * when a link of the head cannot be read, to tell whether that one goes too.
+   */
+  async planDeletion(
+    graphId: string,
+    type: EntityType,
+    id: string,
+    { liveLinks }: { liveLinks?: () => Promise<string[]> } = {}
+  ): Promise<() => Promise<void>> {
     const deleted: EntityChanges['deleted'] = [{ type, id }];
 
     if (type === 'event') {
-      for (const relationshipId of await this.incidentRelationshipIds(graphId, id)) {
+      const { ids, unreadable } = await this.incidentRelationshipIds(graphId, id);
+      const live = new Set(unreadable.length > 0 ? await liveLinks?.() : []);
+      for (const relationshipId of [...ids, ...unreadable.filter((link) => live.has(link))]) {
         deleted.push({ type: 'relationship', id: relationshipId });
       }
     }
@@ -648,7 +670,7 @@ export class GraphWriteVersioningService {
 
     // Nothing but the version holds a pressure: a commit that fails removed none.
     const options = { undoneOnFailure: type === 'pressure' };
-    await this.commit(graphId, changes, 'delete', describeEntityWrite('delete', type, context), options);
+    return () => this.commit(graphId, changes, 'delete', describeEntityWrite('delete', type, context), options);
   }
 
   /**
@@ -712,10 +734,19 @@ export class GraphWriteVersioningService {
     }
   }
 
-  /** Every pressure at the head, for `releasePressures`; a read that fails fails the version. */
+  /** Refuse, before a live delete, a graph whose head cannot be read: nothing could be recorded in it. */
+  async requireHead(graphId: string): Promise<void> {
+    await this.graphRepository.getHeadIds?.(graphId, 'relationship');
+  }
+
+  /**
+   * Every pressure at the head that can be read, for `releasePressures`. One
+   * whose file is damaged stays in the tree as it is: it must not keep every
+   * event and arc from being deleted.
+   */
   private async headPressures(graphId: string): Promise<Record<string, Record<string, unknown>>> {
     const ids = await this.graphRepository.getHeadIds?.(graphId, 'pressure');
-    return this.requireHeadEntities(graphId, 'pressure', ids ?? []);
+    return (await this.graphRepository.getHeadEntities?.(graphId, 'pressure', ids ?? [])) ?? {};
   }
 
   /**
@@ -973,7 +1004,10 @@ export class GraphWriteVersioningService {
     if (goneEvents.size > 0 && unreadable.some((entry) => entry.type === 'relationship')) {
       // `deletesLinks` makes every link strict; a caller that deleted an event
       // without saying so cannot be versioned without knowing its links.
-      throw new Error(`Cannot version a deleted event in graph ${graphId}: a link object in its head cannot be read`);
+      throw new UnreadableRecordsError(
+        graphId,
+        unreadable.filter((entry) => entry.type === 'relationship')
+      );
     }
     for (const [id, link] of Object.entries(head.relationships)) {
       if (liveLinkIds.has(id)) continue;
@@ -1067,19 +1101,24 @@ export class GraphWriteVersioningService {
    * or effect. This is the version-store mirror of the live store's relationship
    * cascade on node deletion.
    */
-  private async incidentRelationshipIds(graphId: string, eventId: string): Promise<string[]> {
+  private async incidentRelationshipIds(
+    graphId: string,
+    eventId: string
+  ): Promise<{ ids: string[]; unreadable: string[] }> {
+    const unreadable: UnreadableRecord[] = [];
     // Only the links: an event delete reads every link, but not every event (#46).
     const data = this.graphRepository.checkoutSelected
-      ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' })
-      : await this.graphRepository.checkout(graphId);
+      ? await this.graphRepository.checkoutSelected(graphId, { relationships: 'all' }, { unreadable })
+      : await this.graphRepository.checkout(graphId, undefined, { unreadable });
     // An end in another graph names that graph's event, not this one.
-    return Object.entries(data.relationships)
+    const ids = Object.entries(data.relationships)
       .filter(
         ([, rel]) =>
           (rel.cause_event_id === eventId && !endElsewhere(rel, 'cause', graphId)) ||
           (rel.effect_event_id === eventId && !endElsewhere(rel, 'effect', graphId))
       )
       .map(([id]) => id);
+    return { ids, unreadable: unreadable.flatMap((entry) => (entry.type === 'relationship' ? [entry.id] : [])) };
   }
 
   /** Build the EntityChanges for a create/update and commit via the shared path. */

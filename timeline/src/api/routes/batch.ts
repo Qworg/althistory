@@ -51,7 +51,7 @@ import {
 import { assertIdNotAPressures, keptPressureIds } from '@/services/keptPressures';
 import type { Event } from '@/models/Event';
 import { TransactionUndo, type UndoFailure } from './batchUndo';
-import { TemporalConstraintError, errorCodeOf } from '@/utils/errors';
+import { TemporalConstraintError, UnreadableRecordsError, errorCodeOf } from '@/utils/errors';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 
@@ -1387,14 +1387,18 @@ batchRoutes.post(
 
     // An atomic transaction whose version cannot be committed is put back, as
     // a batch of creates is. One that is not atomic stays, as a single update
-    // does: the error propagates and the feed says it is not versioned.
+    // does: the error propagates and the feed says it is not versioned. Unless
+    // a record in the head is damaged: no retry would version it then, so it is
+    // put back too, and the error names the record.
     const steps = absorbArcMoves(touched, arcSession, stepsOf(result.results, liveIds));
     try {
       await versionBatch(req, { eventRepository, arcRepository, causalService }, touched, steps, {
-        undoOnFailure: atomic,
+        undoOnFailure: true,
       });
     } catch (versionError) {
-      if (atomic) {
+      if (!atomic && !(versionError instanceof UnreadableRecordsError)) {
+        req.container.graphWriteVersioningService.announceBatch(requireGraphId(req), steps, { notVersioned: true });
+      } else {
         const failures = await undo.undo();
         await flushDeferredLiveStoreSaves();
         req.container.graphWriteVersioningService.announceBatch(requireGraphId(req), leftSteps(steps, failures), {

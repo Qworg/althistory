@@ -190,7 +190,7 @@ its links are judged at the document's dates alone.
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `id` | string | yes | Stable identifier. |
-| `description` | string | yes | The pressure as a sentence. |
+| `description` | string | yes | The pressure as a sentence, as the app shows it. The sentence the detection writes names the time its events span, so it is written for the events the pressure still rests on in this document, not as it was stored; any other wording is as it was given. |
 | `confidence_score` | number | yes | `0..1`. |
 | `pressure_type` | `"economic"` \| `"social"` \| `"environmental"` \| `"political"` | yes | The kind of pressure. |
 | `evidence_event_ids` | string[] | yes | The events it is inferred from. |

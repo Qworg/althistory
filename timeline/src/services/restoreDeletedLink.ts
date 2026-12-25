@@ -14,7 +14,7 @@ import type { CausalRelationship } from '../models/relationships';
 import { IntegrityError, NotFoundError, ValidationError } from '../utils/errors';
 import type { StoredCausalRelationship } from './CausalService';
 import type { Container } from '../container';
-import { assertIdNotAPressures, keptPressureIds } from './keptPressures';
+import { assertNoPressureInTheWay } from './keptPressures';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 
 export interface RestoredLink {
@@ -47,7 +47,7 @@ export async function restoreDeletedLink(
     ? 'an event'
     : (await arcRepository.findById(linkId)) && 'an arc';
   if (taken) throw new ValidationError(`The id "${linkId}" is already used by ${taken} in this graph`, 'id', linkId);
-  await assertIdNotAPressures(linkId, keptPressureIds(graphRepository, graphId));
+  await assertNoPressureInTheWay(container, graphId, linkId, 'link');
   const what = `Causal link ${linkId}`;
   const before = await graphRepository
     .checkoutSelected(graphId, { relationships: [linkId] }, { strict: true }, deletion.from)

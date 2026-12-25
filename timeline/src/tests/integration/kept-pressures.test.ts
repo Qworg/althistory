@@ -4,7 +4,8 @@
  * linked, exported, imported, copied, removable and restorable (#174).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readdir } from 'fs/promises';
+import { readdir, writeFile } from 'fs/promises';
+import { join } from 'path';
 import type { AlthistoryExport } from '@/services/ExportService';
 import { ImportService } from '@/services/ImportService';
 import { type Body, type LocalApi, localApi } from '@/test/localApi';
@@ -50,6 +51,35 @@ const importInto = async (graphId: string, document: AlthistoryExport) => {
   const result = await service.executeImport(document, { graphId, mode: 'merge', conflictResolution: 'skip' });
   expect(result.errors ?? []).toEqual([]);
 };
+
+type Kind = 'events' | 'arcs' | 'relationships' | 'pressures';
+/** The hash the head holds a record under. */
+async function fileOf(graphId: string, kind: Kind, id: string): Promise<string> {
+  const head = await api.container.graphRepository.getLatestVersion(graphId);
+  const tree = await api.container.graphRepository.getTreeAt(graphId, head!.version);
+  return tree![kind][id]!;
+}
+/** Write over a record's file, as a bad disk would, and forget what was read of it (as a restart does). */
+async function damage(graphId: string, kind: Kind, id: string): Promise<void> {
+  const hash = await fileOf(graphId, kind, id);
+  const folder = join(api.dir, 'graphs', graphId, 'objects');
+  const files = (await readdir(folder, { recursive: true })).filter((file) =>
+    file.replace(/[^0-9a-f]/g, '').includes(hash)
+  );
+  expect(files).toHaveLength(1);
+  await writeFile(join(folder, files[0]!), 'not json');
+}
+/** The live store and the head hold the same events, arcs and links. */
+async function sameInBoth(graphId: string): Promise<void> {
+  const { eventRepository, arcRepository, causalService } = await api.container.graphScopedRepositories(graphId);
+  const { graphRepository } = api.container;
+  const ids = (all: ReadonlyArray<{ id?: string }>) => all.map((each) => each.id).sort();
+  expect(ids(await eventRepository.findAll())).toEqual((await graphRepository.getHeadIds(graphId, 'event')).sort());
+  expect(ids(await arcRepository.findAll())).toEqual((await graphRepository.getHeadIds(graphId, 'arc')).sort());
+  expect(ids(await causalService.getAllRelationships())).toEqual(
+    (await graphRepository.getHeadIds(graphId, 'relationship')).sort()
+  );
+}
 
 describe('a pressure', () => {
   it('is only suggested by reading: the same each time, linked, tentative, and stored nowhere', async () => {
@@ -130,6 +160,149 @@ describe('a pressure', () => {
     expect(await now('own')).toMatchObject({ description: own.description, tentative: true });
   });
 
+  it('keeps every word a person added to the detection’s sentence, and rewrites only the sentence itself', async () => {
+    const id = await graph('Own words');
+    const [suggested] = await read(id);
+    const added = `${suggested!.description as string} and the riots that followed`;
+    await api.send('post', URL, id, { ...suggested, description: added }).expect(201);
+    await api.send('delete', '/api/events/debt', id).expect(200);
+    expect(await read(id, '?status=kept')).toMatchObject([{ description: added }]);
+  });
+
+  it('is exported with the words the app shows', async () => {
+    const id = await graph('Exported as shown');
+    await keep(id);
+    await api.send('delete', '/api/events/debt', id).expect(200);
+    const [shown] = await read(id, '?status=kept');
+    const { data } = await api.exportOf(id);
+    expect(data.inferredPressures[0]!.description).toBe(shown!.description);
+    expect(shown!.description).toMatch(/to Mar 1, 1842$/);
+  });
+
+  it('is read, exported, removed and restored from a pack', async () => {
+    const id = await graph('Packed');
+    const kept = await keep(id);
+    const at = await versionOf(id);
+    await api.send('delete', `${URL}/${kept.id}`, id).expect(200);
+    await api.send('post', `${URL}/${kept.id}/restore`, id).expect(201);
+    for (let i = 0; i < 205; i++) await api.send('put', '/api/events/wedding', id, { description: `Wedding ${i}` });
+    const versions = api.container.versionRepository;
+    await versions.waitForPacking(id);
+    // Neither its record nor the versions that kept, removed and restored it have a file of their own.
+    await versions.gc(id);
+    const objects = await readdir(join(api.dir, 'graphs', id, 'objects'));
+    expect(await readdir(join(api.dir, 'graphs', id, 'packs'))).not.toHaveLength(0);
+    expect(objects).not.toContain(await fileOf(id, 'pressures', kept.id));
+
+    expect(await read(id, '?status=kept')).toEqual([kept]);
+    const then = await api.send('get', `/api/graphs/${id}/data?version=${at}`, null).expect(200);
+    expect(then.body.data.pressures).toMatchObject([{ id: kept.id }]);
+    expect((await api.exportOf(id)).data.inferredPressures).toMatchObject([{ id: kept.id }]);
+    await api.send('delete', '/api/events/debt', id).expect(200);
+    expect((await read(id, '?status=kept'))[0]!.evidence_event_ids).toEqual(['tax', 'bank']);
+    await api.send('delete', `${URL}/${kept.id}`, id).expect(200);
+    await api.send('post', `${URL}/${kept.id}/restore`, id).expect(201);
+    expect(await read(id, '?status=kept')).toHaveLength(1);
+    await api.send('post', `/api/graphs/${id}/rollback/${at}`, null).expect(200);
+    expect(await read(id, '?status=kept')).toEqual([kept]);
+  }, 120_000);
+
+  describe('whose record is damaged', () => {
+    it('keeps no event or arc from being deleted, and can be removed', async () => {
+      const id = await graph('Damaged pressure');
+      const kept = await keep(id);
+      await damage(id, 'pressures', kept.id);
+      await api.send('delete', '/api/events/wedding', id).expect(200);
+      await api.send('delete', '/api/events/tax', id).expect(200);
+      await api.send('delete', '/api/arcs/reign', id).expect(200);
+      await sameInBoth(id);
+      await api.send('post', '/api/events/wedding/restore', id).expect(201);
+
+      await api.send('delete', `${URL}/${kept.id}`, id).expect(200);
+      expect(await api.container.graphRepository.getHeadIds(id, 'pressure')).toEqual([]);
+      await api.send('delete', `${URL}/${kept.id}`, id).expect(404);
+    });
+
+    it('is named, as one that cannot be read, when it is in the way of a restore', async () => {
+      const id = await graph('Damaged in the way');
+      await api.send('delete', '/api/events/wedding', id).expect(200);
+      const taken = {
+        pressure_type: 'social',
+        description: 'Unrest',
+        confidence_score: 0.6,
+        evidence_event_ids: ['tax'],
+      };
+      await api.send('post', URL, id, { ...taken, id: 'wedding' }).expect(201);
+      await damage(id, 'pressures', 'wedding');
+      const { body } = await api.send('post', '/api/events/wedding/restore', id).expect(400);
+      expect(JSON.stringify(body)).toMatch(/a kept pressure whose record cannot be read/);
+    });
+  });
+
+  // The same delete, met by damaged arcs, links and events.
+  describe('a delete that meets a damaged record', () => {
+    const link = (cause: string, effect: string) => ({
+      causeEventId: cause,
+      effectEventId: effect,
+      relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'It followed' },
+    });
+
+    it('takes a damaged link of the event with it, and leaves another event’s', async () => {
+      const id = await graph('Damaged link');
+      await api.send('post', '/api/causal/link', id, link('tax', 'bank')).expect(201);
+      await api.send('post', '/api/causal/link', id, link('bank', 'debt')).expect(201);
+      const live = await (await api.container.graphScopedRepositories(id)).causalService.getAllRelationships();
+      const [own, other] = ['tax', 'bank'].map((cause) => live.find((each) => each.cause_event_id === cause)!.id!);
+      await damage(id, 'relationships', own!);
+      await damage(id, 'relationships', other!);
+      await api.send('delete', '/api/events/tax', id).expect(200);
+      expect(await api.container.graphRepository.getHeadIds(id, 'relationship')).toEqual([other]);
+      await sameInBoth(id);
+    });
+
+    it.each([
+      ['a child arc', 'arcs', 'child'],
+      ['an event of it', 'events', 'tax'],
+    ] as const)('deletes no arc when %s is damaged, puts it back and names the record', async (_what, kind, record) => {
+      const id = await graph(`Damaged ${record}`);
+      const child = { id: 'child', name: 'Child', start_time: '1841', end_time: '1842', parent_arc_id: 'crisis' };
+      await api.send('post', '/api/arcs', id, child).expect(201);
+      const live = async () => {
+        const { eventRepository, arcRepository } = await api.container.graphScopedRepositories(id);
+        const of = (all: Array<{ id: string; toJSON(): unknown }>) =>
+          Object.fromEntries(all.map((each) => [each.id, JSON.parse(JSON.stringify(each)) as Body]));
+        return { events: of(await eventRepository.findAll()), arcs: of(await arcRepository.findAll()) };
+      };
+      const before = await live();
+      await damage(id, kind, record);
+      const { body } = await api.send('delete', '/api/arcs/crisis', id).expect(500);
+      expect(body.error).toMatchObject({ code: 'DATA_CORRUPTION', message: expect.stringContaining(record) });
+      const after = await live();
+      expect(Object.keys(after.arcs).sort()).toEqual(Object.keys(before.arcs).sort());
+      expect(after.events.tax!.metadata).toEqual(before.events.tax!.metadata);
+      expect(after.arcs.child).toMatchObject({ level: before.arcs.child!.level });
+      await sameInBoth(id);
+      // The way out: the damaged record itself can be deleted, and then the arc.
+      await api.send('delete', `/api/${kind}/${record}`, id).expect(200);
+      await api.send('delete', '/api/arcs/crisis', id).expect(200);
+      await sameInBoth(id);
+    });
+
+    it('undoes a batch that deletes, atomic or not, and names the record', async () => {
+      const id = await graph('Damaged in a batch');
+      await api.send('post', '/api/causal/link', id, link('tax', 'bank')).expect(201);
+      const [linkId] = await api.container.graphRepository.getHeadIds(id, 'relationship');
+      await damage(id, 'relationships', linkId!);
+      for (const atomic of [true, false]) {
+        const operations = [{ type: 'delete_event', data: { id: 'debt' } }];
+        const { body } = await api.send('post', '/api/batch/transaction', id, { graphId: id, operations, atomic });
+        expect(JSON.stringify(body)).toContain(linkId);
+        await sameInBoth(id);
+        await api.send('get', '/api/events/debt', id).expect(200);
+      }
+    });
+  });
+
   it('never shares its id with a suggestion that says something else, and both can be kept', async () => {
     const id = await graph('Same id');
     const [suggested] = await read(id);
@@ -197,7 +370,9 @@ describe('a pressure', () => {
     ] as const) {
       await api.send('post', URL, id, { ...taken, id: key }).expect(201);
       const { body } = await api.send('post', `${url}/restore`, id).expect(400);
-      expect(JSON.stringify(body)).toMatch(/already used by a pressure/);
+      expect(JSON.stringify(body)).toMatch(
+        /now used by the kept pressure “Unrest”\. Remove that pressure, then restore the (event|arc|link)/
+      );
       await api.send('delete', `${URL}/${key}`, id).expect(200);
       await api.send('post', `${url}/restore`, id).expect(201);
     }

@@ -267,10 +267,39 @@ export async function assertIdNotAPressures(id: unknown, kept: () => Promise<Rea
   }
 }
 
+/**
+ * Refuse to bring an event, an arc or a link back under an id that a pressure
+ * has been kept under since: which pressure, and what to do about it.
+ */
+export async function assertNoPressureInTheWay(
+  container: Pick<Container, 'graphRepository' | 'graphScopedRepositories' | 'graphWriteVersioningService'>,
+  graphId: string,
+  id: string,
+  what: 'event' | 'arc' | 'link'
+): Promise<void> {
+  const { graphRepository } = container;
+  if (!(await graphRepository.getHeadIds(graphId, 'pressure')).includes(id)) return;
+  const stored = entry((await graphRepository.checkoutSelected(graphId, { pressures: [id] })).pressures, id);
+  let named = 'a kept pressure whose record cannot be read';
+  if (stored) {
+    const { eventRepository } = await container.graphScopedRepositories(graphId);
+    const events = await Promise.all(texts(stored.evidence_event_ids).map((each) => eventRepository.findById(each)));
+    const byId = new Map(events.flatMap((event) => (event ? [[event.id, event] as const] : [])));
+    const calendar = await container.graphWriteVersioningService.calendarOf(graphId);
+    named = `the kept pressure “${keptRecord(id, stored, byId, calendar).description}”`;
+  }
+  throw new ValidationError(
+    `The id of this ${what} ("${id}") is now used by ${named}. Remove that pressure, then restore the ${what}.`,
+    'id',
+    id
+  );
+}
+
 /** Take a kept pressure out of the graph. Its events and arcs stay as they are. */
 export async function removePressure(container: PressureContainer, graphId: string, id: string): Promise<void> {
-  const { pressures } = await container.graphRepository.checkoutSelected(graphId, { pressures: [id] });
-  if (!entry(pressures, id)) throw new NotFoundError(`No pressure with ID ${id} is kept in this graph`, 'Pressure', id);
+  // By its id in the head: one whose record is damaged can be removed too.
+  const kept = await container.graphRepository.getHeadIds(graphId, 'pressure');
+  if (!kept.includes(id)) throw new NotFoundError(`No pressure with ID ${id} is kept in this graph`, 'Pressure', id);
   await container.graphWriteVersioningService.recordDeletion(graphId, 'pressure', id);
 }
 

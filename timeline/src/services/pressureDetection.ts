@@ -13,10 +13,10 @@
  */
 
 import { createHash } from 'crypto';
-import { type AxisTime, compareInstants, toAxisTime, type WorldCalendarSet } from '@althistory/calendar';
+import { type AxisTime, compareInstants, toAxisTime, toInstant, type WorldCalendarSet } from '@althistory/calendar';
 import type { Event } from '@/models/Event';
 import { type IInferredPressure, InferredPressure, type PressureType } from '@/models/InferredPressure';
-import { formatHistoricalSpan } from '@/utils/historicalDate';
+import { formatHistoricalSpan, isFormattedSpan } from '@/utils/historicalDate';
 
 /** How many usual gaps a window holds: about five evenly spread events. */
 const GAPS_IN_WINDOW = 4;
@@ -177,15 +177,23 @@ export function restingOn(events: readonly Event[]): Pick<InferredPressure, 'evi
   };
 }
 
+/** An event as far as a description needs it: a stored one has its date as text. */
+export interface Dated {
+  timestamp: Date | string;
+}
+
 /** What the detection says of a pressure it finds in these events (in time order). */
-function clusterText(type: PressureType, events: readonly Event[], calendar: WorldCalendarSet | undefined): string {
+function clusterText(type: PressureType, events: readonly Dated[], calendar: WorldCalendarSet | undefined): string {
   const name = type.charAt(0).toUpperCase() + type.slice(1);
   const span = formatHistoricalSpan(events[0]!.timestamp, events[events.length - 1]!.timestamp, calendar);
   return `${name} pressure detected in cluster ${span}`;
 }
 
-/** The detection's own words for a pressure ({@link clusterText}), as opposed to a person's. */
-const CLUSTER_TEXT = /^(?:Economic|Social|Political|Environmental) pressure detected in cluster (?:from|on) /;
+/** Whether a text is the detection's sentence ({@link clusterText}) and nothing more: what a person added stays. */
+function isClusterText(text: string, calendar: WorldCalendarSet | undefined): boolean {
+  const span = /^(?:Economic|Social|Political|Environmental) pressure detected in cluster (.*)$/.exec(text)?.[1];
+  return span !== undefined && isFormattedSpan(span, calendar);
+}
 
 /**
  * A kept pressure's description, for the events it still rests on. The
@@ -195,14 +203,14 @@ const CLUSTER_TEXT = /^(?:Economic|Social|Political|Environmental) pressure dete
 export function currentDescription(
   description: string,
   type: PressureType,
-  events: readonly Event[],
+  events: readonly Dated[],
   calendar: WorldCalendarSet | undefined
 ): string {
-  if (!CLUSTER_TEXT.test(description)) return description;
+  if (!isClusterText(description, calendar)) return description;
   if (events.length === 0) {
     return `${type.charAt(0).toUpperCase()}${type.slice(1)} pressure: none of the events it was found in is left`;
   }
-  const inOrder = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
+  const inOrder = [...events].sort((a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)));
   return clusterText(type, inOrder, calendar);
 }
 
