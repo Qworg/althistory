@@ -667,8 +667,13 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         graphId: { type: 'string', description: 'The graph they are in' },
         causeId: { type: 'string', description: 'The cause of the link' },
         effectId: { type: 'string', description: 'The effect of the link' },
+        linkId: {
+          type: 'string',
+          description:
+            'The id of the link: instead of the two events, or with them when several links join them (without it the oldest is removed)',
+        },
       },
-      required: ['graphId', 'causeId', 'effectId'],
+      required: ['graphId'],
     },
   },
   {

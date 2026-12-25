@@ -587,8 +587,8 @@ export class GraphRepository {
   }
 
   /** What the history has of records whose object at the head is lost (`VersionRepository.findOlderRecords`). */
-  async findOlderRecords(graphId: string, type: EntityType, ids: string[]): Promise<Map<string, LostRecord>> {
-    return this.versionRepository.findOlderRecords(graphId, type, ids);
+  async findOlderRecords(...args: Parameters<VersionRepository['findOlderRecords']>): Promise<Map<string, LostRecord>> {
+    return this.versionRepository.findOlderRecords(...args);
   }
 
   /**

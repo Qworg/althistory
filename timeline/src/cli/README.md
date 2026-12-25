@@ -90,6 +90,14 @@ stderr carries progress and errors. What the services log (start-up, shutdown)
 is shown only with `--verbose`; `-q` also drops their warnings. `--direct` does
 not create an admin key: the app does that when it first starts.
 
+When an edit (`event update`, `arc update`, `arc assign`) had to write a damaged
+record of the history anew and something may be lost with it, a `Warning:` line
+on stderr says what, and the entity in the answer has it in `warnings`.
+
+`causal unlink` takes `--cause` and `--effect` (the oldest link between them
+goes), or the link's `--id`, or all three. By its id alone it also removes a
+link that only the history still names, such as one whose record is damaged.
+
 In `status`, `data.executionMode` is `direct` or `remote` (as `meta.mode`), and
 `data.mode` is how the store is kept (`local` files or `cloud`).
 

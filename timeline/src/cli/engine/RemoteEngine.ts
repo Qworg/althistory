@@ -177,6 +177,13 @@ function unwrap(body: unknown): ApiPayload {
   return {};
 }
 
+/** What the daemon says of an edit it made (`warnings` beside `data`), as a field of the entity. */
+function editWarnings(body: unknown): { warnings?: string[] } {
+  const said = isRecord(body) && Array.isArray(body.warnings) ? body.warnings : [];
+  const warnings = said.filter((warning): warning is string => typeof warning === 'string');
+  return warnings.length > 0 ? { warnings } : {};
+}
+
 function readString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
@@ -794,7 +801,7 @@ export class RemoteEngine implements IEngine {
         },
         { headers: this.graphHeaders(graphId) }
       );
-      return this.toEventDto(unwrap(res.data), graphId);
+      return { ...this.toEventDto(unwrap(res.data), graphId), ...editWarnings(res.data) };
     } catch (err) {
       return this.handleError(err, `updating event ${eventId}`);
     }
@@ -898,7 +905,7 @@ export class RemoteEngine implements IEngine {
         },
         { headers: this.graphHeaders(graphId) }
       );
-      return this.toArcDto(unwrap(res.data), graphId);
+      return { ...this.toArcDto(unwrap(res.data), graphId), ...editWarnings(res.data) };
     } catch (err) {
       return this.handleError(err, `updating arc ${arcId}`);
     }
@@ -939,7 +946,7 @@ export class RemoteEngine implements IEngine {
         { metadata },
         { headers: this.graphHeaders(graphId) }
       );
-      return this.toEventDto(unwrap(updated.data), graphId);
+      return { ...this.toEventDto(unwrap(updated.data), graphId), ...editWarnings(updated.data) };
     } catch (err) {
       return this.handleError(err, `assigning event ${eventId} to arc ${arcId}`);
     }
@@ -1024,11 +1031,13 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void> {
+  async deleteCausalLink(
+    ...[graphId, causeId, effectId, linkId]: Parameters<IEngine['deleteCausalLink']>
+  ): Promise<void> {
     try {
-      // The daemon reads the pair from the request body, not from the query.
+      // The daemon reads the pair and the id from the request body, not from the query.
       await this.client.delete('/api/causal/link', {
-        data: { causeEventId: causeId, effectEventId: effectId },
+        data: { causeEventId: causeId, effectEventId: effectId, id: linkId },
         headers: this.graphHeaders(graphId),
       });
     } catch (err) {

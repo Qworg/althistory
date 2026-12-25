@@ -948,10 +948,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       id: {
         type: 'string',
         description:
-          'Optional. The id of the link to remove. Without it the oldest link between the two events is removed. A link that is not between these two events in this graph is a 404.',
+          'The id of the link to remove, instead of its two events or beside them. Without it the oldest link between the two events is removed. A link that is not between the events given, or not in this graph, is a 404.',
       },
     },
-    required: ['causeEventId', 'effectEventId'],
+    anyOf: [{ required: ['causeEventId', 'effectEventId'] }, { required: ['id'] }],
   },
   CausalSuggestion: {
     type: 'object',
@@ -2529,7 +2529,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       operations: {
         type: 'array',
         description:
-          'Each is `{ type, data }`. A `create_relationship` needs `data.evidence` (non-empty, not whitespace-only); a transaction with one that lacks it is refused with a 400 before any step runs.',
+          'Each is `{ type, data }`. A `create_relationship` needs `data.evidence` (non-empty, not whitespace-only); a transaction with one that lacks it is refused with a 400 before any step runs. A `delete_relationship` names the link by `data.cause_event_id` and `data.effect_event_id` (the oldest between them), by `data.id`, or by all three.',
         items: { type: 'object' },
       },
       atomic: { type: 'boolean' },

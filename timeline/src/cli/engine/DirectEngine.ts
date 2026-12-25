@@ -1,7 +1,7 @@
 import { type UnreadableInDiff, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
-import { linkOnlyInHead } from '@/services/GraphWriteVersioningService';
+import { linkToDelete, readLinkName } from '@/services/GraphWriteVersioningService';
 import { assertEventPlacement, confidenceProblem, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { GraphScopedRepositories } from '@/container';
@@ -631,8 +631,9 @@ export class DirectEngine implements IEngine {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
     }
 
+    const warnings: string[] = [];
     try {
-      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before });
+      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before, warnings });
     } catch {
       // Best-effort
     }
@@ -645,6 +646,7 @@ export class DirectEngine implements IEngine {
       actor: updated.actor,
       target: updated.target,
       ...(updated.metadata && Object.keys(updated.metadata).length > 0 ? { metadata: updated.metadata } : {}),
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 
@@ -755,12 +757,14 @@ export class DirectEngine implements IEngine {
       // The hierarchy's field; null takes the arc out of its parent.
       ...(data.parentArcId !== undefined ? { parent_arc_id: data.parentArcId } : {}),
     };
+    const warnings: string[] = [];
     const updated = await new ArcHierarchyService(container.graphWriteVersioningService)
       .updateArc(
         graphId,
         { arcRepository: scoped.arcRepository, eventRepository: scoped.eventRepository },
         arcId,
-        updates
+        updates,
+        warnings
       )
       .catch((error) => {
         if (error instanceof ValidationError || error instanceof TemporalConstraintError)
@@ -768,7 +772,7 @@ export class DirectEngine implements IEngine {
         throw error;
       });
     if (!updated) throw new NotFoundErrorCLI(`Arc not found: ${arcId} in graph ${graphId}`);
-    return this.getArc(graphId, arcId);
+    return { ...(await this.getArc(graphId, arcId)), ...(warnings.length > 0 ? { warnings } : {}) };
   }
 
   async listArcs(graphId: string): Promise<ArcDto[]> {
@@ -860,8 +864,9 @@ export class DirectEngine implements IEngine {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
     }
 
+    const warnings: string[] = [];
     try {
-      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before: event });
+      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before: event, warnings });
     } catch {
       // Best effort
     }
@@ -875,6 +880,7 @@ export class DirectEngine implements IEngine {
       target: updated.target,
       // Its date's precision and calendar, so it is shown as it was given (and the arc it is now in).
       metadata: updated.metadata,
+      ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
 
@@ -959,19 +965,28 @@ export class DirectEngine implements IEngine {
   }
 
   async deleteCausalLink(
-    ...[graphId, causeId, effectId]: Parameters<IEngine['deleteCausalLink']>
+    ...[graphId, causeId, effectId, linkId]: Parameters<IEngine['deleteCausalLink']>
   ): ReturnType<IEngine['deleteCausalLink']> {
-    return withGraphWrite(graphId, () => this.deleteCausalLinkNow(graphId, causeId, effectId));
+    return withGraphWrite(graphId, () => this.deleteCausalLinkNow(graphId, causeId, effectId, linkId));
   }
 
-  private async deleteCausalLinkNow(graphId: string, causeId: string, effectId: string): Promise<void> {
+  private async deleteCausalLinkNow(
+    graphId: string,
+    causeId: string | undefined,
+    effectId: string | undefined,
+    linkId: string | undefined
+  ): Promise<void> {
     const container = await this.getInitializedContainer();
     const scoped = await this.scopedTo(graphId);
     const versioning = container.graphWriteVersioningService;
-    const pair = { cause_event_id: causeId, effect_event_id: effectId };
-    const headOnly = await linkOnlyInHead(versioning, scoped.causalService, graphId, pair);
+    const { headOnly, pair } = await linkToDelete(
+      versioning,
+      scoped.causalService,
+      graphId,
+      readLinkName(causeId, effectId, linkId)
+    );
     if (headOnly !== undefined) return versioning.recordDeletion(graphId, 'relationship', headOnly);
-    const deletedId = await scoped.causalService.deleteCausalLink(causeId, effectId);
+    const deletedId = await scoped.causalService.deleteCausalLink(pair.cause_event_id, pair.effect_event_id, linkId);
     // Versioned as the API's delete is, or a rollback or an export would
     // still hold the link.
     try {

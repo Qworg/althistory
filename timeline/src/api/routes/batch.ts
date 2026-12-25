@@ -55,7 +55,12 @@ import type { Event } from '@/models/Event';
 import { TransactionUndo, type UndoFailure } from './batchUndo';
 import { TemporalConstraintError, UnreadableRecordsError, errorCodeOf } from '@/utils/errors';
 import { momentText } from '@/services/ArcHierarchyService';
-import { type BatchLiveState, type BatchStep, linkOnlyInHead } from '@/services/GraphWriteVersioningService';
+import {
+  type BatchLiveState,
+  type BatchStep,
+  linkToDelete,
+  readLinkName,
+} from '@/services/GraphWriteVersioningService';
 
 const logger = createLogger('BatchRoutes');
 
@@ -1294,24 +1299,25 @@ batchRoutes.post(
           }
 
           case 'delete_relationship': {
-            const deleteRelData = op.data as { cause_event_id: string; effect_event_id: string };
+            const deleteRelData = op.data as { cause_event_id?: string; effect_event_id?: string; id?: string };
+            const named = readLinkName(deleteRelData.cause_event_id, deleteRelData.effect_event_id, deleteRelData.id);
             await undo.keepLinks();
-            const headOnly = await linkOnlyInHead(
+            const { headOnly, pair = named.pair } = await linkToDelete(
               versioning,
               causalService,
               requireGraphId(req),
-              deleteRelData,
-              undefined,
+              named,
               deletedLinks
             );
             if (headOnly !== undefined) touched.headOnly.links.add(headOnly);
             const deletedId =
               headOnly ??
-              (await causalService.deleteCausalLink(deleteRelData.cause_event_id, deleteRelData.effect_event_id));
+              (await causalService.deleteCausalLink(pair!.cause_event_id, pair!.effect_event_id, named.linkId));
             deletedLinks.add(deletedId);
-            touched.link(deleteRelData);
+            if (pair) touched.link(pair);
             touched.deletesLinks = true;
-            const relId = `${deleteRelData.cause_event_id}_${deleteRelData.effect_event_id}`;
+            // One named by its id answers with it: two links can join the same events.
+            const relId = named.linkId ?? `${pair!.cause_event_id}_${pair!.effect_event_id}`;
             opResult = { success: true, id: relId };
             liveIds.set(relId, deletedId);
             break;
