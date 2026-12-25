@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import request from 'supertest';
 import express from 'express';
 import cors from 'cors';
@@ -517,13 +518,12 @@ describe('Local API Integration Tests', () => {
       }
 
       // Retrieve all events (should use cache if implemented)
-      const startTime = Date.now();
-      const getAllResponse = await request(app).get('/api/events').expect(200);
-      const endTime = Date.now();
-
-      expect(getAllResponse.body.data).toHaveLength(5);
+      const took = await processorMs(async () => {
+        const getAllResponse = await request(app).get('/api/events').expect(200);
+        expect(getAllResponse.body.data).toHaveLength(5);
+      });
       // Response should be reasonably fast with local storage
-      expect(endTime - startTime).toBeLessThan(1000); // Less than 1 second
+      expect(took).toBeLessThan(1000); // Less than 1 second
     });
 
     it('should handle concurrent requests properly', async () => {

@@ -50,6 +50,8 @@ export interface OperationSpec {
    * `bare` -- the routes that answer the payload itself.
    */
   envelope?: 'data' | 'bare';
+  /** Whether the envelope can carry `warnings`: what the caller should be told of an edit that was made. */
+  warnings?: boolean;
   /** Whether the payload is a list of the response schema. */
   responseIsList?: boolean;
   /** The status code of a successful response. */
@@ -278,7 +280,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: {
       400: 'The name is not the name of the graph (a run of spaces counts as one).',
       404: 'The graph does not exist.',
-      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first. Or a copy, an export, a branch, a merge or a read of the whole graph is under way (code `GRAPH_IN_USE`): nothing was removed; ask again when it is done.',
+      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first. Or a copy, an export, a branch, a merge, a read of the whole graph or a collection is under way (code `GRAPH_IN_USE`): nothing was removed; ask again when it is done.',
     },
   },
   'POST /api/graphs/:id/activate': {
@@ -423,9 +425,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/graphs/:id/gc': {
     summary:
       'Collect the objects no version of a graph refers to any more. `freedBytes` leaves out files with other hard ' +
-      'links, which stay on the disk under those names.',
+      'links, which stay on the disk under those names. The graph can be read and changed meanwhile. One collection ' +
+      'of a graph runs at a time: a request sent while it runs waits for that one and gets its result.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      404: 'The graph does not exist.',
+      500: 'A version cannot be read, so what it needs is unknown (code `DATA_CORRUPTION`): nothing more was removed.',
+      503: 'The collection takes longer than a minute and goes on (code `COLLECTION_IN_PROGRESS`): send the request again after `Retry-After` to wait for its result.',
+    },
   },
   'POST /api/graphs/copy': {
     summary:
@@ -503,11 +511,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'Change an event. Only the fields that are given are changed.',
     request: 'EventUpdate',
     response: 'Event',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'DELETE /api/events/:id': {
-    summary: 'Delete an event, and the relationships that refer to it.',
+    summary:
+      'Delete an event, and the relationships that refer to it. Also one that only the version history still names, ' +
+      'because its stored record was damaged when the graph was last rebuilt from it.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -618,6 +629,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'or `metadata.parentArcId` makes it top level.',
     request: 'ArcUpdate',
     response: 'Arc',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
@@ -680,6 +692,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     request: 'CausalLinkUpdate',
     requestRequired: true,
     response: 'CausalRelationship',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
