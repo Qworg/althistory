@@ -37,6 +37,7 @@ import {
   GraphBeingCopiedError,
   GraphNotDeletedError,
   BranchInProgressError,
+  CollectionInProgressError,
   IdempotencyKeyReusedError,
   DataCorruptionError,
   UnreadableRecordsError,
@@ -79,6 +80,8 @@ const PREVIEWS_AT_ONCE_PER_KEY = 2;
 
 /** How soon to ask again for a branch that is still being made. */
 const BRANCH_RETRY_SECONDS = 5;
+/** The same for a request whose collection is still running. */
+const COLLECTION_RETRY_SECONDS = 5;
 
 /**
  * Whether a record really has a key of its own.
@@ -883,6 +886,8 @@ export class GraphService {
   private readonly branching = new Map<string, Promise<IGraph>>();
   /** How long a request waits for an earlier one that is making the same branch. */
   private readonly branchWaitMs: number = 60_000;
+  /** How long a request waits for the collection it asked for. */
+  private readonly collectionWaitMs: number = 60_000;
   /** Branches that are listed, but whose live store was not built: a retry builds it. */
   private readonly unbuiltBranches = new Set<string>();
 
@@ -901,7 +906,7 @@ export class GraphService {
     const id = `graph_${digest.slice(0, 32)}`;
     for (let running = this.branching.get(id); running; running = this.branching.get(id)) {
       // However that try ended, what is there now says what is left to do.
-      await this.branchMade(running);
+      await this.ended(running, this.branchWaitMs, () => new BranchInProgressError(BRANCH_RETRY_SECONDS));
       checkpoint();
     }
     const run = this.branchAs(id, sourceGraphId, request);
@@ -914,12 +919,12 @@ export class GraphService {
   }
 
   /**
-   * Wait for the try that is making a branch. The wait is not this request's
-   * work, so its time budget stands still: a 408 ("nothing was changed") while
-   * the branch is being made would be false. Past `branchWaitMs` it says that
-   * the branch is still being made.
+   * Wait until `running`, which goes on whatever becomes of this request, has
+   * ended, well or not. The request's time budget stands still meanwhile: a 408
+   * ("nothing was changed") while the work goes on would be false. Past
+   * `waitMs` it throws `still`, which says that it does.
    */
-  private async branchMade(running: Promise<unknown>): Promise<void> {
+  private async ended(running: Promise<unknown>, waitMs: number, still: () => Error): Promise<void> {
     const budget = currentBudget();
     budget?.pause();
     let timer: NodeJS.Timeout | undefined;
@@ -930,7 +935,7 @@ export class GraphService {
           () => resolve(),
           () => resolve()
         );
-        timer = setTimeout(() => reject(new BranchInProgressError(BRANCH_RETRY_SECONDS)), this.branchWaitMs);
+        timer = setTimeout(() => reject(still()), waitMs);
         leave = () => reject(budget?.abandoned.reason);
         if (budget?.abandoned.aborted) leave();
         else budget?.abandoned.addEventListener('abort', leave, { once: true });
@@ -1435,12 +1440,15 @@ export class GraphService {
   }
 
   /**
-   * Run garbage collection on a graph
+   * Run garbage collection on a graph, or wait for the one that is running.
+   * One that takes longer than a request waits goes on without it.
    */
   async gcGraph(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.gc(graphId);
+    const run = withGraphRead(graphId, 'collection', () => this.graphRepository.gc(graphId));
+    await this.ended(run, this.collectionWaitMs, () => new CollectionInProgressError(COLLECTION_RETRY_SECONDS));
+    return run;
   }
 
   /** What a graph takes on disk. */

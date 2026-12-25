@@ -192,7 +192,7 @@ export class GraphInUseError extends AppError {
 
   constructor(
     public readonly graphId: string,
-    public readonly use: 'copy' | 'export' | 'branch' | 'merge' | 'read'
+    public readonly use: 'copy' | 'export' | 'branch' | 'merge' | 'read' | 'collection'
   ) {
     super(
       {
@@ -201,6 +201,7 @@ export class GraphInUseError extends AppError {
         branch: 'A branch of the graph is being made.',
         merge: 'The graph is being merged or compared.',
         read: 'The graph is being read.',
+        collection: 'Files of the graph that nothing uses are being removed.',
       }[use] + ' It can be permanently deleted once that is done. Nothing was removed.'
     );
   }
@@ -293,6 +294,23 @@ export class BranchInProgressError extends AppError {
     public readonly retryAfterSeconds: number
   ) {
     super('The branch is still being made. Send the same request again to get it; no second one is made.');
+  }
+}
+
+/** A collection of a graph's unused objects takes longer than a request waits for it. It goes on. */
+export class CollectionInProgressError extends AppError {
+  readonly statusCode = 503;
+  readonly isOperational = true;
+  readonly code = 'COLLECTION_IN_PROGRESS';
+
+  constructor(
+    /** Sent as `Retry-After`. */
+    public readonly retryAfterSeconds: number
+  ) {
+    super(
+      'The collection is still running, and the graph can be used meanwhile. Send the same request again to wait for ' +
+        'its result; no second one is started while it runs.'
+    );
   }
 }
 
@@ -689,7 +707,7 @@ export class ErrorHandler {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof IdempotencyKeyReusedError) {
       details.branch = error.branch;
-    } else if (error instanceof BranchInProgressError) {
+    } else if (error instanceof BranchInProgressError || error instanceof CollectionInProgressError) {
       details.retryAfterSeconds = error.retryAfterSeconds;
     } else if (error instanceof LiveStoreRebuildPendingError) {
       details.code = error.code;

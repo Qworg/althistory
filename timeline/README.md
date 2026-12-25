@@ -349,11 +349,14 @@ data/
   name, so a version record or a pack that is gone takes nothing with it that
   another version needs; while the tree of a version cannot be read, it removes
   nothing and says why. Only the running app does it; the CLI has no command
-  for it.
+  for it. A write waits for a step of it (about 50 ms) and never for all of it,
+  and the same goes for packing. One collection of a graph runs at a time, to
+  its end; asking again while it runs waits for its result, and past a minute
+  the answer is a `503` `COLLECTION_IN_PROGRESS`.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
-  lock, so a collection can never run between a commit's object writes and its
-  version record, and two commits never take one version number. The lock is
+  lock, so a collection never removes a file between a commit's object writes
+  and its version record, and two commits never take one version number. The lock is
   the process's own, so never let two processes work on one data directory: the
   CLI refuses `--direct` while an app answers on the default address, but it
   does not see one on another port, and `ALTHISTORY_ALLOW_DIRECT=1` turns the

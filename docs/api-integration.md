@@ -280,8 +280,8 @@ from if there is one, or the graph changed last.
   what exports of other graphs embedded from it, stays.
 
 A permanent deletion is refused with `409` `GRAPH_IN_USE` while a copy, an
-export, a branch, a merge or a read of the whole graph is under way (a copy or
-an export job counts from its start): ask again when it is done. Deleting,
+export, a branch, a merge, a read of the whole graph or a collection is under
+way (a copy or an export job counts from its start): ask again when it is done. Deleting,
 restoring and removing a graph wait their turn as a write does, so they can
 answer `503` `GRAPH_BUSY`. A removal the server could not finish, because it was
 stopped or a file would not go (`data.complete` is `false`), is finished when it
@@ -885,11 +885,12 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
 | `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
-| `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole. Nothing was removed. |
+| `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole, or its unused files are being removed. Nothing was removed. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
 | `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
+| `COLLECTION_IN_PROGRESS` | `503` | The collection asked for with `POST /api/graphs/:id/gc` takes longer than a minute, and goes on; the graph can be used meanwhile. Send the request again after `Retry-After` to wait for its result. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
@@ -917,7 +918,7 @@ still gets a `requestId`.
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
-| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, or one of the repair codes above. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, `COLLECTION_IN_PROGRESS`, or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved

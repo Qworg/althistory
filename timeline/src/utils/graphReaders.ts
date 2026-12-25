@@ -4,9 +4,9 @@
  * Reads do not wait for writes (`withGraphWrite`), and need not: a version's
  * records never change. A permanent deletion is the one change that takes
  * them away, so it asks here first. It is refused while a copy, an export, a
- * branch, a merge or a read of the whole graph is under way
- * (`closeForRemoval`), and from the moment it is let through no such read, and
- * no write (`withGraphWrite`), begins on the graph.
+ * branch, a merge, a read of the whole graph or a collection of its unused
+ * files is under way (`closeForRemoval`), and from the moment it is let through
+ * no such read, and no write (`withGraphWrite`), begins on the graph.
  *
  * Per process, as the write lock is.
  */
@@ -14,7 +14,7 @@
 import { GraphInUseError, NotFoundError } from './errors';
 
 /** What reads a graph whole; named in the refusal. */
-export type GraphUse = 'copy' | 'export' | 'branch' | 'merge' | 'read';
+export type GraphUse = 'copy' | 'export' | 'branch' | 'merge' | 'read' | 'collection';
 
 /** The reads under way, by graph. */
 const readers = new Map<string, Map<symbol, GraphUse>>();
