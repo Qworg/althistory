@@ -10,8 +10,6 @@ import type { Graph } from '@/types'
 import { GraphCalendarDialog } from './GraphCalendarDialog'
 import { NoActiveGraph } from './NoActiveGraph'
 
-vi.setConfig({ testTimeout: 20_000 })
-
 const show = (ui: React.ReactElement) =>
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>)
 const notices = () => useGlobalStore.getState().errors.map((e) => e.message)

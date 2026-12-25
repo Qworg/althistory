@@ -147,9 +147,12 @@ describe('placeNewNodes', () => {
 
   it('places a thousand events linked to one hub without overlap, quickly', () => {
     const ids = Array.from({ length: 1000 }, (_, i) => `n${i}`)
-    const started = performance.now()
+    // Processor time, not time on the clock: a busy machine makes the run wait, not work.
+    const { process } = globalThis as unknown as { process: { cpuUsage: (since?: object) => { user: number; system: number } } }
+    const started = process.cpuUsage()
     const result = placeNewNodes(ids, new Map(ids.map(id => [id, ['a']])), placed)
-    expect(performance.now() - started).toBeLessThan(2000)
+    const { user, system } = process.cpuUsage(started)
+    expect((user + system) / 1000).toBeLessThan(2000)
     const all = [...placed.values(), ...result.values()]
     const cells = new Set(all.map(p => `${Math.round(p.x)},${Math.round(p.y)}`))
     expect(cells.size).toBe(all.length)

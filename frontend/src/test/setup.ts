@@ -1,7 +1,7 @@
 // First: the API client copies axios's defaults when it is created (networkGuard.ts).
 import { takeUnmockedRequests } from './networkGuard'
 import { afterAll, afterEach, vi } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 // Registers the jest-dom matchers on Vitest's `expect` and augments the
 // `Assertion` / `AsymmetricMatchersContaining` interfaces with their types
 // (this replaces the hand-written `src/test/vitest.d.ts` module augmentation).
@@ -27,6 +27,10 @@ import '@testing-library/jest-dom/vitest'
 //     today) would fall outside the check.
 import 'vitest-axe/extend-expect'
 import { resetTabGraphForTests } from '@/services/activeGraph'
+
+// How long `waitFor` and `findBy…` wait before they fail. Their own 1 s is
+// shorter than a refetch and a redraw can take on a busy machine.
+configure({ asyncUtilTimeout: 5000 })
 
 // Mock ResizeObserver (not available in jsdom).
 // jsdom has no `ResizeObserver`, so the global is replaced by this stand-in,

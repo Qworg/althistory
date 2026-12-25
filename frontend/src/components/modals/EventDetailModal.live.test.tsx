@@ -133,6 +133,21 @@ describe('when the event changes elsewhere while it is edited (#158)', () => {
     expect(onSave.mock.calls[0]![1]).toEqual({ metadataPatch: { confidence: 0.4, datePrecision: 'month', dateCalendar: undefined } })
   })
 
+  it('does not call what is typed later an edit made offline that was lost', async () => {
+    const queued = enqueueMutation({ method: 'PUT', url: '/events/live-1', entityKey: 'event:live-1', graphId: 'g1', body: { description: 'Made offline' } })
+    const { read, changed } = await open(vi.fn())
+    const type = (field: RegExp, value: string) => fireEvent.change(screen.getByLabelText(field), { target: { value } })
+    type(/^actor/i, 'mine')
+    act(() => removeMutation(queued.id))
+    expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+    // The text is saved after all, from another window; the actor is still an edit of this form.
+    read.mockResolvedValue({ ...base, description: 'Made offline' })
+    await changed()
+    await waitFor(() => expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument())
+    type(/^description/i, 'Another text')
+    expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument()
+  })
+
   it('takes an edit sent in another tab for saved', async () => {
     const queued = enqueueMutation({ method: 'PUT', url: '/events/live-1', entityKey: 'event:live-1', graphId: 'g1', body: { description: 'Made offline' } })
     const onSave = vi.fn().mockResolvedValue(undefined)
