@@ -85,6 +85,7 @@ describe('checking a stored graph', () => {
       checked: { events: 0, arcs: 0, relationships: 0 },
       totals: { problem: 0, thin: 0, idea: 0 },
       findings: [],
+      notJudged: [],
     });
   });
 
