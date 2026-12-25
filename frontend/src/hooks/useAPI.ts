@@ -15,6 +15,7 @@ import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { applyMetadataPatch, toMetadataPatch } from '@/offline/metadataPatch'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
+import { sendInTurn } from '@/offline/onTheWay'
 import { useGlobalStore } from '@/stores/globalStore'
 import { 
   Event, 
@@ -78,6 +79,11 @@ export const queryKeys = {
       filter
         ? ([...queryKeys.events.all, 'window', graphPart(graphId), stretch, filter] as const)
         : ([...queryKeys.events.all, 'window', graphPart(graphId), stretch] as const),
+    /** How many events each stretch of a history holds, over the whole of it or a stretch, under the filter, if any (#171). */
+    periods: (graphId: GraphKey, stretch: string | null, filter?: string | null) =>
+      [...queryKeys.events.all, 'periods', graphPart(graphId), stretch ?? 'whole', filter ?? null] as const,
+    /** The first of a graph's events that hold a text, for the search field's suggestions (#171). */
+    suggestions: (graphId: GraphKey, q: string) => [...queryKeys.events.all, 'suggestions', graphPart(graphId), q] as const,
     /** The names of a graph's events, the most involved first (`GET /events/stats/actors`, #106). */
     actors: (graphId: GraphKey, q?: string) => [...queryKeys.events.all, 'actors', graphPart(graphId), q ?? ''] as const,
     /** One actor's events, oldest first, a page each, under the filters given (#106). */
@@ -229,7 +235,7 @@ function windowWith(
   const events = [...window.events.filter((e) => e.id !== id), ...(joins && after ? [after] : [])]
   const loadedShift = (joins && inView(after) ? 1 : 0) - (inView(heldCopy) ? 1 : 0)
   const inViewNow = window.inView && { total: window.inView.total + shift, loaded: window.inView.loaded + loadedShift }
-  return { events, inView: inViewNow }
+  return { ...window, events, inView: inViewNow }
 }
 
 /**
@@ -482,7 +488,8 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       const patch = metadataPatch && toMetadataPatch(metadataPatch)
       const data = { ...given }
       if (patch) delete data.metadata
-      return sentTo(graphId, () =>
+      const edit = { entityKey: `event:${id}`, graphId: graphId ?? getTabGraphId(), body: data, ...(patch ? { metadataPatch: patch } : {}) }
+      return sentTo(graphId, () => sendInTurn(edit, (goesOut) =>
         submitMutation<Event>(
           {
             method: 'PUT',
@@ -495,14 +502,18 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
           },
           {
             send: async () => {
-              if (!patch) return apiClient.events.update(id, data, ...scopeOf(graphId))
+              if (!patch) {
+                goesOut()
+                return apiClient.events.update(id, data, ...scopeOf(graphId))
+              }
               const stored = await apiClient.events.getById(id, ...scopeOf(graphId))
               const metadata = applyMetadataPatch(stored.metadata, patch)
+              goesOut()
               return apiClient.events.update(id, { ...data, metadata }, ...scopeOf(graphId))
             },
           },
         ),
-      )
+      ))
     },
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
@@ -632,9 +643,16 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
 
   return useMutation({
     mutationFn: ({ id, data, graphId }: { id: string; data: UpdateArcRequest } & WriteScope) =>
-      submitMutation<Arc>(
-        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
-        { send: () => apiClient.arcs.update(id, data, ...scopeOf(graphId)) },
+      sendInTurn({ entityKey: `arc:${id}`, graphId: graphId ?? getTabGraphId(), body: data }, (goesOut) =>
+        submitMutation<Arc>(
+          { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
+          {
+            send: () => {
+              goesOut()
+              return apiClient.arcs.update(id, data, ...scopeOf(graphId))
+            },
+          },
+        ),
       ),
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return

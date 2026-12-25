@@ -1164,6 +1164,33 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
 });
 
 /**
+ * GET /graphs/:id/divergence - Where a branch departs from the graph it was made from.
+ *
+ * It tells of the parent as well, so the key must be allowed both.
+ */
+graphRoutes.get(
+  '/:id/divergence',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      res.locals.parentGraphId = (await req.container.graphService.getGraph(req.params.id)).parentGraphId;
+      next();
+    } catch (error) {
+      next(error);
+    }
+  },
+  authorizeGraphAccess((req) => req.res?.locals.parentGraphId as string | undefined) as RequestHandler,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const data = await req.container.graphService.getBranchDivergence(req.params.id);
+      res.json({ success: true, data, requestId: req.requestId });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
  * GET /graphs/:id/storage - What a graph takes on disk
  */
 graphRoutes.get(

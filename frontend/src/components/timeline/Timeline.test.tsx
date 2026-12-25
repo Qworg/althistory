@@ -470,6 +470,7 @@ describe('Timeline Component', () => {
 
   describe('Performance', () => {
     it('takes a time to draw that grows with the events, not with their square', () => {
+      const { process } = globalThis as unknown as { process: { cpuUsage: (since?: object) => { user: number } } }
       // Each reading of an event or arc is counted: a step that compares each with each reads them more often.
       let reads = 0
       const counted = <T extends object>(item: T): T =>
@@ -501,19 +502,20 @@ describe('Timeline Component', () => {
           updated_at: new Date(2024, 0, 1 + i * 10).toISOString()
         })).map(counted)
         reads = 0
-        const started = performance.now()
+        const started = process.cpuUsage()
         const { container, unmount } = renderWithProviders(<Timeline events={events} arcs={arcs} />)
-        const took = performance.now() - started
+        const took = process.cpuUsage(started).user
         const readsEach = reads / count
         expect(container.querySelectorAll('[data-event-id]')).toHaveLength(count)
         unmount()
         return { took, readsEach }
       }
-      // One machine's speed says nothing of another's, or of a busy one: the two are compared, each at its best.
+      // Processor time, not the clock's: a busy machine takes longer over either. One's speed says nothing of another's: the two are compared, each at its best.
       const best = (count: number) => Math.min(...[draw(count), draw(count), draw(count)].map(({ took }) => took))
-      const [readsOfFew, readsOfMany] = [draw(100).readsEach, draw(1000).readsEach]
+      // Both below the count that is drawn as bars (TimelinePeriodBars.test.tsx measures those).
+      const [readsOfFew, readsOfMany] = [draw(24).readsEach, draw(240).readsEach]
       expect(readsOfMany / readsOfFew).toBeLessThan(2)
-      const [few, many] = [best(100), best(1000)]
+      const [few, many] = [best(24), best(240)]
       // Ten times the events take at most ten times as long (some five); a step that grew with their square, 100 times.
       expect(many / few).toBeLessThan(20)
     }, 60_000)

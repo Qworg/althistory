@@ -8,6 +8,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
 import { type EditHistory, type EditHistoryEntry, useEditHistory } from './useEditHistory'
 import * as edits from './graphEdits'
+import { endMoveRuns, hasUnsavedMoves } from './moveRuns'
 
 export interface GraphEdits {
   eventCreated: (event: Event, link?: CausalRelationship) => void
@@ -69,10 +70,13 @@ export interface GraphEditHistory extends EditHistory {
 export function useGraphEditHistory(): GraphEditHistory {
   const graphId = useActiveGraphId()
   const queryClient = useContext(QueryClientContext)
-  const history = useEditHistory({ resetKey: graphId, keepAs: 'graph' })
-  const { record: put, clear } = history
+  // An undo pressed while a move is being saved is of that move.
+  const underWay = useMemo(() => ({ any: () => hasUnsavedMoves(graphId), finish: () => endMoveRuns(graphId) }), [graphId])
+  const history = useEditHistory({ resetKey: graphId, keepAs: 'graph', underWay })
+  const { record: put, amend: replace, clear } = history
   // A write that ends after another graph was opened is not put in that one's history.
   const record = useCallback((entry: EditHistoryEntry) => put(entry, graphId), [put, graphId])
+  const amend = useCallback((entry: EditHistoryEntry, next: EditHistoryEntry | null) => replace(entry, next, graphId), [replace, graphId])
   // What is said of a queued change is read again as the queue empties, and as the connection comes and goes.
   useGlobalStore((state) => state.pendingMutationCount)
   useGlobalStore((state) => state.isOnline)
@@ -98,7 +102,7 @@ export function useGraphEditHistory(): GraphEditHistory {
   }, [queryClient, record, clear, graphId])
   const recordedIn = useCallback((id: string | null | undefined) => (!id || id === graphId ? recorded : NOT_KEPT), [recorded, graphId])
 
-  return { ...history, record, recorded, recordedIn }
+  return { ...history, record, amend, recorded, recordedIn }
 }
 
 /**
