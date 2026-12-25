@@ -251,8 +251,39 @@ describe('PressureIndicators', () => {
     }
     const across = [...targets].sort((a, b) => a.x - b.x)
     across.slice(1).forEach((target, i) => expect(target.x).toBeGreaterThanOrEqual(across[i]!.x + across[i]!.width - 0.001))
-    // A bar runs over every share: only the targets take the tap.
-    for (const bar of container.querySelectorAll('.pressure-bar')) expect(bar).toHaveAttribute('pointer-events', 'none')
+    // Each bar is drawn in the share that opens it.
+    for (const { element, x, width } of targets) {
+      const bar = element.parentElement!.querySelector('.pressure-bar')!
+      expect(Number(bar.getAttribute('x'))).toBeGreaterThanOrEqual(x - 0.001)
+      expect(Number(bar.getAttribute('x')) + Number(bar.getAttribute('width'))).toBeLessThanOrEqual(x + width + 0.001)
+    }
+  })
+
+  it.each([
+    ['both ends', -400, 1200],
+    ['its start', -900, 1000],
+    ['its end', 200, 1500],
+  ])('shares out only the part on screen of an arc zoomed past %s', (_what, start, width) => {
+    const [from, to] = [Date.parse(arc.start_time), Date.parse(arc.end_time)]
+    const zoomed = (date: Date) => start + ((date.getTime() - from) / (to - from)) * width
+    const { container } = render(<Harness touch plotWidth={320} timeScale={zoomed} pressures={['a', 'b'].map((id) => pressure(id))} />)
+    const seen = [Math.max(0, start), Math.min(320, start + width)]
+    const groups = [...container.querySelectorAll('[data-pressure-id]')]
+    expect(groups).toHaveLength(2)
+    for (const group of groups) {
+      const span = (selector: string) => {
+        const element = group.querySelector(selector)!
+        return [Number(element.getAttribute('x')), Number(element.getAttribute('x')) + Number(element.getAttribute('width'))] as const
+      }
+      const [target, bar] = [span('.pressure-target'), span('.pressure-bar')]
+      expect(target[0]).toBeGreaterThanOrEqual(seen[0]!)
+      expect(target[1]).toBeLessThanOrEqual(seen[1]!)
+      expect(target[1] - target[0]).toBeGreaterThanOrEqual(44)
+      // What is drawn of a pressure is what opens it, and its mark is in the middle of that.
+      expect(bar).toEqual(target)
+      const mark = group.querySelector('.pressure-type-indicator')!
+      expect(Number(mark.getAttribute('cx'))).toBeCloseTo((target[0] + target[1]) / 2, 1)
+    }
   })
 
   it('gives the pressure of an arc narrower than a finger a whole target, centred on it', () => {

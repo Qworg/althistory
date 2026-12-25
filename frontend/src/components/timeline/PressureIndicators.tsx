@@ -52,6 +52,8 @@ export interface PressureIndicatorsProps {
   arcLevelMap: Map<string, number>
   /** A finger's targets: 44px deep from the arc bar's middle down (the layout leaves the room). */
   touch?: boolean
+  /** Where the plot ends: an arc zoomed past its edges shares out only the part on screen. */
+  plotWidth?: number
   /**
    * The chart's <svg>. Its parent element (the positioned timeline container)
    * is where the HTML tooltip is portalled, since an HTML tooltip cannot live
@@ -115,6 +117,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
   yScale,
   arcLevelMap,
   touch = false,
+  plotWidth,
   svgRef,
   onPressureClick,
   onPressureHover,
@@ -141,8 +144,8 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
       return { ...indicator, y: onArcLane(yScale(level), indicator.height) }
     })
     // The bar's ends are the arc's resize handles: the pressures leave them free.
-    return calculatePressurePositions(rawIndicators, { laneHeight: ARC_BAR_HEIGHT, inset: (width) => arcHandles(width).inside, targetWidth: touch ? PRESSURE_TOUCH_PX : undefined })
-  }, [pressures, arcs, timeScale, yScale, arcLevelMap, touch])
+    return calculatePressurePositions(rawIndicators, { laneHeight: ARC_BAR_HEIGHT, inset: (width) => arcHandles(width).inside, targetWidth: touch ? PRESSURE_TOUCH_PX : undefined, plotWidth })
+  }, [pressures, arcs, timeScale, yScale, arcLevelMap, touch, plotWidth])
 
   // Place the tooltip next to a viewport point, relative to the container it
   // is portalled into, flipping it left near the container's right edge.
@@ -270,7 +273,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               strokeDasharray={kept ? undefined : '4 3'}
               data-tentative={kept ? undefined : true}
               rx={2}
-              // Bars share the arc's width; the targets share it out.
+              // The target, deeper than the bar, takes the tap.
               pointerEvents={d.target ? 'none' : undefined}
               style={{ transition: 'opacity 150ms ease, stroke-width 150ms ease' }}
             />

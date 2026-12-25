@@ -4,6 +4,9 @@
  * linked, exported, imported, copied, removable and restorable (#174).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readdir } from 'fs/promises';
+import type { AlthistoryExport } from '@/services/ExportService';
+import { ImportService } from '@/services/ImportService';
 import { type Body, type LocalApi, localApi } from '@/test/localApi';
 
 let api: LocalApi;
@@ -37,6 +40,15 @@ const keep = async (graphId: string) => {
   const [suggested] = await read(graphId);
   const { body } = await api.send('post', URL, graphId, suggested).expect(201);
   return body.data as Body & { id: string };
+};
+
+const importInto = async (graphId: string, document: AlthistoryExport) => {
+  const service = new ImportService({
+    dataDir: api.dir,
+    onHeadReplaced: async (id, reason) => void (await api.container.liveStoreSyncService.materialize(id, reason)),
+  });
+  const result = await service.executeImport(document, { graphId, mode: 'merge', conflictResolution: 'skip' });
+  expect(result.errors ?? []).toEqual([]);
 };
 
 describe('a pressure', () => {
@@ -96,6 +108,112 @@ describe('a pressure', () => {
       'debt',
       'tax',
     ]);
+  });
+
+  it('says in its own words what is left of its events, and is tentative when none is', async () => {
+    const id = await graph('Dwindling');
+    const kept = await keep(id);
+    expect(kept.description).toMatch(/from Mar 1, 1841 to Mar 1, 1843/);
+    const own = { pressure_type: 'social', description: 'Unrest from 1841 to 1843', confidence_score: 0.9 };
+    await api.send('post', URL, id, { ...own, id: 'own', evidence_event_ids: ['tax', 'debt'] }).expect(201);
+    const now = async (key: string) => (await read(id, '?status=kept')).find((each) => each.id === key)!;
+
+    await api.send('delete', '/api/events/debt', id).expect(200);
+    expect((await now(kept.id)).description).toMatch(/from Mar 1, 1841 to Mar 1, 1842/);
+    for (const event of ['tax', 'bank']) await api.send('delete', `/api/events/${event}`, id).expect(200);
+    expect(await now(kept.id)).toMatchObject({
+      description: 'Economic pressure: none of the events it was found in is left',
+      evidence_event_ids: [],
+      tentative: true,
+    });
+    // A person's own words are theirs.
+    expect(await now('own')).toMatchObject({ description: own.description, tentative: true });
+  });
+
+  it('never shares its id with a suggestion that says something else, and both can be kept', async () => {
+    const id = await graph('Same id');
+    const [suggested] = await read(id);
+    // The id of the suggestion, kept as another kind.
+    await api.send('post', URL, id, { ...suggested, pressure_type: 'political' }).expect(201);
+    const both = await read(id);
+    expect(both.map(({ status }) => status).sort()).toEqual(['kept', 'suggested']);
+    expect(new Set(both.map((each) => each.id)).size).toBe(2);
+    const other = both.find(({ status }) => status === 'suggested')!;
+    // The same id each time it is found, and one it can be kept under.
+    expect((await read(id, '?status=suggested')).map((each) => each.id)).toEqual([other.id]);
+    await api.send('post', URL, id, other).expect(201);
+    expect((await read(id)).map(({ pressure_type }) => pressure_type).sort()).toEqual(['economic', 'political']);
+  });
+
+  it('shares no id with a suggestion after its events were taken out and brought back by an import', async () => {
+    const id = await graph('Imported back');
+    const kept = await keep(id);
+    const document = await api.exportOf(id);
+    for (const event of ['bank', 'debt']) await api.send('delete', `/api/events/${event}`, id).expect(200);
+    await importInto(id, document);
+    const all = await read(id);
+    expect(all.filter((each) => each.id === kept.id)).toHaveLength(1);
+    expect(new Set(all.map((each) => each.id)).size).toBe(all.length);
+  });
+
+  it('is given a free id when it brings none and the one made from its events is taken', async () => {
+    const id = await graph('Free id');
+    const kept = await keep(id);
+    for (const event of ['bank', 'debt']) await api.send('delete', `/api/events/${event}`, id).expect(200);
+    const { id: _id, ...same } = kept;
+    // Events under the same ids again, which the kept one no longer rests on.
+    const again = { timestamp: '1842-06-01', actor: 'Bank', target: 'All', metadata: { arcId: 'crisis' } };
+    await api.send('post', '/api/events', id, { ...again, id: 'bank', description: 'The bank closes' }).expect(201);
+    await api.send('post', '/api/events', id, { ...again, id: 'debt', description: 'The debt grows' }).expect(201);
+    const { body } = await api.send('post', URL, id, same).expect(201);
+    expect(body.data.id).not.toBe(kept.id);
+    // Now it says what that one says.
+    await api.send('post', URL, id, same).expect(409);
+  });
+
+  it('keeps its id from an event, an arc or a link that a restore would bring back under it', async () => {
+    const id = await graph('Restoring under it');
+    const link = {
+      causeEventId: 'tax',
+      effectEventId: 'debt',
+      relationship: { type: 'direct', strength: 0.5, confidence: 0.5, evidence: 'It followed' },
+    };
+    await api.send('post', '/api/causal/link', id, link).expect(201);
+    const links = await (await api.container.graphScopedRepositories(id)).causalService.getAllRelationships();
+    const linkId = links[0]!.id!;
+    await api.send('delete', '/api/causal/link', id, { causeEventId: 'tax', effectEventId: 'debt' }).expect(200);
+    await api.send('delete', '/api/events/wedding', id).expect(200);
+    await api.send('delete', '/api/arcs/reign', id).expect(200);
+    const taken = {
+      pressure_type: 'social',
+      description: 'Unrest',
+      confidence_score: 0.6,
+      evidence_event_ids: ['tax'],
+    };
+    for (const [key, url] of [
+      ['wedding', '/api/events/wedding'],
+      ['reign', '/api/arcs/reign'],
+      [linkId, `/api/causal/link/${linkId}`],
+    ] as const) {
+      await api.send('post', URL, id, { ...taken, id: key }).expect(201);
+      const { body } = await api.send('post', `${url}/restore`, id).expect(400);
+      expect(JSON.stringify(body)).toMatch(/already used by a pressure/);
+      await api.send('delete', `${URL}/${key}`, id).expect(200);
+      await api.send('post', `${url}/restore`, id).expect(201);
+    }
+  });
+
+  it('goes with its graph into the trash, back out, and away for good', async () => {
+    const id = await graph('Trash');
+    const kept = await keep(id);
+    await api.send('delete', `/api/graphs/${id}`, null).expect(200);
+    await api.send('post', `/api/graphs/${id}/restore`, null).expect(200);
+    expect(await read(id)).toEqual([kept]);
+    await api.send('delete', `/api/graphs/${id}`, null).expect(200);
+    expect(await api.container.graphService.deleteGraphPermanently(id, 'Trash')).toMatchObject({ complete: true });
+    const files = (await readdir(api.dir, { recursive: true })).filter((file) => file.includes(id));
+    expect(files.filter((file) => /version|object|event|pressure/i.test(file))).toEqual([]);
+    await api.send('post', `${URL}/${kept.id}/restore`, id).expect(404);
   });
 
   it('goes through an export and an import unchanged', async () => {
@@ -161,6 +279,7 @@ describe('a pressure', () => {
     await refused({ confidence_score: 2 }, 400);
     await refused({ id: 'tax' }, 400);
     await refused({ id: 'a/b' }, 400);
+    await refused({ id: '__proto__' }, 400);
     await api.send('post', URL, id, { ...right, id: 'p1', affected_arc_ids: ['reign'] }).expect(201);
     // Kept with little to go on: it still says so.
     expect((await read(id, '?status=kept'))[0]).toMatchObject({ id: 'p1', tentative: true });

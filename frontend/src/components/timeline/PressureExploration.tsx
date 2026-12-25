@@ -6,7 +6,7 @@ import { usePressures } from '@/hooks/usePressures'
 import PressureDetailModal from '@/components/modals/PressureDetailModal'
 import PressureConfidenceTracker from './PressureConfidenceTracker'
 import { useKeptPressures } from '@/hooks/useKeptPressures'
-import { formatPressureType, getPressureTypeIconPath, isKept, pressureStatus } from '@/utils/pressureVisualization'
+import { formatPressureType, getPressureTypeIconPath, isKept, pressureStatus, saysTheSame } from '@/utils/pressureVisualization'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 
 export interface PressureExplorationProps {
@@ -100,7 +100,12 @@ export const PressureExploration: React.FC<PressureExplorationProps> = ({
   } = usePressures(arcs, events, { scopeToEvents })
 
   // As it is now: keeping it, or an event edited, changes what was chosen.
-  const selectedPressure = (chosenPressure && pressuresWithContext.find(({ id }) => id === chosenPressure.id)) ?? chosenPressure
+  // A suggestion's id can come to be held by another pressure, which is not the one opened.
+  const selectedPressure =
+    (chosenPressure &&
+      (pressuresWithContext.find((pressure) => pressure.id === chosenPressure.id && (isKept(chosenPressure) || saysTheSame(pressure, chosenPressure))) ??
+        pressuresWithContext.find((pressure) => !isKept(chosenPressure) && saysTheSame(pressure, chosenPressure)))) ??
+    chosenPressure
   const keeping = useKeptPressures()
   const { clearError } = keeping
 

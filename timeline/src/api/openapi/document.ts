@@ -965,8 +965,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   InferredPressure: {
     type: 'object',
     properties: {
-      id: { type: 'string' },
-      description: { type: 'string' },
+      id: { type: 'string', description: 'No two pressures of one answer share an id.' },
+      description: {
+        type: 'string',
+        description:
+          'As it was put when kept. The text the detection writes names the time its events span, so it follows the events a kept pressure still rests on.',
+      },
       confidence_score: { type: 'number' },
       pressure_type: {
         type: 'string',
@@ -989,7 +993,10 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         enum: ['kept', 'suggested'],
         description: '`kept`: a record of the graph. `suggested`: found by rule just now, stored nowhere.',
       },
-      tentative: { type: 'boolean', description: 'Only suggested, or kept with a confidence below 0.5.' },
+      tentative: {
+        type: 'boolean',
+        description: 'Only suggested, or kept with a confidence below 0.5 or with none of its events left.',
+      },
     },
     required: [
       'id',

@@ -343,7 +343,7 @@ inferenceRoutes.post(
   '/pressures',
   ...entityPermission('write:events'),
   graphWrite(async (req: Request, res: Response) => {
-    const pressure = await keepPressure(req.container, requireGraphId(req), req.body);
+    const pressure = await keepPressure(req.container, requireGraphId(req), req.body, await requestCalendar(req));
     res.status(201).json({ success: true, data: pressure, requestId: req.requestId });
   })
 );
@@ -368,7 +368,12 @@ inferenceRoutes.post(
   '/pressures/:id/restore',
   ...entityPermission('write:events'),
   graphWrite(async (req: Request, res: Response) => {
-    const restored = await restoreRemovedPressure(req.container, requireGraphId(req), req.params.id);
+    const restored = await restoreRemovedPressure(
+      req.container,
+      requireGraphId(req),
+      req.params.id,
+      await requestCalendar(req)
+    );
     res.status(201).json({ success: true, data: restored, requestId: req.requestId });
   })
 );

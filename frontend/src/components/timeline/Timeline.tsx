@@ -2665,6 +2665,7 @@ const Timeline = memo(function Timeline({
                 yScale={yScaleWrapper}
                 arcLevelMap={arcLevelMap}
                 touch={pressureTouch}
+                plotWidth={innerWidth}
                 svgRef={svgRef as React.RefObject<SVGSVGElement>}
                 onPressureClick={onPressureSelect}
                 onPressureHover={onPressureHover}

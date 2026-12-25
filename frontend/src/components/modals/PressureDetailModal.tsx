@@ -216,7 +216,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
                   <svg className="w-12 h-12 mx-auto mb-4 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  <p>No evidence events found for this pressure</p>
+                  <p>{isKept(pressure) ? 'None of the events it was found in is left in this graph.' : 'No evidence events found for this pressure'}</p>
                 </div>
               ) : (
                 <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -291,13 +291,15 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
             {keeping && (
               <button
                 type="button"
-                disabled={keeping.busy}
+                // Not `disabled`: that would drop the keyboard's place while it is stored.
+                aria-disabled={keeping.busy || undefined}
                 onClick={() => {
+                  if (keeping.busy) return
                   if (!kept) void keeping.keep(pressure)
                   // What is left of it may be no suggestion: nothing to show.
                   else void keeping.remove(pressure).then((gone) => gone && onClose())
                 }}
-                className={`rounded-md px-4 py-2 text-sm font-medium transition-colors disabled:cursor-wait disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 ${
+                className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${keeping.busy ? 'aria-disabled:cursor-wait' : 'aria-disabled:cursor-not-allowed'} aria-disabled:opacity-60 ${
                   kept ? 'border border-line bg-card text-ink-secondary hover:bg-subtle' : 'bg-baseline text-on-accent hover:bg-baseline/90'
                 }`}
                 {...gated(keeping.access)}

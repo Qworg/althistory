@@ -28,6 +28,7 @@ import { AxiosError, AxiosHeaders, type AxiosResponse, type InternalAxiosRequest
 import recordingText from './recording.json?raw'
 import { DEMO_STATE_KEY, REPO_URL } from './flag'
 import { compareInstants, toInstant } from '@althistory/calendar'
+import { formatHistoricalDate } from '@/utils/historicalTime'
 
 type Json = Record<string, unknown>
 
@@ -453,7 +454,7 @@ function graphData(method: string, path: string, params: URLSearchParams): Reply
     // A version the recording does not hold (one before the newest).
     if (!contents) return unsupported(method, path)
   }
-  const pressures = state.keptPressures?.[id] ?? []
+  const pressures = keptNow(id)
   return {
     status: 200,
     body: {
@@ -975,13 +976,52 @@ function causalPaths(graph: GraphState, start: string, maxDepth: number) {
 
 /* ------------------------------------------------------------- pressures --- */
 
+/** The kept pressures as they stand: resting on the events that are left, and saying so (the server's keptRecord). */
+function keptNow(graphId: string): Json[] {
+  const events = new Map((state.graphs[graphId]?.events ?? []).map((event) => [String(event.id), event]))
+  return (state.keptPressures?.[graphId] ?? []).map((pressure) => {
+    const all = (pressure.evidence_event_ids ?? []) as string[]
+    const left = all.filter((id) => events.has(id))
+    if (left.length === all.length) return pressure
+    const times = left.map((id) => toInstant(String(events.get(id)!.timestamp))).sort(compareInstants)
+    const [start, end] = [times[0], times[times.length - 1]]
+    const [from, to] = [start && formatHistoricalDate(start), end && formatHistoricalDate(end)]
+    const words = /^(\w+ pressure) detected in cluster /.exec(String(pressure.description))?.[1]
+    return {
+      ...pressure,
+      evidence_event_ids: left,
+      tentative: pressure.tentative === true || left.length === 0,
+      ...{ time_range: start && end ? { start: start.toISOString(), end: end.toISOString() } : undefined },
+      ...(words
+        ? {
+            description:
+              from && to
+                ? `${words} detected in cluster ${from === to ? `on ${from}` : `from ${from} to ${to}`}`
+                : `${words}: none of the events it was found in is left`,
+          }
+        : {}),
+    }
+  })
+}
+
 /** The pressures of a graph: those kept here, then the recorded suggestions that are not, the surest first. */
 function pressuresOf(graphId: string): Json[] {
-  const kept = state.keptPressures?.[graphId] ?? []
+  const kept = keptNow(graphId)
   const recorded = recordedReply('GET', '/inference/pressures', '', recordedAncestor(graphId))?.body as { data?: Json[] } | undefined
+  const eventsOf = (pressure: Json) => (pressure.evidence_event_ids ?? []) as string[]
   const suggested: Json[] = (recorded?.data ?? [])
-    .filter((pressure) => !kept.some(({ id }) => id === pressure.id))
-    .map((pressure) => ({ ...pressure, status: 'suggested', tentative: true }))
+    // Not suggested again while one is kept that shares half its events, as on the server.
+    .filter((pressure) => !kept.some((one) => {
+      const [held, found] = [eventsOf(one), eventsOf(pressure)]
+      const shared = found.filter((id) => held.includes(id)).length
+      return one.pressure_type === pressure.pressure_type && shared * 2 >= found.length
+    }))
+    .map((pressure) => ({
+      ...pressure,
+      id: kept.some(({ id }) => id === pressure.id) ? `${String(pressure.id)}_2` : pressure.id,
+      status: 'suggested',
+      tentative: true,
+    }))
   return [...kept, ...suggested].sort((a, b) => Number(b.confidence_score) - Number(a.confidence_score))
 }
 

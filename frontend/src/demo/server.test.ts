@@ -154,6 +154,25 @@ describe('demo server', () => {
     expect(await read('&status=kept')).toHaveLength(1)
   })
 
+  it('says of a kept pressure what is left of its events, and shares its id with no suggestion', async () => {
+    const { respond } = await load()
+    type Pressure = { id: string; status: string; tentative: boolean; description: string; pressure_type: string; evidence_event_ids: string[] }
+    const read = async (query = '') => (await respond(request('get', `/inference/pressures?limit=500${query}`))).data.data as Pressure[]
+    const [first] = await read()
+    await respond(request('post', '/inference/pressures', { ...first, pressure_type: 'environmental' }))
+    const both = await read()
+    expect(both).toHaveLength(4)
+    expect(new Set(both.map(({ id }) => id)).size).toBe(4)
+
+    const [gone, ...left] = first!.evidence_event_ids
+    await respond(request('delete', `/events/${gone}`))
+    const [less] = await read('&status=kept')
+    expect(less!.evidence_event_ids).toEqual(left)
+    expect(less!.description).toMatch(/pressure detected in cluster (on|from) /)
+    for (const id of left) await respond(request('delete', `/events/${id}`))
+    expect((await read('&status=kept'))[0]).toMatchObject({ evidence_event_ids: [], tentative: true, description: expect.stringMatching(/none of the events it was found in is left/) })
+  })
+
   // #149: the app reads a branch's parent at its branch point (`api.graphs.getEventsAt`).
   it("answers a graph's contents at a version: the recorded branch's parent at its branch point", async () => {
     const { respond } = await load()

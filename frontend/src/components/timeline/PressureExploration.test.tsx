@@ -215,6 +215,14 @@ describe('PressureExploration', () => {
     expect(within(screen.getByRole('dialog')).getByTestId('pressure-status')).toHaveTextContent(/^Kept$/)
   })
 
+  it('keeps showing the suggestion that was opened when another pressure is kept under its id', () => {
+    const chosen = { ...pressure('p1', 'economic', 0.9), status: 'suggested' as const }
+    const kept = { ...chosen, pressure_type: 'political' as const, status: 'kept' as const, tentative: false }
+    mockPressures([kept, { ...chosen, id: 'p1_2' }], { selected: chosen, open: true })
+    render(<PressureExploration defaultExpanded />)
+    expect(within(screen.getByRole('dialog')).getByTestId('pressure-status')).toHaveTextContent('Suggested, tentative')
+  })
+
   it('does not nest cards inside the view card', () => {
     const { container } = render(<PressureExploration defaultExpanded />)
     expect(container.querySelector('.bg-card')).toBeNull()

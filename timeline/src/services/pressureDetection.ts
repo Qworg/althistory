@@ -13,7 +13,7 @@
  */
 
 import { createHash } from 'crypto';
-import { type AxisTime, toAxisTime, type WorldCalendarSet } from '@althistory/calendar';
+import { type AxisTime, compareInstants, toAxisTime, type WorldCalendarSet } from '@althistory/calendar';
 import type { Event } from '@/models/Event';
 import { type IInferredPressure, InferredPressure, type PressureType } from '@/models/InferredPressure';
 import { formatHistoricalSpan } from '@/utils/historicalDate';
@@ -177,6 +177,35 @@ export function restingOn(events: readonly Event[]): Pick<InferredPressure, 'evi
   };
 }
 
+/** What the detection says of a pressure it finds in these events (in time order). */
+function clusterText(type: PressureType, events: readonly Event[], calendar: WorldCalendarSet | undefined): string {
+  const name = type.charAt(0).toUpperCase() + type.slice(1);
+  const span = formatHistoricalSpan(events[0]!.timestamp, events[events.length - 1]!.timestamp, calendar);
+  return `${name} pressure detected in cluster ${span}`;
+}
+
+/** The detection's own words for a pressure ({@link clusterText}), as opposed to a person's. */
+const CLUSTER_TEXT = /^(?:Economic|Social|Political|Environmental) pressure detected in cluster (?:from|on) /;
+
+/**
+ * A kept pressure's description, for the events it still rests on. The
+ * detection's words name the time its events span, so they are said again of
+ * what is left; a person's own words stay.
+ */
+export function currentDescription(
+  description: string,
+  type: PressureType,
+  events: readonly Event[],
+  calendar: WorldCalendarSet | undefined
+): string {
+  if (!CLUSTER_TEXT.test(description)) return description;
+  if (events.length === 0) {
+    return `${type.charAt(0).toUpperCase()}${type.slice(1)} pressure: none of the events it was found in is left`;
+  }
+  const inOrder = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
+  return clusterText(type, inOrder, calendar);
+}
+
 function pressureOn(
   type: PressureType,
   confidence: number,
@@ -184,11 +213,9 @@ function pressureOn(
   calendar: WorldCalendarSet | undefined
 ): InferredPressure {
   const ids = events.map((event) => event.id);
-  const name = type.charAt(0).toUpperCase() + type.slice(1);
-  const span = formatHistoricalSpan(events[0]!.timestamp, events[events.length - 1]!.timestamp, calendar);
   return new InferredPressure({
     id: pressureId(type, ids),
-    description: `${name} pressure detected in cluster ${span}`,
+    description: clusterText(type, events, calendar),
     confidence_score: confidence,
     pressure_type: type,
     evidence_event_ids: ids,

@@ -32,6 +32,7 @@ it('keeps it in the open graph, reads the pressures again and can be undone', as
 
 it('takes one that someone else kept or removed first for done, and leaves the undo of it to them', async () => {
   vi.spyOn(apiClient.inference, 'keepPressure').mockRejectedValue(failure(409, 'kept already'))
+  vi.spyOn(apiClient.inference, 'getPressures').mockResolvedValue([{ ...pressure, status: 'kept' }])
   vi.spyOn(apiClient.inference, 'removePressure').mockRejectedValue(failure(404, 'not kept'))
   setTabGraphId('g2')
   const { result } = setup()
@@ -46,4 +47,15 @@ it('says why it failed', async () => {
   const { result } = setup()
   await act(async () => expect(await result.current.pressures.keep(pressure)).toBe(false))
   expect(result.current.pressures.error).toBe('The pressure could not be kept. It is raining.')
+})
+
+it.each([
+  ['another kind', { pressure_type: 'political' as const }],
+  ['other events', { evidence_event_ids: ['a', 'b'] }],
+])('does not take a pressure of %s kept under its id for it', async (_what, other) => {
+  vi.spyOn(apiClient.inference, 'keepPressure').mockRejectedValue(failure(409, 'Pressure p1 is kept already'))
+  vi.spyOn(apiClient.inference, 'getPressures').mockResolvedValue([{ ...pressure, ...other, status: 'kept' }])
+  const { result } = setup()
+  await act(async () => expect(await result.current.pressures.keep(pressure)).toBe(false))
+  expect(result.current.pressures.error).toMatch(/could not be kept/)
 })

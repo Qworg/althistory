@@ -2,6 +2,7 @@ import { useCallback, useContext, useState } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import type { InferredPressure } from '@/types'
+import { saysTheSame } from '@/utils/pressureVisualization'
 import { useActiveGraphId } from './useGraphs'
 import { useGraphEditHistory } from './useGraphEditHistory'
 import { type KeyAccess, useKeyAccess } from './useKeyAccess'
@@ -30,7 +31,7 @@ export function useKeptPressures(): KeptPressures {
   const [error, setError] = useState<string | null>(null)
 
   const run = useCallback(
-    async (write: () => Promise<unknown>, done: number, record: () => void, what: string): Promise<boolean> => {
+    async (write: () => Promise<unknown>, doneAlready: (status: unknown) => Promise<boolean>, record: () => void, what: string): Promise<boolean> => {
       setBusy(true)
       setError(null)
       try {
@@ -38,7 +39,8 @@ export function useKeptPressures(): KeptPressures {
         record()
       } catch (failure) {
         // Someone else did it first: it is as asked, and theirs to undo.
-        if ((failure as { status?: unknown } | null)?.status !== done) {
+        const status = (failure as { status?: unknown } | null)?.status
+        if (!(await doneAlready(status).catch(() => false))) {
           setError(`${what} ${failure instanceof Error ? failure.message : 'Try again.'}`)
           return false
         }
@@ -57,9 +59,19 @@ export function useKeptPressures(): KeptPressures {
     busy,
     error,
     keep: (pressure) =>
-      run(() => apiClient.inference.keepPressure(pressure, scope), 409, () => recorded.pressureKept(pressure), 'The pressure could not be kept.'),
+      run(
+        () => apiClient.inference.keepPressure(pressure, scope),
+        // The one kept under its id may be another: other events, or another kind.
+        async (status) =>
+          status === 409 &&
+          (await apiClient.inference.getPressures({ status: 'kept', limit: 1000 }, scope)).some(
+            (kept) => kept.id === pressure.id && saysTheSame(kept, pressure)
+          ),
+        () => recorded.pressureKept(pressure),
+        'The pressure could not be kept.'
+      ),
     remove: (pressure) =>
-      run(() => apiClient.inference.removePressure(pressure.id, scope), 404, () => recorded.pressureRemoved(pressure), 'The pressure could not be removed.'),
+      run(() => apiClient.inference.removePressure(pressure.id, scope), async (status) => status === 404, () => recorded.pressureRemoved(pressure), 'The pressure could not be removed.'),
     clearError: useCallback(() => setError(null), []),
   }
 }

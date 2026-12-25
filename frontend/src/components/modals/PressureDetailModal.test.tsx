@@ -401,6 +401,24 @@ describe('PressureDetailModal', () => {
       expect(api.keep).toHaveBeenCalledWith(mockPressure)
     })
 
+    it('keeps the focus while it is stored, and asks once', () => {
+      const api = keeping()
+      const { rerender } = render(<PressureDetailModal pressure={mockPressure} isOpen onClose={vi.fn()} keeping={api} />)
+      const button = screen.getByRole('button', { name: 'Keep in history' })
+      button.focus()
+      rerender(<PressureDetailModal pressure={mockPressure} isOpen onClose={vi.fn()} keeping={{ ...api, busy: true }} />)
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
+      expect(button).toHaveFocus()
+      fireEvent.click(button)
+      expect(api.keep).not.toHaveBeenCalled()
+    })
+
+    it('says that the events a kept one was found in are gone', () => {
+      render(<PressureDetailModal pressure={{ ...mockPressure, status: 'kept', evidenceEvents: [] }} isOpen onClose={vi.fn()} keeping={keeping()} />)
+      expect(screen.getByText('None of the events it was found in is left in this graph.')).toBeInTheDocument()
+    })
+
     it('says a kept one is, removes it, and closes once it is gone', async () => {
       const api = keeping()
       const onClose = vi.fn()

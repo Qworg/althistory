@@ -31,6 +31,7 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { asRecord } from './LiveStoreSyncService';
+import { assertIdNotAPressures } from './keptPressures';
 import { entry } from './deletionHistory';
 import { type ArcSpan, arcSpan, arcsOf, assertIdNotALinks, distanceOutside, withoutArcs } from './entityRules';
 import { arcOfEvent } from './threeWayMerge';
@@ -127,6 +128,7 @@ export async function restoreDeletedEvent(
 
   // An arc's id is refused by the repository.
   await assertIdNotALinks(eventId, causalService);
+  await assertIdNotAPressures(eventId, async () => new Set(Object.keys(currentPressures)));
   const event = await eventRepository.create({
     id: eventId,
     description: String(record.description),
@@ -148,7 +150,7 @@ export async function restoreDeletedEvent(
         (causeEventId === eventId && local(link.causeGraphId)) ||
         (effectEventId === eventId && local(link.effectGraphId));
       if (!ours) continue;
-      if ((await eventRepository.findById(id)) || (await arcRepository.findById(id))) {
+      if (entry(currentPressures, id) || (await eventRepository.findById(id)) || (await arcRepository.findById(id))) {
         lostLinks.push({ id, causeEventId, effectEventId, reason: 'another record has its id now' });
         continue;
       }
