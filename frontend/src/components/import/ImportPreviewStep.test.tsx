@@ -1,4 +1,3 @@
-import { setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -53,7 +52,6 @@ const previewNoChanges: ImportPreview = createPreviewMock({
 
 describe('ImportPreviewStep', () => {
   const user = userEvent.setup()
-  const mockOnModeChange = vi.fn()
   const mockOnContinue = vi.fn()
   const mockOnBack = vi.fn()
 
@@ -66,7 +64,6 @@ describe('ImportPreviewStep', () => {
       <ImportPreviewStep
         preview={preview}
         mode={mode}
-        onModeChange={mockOnModeChange}
         onContinue={mockOnContinue}
         onBack={mockOnBack}
         hasConflicts={preview.conflicts.length > 0}
@@ -80,59 +77,17 @@ describe('ImportPreviewStep', () => {
       renderComponent(createPreviewMock())
       
       expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      expect(screen.getByText('What the new graph will have. Your other graphs stay as they are.')).toBeInTheDocument()
+    })
+
+    it.each(['merge', 'replace'] as const)('speaks of changes to your graph only when there are some (%s)', (mode) => {
+      renderComponent(createPreviewMock(), mode)
       expect(screen.getByText('Review what changes will be made to your graph')).toBeInTheDocument()
     })
 
-    it('should display import mode selection', () => {
+    it('leaves the mode to the step before: it is chosen once (#185)', () => {
       renderComponent(createPreviewMock())
-      
-      expect(screen.getByText('Import Mode')).toBeInTheDocument()
-      expect(screen.getByText('Create New Graph')).toBeInTheDocument()
-      expect(screen.getByText('Merge into Current Graph')).toBeInTheDocument()
-      expect(screen.getByText('Replace Current Graph')).toBeInTheDocument()
-    })
-  })
-
-  describe('Import Mode Selection', () => {
-    it('should have create-new mode selected by default', () => {
-      renderComponent(createPreviewMock(), 'create-new')
-      
-      const createNewRadio = screen.getByRole('radio', { name: /Create New Graph/i })
-      expect(createNewRadio).toBeChecked()
-    })
-
-    it('withholds a new graph from a key limited to certain graphs, with the reason (#178)', () => {
-      setBrowserKey(['import'], { allowedGraphs: ['g1'] })
-      renderComponent(createPreviewMock(), 'merge')
-      expect(screen.getByRole('radio', { name: /create new graph.*limited to certain graphs/i })).toBeDisabled()
-      expect(screen.getByRole('radio', { name: /merge/i })).toBeEnabled()
-      setBrowserKey(null)
-    })
-
-    it('should call onModeChange when mode is changed', async () => {
-      renderComponent(createPreviewMock(), 'create-new')
-      
-      const mergeRadio = screen.getByRole('radio', { name: /Merge into Current Graph/i })
-      await user.click(mergeRadio)
-      
-      expect(mockOnModeChange).toHaveBeenCalledWith('merge')
-    })
-
-    it('should call onModeChange for replace mode', async () => {
-      renderComponent(createPreviewMock(), 'create-new')
-      
-      const replaceRadio = screen.getByRole('radio', { name: /Replace Current Graph/i })
-      await user.click(replaceRadio)
-      
-      expect(mockOnModeChange).toHaveBeenCalledWith('replace')
-    })
-
-    it('should show correct mode descriptions', () => {
-      renderComponent(createPreviewMock())
-      
-      expect(screen.getByText('Import into a brand new graph (no conflicts possible)')).toBeInTheDocument()
-      expect(screen.getByText('Add new entities, skip existing ones with same IDs')).toBeInTheDocument()
-      expect(screen.getByText('Make this graph match the file. Anything not in the file is deleted.')).toBeInTheDocument()
+      expect(screen.queryByRole('radio')).not.toBeInTheDocument()
     })
   })
 
@@ -141,8 +96,9 @@ describe('ImportPreviewStep', () => {
       renderComponent(createPreviewMock())
       
       expect(screen.getByText('To Create')).toBeInTheDocument()
-      expect(screen.getByText('10')).toBeInTheDocument() // events
-      expect(screen.getByText('3')).toBeInTheDocument() // arcs
+      expect(screen.getByText('10 events, 3 arcs, 5 links and 2 pressures')).toBeInTheDocument()
+      // One is one, not "1 arcs".
+      expect(screen.getByText('2 events and 1 arc')).toBeInTheDocument()
     })
 
     it('should display counts for entities to update', () => {
@@ -171,7 +127,7 @@ describe('ImportPreviewStep', () => {
       renderComponent(previewWithConflicts)
       
       expect(screen.getByText('Conflicts Detected')).toBeInTheDocument()
-      expect(screen.getByText(/1 conflict\(s\) that need to be resolved/)).toBeInTheDocument()
+      expect(screen.getByText(/^1 record in the file differs from the graph’s and needs your choice/)).toBeInTheDocument()
     })
 
     it('should not show conflicts warning when no conflicts', () => {
@@ -192,8 +148,8 @@ describe('ImportPreviewStep', () => {
       renderComponent(previewWithWarnings)
       
       expect(screen.getByText('Warnings (2)')).toBeInTheDocument()
-      expect(screen.getByText(/ORPHAN_REF/)).toBeInTheDocument()
-      expect(screen.getByText(/DEPRECATED/)).toBeInTheDocument()
+      expect(screen.getByText('Orphan reference detected')).toBeInTheDocument()
+      expect(screen.queryByText(/ORPHAN_REF|DEPRECATED/)).not.toBeInTheDocument()
     })
 
     it('should not display warnings section when no warnings', () => {
@@ -202,18 +158,18 @@ describe('ImportPreviewStep', () => {
       expect(screen.queryByText(/Warnings \(/)).not.toBeInTheDocument()
     })
 
-    it('should truncate warnings list and show count when more than 5', () => {
+    it('should count the warnings of one kind, not list each as one', () => {
       const manyWarnings: ImportPreview = createPreviewMock({
         warnings: Array.from({ length: 8 }, (_, i) => ({
           code: 'RENAMED_ID',
           message: `Warning ${i}`,
-          path: `path[${i}]`,
+          path: `$.data.causalRelationships[${i}].id`,
         })),
       })
       renderComponent(manyWarnings)
       
-      expect(screen.getByText('Warnings (8)')).toBeInTheDocument()
-      expect(screen.getByText('and 3 more like these')).toBeInTheDocument()
+      expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
+      expect(screen.getByText('8 links are given a new id, because another has the same one.')).toBeInTheDocument()
     })
   })
 
@@ -237,58 +193,7 @@ describe('ImportPreviewStep', () => {
     })
   })
 
-  describe('Mode group', () => {
-    it('gives each step its own heading id, so two on a page do not share one', () => {
-      render(
-        <>
-          <ImportPreviewStep preview={createPreviewMock()} mode="merge" onModeChange={vi.fn()} onContinue={vi.fn()} onBack={vi.fn()} hasConflicts={false} />
-          <ImportPreviewStep preview={createPreviewMock()} mode="merge" onModeChange={vi.fn()} onContinue={vi.fn()} onBack={vi.fn()} hasConflicts={false} />
-        </>
-      )
-      const groups = screen.getAllByRole('radiogroup', { name: 'Import Mode' })
-      expect(groups).toHaveLength(2)
-      const ids = groups.map((group) => group.getAttribute('aria-labelledby'))
-      expect(new Set(ids).size).toBe(2)
-      for (const id of ids) expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1)
-    })
-  })
-
   describe('Loading State', () => {
-    it('holds the mode while a check runs, and keeps keyboard focus on the radio it was on', async () => {
-      const { rerender } = renderComponent(createPreviewMock(), 'create-new')
-      const merge = screen.getByRole('radio', { name: /Merge into Current Graph/i })
-      await user.click(merge)
-      expect(mockOnModeChange).toHaveBeenCalledWith('merge')
-      mockOnModeChange.mockClear()
-
-      // The wizard checks the new mode: the radios are busy, not disabled, so
-      // the focused one stays focused instead of dropping focus to the page.
-      rerender(
-        <ImportPreviewStep
-          preview={createPreviewMock()}
-          mode="merge"
-          onModeChange={mockOnModeChange}
-          onContinue={mockOnContinue}
-          onBack={mockOnBack}
-          hasConflicts={false}
-          isLoading
-        />
-      )
-      expect(merge).toHaveFocus()
-      for (const radio of screen.getAllByRole('radio')) {
-        expect(radio).not.toBeDisabled()
-        expect(radio).toHaveAttribute('aria-disabled', 'true')
-      }
-      expect(screen.getByRole('radiogroup', { name: 'Import Mode' })).toHaveAttribute('aria-busy', 'true')
-
-      // Nothing changes the mode until the check is done: not a click, not an arrow key.
-      await user.click(screen.getByRole('radio', { name: /Replace Current Graph/i }))
-      await user.keyboard('{ArrowDown}')
-      expect(mockOnModeChange).not.toHaveBeenCalled()
-      expect(screen.getByRole('radio', { name: /Merge into Current Graph/i })).toBeChecked()
-      expect(screen.getByRole('radio', { name: /Replace Current Graph/i })).not.toBeChecked()
-    })
-
     it('should disable back button when loading', () => {
       renderComponent(createPreviewMock(), 'create-new', { isLoading: true })
       
@@ -309,7 +214,6 @@ describe('ImportPreviewStep', () => {
         <ImportPreviewStep
           preview={preview}
           mode="merge"
-          onModeChange={mockOnModeChange}
           onContinue={mockOnContinue}
           onBack={mockOnBack}
           hasConflicts={hasConflicts}
@@ -319,7 +223,7 @@ describe('ImportPreviewStep', () => {
     it('counts what the graph keeps', () => {
       renderStep(createPreviewMock({ toSkip: { events: 47, arcs: 0, relationships: 0, pressures: 0 } }))
       expect(screen.getByText('Already in the Graph, Kept')).toBeInTheDocument()
-      expect(screen.getByText('47')).toBeInTheDocument()
+      expect(screen.getByText('47 events')).toBeInTheDocument()
     })
 
     it('counts only the conflicts there is something to choose about', () => {
@@ -330,13 +234,13 @@ describe('ImportPreviewStep', () => {
         }),
         true
       )
-      expect(screen.getByText(/There are 1 conflict/)).toBeInTheDocument()
+      expect(screen.getByText(/^1 record in the file/)).toBeInTheDocument()
     })
 
     it('says why the import would be refused', () => {
       renderStep(createPreviewMock({ errors: [{ path: '$.metadata.checksum', message: 'The file was changed', code: 'CHECKSUM_MISMATCH' }] }))
       expect(screen.getByText('This import would be refused')).toBeInTheDocument()
-      expect(screen.getByText('The file was changed')).toBeInTheDocument()
+      expect(screen.getByText('The file was changed after it was exported, or it is damaged. Export the graph again.')).toBeInTheDocument()
     })
   })
 })

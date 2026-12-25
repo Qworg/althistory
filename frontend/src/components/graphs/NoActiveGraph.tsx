@@ -3,7 +3,7 @@ import { LoadFailed } from '@/components/ui/LoadFailed'
 import { useGraphManagement } from '@/hooks/useGraphs'
 import type { CreateGraphRequest } from '@/types'
 import { CreateGraphModal } from './CreateGraphModal'
-import { useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { useEmptyGraphAccess } from '@/hooks/useKeyAccess'
 
 /**
  * Stands in for the view when no graph is active.
@@ -26,7 +26,7 @@ export const NoActiveGraph = memo(function NoActiveGraph() {
     error: listError,
   } = useGraphManagement()
   const [name, setName] = useState('')
-  const making = useNewGraphAccess()
+  const making = useEmptyGraphAccess()
   const [error, setError] = useState<string | null>(null)
   const [worldFormOpen, setWorldFormOpen] = useState(false)
 

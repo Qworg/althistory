@@ -30,6 +30,8 @@ export interface PreviewImportOptions {
   data: AlthistoryExport
   targetGraphId?: string
   mode?: ImportMode
+  /** The choices made for its conflicts; left out, the graph's version of each is kept. */
+  manualResolutions?: Record<string, ConflictResolution>
 }
 
 export interface ExecuteImportOptions {
@@ -61,8 +63,10 @@ export function usePreviewImport(
   options?: UseMutationOptions<ImportPreview, APIError, PreviewImportOptions>
 ) {
   return useMutation({
-    mutationFn: async ({ data, targetGraphId, mode = 'create-new' }: PreviewImportOptions) => {
-      return apiClient.import.preview(data, targetGraphId, mode)
+    mutationFn: async ({ data, targetGraphId, mode = 'create-new', manualResolutions }: PreviewImportOptions) => {
+      return manualResolutions
+        ? apiClient.import.preview(data, targetGraphId, mode, manualResolutions)
+        : apiClient.import.preview(data, targetGraphId, mode)
     },
     ...options,
   })

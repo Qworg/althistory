@@ -13,6 +13,9 @@ import { getCacheManager, CacheManager } from './cache';
 import { loadConfig } from './config';
 import { checkpoint, commitSection, currentBudget, raceAbort } from './requestBudget';
 import { commitsInBatches, isWriteQuery } from './cypherWrites';
+import { createLogger } from './logger';
+
+const logger = createLogger('database');
 
 /**
  * Make a session honour the budget of the request it runs under
@@ -599,7 +602,7 @@ export class LocalDatabaseManager {
     // Basic functionality test
     try {
       const stats = this.graphStore.getStats();
-      console.log(`Local graph store stats: ${JSON.stringify(stats)}`);
+      logger.debug('Local graph store stats', { ...stats });
     } catch (error) {
       console.error('Local graph store health check failed:', error);
       health.neo4j = false;

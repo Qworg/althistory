@@ -114,6 +114,8 @@ function makeImportExecutor(): ImportExecutor & { calls: Array<{ data: Althistor
           relationships: data.data.causalRelationships.length,
           pressures: 0,
         },
+        created: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+        updated: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         errors: [],

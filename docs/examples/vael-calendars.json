@@ -1,0 +1,51 @@
+{
+  "version": 2,
+  "dayLength": 108000,
+  "primary": "reckoning",
+  "calendars": [
+    {
+      "id": "reckoning",
+      "name": "the Reckoning of the Rising",
+      "parts": [
+        { "name": "Lowtide", "days": 30 },
+        { "name": "Greywater", "days": 30 },
+        { "name": "Thaw", "days": 30 },
+        { "name": "Seedtide", "days": 30 },
+        { "name": "Brightwater", "days": 30 },
+        { "name": "Highsun", "days": 30 },
+        { "name": "Midyear's Day", "days": 1, "intercalary": true },
+        { "name": "Saltreap", "days": 30 },
+        { "name": "Panfire", "days": 30 },
+        { "name": "Gale", "days": 30 },
+        { "name": "Ebb", "days": 30 },
+        { "name": "Wrack", "days": 30 },
+        { "name": "Longnight", "days": 30 },
+        { "name": "The Drowned Days", "days": 4, "intercalary": true }
+      ],
+      "leapRules": [
+        { "every": 6, "part": 13, "days": 1 }
+      ],
+      "epoch": 0,
+      "eras": [
+        { "label": "AR", "from": 1 }
+      ],
+      "week": {
+        "days": ["Firstfast", "Netday", "Saltday", "Moonsday", "Restday"],
+        "skipsIntercalary": true
+      },
+      "time": { "hoursPerDay": 20, "minutesPerHour": 100, "secondsPerMinute": 100 }
+    },
+    {
+      "id": "tide",
+      "name": "the Tide-count",
+      "parts": [
+        { "name": "Ebbing", "days": 183 },
+        { "name": "Flooding", "days": 183 }
+      ],
+      "epoch": -100,
+      "eras": [
+        { "label": "TC", "from": 1 }
+      ]
+    }
+  ]
+}

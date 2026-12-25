@@ -77,6 +77,14 @@ describe('API error reporting', () => {
     await expect(merge()).rejects.toThrow('The graph is being copied')
   })
 
+  it('takes a merge answer without a report as no answer, not as a clean merge', async () => {
+    mockTransport(vi.fn().mockResolvedValueOnce({ status: 200, data: '' }).mockResolvedValueOnce({ status: 200, data: null }))
+    const { apiClient } = await import('./api')
+    const merge = () => apiClient.graphs.mergeDetailed('graph-1', { sourceGraphId: 'graph-2', conflictResolution: 'manual' })
+    await expect(merge()).rejects.toMatchObject({ status: 0, code: 'EMPTY_ANSWER' })
+    await expect(merge()).rejects.toMatchObject({ status: 0, code: 'EMPTY_ANSWER' })
+  })
+
   it("reports a refused import with the server's reason, and its errors in the details", async () => {
     const errors = [{ path: '$.metadata.checksum', code: 'CHECKSUM_MISMATCH', message: 'Checksum validation failed' }]
     mockTransport(

@@ -21,6 +21,8 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
+import type { AlthistoryExport } from '@/services/ExportService';
+import { ImportService } from '@/services/ImportService';
 import { createIngestRouter } from '@/api/routes/ingest';
 import type { HeadReplacedHook } from '@/services/LiveStoreSyncService';
 import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
@@ -507,6 +509,45 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     const plain = await history(null);
     const { data } = (await call('get', `/api/graphs/${plain.graphId}/data`, plain.graphId).expect(200)).body;
     expect(data.calendar).toBeNull();
+  });
+
+  it('writes the document to read, and counts a part of a version, in the calendars that version had (#185)', async () => {
+    const { graphId } = await history();
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    // The day of the flood as it lay before the change; it moves to another moment with it.
+    const day = { start: 'Thaw 4, 312 AR', end: 'Thaw 4, 312 AR' };
+    const sent = { graphId, scope: 'filtered', filters: { timeRange: day } };
+    const count = async (more: object) =>
+      (await call('post', '/api/export/count', graphId, { ...sent, ...more }).expect(200)).body.data.events as number;
+    const held = await count({});
+    expect(held).toBeGreaterThan(0);
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    expect([await count({ version }), await count({})]).toEqual([held, held]);
+
+    await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+    for (const format of ['readable', 'html'] as const) {
+      const options = { graphId, scope: 'full', format, includeProvenance: false, embedReferences: false } as const;
+      const inOneAnswer = async (more: object) =>
+        (await call('post', '/api/export/sync', graphId, { graphId, scope: 'full', format, ...more }).expect(200)).body
+          .data.content as string;
+      const inAFile = async (more: object) =>
+        fs.readFile(await container.exportService.exportToFile({ ...options, ...more }), 'utf8');
+      for (const written of [inOneAnswer, inAFile]) {
+        const old = await written({ version });
+        expect(old).toContain('Thaw 4, 312 AR:');
+        expect(old).toContain('own calendar, the Reckoning of the Rising.');
+        const now = await written({});
+        expect(now).not.toMatch(/Thaw|own calendar/);
+      }
+    }
+
+    const inFile: unknown[] = [];
+    await container.exportService.exportToFile(
+      { ...sent, scope: 'filtered', version, includeProvenance: false, embedReferences: false },
+      undefined,
+      { onContents: ({ events }, calendar) => inFile.push(events, calendar?.dayLength) }
+    );
+    expect(inFile).toEqual([held, VAEL.dayLength]);
   });
 
   it('offers only what would be done in a refusal (L5), and clips long names (L4)', async () => {
@@ -1079,6 +1120,29 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       expect((await read('kept')).map(({ description }) => description)).toEqual([own]);
       await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
       expect((await read('kept')).map(({ description }) => description)).toEqual([own]);
+    });
+
+    it('takes a file from before the change for the same, and says it in the calendar of another graph', async () => {
+      const { graphId, read, keep } = await pressed();
+      const { id } = await keep();
+      const file = (await call('post', '/api/export/sync', graphId, { graphId, scope: 'full' }).expect(200)).body
+        .data as AlthistoryExport;
+      expect(file.data.inferredPressures[0]!.description).toBe(IN_VAEL);
+      await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+      const { description } = (await read('kept'))[0]!;
+      const service = new ImportService({ dataDir });
+      const preview = await service.preview(file, { graphId, mode: 'merge', conflictResolution: 'skip' });
+      expect(preview.conflicts.filter(({ identical }) => !identical)).toEqual([]);
+
+      const { graphId: plain } = await history(null);
+      const imported = await service.executeImport(file, {
+        graphId: plain,
+        mode: 'merge',
+        conflictResolution: 'skip',
+      });
+      expect(imported.errors).toEqual([]);
+      const stored = await container.graphRepository.checkout(plain);
+      expect((stored.pressures[id] as { description: string }).description).toBe(description);
     });
 
     it('says it so when one removed before the change is brought back after it', async () => {

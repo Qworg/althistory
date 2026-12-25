@@ -49,6 +49,7 @@ import { useActiveGraphId } from '@/hooks/useGraphs'
 import { useCreateCausalLink } from '@/hooks/useAPI'
 import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useKeyAccess } from '@/hooks/useKeyAccess'
+import { DEMO_MODE, NOT_IN_DEMO } from '@/demo/flag'
 import { toInstant } from '@althistory/calendar'
 
 export interface CausalGraphComponentProps {
@@ -2100,10 +2101,10 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           )}
           {!readOnly && enableSuggestions && (
             <CanvasToolButton
-              label="Suggest Links"
+              label={DEMO_MODE ? 'Suggest Links (not in the demo)' : 'Suggest Links'}
               pressed={activeTool === 'suggestions'}
-              unavailableReason={toolTargetEvent ? null : 'Select an event on the graph to see suggested causal links for it'}
-              describedBy={toolTargetEvent ? undefined : toolHintId}
+              unavailableReason={DEMO_MODE ? NOT_IN_DEMO.reason : toolTargetEvent ? null : 'Select an event on the graph to see suggested causal links for it'}
+              describedBy={DEMO_MODE || toolTargetEvent ? undefined : toolHintId}
               title={toolTargetEvent
                 ? `Suggest causal links for “${eventNodeLabel(toolTargetEvent)}”`
                 : ''}

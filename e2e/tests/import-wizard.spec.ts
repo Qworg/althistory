@@ -215,26 +215,25 @@ async function toConflicts(page: Page, doc: ExportDocument, conflicts: number) {
 
   // Validate, as a new graph: nothing to settle.
   await expect(dialog.getByRole('heading', { name: 'Validation Results' })).toBeVisible()
-  await expect(dialog.getByText('0 error(s), 0 warning(s)')).toBeVisible()
+  await expect(dialog.getByText('No problems found.')).toBeVisible()
 
   // As a merge, the graph's dates put the cause after its effect. The choices
   // on the Conflicts step may settle that, so it is a warning and Continue
   // stays open; shown as a blocking error, this fails.
   await dialog.getByRole('radio', { name: 'Merged into this graph' }).check()
-  await expect(dialog.getByText('0 error(s), 1 warning(s)')).toBeVisible()
+  await expect(dialog.getByText('1 warning, listed below.')).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Validation Passed' })).toBeVisible()
-  await expect(dialog.getByRole('heading', { name: /^Errors/ })).toHaveCount(0)
-  const warnings = dialog.getByRole('listitem').filter({ hasText: 'CAUSAL_PARADOX' })
-  await expect(warnings).toHaveCount(1)
-  await expect(warnings).toContainText('at the dates the graph keeps')
-  await expect(warnings).toContainText('the import checks it again with the resolutions you choose')
+  await expect(dialog.getByRole('region', { name: 'Why it cannot be imported' })).toHaveCount(0)
+  const warnings = dialog.getByRole('region', { name: 'Warnings' })
+  await expect(warnings).toContainText('1 link has a cause that is later than its effect, at the dates the graph has now.')
+  await expect(warnings).toContainText('Your choices under Conflicts may put that right.')
   await expect(dialog.getByRole('button', { name: 'Continue to Preview' })).toBeEnabled()
   await dialog.getByRole('button', { name: 'Continue to Preview' }).click()
 
   // Preview of the merge: ids the graph already holds.
   await expect(dialog.getByRole('heading', { name: 'Import Preview' })).toBeVisible()
-  await expect(dialog.getByRole('radio', { name: /Merge into Current Graph/ })).toBeChecked()
-  await expect(dialog.getByText(`There are ${conflicts} conflict(s) that need to be resolved before importing.`)).toBeVisible()
+  await expect(dialog.getByText(/^Imports into/)).toHaveText('Imports into Main Timeline')
+  await expect(dialog.getByText(`${conflicts} records in the file differ from the graph’s and need your choice before importing.`)).toBeVisible()
   await dialog.getByRole('button', { name: 'Resolve Conflicts' }).click()
 
   // Conflicts: every one must be settled before the import.
@@ -288,19 +287,23 @@ test.describe('import wizard', () => {
       'POST /import/validate',
       'POST /import/validate',
       'POST /import/preview',
+      // Again with the choices made, for the counts on the last step.
+      'POST /import/preview',
       'POST /import',
     ])
     expect(requests[0]!.query).toEqual({})
     expect(requests[0]!.body).toEqual(doc)
     expect(requests[1]!.query).toEqual({ targetGraphId: 'graph-main', mode: 'merge' })
     expect(requests[2]!.body).toEqual({ data: doc, targetGraphId: 'graph-main', mode: 'merge' })
-    expect(requests[3]!.body).toEqual({
-      data: doc,
-      targetGraphId: 'graph-main',
-      mode: 'merge',
-      conflictResolution: 'manual',
-      manualResolutions: OVERWRITE_BOTH,
-    })
+    for (const withChoices of [requests[3]!, requests[4]!]) {
+      expect(withChoices.body).toEqual({
+        data: doc,
+        targetGraphId: 'graph-main',
+        mode: 'merge',
+        conflictResolution: 'manual',
+        manualResolutions: OVERWRITE_BOTH,
+      })
+    }
     expect(state.unhandled).toEqual([])
   })
 
@@ -370,8 +373,9 @@ test.describe('import wizard', () => {
     // The job is polled until it fails, and every reason is listed.
     await expect(dialog.getByRole('heading', { name: 'Import Failed' }).first()).toBeVisible()
     const reasons = dialog.getByRole('list', { name: 'Why the import was refused' })
-    await expect(reasons.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
-    await expect(dialog.getByRole('alert')).toContainText(summary)
+    await expect(reasons).toContainText('2 events are dated outside the arc they are in.')
+    await expect(reasons).toContainText('1 link has a cause that is later than its effect.')
+    await expect(dialog.getByRole('alert')).toContainText('The import was refused, so nothing was imported.')
     expect(jobPolls).toBe(2)
 
     // Back goes one step, to the conflicts, with the choices that were made.
@@ -383,10 +387,10 @@ test.describe('import wizard', () => {
     // choices, until the next attempt.
     await expect(reasons).toHaveCount(0)
     const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
-    await expect(note).toContainText(summary)
+    await expect(note).toContainText('The last import was refused.')
     // Focus went to the note, inside the dialog, not to <body> with the Back button.
     await expect(note).toBeFocused()
-    await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
+    await expect(note).toContainText('2 events are dated outside the arc they are in.')
 
     // Forward again, the next attempt sends the same choices.
     await dialog.getByRole('button', { name: 'Continue to Import' }).click()
@@ -460,21 +464,17 @@ test.describe('import wizard', () => {
     })
 
     const dialog = await toConflicts(page, doc, 3)
-    /** The choice named `choice` on the conflict row whose message is `text`. */
-    const choose = (text: string, choice: 'Skip' | 'Overwrite' | 'Rename') =>
-      dialog
-        .locator('div')
-        .filter({ has: page.getByText(text, { exact: true }) })
-        .last()
-        .getByRole('button', { name: choice, exact: true })
+    /** The choice named `choice` on the row of the record `name` that says `text`. */
+    const choose = (name: string, text: string, choice: 'Skip' | 'Overwrite' | 'Rename') =>
+      dialog.getByRole('group', { name }).filter({ hasText: text }).getByRole('button', { name: choice, exact: true })
 
     // Overwrite on Hastings' id settles its date conflict too.
-    await choose('Event with ID "evt-hastings" already exists', 'Overwrite').click()
+    await choose(doc.data.events[0]!.description, 'The graph has this event already', 'Overwrite').click()
     await expect(dialog.getByText('2 / 3 resolved')).toBeVisible()
-    await choose('Event with ID "evt-stamford" already exists', 'Skip').click()
+    await choose(doc.data.events[1]!.description, 'The graph has this event already', 'Skip').click()
     await expect(dialog.getByText('3 / 3 resolved')).toBeVisible()
     // A change on the date conflict changes the id conflict with it.
-    await choose('Temporal violation: event "evt-hastings" timestamp falls outside assigned arc "arc-norman-conquest" boundaries', 'Rename').click()
+    await choose(doc.data.events[0]!.description, 'It is dated outside the arc it is in, “Norman Conquest”.', 'Rename').click()
     await dialog.getByRole('button', { name: 'Continue to Import' }).click()
     await dialog.getByRole('button', { name: 'Start Import' }).click()
 
@@ -492,16 +492,17 @@ test.describe('import wizard', () => {
 
     // Refused at once: the message, and each reason under it.
     await expect(dialog.getByRole('heading', { name: 'Import Failed' }).first()).toBeVisible()
-    await expect(dialog.getByRole('alert')).toContainText(message)
+    await expect(dialog.getByRole('alert')).toContainText('The import was refused, so nothing was imported.')
     const reasons = dialog.getByRole('list', { name: 'Why the import was refused' })
-    await expect(reasons.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
+    await expect(reasons).toContainText('1 event is dated outside the arc it is in.')
+    await expect(reasons).toContainText('1 link has a cause that is later than its effect.')
 
     // Back to the choices, which are kept, with the reasons as a note.
     await dialog.getByRole('button', { name: 'Back' }).click()
     await expect(dialog.getByRole('heading', { name: 'Resolve Conflicts' })).toBeVisible()
     await expect(dialog.getByText('3 / 3 resolved')).toBeVisible()
     const note = dialog.getByRole('region', { name: 'Why the last import was refused' })
-    await expect(note.getByRole('listitem')).toHaveText(refusal.map((error) => `${error.path}: ${error.message}`))
+    await expect(note).toContainText('1 event is dated outside the arc it is in.')
     await expect(note).toBeFocused()
     expect(state.unhandled).toEqual([])
   })

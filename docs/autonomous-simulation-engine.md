@@ -174,7 +174,7 @@ either way.
 ## 4. MCP
 
 The `althistory_simulate_timeline` tool wraps the same engine. See
-[`docs/mcp-agent-guide.md`](./mcp-agent-guide.md#9-althistory_simulate_timeline).
+[`docs/mcp-agent-guide.md`](./mcp-agent-guide.md#althistory_simulate_timeline).
 
 ---
 

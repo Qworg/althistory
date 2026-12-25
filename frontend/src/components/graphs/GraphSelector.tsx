@@ -5,7 +5,7 @@
  * and accessing graph management features.
  */
 
-import { gated, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useEmptyGraphAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, memo, useRef, useEffect, useMemo, useId, type ReactNode } from 'react'
 import { useStackedDialogKeys } from '@/components/modals/useStackedDialogKeys'
 import {
@@ -125,7 +125,7 @@ export const GraphSelector = memo(function GraphSelector({
   } = useGraphManagement({ quiet: true })
   const headVersion = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   const accessProblem = useApiAccess()
-  const making = useNewGraphAccess()
+  const making = useEmptyGraphAccess()
 
   // A refusal belongs to the moment it happened. Once the open graph changes
   // by any route (the Graph Manager, another tab, going back), "still on X"

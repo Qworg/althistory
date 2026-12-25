@@ -33,6 +33,7 @@ import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
 import { calendarStamp } from '@althistory/calendar'
 import { useCalendarSwitch, useWorldCalendar, useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { countsText } from '@/components/generate/generationText'
 import { NoCausesHint } from '@/components/import/NoCausesHint'
 import {
@@ -640,6 +641,12 @@ export function IngestionWizard({
 
       {step === 'source' && (
         <div>
+          {DEMO_MODE && (
+            <p role="note" className="mb-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink">
+              <span className="font-semibold">{NOT_IN_DEMO_TITLE}.</span> You can look at the form, but nothing can be
+              extracted here: that takes your own copy of althistory.
+            </p>
+          )}
           <p className="mb-4 text-sm text-ink-secondary">
             Extract events from Wikipedia, Wikidata or pasted text, review them, then import
             only the rows you select.
