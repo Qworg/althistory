@@ -1840,6 +1840,39 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['name', 'events', 'asActor', 'asTarget', 'first', 'last'],
   },
+  EventPeriods: {
+    type: 'object',
+    description: 'How the events that match lie in time.',
+    properties: {
+      total: { type: 'integer', description: 'The events that match.' },
+      first: {
+        type: ['string', 'null'],
+        format: 'date-time',
+        description: 'The moment of the first; null when none matches.',
+      },
+      last: { type: 'string', nullable: true, format: 'date-time', description: 'The moment of the last.' },
+      periods: {
+        type: 'array',
+        description:
+          'The periods that hold an event, oldest first; one with none is left out. All are of one length, in whole ' +
+          'milliseconds, laid end to end from `first`.',
+        items: {
+          type: 'object',
+          properties: {
+            start: { type: 'string', format: 'date-time' },
+            end: {
+              type: 'string',
+              format: 'date-time',
+              description: 'Where the period ends; an event at it is in the next.',
+            },
+            count: { type: 'integer' },
+          },
+          required: ['start', 'end', 'count'],
+        },
+      },
+    },
+    required: ['total', 'first', 'last', 'periods'],
+  },
   CausalGraphPart: {
     type: 'object',
     description: 'A part of a causal graph: some of its events, oldest first, and every link between two of them.',

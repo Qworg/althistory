@@ -783,6 +783,18 @@ were. No index serves `q`: it reads every event of the graph the other filters
 leave, so on a very large graph a search costs a pass over its events (in cloud
 mode a seek of the graph's events by time, then a test of each).
 
+To draw a history without reading all of it, ask how it lies in time.
+`GET /api/events/stats/periods?periods=200`, with the same filters, cuts the
+time from the first event that matches to the last into equal periods (1 to
+1,000; 100 when not given) and answers `total`, `first`, `last` and the
+`periods` that hold an event, each with its `start`, its `end` (an event at it
+is in the next period) and its `count`; a period with none is left out.
+`GET /api/events?spread=true&limit=500` answers a sample in place of a page:
+that many of the events that match, taken evenly from all of them, the first
+and the last included, oldest first (all of them when no more match). It takes
+no `offset`, its `total` is still all that match, and its `hasMore` is always
+false. Both read every event that matches.
+
 `GET /api/arcs` applies `level`, `startTime` and `endTime` together in the same way:
 an arc matches a range it overlaps. `GET /api/temporal/overlaps` pages the same
 arcs. `GET /api/temporal/gaps` answers the stretches of a range with no event
