@@ -22,10 +22,11 @@ here, or if this table lists one that nothing reads.
   real environment, so a checked-out `.env.local` cannot force local mode in a
   container that asked for cloud mode. A boolean takes `true`/`false`,
   `1`/`0` or `yes`/`no`; anything else stops the server. A number is written in
-  digits only (quotes around it are dropped). `PORT`, `REDIS_PORT`,
-  `GENERATION_MAX_*` and `LOCAL_EXPORT_*` stop the server when they are
-  anything else; the other limits and times take the default, or the digits the
-  value starts with (`5000ms` is 5000), and a warning at startup says which. A
+  digits only (quotes around it are dropped). Of anything else the digits it
+  starts with are used (`5000ms` is 5000), or the default if there are none, and
+  a warning at startup says so; but `PORT` and `REDIS_PORT` with no digits, and
+  any other value in `GENERATION_MAX_*` and `LOCAL_EXPORT_*`, stop the server. So
+  does a number out of its range (one in quotes takes the default instead). A
   `FEEDBACK_*` value that cannot be used is logged, or takes the default. The
   message a server stops with names the setting.
 - **The frontend** (`frontend/`): Vite inlines the `VITE_*` variables into the
@@ -51,7 +52,7 @@ and cloud mode (Neo4j and Redis).
 | **Server** | | | |
 | `LOCAL_EXECUTION_ENABLED` | `false` | API, both modes | `true` runs on JSON files under `LOCAL_DATA_DIR` with no Neo4j or Redis (local mode); `false` is cloud mode. Also changes the defaults of `HOST` and `API_AUTH_REQUIRED`. |
 | `NODE_ENV` | `development` | API, CLI | `development`: the API answers CORS for the Vite dev server's origins when `CORS_ORIGIN` is blank. `production`: JSON logs, an auto-generated admin key is masked in the log and written to a file instead, and `LOCAL_DEV_AUTH_BYPASS` is refused. `test` (the test setup sets it): cloud settings fall back to defaults instead of being required, and the bypass is ignored. |
-| `PORT` | `3000` | API | HTTP port. |
+| `PORT` | `3000` | API | HTTP port. The CLI ignores it: it looks for the app on port 3000, or at `--url`. |
 | `HOST` | `127.0.0.1` in local mode, `0.0.0.0` in cloud mode | API | Interface the server listens on. |
 | `API_ALLOWED_HOSTS` | blank | API, local mode | Host names, comma-separated, a local server answers besides `localhost` and IP addresses (`*` for any). A request whose `Host` names anything else is refused with `421`, so a page whose DNS name is rebound to this machine cannot use its keyless routes. Ports are ignored; names match exactly (`*.ts.net` or `.ts.net` is not a pattern, and is warned about at startup). List the names the server is reached by directly, such as a reverse proxy's site address that keeps `Host`; the Vite dev proxy, including under `start-local.sh --tailscale`, needs none. |
 | `TRUST_PROXY` | `false` | API | Express `trust proxy`: `true`, a hop count such as `1`, or a list of trusted addresses or subnets. Set it only when every request arrives through that proxy, or a client can choose its own address with `X-Forwarded-For`. Compose sets `1`; `start-local.sh --tailscale` sets `loopback`. |

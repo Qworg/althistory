@@ -143,7 +143,7 @@ class Application {
 
   constructor(options: ApplicationOptions = {}) {
     this.app = express();
-    this.config = loadConfig();
+    this.config = loadConfig({ listens: true });
     this.exit = options.exit ?? ((code) => process.exit(code));
   }
 

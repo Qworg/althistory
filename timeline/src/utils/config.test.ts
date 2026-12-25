@@ -180,7 +180,7 @@ describe('Configuration System', () => {
       process.env.PORT = '"4000"';
       process.env.MAX_QUERY_RESULTS = "'50'";
       process.env.LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD = '"7"';
-      const config = loadConfig();
+      const config = loadConfig({ listens: true });
       expect([
         config.port,
         config.performance.maxQueryResults,
@@ -195,11 +195,59 @@ describe('Configuration System', () => {
       expect(() => loadConfig()).toThrow('Invalid integer value for REDIS_PORT: tcp://10.0.0.5:6379');
     });
 
+    it('reads the digits a port starts with, with a warning', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env.LOCAL_EXECUTION_ENABLED = 'false';
+      for (const value of ['3100/tcp', '3100abc', '3100.0']) {
+        process.env.PORT = value;
+        process.env.REDIS_PORT = value;
+        const config = loadConfig({ listens: true });
+        expect([config.port, config.database.redis.port], value).toEqual([3100, 3100]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`PORT=${value} is not a whole number; using 3100.`));
+      }
+      warn.mockRestore();
+    });
+
+    it('holds only the process that listens to PORT', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      for (const value of ['web', '70000', '0', '3200x']) {
+        process.env.PORT = value;
+        expect(() => loadConfig(), value).not.toThrow();
+      }
+      expect(warn).not.toHaveBeenCalled();
+      process.env.PORT = 'web';
+      expect(() => loadConfig({ listens: true })).toThrow(ConfigurationError);
+      warn.mockRestore();
+    });
+
+    it('takes the default, with a warning, for a quoted number out of range, and stops for a plain one', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const ranged: Array<[string, string, (config: ReturnType<typeof loadConfig>) => number | undefined, number]> = [
+        ['QUERY_TIMEOUT_MS', '50', (config) => config.performance.queryTimeoutMs, 2000],
+        ['GRAPH_WRITE_WAIT_MS', '50', (config) => config.performance.graphWriteWaitMs, 5000],
+        ['MAX_QUERY_RESULTS', '0', (config) => config.performance.maxQueryResults, 10000],
+        ['CACHE_EXPIRATION_MS', '50', (config) => config.performance.cacheExpirationMs, 300000],
+        ['LOCAL_CACHE_SIZE', '100001', (config) => config.localExecution.cacheSize, 1000],
+        ['LOCAL_PERSISTENCE_INTERVAL', '50', (config) => config.localExecution.persistenceInterval, 30000],
+        ['LOCAL_BACKUP_INTERVAL', '50', (config) => config.localExecution.backupInterval, 300000],
+        ['LOCAL_MAX_MEMORY_MB', '9000', (config) => config.localExecution.maxMemoryUsage, 512],
+      ];
+      for (const [name, value, read, usual] of ranged) {
+        process.env[name] = `"${value}"`;
+        expect(read(loadConfig()), name).toBe(usual);
+        expect(warn).toHaveBeenLastCalledWith(expect.stringContaining(`${name}=${value} is out of range`));
+        process.env[name] = value;
+        expect(() => loadConfig(), name).toThrow(ConfigurationError);
+        delete process.env[name];
+      }
+      warn.mockRestore();
+    });
+
     it('names the setting and its value in the message it stops with, but not a secret', () => {
       process.env.PORT = 'web';
-      expect(() => loadConfig()).toThrow(/^Failed to load application configuration: .*PORT: web$/);
+      expect(() => loadConfig({ listens: true })).toThrow(/^Failed to load application configuration: .*PORT: web$/);
       process.env.PORT = '70000';
-      expect(() => loadConfig()).toThrow('Port must be between 1 and 65535 (PORT=70000)');
+      expect(() => loadConfig({ listens: true })).toThrow('Port must be between 1 and 65535 (PORT=70000)');
       delete process.env.PORT;
       process.env.NODE_ENV = 'production';
       process.env.ADMIN_API_KEY = 'CHANGE_ME_please';
