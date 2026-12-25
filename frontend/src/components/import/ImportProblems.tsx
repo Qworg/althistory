@@ -15,7 +15,7 @@ export function ProblemKinds({ problems, settleable, label }: { problems: readon
           <p>{said}</p>
           {records.length > 0 && (
             <details className="mt-1 text-ink-secondary">
-              <summary className="cursor-pointer">{records.length === 1 ? 'Which one' : 'Which ones'}</summary>
+              <summary className="cursor-pointer [@media(pointer:coarse)]:py-3">{records.length === 1 ? 'Which one' : 'Which ones'}</summary>
               <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 {records.slice(0, MAX_NAMED).map((record, at) => (
                   <li key={at}>{record}</li>

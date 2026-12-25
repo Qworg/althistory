@@ -113,7 +113,7 @@ export function useFocusTrap<T extends HTMLElement = HTMLDivElement>(isOpen: boo
  * write is over, focus goes back to that control, or to where the dialog's
  * work starts if it is gone.
  */
-function useFocusThroughWrite(container: RefObject<HTMLElement | null>, isOpen: boolean, busy: boolean): void {
+export function useFocusThroughWrite(container: RefObject<HTMLElement | null>, isOpen: boolean, busy: boolean): void {
   const held = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (!isOpen) return

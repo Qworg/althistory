@@ -90,7 +90,7 @@ export const ExportAdjustmentsNotice = memo(function ExportAdjustmentsNotice({
       )}
       {reasons.length > 0 && (
         <details className="mt-2">
-          <summary className="cursor-pointer font-medium">What is wrong with each record</summary>
+          <summary className="cursor-pointer [@media(pointer:coarse)]:py-3 font-medium">What is wrong with each record</summary>
           <ul
             className="mt-1 max-h-48 list-disc overflow-y-auto break-words pl-5 text-xs text-ink-secondary"
             tabIndex={0}

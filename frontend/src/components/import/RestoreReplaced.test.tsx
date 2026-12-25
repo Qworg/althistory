@@ -20,6 +20,8 @@ describe('taking back a replace (#180)', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 50' }))
     expect(mutateAsync).toHaveBeenCalledWith({ id: 'g1', version: 50 })
     expect(await screen.findByRole('status')).toHaveTextContent('Restored version 50 as version 52.')
+    // The button that was pressed is gone.
+    expect(screen.getByRole('status')).toHaveFocus()
   })
 
   it('says why it could not, and can be tried again', async () => {

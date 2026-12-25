@@ -71,7 +71,8 @@ export function ImportValidationStep({
           <legend className="px-1 text-sm font-medium text-ink-secondary">Import</legend>
           <div className="space-y-2">
             {(Object.keys(MODE_LABELS) as ImportMode[]).map((option) => (
-              <div key={option} className="flex items-start gap-2 text-sm">
+              // The label reaches over the row, its hint included, for a finger.
+              <div key={option} className="relative flex min-h-11 items-start gap-2 text-sm">
                 <input
                   type="radio"
                   id={`validation-mode-${option}`}
@@ -81,12 +82,12 @@ export function ImportValidationStep({
                   disabled={option === 'create-new' && !asNew.allowed}
                   onChange={() => onModeChange(option)}
                   aria-describedby={`validation-mode-${option}-hint`}
-                  className="mt-0.5 h-4 w-4 flex-shrink-0 text-baseline border-line focus:ring-selected"
+                  className="relative z-10 mt-0.5 h-4 w-4 flex-shrink-0 text-baseline border-line focus:ring-selected"
                 />
                 <div>
                   <label
                     htmlFor={`validation-mode-${option}`}
-                    className={`font-medium ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
+                    className={`font-medium before:absolute before:inset-0 before:content-[''] ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
                   >
                     {MODE_LABELS[option]}
                   </label>

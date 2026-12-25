@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { axe } from 'vitest-axe'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { ExportPanel } from './ExportPanel'
 import { useExportCount, useExportManagement } from '@/hooks/useExport'
@@ -310,7 +312,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
       const quickExportButton = screen.getByRole('button', { name: /Downloading/i })
-      expect(quickExportButton).toBeDisabled()
+      expect(quickExportButton).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should trigger download after successful quick export', async () => {
@@ -534,6 +536,48 @@ describe('ExportPanel', () => {
     for (const call of ['syncExport', 'syncDocument', 'createExport', 'downloadExport'] as const) {
       expect(mockExportManagement[call]).not.toHaveBeenCalled()
     }
+  })
+
+  describe('by keyboard and by ear', () => {
+    it('names the choice, its disclosure and its range, and shows where the focus is', async () => {
+      const { container } = render(<ExportPanel collapsible={false} />)
+      const choice = screen.getByRole('radiogroup', { name: 'What to export' })
+      const some = within(choice).getByRole('radio', { name: 'Only some events' })
+      expect(some.nextElementSibling).toHaveClass('peer-focus-visible:ring-2')
+      await user.click(some)
+      expect(some.nextElementSibling).toHaveAttribute('data-chosen')
+      const which = screen.getByRole('button', { name: 'Choose which events' })
+      expect(which).toHaveAttribute('aria-expanded', 'false')
+      await user.click(which)
+      expect(which).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByRole('group', { name: 'Between' })).toBeInTheDocument()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    it('says who was picked and taken out, and what the choice comes to in one place, not that it is counting', async () => {
+      resetAnnouncements()
+      render(<ExportPanel collapsible={false} />)
+      await user.click(screen.getByRole('radio', { name: 'Only some events' }))
+      const place = screen.getByText('Choose a date or an actor to export only some events.').parentElement!
+      expect(place).toHaveAttribute('aria-live', 'polite')
+      await user.click(screen.getByRole('button', { name: 'Choose which events' }))
+      vi.mocked(useExportCount).mockReturnValue({ data: undefined, isError: false } as unknown as ReturnType<typeof useExportCount>)
+      await user.type(screen.getByLabelText(/Actors/), 'Blücher{Enter}')
+      expect(place).toBeEmptyDOMElement()
+      expect(screen.getByText('Counting what matches…')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Remove Blücher' }))
+      expect(screen.getByLabelText(/Actors/)).toHaveFocus()
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(['Picked Blücher', 'Removed Blücher'])
+    })
+
+    it('says which file each Download is of, and goes to the first of the rest when they are shown', async () => {
+      const jobs = [1, 2, 3, 4].map((n) => ({ ...mockCompletedJob, id: `made${n}`, result: { summary: { graphName: `World ${n}` } } })) as ExportJob[]
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: jobs }))
+      render(<ExportPanel collapsible={false} />)
+      expect(screen.getAllByRole('button', { name: 'Download' })[1]).toHaveAccessibleDescription(/^“World 2” /)
+      await user.click(screen.getByRole('button', { name: /^Show 1 more/ }))
+      expect(screen.getAllByRole('button', { name: 'Download' })[3]).toHaveFocus()
+    })
   })
 
   describe('recent exports in words (#185)', () => {
@@ -779,10 +823,10 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
       const startButton = screen.getByRole('button', { name: 'Preparing…' })
-      expect(startButton).toBeDisabled()
+      expect(startButton).toHaveAttribute('aria-disabled', 'true')
       // Nor can another be asked for before there is a job to wait for (#185).
-      expect(screen.getByRole('button', { name: 'Preparing the file…' })).toBeDisabled()
-      expect(screen.getByRole('button', { name: 'Readable document (.md)' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Preparing the file…' })).toHaveAttribute('aria-disabled', 'true')
+      expect(screen.getByRole('button', { name: 'Readable document (.md)' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should handle export creation error gracefully', async () => {
@@ -940,7 +984,7 @@ describe('ExportPanel', () => {
       expect(syncExport).not.toHaveBeenCalled()
 
       rerender(show({ ...actions, activeJob: job({ progress: 40 }) }))
-      expect(download()).toBeDisabled()
+      expect(download()).toHaveAttribute('aria-disabled', 'true')
       expect(screen.getByText('40%')).toBeInTheDocument()
       expect(screen.getByText(/It downloads by itself/)).toBeInTheDocument()
       expect(downloadExport).not.toHaveBeenCalled()
@@ -948,7 +992,7 @@ describe('ExportPanel', () => {
       rerender(show({ ...actions, activeJob: job({ status: 'completed', progress: 100 }) }))
       await waitFor(() => expect(downloadExport).toHaveBeenCalledTimes(1))
       expect(downloadExport).toHaveBeenCalledWith('whole', expect.stringMatching(/^Main Timeline_\d+\.json$/))
-      expect(download()).toBeEnabled()
+      expect(download()).not.toHaveAttribute('aria-disabled')
     })
 
     it('makes one job of a double click (#185)', async () => {
@@ -968,11 +1012,11 @@ describe('ExportPanel', () => {
       rerender(show({ ...actions, activeJob: made, completedJobs: [made], isDownloading: true, downloadProgress: { loaded: 3_100_000, total: 41_000_000 } }))
       await waitFor(() => expect(slow).toHaveBeenCalledTimes(1))
       expect(screen.getByText('3.1 of 41.0 MB')).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Downloading…' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Downloading…' })).toHaveAttribute('aria-disabled', 'true')
       expect(screen.getAllByText('2 links left out')).toHaveLength(1)
       ended()
       rerender(show({ ...actions, activeJob: made, completedJobs: [made] }))
-      await waitFor(() => expect(download()).toBeEnabled())
+      await waitFor(() => expect(download()).not.toHaveAttribute('aria-disabled'))
       expect(screen.getByRole('status')).toHaveTextContent('2 links left out')
     })
 
@@ -981,7 +1025,34 @@ describe('ExportPanel', () => {
       await user.click(download())
       rerender(show({ createExport, activeJob: job({ status: 'failed', error: 'the disk is full' }) }))
       expect(await screen.findByRole('alert')).toHaveTextContent('The export failed: the disk is full')
-      expect(download()).toBeEnabled()
+      expect(download()).not.toHaveAttribute('aria-disabled')
+    })
+
+    // Each button was disabled with the focus on it, or went.
+    it('keeps the focus on the button pressed, and passes Cancel’s on; each end is said once', async () => {
+      resetAnnouncements()
+      const said = () => currentAnnouncements().map((line) => line.text)
+      const actions = { createExport, downloadExport }
+      const { rerender } = render(show(actions))
+      const cancel = () => screen.getByRole('button', { name: 'Cancel' })
+      await user.click(download())
+      rerender(show({ ...actions, activeJob: job({}) }))
+      expect(download()).toHaveFocus()
+      await user.click(download())
+      expect(createExport).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('progressbar', { name: 'Preparing the export' })).toHaveAttribute('aria-valuenow', '45')
+      rerender(show({ ...actions, activeJob: job({ status: 'completed' }) }))
+      await waitFor(() => expect(said()).toEqual(['The file was downloaded.']))
+
+      rerender(show({ ...actions, activeJob: job({ id: 'custom' }) }))
+      cancel().focus()
+      rerender(show({ ...actions, activeJob: job({ id: 'custom', status: 'completed' }) }))
+      expect(screen.getByRole('heading', { name: 'Recent exports' })).toHaveFocus()
+      rerender(show({ ...actions, activeJob: job({ id: 'other' }) }))
+      cancel().focus()
+      rerender(show({ ...actions, activeJob: job({ id: 'other', status: 'cancelled' }) }))
+      expect(screen.getByRole('button', { name: 'Prepare export file' })).toHaveFocus()
+      expect(said().slice(1)).toEqual(['The export is ready, under Recent exports.', 'The export was cancelled.'])
     })
 
     it('can be asked for again once it is cancelled', async () => {
@@ -992,7 +1063,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: 'Cancel' }))
       expect(cancelExport).toHaveBeenCalledWith('whole')
       rerender(show({ createExport, cancelExport }))
-      expect(download()).toBeEnabled()
+      expect(download()).not.toHaveAttribute('aria-disabled')
     })
 
     it('turns to a job when one request turns out too short for a smaller graph', async () => {
@@ -1058,7 +1129,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
       const downloadButton = screen.getByRole('button', { name: /^Downloading/i })
-      expect(downloadButton).toBeDisabled()
+      expect(downloadButton).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('should handle download error gracefully', async () => {

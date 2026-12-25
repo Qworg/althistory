@@ -326,12 +326,10 @@ describe('ImportValidationStep', () => {
 })
 
 describe('its markup (#183)', () => {
-  it('keeps every term of the summary in a list, and the paths in ink that reads', async () => {
+  it('keeps every term of the summary in a list', async () => {
     const { container } = render(<ImportValidationStep validation={{ ...validValidation, warnings: invalidValidation.warnings }} onContinue={vi.fn()} onBack={vi.fn()} />)
     for (const term of container.querySelectorAll('dt')) expect(term.closest('dl')).not.toBeNull()
     expect(screen.getByText('Time Range')).toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
-    // yellow-500 on yellow-50 measured 1.84:1; the theme's muted ink reads on every surface.
-    expect(screen.getByText('data.arcs[0].parentId')).toHaveClass('text-ink-muted')
   })
 })

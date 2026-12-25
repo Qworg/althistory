@@ -7,6 +7,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { CheckIcon, XMarkIcon } from '@heroicons/react/24/outline'
+import { announce } from '@/components/a11y/announcer'
 import { countNoun, FIELD } from '@/components/branch/branchUi'
 import { ACTOR_SUMMARY_LIMIT, useActorSearch, useActorSummary } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
@@ -45,8 +46,18 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
     if (active >= 0) list.current?.children[active]?.scrollIntoView?.({ block: 'nearest' })
   }, [active])
 
+  // Said: the field keeps the focus, and is empty again.
+  const pick = (name: string) => {
+    onChange([...picked, name])
+    announce(`Picked ${name}`)
+  }
+  const drop = (name: string) => {
+    onChange(picked.filter((other) => other !== name))
+    announce(`Removed ${name}`)
+  }
   const toggle = (name: string) => {
-    onChange(picked.includes(name) ? picked.filter((other) => other !== name) : [...picked, name])
+    if (picked.includes(name)) drop(name)
+    else pick(name)
     setText('')
     setActive(-1)
   }
@@ -92,7 +103,7 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
               <button
                 type="button"
                 onClick={() => {
-                  onChange(picked.filter((other) => other !== name))
+                  drop(name)
                   field.current?.focus()
                 }}
                 aria-label={`Remove ${name}`}
@@ -128,13 +139,13 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
           onBlur={() => {
             // A whole name typed and left is picked, as it reads; anything else picks nobody.
             const whole = actors.find(({ name }) => name.toLowerCase() === wanted)
-            if (whole && !picked.includes(whole.name)) onChange([...picked, whole.name])
+            if (whole && !picked.includes(whole.name)) pick(whole.name)
             setText('')
             close()
           }}
           onKeyDown={onKeyDown}
           placeholder={picked.length > 0 ? 'Add another actor' : 'Search the graph’s actors'}
-          className={`${FIELD} w-full`}
+          className={`${FIELD} w-full [@media(pointer:coarse)]:min-h-11`}
         />
         {open && !summary.isError && (
           <div className="absolute z-10 mt-1 w-full rounded-md border border-line bg-card shadow-lg">
@@ -156,7 +167,7 @@ export function ActorPicker({ picked, onChange }: ActorPickerProps) {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => toggle(name)}
                   onMouseMove={() => setActive(index)}
-                  className={`flex cursor-pointer items-center gap-2 px-3 py-2 text-ink ${
+                  className={`flex cursor-pointer items-center gap-2 px-3 py-2 [@media(pointer:coarse)]:py-3 text-ink ${
                     index === active ? 'bg-subtle outline outline-2 -outline-offset-2 outline-selected' : ''
                   }`}
                 >

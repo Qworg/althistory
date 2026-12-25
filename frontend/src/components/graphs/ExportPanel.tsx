@@ -4,8 +4,10 @@
  * Panel for exporting graph data with filtering options and job management.
  */
 
-import { useState, useCallback, useEffect, useRef, memo } from 'react'
+import { useState, useCallback, useEffect, useId, useRef, memo } from 'react'
 import { ActorPicker } from './ActorPicker'
+import { announce } from '@/components/a11y/announcer'
+import { focusWasLost } from '@/components/a11y/lostFocus'
 import { ExportHistoryList } from './ExportHistoryList'
 import { DocumentAdjustmentsNotice, ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
 import { describeExportCounts, describeUnreadable, EXPORT_FORMATS } from './exportWords'
@@ -33,6 +35,15 @@ import { isRefusal } from '@/services/rateLimitNotice'
  * takes, and downloaded when it is ready.
  */
 const RECORDS_IN_ONE_REQUEST = 1000
+
+/** Said, not shown: the browser shows the file. */
+const DOWNLOADED = 'The file was downloaded.'
+
+/** A choice of the custom export. The radio in it is hidden, so its box shows the focus and, without colours, the choice. */
+const choiceClass = (chosen: boolean) =>
+  `block p-2 [@media(pointer:coarse)]:py-3 text-center border rounded cursor-pointer text-sm peer-focus-visible:ring-2 peer-focus-visible:ring-selected ${
+    chosen ? 'border-selected bg-selected/10 text-ink font-medium' : 'border-line text-ink-secondary hover:bg-subtle'
+  }`
 
 /** Hands the browser a file to save. */
 function saveFile(blob: Blob, name: string): void {
@@ -87,6 +98,7 @@ export const ExportPanel = memo(function ExportPanel({
   const worldCalendar = useWorldCalendar()
   const [rangeText, setRangeText] = useState({ start: '', end: '' })
 
+  const rangeId = useId()
   const access = useKeyAccess('export')
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useActiveGraph()
@@ -167,11 +179,13 @@ export const ExportPanel = memo(function ExportPanel({
           if (format !== 'json') {
             const { content, adjustments } = await syncDocument(format)
             saveFile(new Blob([content], { type: mime }), name)
+            announce(DOWNLOADED)
             if (adjustments) setAdjusted({ graphId: activeGraphId, counts: adjustments, format })
             return
           }
           const result = await syncExport(whole)
           saveFile(new Blob([JSON.stringify(result.export, null, 2)], { type: mime }), name)
+          announce(DOWNLOADED)
           const { adjustments, graphId } = result.export.metadata
           if (adjustments) setAdjusted({ graphId, counts: adjustments.counts, records: adjustments, format })
           return
@@ -198,6 +212,7 @@ export const ExportPanel = memo(function ExportPanel({
     const of = listed?.graphName ?? (listed?.graphId === undefined || listed.graphId === activeGraphId ? activeGraph?.name : undefined)
     try {
       await downloadExport(jobId, name ?? `${of || 'export'}_${jobId}.${extension}`)
+      announce(DOWNLOADED)
     } catch (error) {
       report('The file was not downloaded', error)
     }
@@ -231,6 +246,27 @@ export const ExportPanel = memo(function ExportPanel({
     if (waitedFor) setAwaited(null)
   }, [endedJob, awaited, handleDownload])
 
+  // How a job that ran while this was open ended, said once (a failure is an
+  // alert, a file waited for is said when it has come). Its Cancel goes with
+  // it, and the focus then has a place to go to.
+  const recent = useRef<HTMLHeadingElement>(null)
+  const prepare = useRef<HTMLButtonElement>(null)
+  const ran = useRef<{ id: string; awaited: boolean } | null>(null)
+  const runningId = activeJob && !endedJob ? activeJob.id : null
+  const endedStatus = endedJob?.status
+  useEffect(() => {
+    if (runningId !== null) {
+      ran.current = { id: runningId, awaited: awaited?.jobId === runningId }
+      return
+    }
+    const was = ran.current
+    if (!was) return
+    ran.current = null
+    const ready = endedStatus === 'completed'
+    if (ready && !was.awaited) announce('The export is ready, under Recent exports.')
+    else if (!ready && endedStatus !== 'failed') announce('The export was cancelled.')
+    if (focusWasLost()) (ready ? recent.current ?? prepare.current : prepare.current)?.focus()
+  }, [runningId, endedStatus, awaited])
 
   const handleFilterChange = useCallback(<K extends keyof ExportFilters>(key: K, value: ExportFilters[K]) => {
     setFilters(prev => ({ ...prev, [key]: value }))
@@ -283,6 +319,7 @@ export const ExportPanel = memo(function ExportPanel({
   const nothingMatches =
     scope === 'filtered' && matching !== undefined && matching.events + matching.arcs + matching.relationships + matching.pressures === 0
   const uncounted = settled === chosen && counted.isError
+  const counting = scope === 'filtered' && chosen !== null && !matching && !uncounted
   const contains =
     scope === 'full'
       ? matching
@@ -318,7 +355,9 @@ export const ExportPanel = memo(function ExportPanel({
       {/* Header */}
       {collapsible && (
       <button
+        type="button"
         onClick={() => setIsExpanded(!isExpanded)}
+        aria-expanded={isExpanded}
         className="w-full px-4 py-3 flex items-center justify-between bg-subtle hover:bg-subtle transition-colors"
       >
         <div className="flex items-center gap-2">
@@ -359,9 +398,11 @@ export const ExportPanel = memo(function ExportPanel({
           <div>
           <div className="flex gap-2">
             <button
-              onClick={() => void handleWholeGraph('json')}
-              disabled={busy}
-              className="flex-1 px-4 py-2 bg-baseline text-on-accent rounded-lg hover:bg-baseline/90 disabled:opacity-50 aria-disabled:opacity-50 flex items-center justify-center gap-2"
+              type="button"
+              // Not `disabled` while it works: the focus would go with it.
+              onClick={() => !busy && void handleWholeGraph('json')}
+              aria-disabled={busy || undefined}
+              className="flex-1 px-4 py-2 bg-baseline text-on-accent rounded-lg hover:bg-baseline/90 disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 flex items-center justify-center gap-2"
               {...gated(access)}
             >
               {busy ? (
@@ -387,9 +428,9 @@ export const ExportPanel = memo(function ExportPanel({
               <button
                 key={kind}
                 type="button"
-                onClick={() => void handleWholeGraph(kind)}
-                disabled={busy}
-                className="px-3 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 text-sm font-medium"
+                onClick={() => !busy && void handleWholeGraph(kind)}
+                aria-disabled={busy || undefined}
+                className="px-3 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 text-sm font-medium"
                 {...gated(access)}
               >
                 {EXPORT_FORMATS[kind].label}
@@ -430,7 +471,7 @@ export const ExportPanel = memo(function ExportPanel({
             <p className="-mt-2 text-xs text-ink-muted">Prepared in the background; the file appears under Recent exports when it is ready.</p>
             
             {/* Scope Selection */}
-            <div className="flex gap-2">
+            <div role="radiogroup" aria-label="What to export" className="flex gap-2">
               <label className="flex-1">
                 <input
                   type="radio"
@@ -438,14 +479,11 @@ export const ExportPanel = memo(function ExportPanel({
                   value="full"
                   checked={scope === 'full'}
                   onChange={() => setScope('full')}
-                  className="sr-only"
+                  className="peer sr-only"
                 />
-                <div className={`
-                  p-2 text-center border rounded cursor-pointer text-sm
-                  ${scope === 'full' ? 'border-selected bg-selected/10 text-ink font-medium' : 'border-line text-ink-secondary hover:bg-subtle'}
-                `}>
+                <span data-chosen={scope === 'full' || undefined} className={choiceClass(scope === 'full')}>
                   Everything
-                </div>
+                </span>
               </label>
               <label className="flex-1">
                 <input
@@ -454,14 +492,11 @@ export const ExportPanel = memo(function ExportPanel({
                   value="filtered"
                   checked={scope === 'filtered'}
                   onChange={() => setScope('filtered')}
-                  className="sr-only"
+                  className="peer sr-only"
                 />
-                <div className={`
-                  p-2 text-center border rounded cursor-pointer text-sm
-                  ${scope === 'filtered' ? 'border-selected bg-selected/10 text-ink font-medium' : 'border-line text-ink-secondary hover:bg-subtle'}
-                `}>
+                <span data-chosen={scope === 'filtered' || undefined} className={choiceClass(scope === 'filtered')}>
                   Only some events
-                </div>
+                </span>
               </label>
             </div>
 
@@ -469,8 +504,10 @@ export const ExportPanel = memo(function ExportPanel({
             {scope === 'filtered' && (
               <div className="space-y-2 pt-2 border-t border-line">
                 <button
+                  type="button"
                   onClick={() => setShowFilters(!showFilters)}
-                  className="flex items-center gap-1 text-sm text-baseline hover:text-blue-700"
+                  aria-expanded={showFilters}
+                  className="flex items-center gap-1 text-sm text-baseline hover:underline"
                 >
                   <svg className={`w-4 h-4 transition-transform ${showFilters ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
@@ -481,8 +518,8 @@ export const ExportPanel = memo(function ExportPanel({
                 {showFilters && (
                   <div className="space-y-2 ml-5">
                     {/* Time Range */}
-                    <div>
-                      <label className="text-xs text-ink-muted">Between</label>
+                    <div role="group" aria-labelledby={rangeId}>
+                      <span id={rangeId} className="text-xs text-ink-muted">Between</span>
                       <div className="flex gap-2">
                         <div className="flex-1 min-w-0">
                           <DateField
@@ -491,7 +528,7 @@ export const ExportPanel = memo(function ExportPanel({
                             aria-label="Export from"
                             value={rangeText.start}
                             onChange={(value) => handleTimeRangeChange('start', value)}
-                            className="w-full px-2 py-1 border border-line bg-card text-ink rounded text-sm"
+                            className="w-full px-2 py-1 [@media(pointer:coarse)]:min-h-11 border border-line bg-card text-ink rounded text-sm"
                           />
                         </div>
                         <div className="flex-1 min-w-0">
@@ -501,7 +538,7 @@ export const ExportPanel = memo(function ExportPanel({
                             aria-label="Export until"
                             value={rangeText.end}
                             onChange={(value) => handleTimeRangeChange('end', value)}
-                            className="w-full px-2 py-1 border border-line bg-card text-ink rounded text-sm"
+                            className="w-full px-2 py-1 [@media(pointer:coarse)]:min-h-11 border border-line bg-card text-ink rounded text-sm"
                           />
                         </div>
                       </div>
@@ -519,7 +556,7 @@ export const ExportPanel = memo(function ExportPanel({
               <select
                 value={format}
                 onChange={(e) => setFormat(e.target.value as ExportFormat)}
-                className="mt-1 block w-full px-2 py-1.5 border border-line bg-card text-ink rounded text-sm"
+                className="mt-1 block w-full px-2 py-1.5 [@media(pointer:coarse)]:min-h-11 border border-line bg-card text-ink rounded text-sm"
               >
                 {Object.entries(EXPORT_FORMATS).map(([kind, { label }]) => (
                   <option key={kind} value={kind}>
@@ -531,7 +568,7 @@ export const ExportPanel = memo(function ExportPanel({
 
             {/* Include Provenance */}
             {format === 'json' && (
-              <label className="flex items-center gap-2 text-sm">
+              <label className="flex items-center gap-2 text-sm [@media(pointer:coarse)]:min-h-11">
                 <input
                   type="checkbox"
                   checked={includeProvenance}
@@ -543,21 +580,28 @@ export const ExportPanel = memo(function ExportPanel({
             )}
 
             {/* Start Export Button */}
-            {rangeUnread && (
-              <p className="text-xs text-red-700 dark:text-red-300" role="status">
-                A date in the range is not one this graph can read: fix it, or clear it, to export.
-              </p>
-            )}
-            {filtersEmpty && (
-              <p className="text-xs text-ink-muted" role="status">
-                Choose a date or an actor to export only some events.
-              </p>
-            )}
-            <p aria-live="polite" className={contents ? 'text-xs text-ink-secondary' : 'sr-only'}>{contents}</p>
+            {/* One place says what the choice made comes to, there before it has
+                anything to say. What everything comes to, and that it is being
+                counted, are only shown. */}
+            <div aria-live="polite" className="text-xs empty:hidden">
+              {rangeUnread ? (
+                <p className="text-red-700 dark:text-red-300">
+                  A date in the range is not one this graph can read: fix it, or clear it, to export.
+                </p>
+              ) : filtersEmpty ? (
+                <p className="text-ink-muted">Choose a date or an actor to export only some events.</p>
+              ) : scope === 'filtered' && !counting && contents ? (
+                <p className="text-ink-secondary">{contents}</p>
+              ) : null}
+            </div>
+            {(scope === 'full' || counting) && contents && <p className="text-xs text-ink-secondary">{contents}</p>}
             <button
-              onClick={handleExport}
-              disabled={isCreating || rangeUnread || filtersEmpty || nothingMatches}
-              className="w-full px-4 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 text-sm font-medium"
+              ref={prepare}
+              type="button"
+              onClick={() => !isCreating && void handleExport()}
+              disabled={rangeUnread || filtersEmpty || nothingMatches}
+              aria-disabled={isCreating || undefined}
+              className="w-full px-4 py-2 border border-line bg-card text-ink rounded-md hover:bg-subtle disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 text-sm font-medium"
               {...gated(access)}
             >
               {isCreating ? 'Preparing…' : 'Prepare export file'}
@@ -572,12 +616,19 @@ export const ExportPanel = memo(function ExportPanel({
                 <button
                   type="button"
                   onClick={() => void handleCancel(activeJob.id)}
-                  className="text-xs text-danger hover:underline"
+                  className="rounded text-xs text-danger hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                 >
                   Cancel
                 </button>
               </div>
-              <div className="h-2 bg-baseline/20 rounded-full overflow-hidden">
+              <div
+                role="progressbar"
+                aria-label="Preparing the export"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={activeJob.progress}
+                className="h-2 bg-baseline/20 rounded-full overflow-hidden"
+              >
                 <div 
                   className="h-full bg-baseline transition-all duration-300"
                   style={{ width: `${activeJob.progress}%` }}
@@ -600,7 +651,9 @@ export const ExportPanel = memo(function ExportPanel({
           {/* Completed Exports */}
           {completedJobs.length > 0 && (
             <div className="space-y-2">
-              <div className="text-sm font-medium text-ink-secondary">Recent exports</div>
+              <h3 ref={recent} tabIndex={-1} className="rounded-sm text-sm font-medium text-ink-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-selected">
+                Recent exports
+              </h3>
               <ExportHistoryList
                 // Said above already, of the file just downloaded.
                 jobs={completedJobs.map((job) => (job.id === adjusted?.jobId ? withoutAdjustments(job) : job))}

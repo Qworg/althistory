@@ -64,7 +64,11 @@ for (const viewport of [
       await page.getByRole('button', { name: /Main Timeline/ }).first().click()
       await expect(page.getByText('Alternative Branch').last()).toBeVisible()
       await context.setOffline(true)
-      await expect(page.getByTestId('announcer').getByText(/You are offline/)).toBeAttached()
+      // On a phone the picker is a modal sheet, and it is said in there: some
+      // readers pass over what is said on the page behind.
+      const phone = (page.viewportSize()?.width ?? 0) < 1024
+      const place = phone ? page.getByRole('dialog').getByTestId('announcer-dialog') : page.getByTestId('announcer')
+      await expect(place.getByText(/You are offline/)).toBeAttached()
     })
   })
 }
