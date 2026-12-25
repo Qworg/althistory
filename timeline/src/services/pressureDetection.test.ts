@@ -1,5 +1,6 @@
 /** Pressures are looked for at the graph's own time scale, in a window that slides, over all of its events (#174). */
 import { describe, expect, it } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { instantOfAxisTime, toAxisTime, type WorldCalendarSet } from '@althistory/calendar';
 import { Event } from '../models/Event';
 import { InferenceService } from './InferenceService';
@@ -139,13 +140,16 @@ describe('a graph of 5,000 events', () => {
       turns++;
     }, 1);
     const started = performance.now();
-    const found = await service.detectPressures(events);
+    let found: Awaited<ReturnType<typeof service.detectPressures>> = [];
+    const worked = await processorMs(async () => (found = await service.detectPressures(events)));
     const took = performance.now() - started;
     clearInterval(timer);
     expect(found.length).toBeGreaterThan(0);
-    expect(took).toBeLessThan(5_000);
+    expect(worked).toBeLessThan(5_000);
     expect(turns).toBeGreaterThan(3);
     expect(longest).toBeLessThan(took / 2);
-    console.info(`5,000 events: ${Math.round(took)} ms, longest hold ${Math.round(longest)} ms, ${found.length} found`);
+    console.info(
+      `5,000 events: ${Math.round(worked)} ms of work, longest hold ${Math.round(longest)} ms, ${found.length} found`
+    );
   });
 });

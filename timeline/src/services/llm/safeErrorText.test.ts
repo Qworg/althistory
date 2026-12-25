@@ -4,6 +4,7 @@
  * a token -- must not survive. The model's own reason must.
  */
 import { describe, expect, it } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { requestFailure, safeErrorText } from './LLMClient';
 
 /** A small seeded generator, so a failure names the case that broke. */
@@ -146,11 +147,10 @@ describe('safeErrorText', () => {
     for (const text of kept) expect(safeErrorText(text)).toBe(text);
   });
 
-  it('reads at most 4 KB, so a long run of text cannot hold the event loop', () => {
+  it('reads at most 4 KB, so a long run of text cannot hold the event loop', async () => {
     for (const text of ['a-'.repeat(500_000), 'a_'.repeat(500_000), 'x='.repeat(500_000), 'token '.repeat(170_000)]) {
-      const started = performance.now();
-      const result = safeErrorText(text);
-      expect(performance.now() - started).toBeLessThan(200);
+      let result = '';
+      expect(await processorMs(() => (result = safeErrorText(text)))).toBeLessThan(200);
       expect(result.length).toBeLessThanOrEqual(240);
     }
   });

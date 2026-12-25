@@ -3,6 +3,7 @@ import { renderHook } from '@testing-library/react'
 import { useTimelineScales } from './useTimelineScales'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { Event, Arc } from '@/types'
+import { processorMs } from '@/test/processorMs'
 
 // Don't mock D3 - we want to test actual scale behavior
 
@@ -492,17 +493,16 @@ describe('useTimelineScales', () => {
         updated_at: new Date(2024, 0, 1).toISOString()
       }))
 
-      const startTime = performance.now()
-      const { result } = renderHook(() =>
-        useTimelineScales(largeEvents, [], 1000, 400, defaultMargin)
-      )
-      const endTime = performance.now()
+      let result!: { current: ReturnType<typeof useTimelineScales> }
+      const took = processorMs(() => {
+        ;({ result } = renderHook(() => useTimelineScales(largeEvents, [], 1000, 400, defaultMargin)))
+      })
 
       expect(result.current.xDomain).toHaveLength(2)
       expect(result.current.xScale).toBeDefined()
       // Sanity check: should complete in reasonable time (generous 500ms threshold)
       // In isolation runs ~20ms, but can be slower in full test suite
-      expect(endTime - startTime).toBeLessThan(500)
+      expect(took).toBeLessThan(500)
     })
 
     it('handles dates spanning multiple years', () => {

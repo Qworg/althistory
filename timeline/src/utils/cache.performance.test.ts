@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import { MemoryCache, CacheKeyGenerator } from './cache';
-import { performance } from 'perf_hooks';
 
 describe('Cache Performance Tests', () => {
   describe('MemoryCache Performance', () => {
@@ -11,27 +11,25 @@ describe('Cache Performance Tests', () => {
     });
 
     it('should handle high-volume operations efficiently', async () => {
-      const startTime = performance.now();
       const operations = 1000;
 
       // Perform mixed read/write operations
-      const promises: Promise<any>[] = [];
+      const duration = await processorMs(async () => {
+        const promises: Promise<any>[] = [];
 
-      for (let i = 0; i < operations; i++) {
-        const key = `test-key-${i}`;
-        const value = { id: i, data: `test-data-${i}`, timestamp: new Date() };
+        for (let i = 0; i < operations; i++) {
+          const key = `test-key-${i}`;
+          const value = { id: i, data: `test-data-${i}`, timestamp: new Date() };
 
-        // Set operation
-        promises.push(cache.set(key, value));
+          // Set operation
+          promises.push(cache.set(key, value));
 
-        // Get operation (will miss initially, then hit)
-        promises.push(cache.get(key));
-      }
+          // Get operation (will miss initially, then hit)
+          promises.push(cache.get(key));
+        }
 
-      await Promise.all(promises);
-
-      const endTime = performance.now();
-      const duration = endTime - startTime;
+        await Promise.all(promises);
+      });
 
       // Should complete 2000 operations (1000 sets + 1000 gets) in reasonable time
       expect(duration).toBeLessThan(1000); // Less than 1 second
@@ -62,15 +60,16 @@ describe('Cache Performance Tests', () => {
       // test's own construct, not work the code under test performs, so timing
       // it bounded the timer rather than the cache and left only ~3x headroom
       // on a loaded machine.
-      const startTime = performance.now();
-      const results = await Promise.all(getPromises);
-      const endTime = performance.now();
+      let results: unknown[] = [];
+      const duration = await processorMs(async () => {
+        results = await Promise.all(getPromises);
+      });
 
       // All should be null (expired)
       expect(results.every((result) => result === null)).toBe(true);
 
       // Should still be fast
-      expect(endTime - startTime).toBeLessThan(500);
+      expect(duration).toBeLessThan(500);
 
       const metrics = cache.getMetrics();
       expect(metrics.hitRate).toBe(0); // All misses due to expiration
@@ -87,15 +86,11 @@ describe('Cache Performance Tests', () => {
         }
       }
 
-      const startTime = performance.now();
-
       // Invalidate one pattern
-      await cache.invalidateByPatterns(['events:*']);
-
-      const endTime = performance.now();
+      const duration = await processorMs(() => cache.invalidateByPatterns(['events:*']));
 
       // Should be fast
-      expect(endTime - startTime).toBeLessThan(100);
+      expect(duration).toBeLessThan(100);
 
       // Verify invalidation worked
       const eventsResult = await cache.get('events:item-0');
@@ -107,7 +102,7 @@ describe('Cache Performance Tests', () => {
   });
 
   describe('CacheKeyGenerator Performance', () => {
-    it('should generate keys efficiently for temporal queries', () => {
+    it('should generate keys efficiently for temporal queries', async () => {
       const timeRange = {
         start: new Date('2023-01-01'),
         end: new Date('2023-12-31'),
@@ -115,33 +110,20 @@ describe('Cache Performance Tests', () => {
 
       const iterations = 10000;
 
-      const runOnce = (): number => {
-        const start = performance.now();
+      const run = (): void => {
         for (let i = 0; i < iterations; i++) {
           CacheKeyGenerator.eventsInRange(timeRange, 100, i);
           CacheKeyGenerator.overlappingArcs(timeRange, 50, i);
           CacheKeyGenerator.eventsByActorAndRange(`actor-${i}`, timeRange, 100, 0);
         }
-        return performance.now() - start;
       };
 
-      // Take the MINIMUM of several runs rather than a single measurement.
-      //
-      // performance.now() counts time the process spends descheduled, so on a
-      // loaded machine -- or with the frontend suite running alongside -- one
-      // measurement can be many times the true cost. This guard flaked for
-      // exactly that reason: it passed 5/5 in isolation and failed under
-      // full-suite load while running identical work.
-      //
-      // Noise can only ever make a run SLOWER, never faster, so the minimum is
-      // the least-contaminated estimate of the real cost. (CPU time is not a
-      // fix here: process.cpuUsage() is process-wide, and vitest runs files in
-      // parallel threads in one process, so it would measure other tests' work
-      // as well -- an absolute CPU bound measured 419ms for this same loop.)
-      runOnce(); // warm up, so V8 has optimised the path before we measure
+      // The least of several runs: other work of the process (compiling,
+      // collecting garbage) can only add to one, never take from it.
+      run(); // warm up, so V8 has optimised the path before we measure
       let duration = Infinity;
       for (let round = 0; round < 7; round++) {
-        duration = Math.min(duration, runOnce());
+        duration = Math.min(duration, await processorMs(run));
       }
 
       // Should generate 30,000 keys in reasonable time
@@ -149,18 +131,16 @@ describe('Cache Performance Tests', () => {
       expect(duration / (iterations * 3)).toBeLessThan(0.02); // Less than 0.02ms per key
     });
 
-    it('should generate invalidation patterns efficiently', () => {
-      const startTime = performance.now();
+    it('should generate invalidation patterns efficiently', async () => {
       const iterations = 1000;
 
-      for (let i = 0; i < iterations; i++) {
-        CacheKeyGenerator.getEventInvalidationPatterns(`event-${i}`);
-        CacheKeyGenerator.getArcInvalidationPatterns(`arc-${i}`);
-        CacheKeyGenerator.getCausalInvalidationPatterns();
-      }
-
-      const endTime = performance.now();
-      const duration = endTime - startTime;
+      const duration = await processorMs(() => {
+        for (let i = 0; i < iterations; i++) {
+          CacheKeyGenerator.getEventInvalidationPatterns(`event-${i}`);
+          CacheKeyGenerator.getArcInvalidationPatterns(`arc-${i}`);
+          CacheKeyGenerator.getCausalInvalidationPatterns();
+        }
+      });
 
       // Should be very fast
       expect(duration).toBeLessThan(50); // Less than 50ms for 3000 pattern generations
@@ -188,13 +168,12 @@ describe('Cache Performance Tests', () => {
       // ratio without any real slowdown. process.cpuUsage() counts only work
       // actually performed.
       const runLoop = async (target: MemoryCache): Promise<number> => {
-        const cpuStart = process.cpuUsage();
-        for (let i = 0; i < operations; i++) {
-          await target.set(`key-${i}`, { data: i });
-          await target.get(`key-${i}`);
-        }
-        const cpuEnd = process.cpuUsage(cpuStart);
-        return (cpuEnd.user + cpuEnd.system) / 1e6; // seconds
+        return processorMs(async () => {
+          for (let i = 0; i < operations; i++) {
+            await target.set(`key-${i}`, { data: i });
+            await target.get(`key-${i}`);
+          }
+        });
       };
 
       // Two independent caches: identical in every way except whether reads
@@ -255,14 +234,11 @@ describe('Cache Performance Tests', () => {
     it('should maintain rolling average efficiently', async () => {
       const operations = 2000; // More than the 1000 limit for rolling average
 
-      const startTime = performance.now();
-
-      for (let i = 0; i < operations; i++) {
-        await cache.get(`rolling-test-${i}`); // All misses
-      }
-
-      const endTime = performance.now();
-      const duration = endTime - startTime;
+      const duration = await processorMs(async () => {
+        for (let i = 0; i < operations; i++) {
+          await cache.get(`rolling-test-${i}`); // All misses
+        }
+      });
 
       // Should still be efficient with rolling average
       expect(duration).toBeLessThan(1000);
@@ -299,18 +275,17 @@ describe('Cache Performance Tests', () => {
       const cacheKey = CacheKeyGenerator.eventsInRange(timeRange, 10000, 0);
 
       // Test caching large dataset
-      const setStart = performance.now();
-      await cache.set(cacheKey, largeDataset);
-      const setEnd = performance.now();
+      const setTook = await processorMs(() => cache.set(cacheKey, largeDataset));
 
       // Test retrieving large dataset
-      const getStart = performance.now();
-      const retrieved = await cache.get<typeof largeDataset>(cacheKey);
-      const getEnd = performance.now();
+      let retrieved = null as typeof largeDataset | null;
+      const getTook = await processorMs(async () => {
+        retrieved = await cache.get<typeof largeDataset>(cacheKey);
+      });
 
       // Both operations should be reasonably fast
-      expect(setEnd - setStart).toBeLessThan(100); // Less than 100ms to cache
-      expect(getEnd - getStart).toBeLessThan(50); // Less than 50ms to retrieve
+      expect(setTook).toBeLessThan(100); // Less than 100ms to cache
+      expect(getTook).toBeLessThan(50); // Less than 50ms to retrieve
 
       // Data should be intact
       expect(retrieved).not.toBeNull();
@@ -329,15 +304,12 @@ describe('Cache Performance Tests', () => {
         data: 'x'.repeat(1000), // 1KB per item
       }));
 
-      const startTime = performance.now();
-
       // Add 1000 items (approximately 1MB total)
-      for (let i = 0; i < 1000; i++) {
-        await cache.set(`large-item-${i}`, largeValue);
-      }
-
-      const endTime = performance.now();
-      const duration = endTime - startTime;
+      const duration = await processorMs(async () => {
+        for (let i = 0; i < 1000; i++) {
+          await cache.set(`large-item-${i}`, largeValue);
+        }
+      });
 
       // Should handle large data without excessive slowdown
       expect(duration).toBeLessThan(2000); // Less than 2 seconds
