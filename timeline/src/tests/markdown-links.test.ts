@@ -4,6 +4,7 @@
  * and nothing else notices. Links to other sites are not followed.
  */
 import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
@@ -12,12 +13,31 @@ const ROOT = join(__dirname, '..', '..', '..');
 const SKIPPED = new Set(['node_modules', 'dist', 'dist-demo', '_site', 'coverage', 'data', 'test-results']);
 const DOT_FOLDERS = new Set(['.mcp', '.github']);
 
-function markdownFiles(folder: string): string[] {
+/**
+ * The Markdown that is in the repository: a note of someone's own beside it is
+ * theirs. Without git, or outside a clone, every page in the folders is read.
+ */
+function markdownFiles(): string[] {
+  try {
+    const listed = execFileSync('git', ['ls-files', '-z', '--', '*.md'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const files = listed.split('\0').filter(Boolean);
+    if (files.length > 0) return files.map((file) => join(ROOT, file)).filter((file) => existsSync(file));
+  } catch {
+    // No git here.
+  }
+  return markdownIn(ROOT);
+}
+
+function markdownIn(folder: string): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
     const path = join(folder, entry.name);
     if (entry.isDirectory()) {
       const skipped = SKIPPED.has(entry.name) || (entry.name.startsWith('.') && !DOT_FOLDERS.has(entry.name));
-      return skipped ? [] : markdownFiles(path);
+      return skipped ? [] : markdownIn(path);
     }
     return entry.isFile() && entry.name.endsWith('.md') ? [path] : [];
   });
@@ -60,15 +80,18 @@ function anchorsOf(markdown: string): Set<string> {
 
 /** The links of a page and their lines: `[text](target)`, images, `[ref]: target`, and HTML's `href` and `src`. */
 function linksOf(markdown: string): Array<{ target: string; line: number }> {
-  return withoutFences(markdown).flatMap((raw, index) => {
-    const line = raw.replace(/(`+)(?:(?!\1).)*\1/g, (code) => ' '.repeat(code.length));
-    const targets = [
-      ...line.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g),
-      ...line.matchAll(/^\s*\[[^\]]+\]:\s+<?([^\s>]+)>?/g),
-      ...line.matchAll(/<[a-z][^>]*\s(?:href|src)="([^"]+)"/gi),
-    ];
-    return targets.map(([, target]) => ({ target, line: index + 1 }));
-  });
+  // Code spans and links may both run over a line's end, but not over a blank line.
+  const text = withoutFences(markdown)
+    .join('\n')
+    .replace(/(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[^])*?(?<!`)\1(?!`)/g, (code) => code.replace(/[^\n]/g, ' '));
+  return [
+    ...text.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g),
+    ...text.matchAll(/^[ \t]*\[[^\]\n]+\]:\s+<?([^\s>]+)>?/gm),
+    ...text.matchAll(/<[a-z][^>]*\s(?:href|src)="([^"]+)"/gi),
+  ]
+    .map((match) => ({ target: match[1], at: match.index + match[0].lastIndexOf(match[1]) }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ target, at }) => ({ target, line: text.slice(0, at).split('\n').length }));
 }
 
 /** What is wrong with a link in `file`, or null. */
@@ -83,7 +106,7 @@ function linkProblem(file: string, target: string): string | null {
 
 describe('Markdown links', () => {
   it('go to files and headings that are there', () => {
-    const files = markdownFiles(ROOT);
+    const files = markdownFiles();
     expect(files).toContain(join(ROOT, 'README.md'));
     const broken = files.flatMap((file) =>
       linksOf(readFileSync(file, 'utf8')).flatMap(({ target, line }) => {
@@ -115,6 +138,22 @@ describe('Markdown links', () => {
       'here',
     ]);
     expect(linksOf(page).map(({ target }) => target)).toEqual(['a.md#b', 'c.png', 'd.md', 'e.md', 'f.md']);
+
+    const wrapped = [
+      'See [a long',
+      'name](one.md), `code',
+      'over two` lines [two](',
+      'two.md',
+      '"title").',
+      '',
+      '`[x](no.md)`',
+    ];
+    expect(linksOf(wrapped.join('\n'))).toEqual([
+      { target: 'one.md', line: 2 },
+      { target: 'two.md', line: 4 },
+    ]);
+    // What is read where there is no git.
+    expect(markdownIn(ROOT)).toContain(join(ROOT, 'docs', 'export-format.md'));
 
     const readme = join(ROOT, 'README.md');
     expect(linkProblem(readme, 'https://example.com/none')).toBeNull();
