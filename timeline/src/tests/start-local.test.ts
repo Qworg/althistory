@@ -131,6 +131,73 @@ describe('start-local.sh and the .env.local files', () => {
     expect(said).not.toMatch(/ak_(one|two)/);
   });
 
+  const CLOUD = [
+    'LOCAL_EXECUTION_ENABLED=false',
+    'CLOUD_SINGLE_REPLICA_STATE=true',
+    'NEO4J_URI=bolt://db.example:7687',
+    'LOCAL_DATA_DIR=/srv/history',
+    'ADMIN_API_KEY=ak_base',
+    '',
+  ].join('\n');
+
+  it('leaves a cloud setup in timeline/.env in charge when .env.local says nothing of the mode', () => {
+    for (const cloud of [CLOUD, CLOUD.replace(/^LOCAL.*\n/gm, '')]) {
+      write('timeline/.env', cloud);
+      const own = `ANTHROPIC_API_KEY=${MODEL_KEY}\n`;
+      write('timeline/.env.local', own);
+      const said = prepare();
+      expect(read('timeline/.env.local')).toBe(own);
+      expect(settings().frontend.VITE_API_KEY).toBe('ak_base');
+      expect(said).toContain('timeline/.env turns local mode off');
+      expect(said).not.toContain('another value');
+    }
+  });
+
+  it('makes a missing .env.local for local mode beside a cloud setup, and says what it overrides', () => {
+    write('timeline/.env', CLOUD);
+    const said = prepare();
+    expect(read('timeline/.env.local')).toBe('LOCAL_EXECUTION_ENABLED=true\n');
+    expect(said).toContain('Note: timeline/.env has another value for LOCAL_EXECUTION_ENABLED.');
+    expect(said).not.toContain('turns local mode off');
+  });
+
+  it('adds local mode beside a .env copied from the example, and says so', () => {
+    write('timeline/.env', 'NEO4J_URI=bolt://localhost:7687\nLOCAL_EXECUTION_ENABLED=false\n');
+    write('timeline/.env.local', `ANTHROPIC_API_KEY=${MODEL_KEY}\n`);
+    const said = prepare();
+    expect(settings().backend.LOCAL_EXECUTION_ENABLED).toBe('true');
+    expect(said).toContain('Note: timeline/.env has another value for LOCAL_EXECUTION_ENABLED.');
+  });
+
+  it('counts a blank line in .env.local as hiding what .env has, as the backend does', () => {
+    write('timeline/.env', 'LOCAL_DATA_DIR=/srv/history\nADMIN_API_KEY=ak_base\n');
+    write('timeline/.env.local', 'LOCAL_EXECUTION_ENABLED=true\nLOCAL_DATA_DIR=\nADMIN_API_KEY=\n');
+    const said = prepare();
+    const { backend, frontend } = settings();
+    expect(backend.LOCAL_DATA_DIR).toBe('./data');
+    expect(backend.ADMIN_API_KEY).toMatch(/^ak_[0-9a-f]{64}$/);
+    expect(frontend.VITE_API_KEY).toBe(backend.ADMIN_API_KEY);
+    expect(said).toContain('Note: timeline/.env has another value for LOCAL_DATA_DIR, ADMIN_API_KEY.');
+    expect(said).not.toMatch(/srv|ak_/);
+  });
+
+  it('writes neither file when the other cannot be made', () => {
+    fs.symlinkSync(file('elsewhere/.env.local'), file('frontend/.env.local'));
+    expect(refused()).toContain('frontend/.env.local is a link to a file that is not there');
+    fs.unlinkSync(file('frontend/.env.local'));
+
+    fs.chmodSync(file('frontend'), 0o500);
+    try {
+      expect(refused()).toContain('its folder cannot be written (mode 500)');
+    } finally {
+      fs.chmodSync(file('frontend'), 0o700);
+    }
+
+    fs.rmSync(file('frontend'), { recursive: true });
+    expect(refused()).toContain('its folder is not there');
+    expect(fs.existsSync(file('timeline/.env.local'))).toBe(false);
+  });
+
   /** Runs the settings script where it is expected to stop, and returns what it said. */
   const refused = (): string => {
     const run = spawnSync(process.execPath, [file('scripts/local-env.mjs'), root], { env: env(), encoding: 'utf8' });
@@ -171,14 +238,14 @@ describe('start-local.sh and the .env.local files', () => {
   });
 
   it.each([
-    ['a line that is not read as a setting', 'LOCAL_DATA_DIR\n'],
-    ['an exported one', 'export LOCAL_DATA_DIR /srv/history\n'],
-    ['a value that a later blank hides', 'LOCAL_DATA_DIR=/srv/history\nLOCAL_DATA_DIR=\n'],
-    ['one inside a quoted value', 'NOTE="a\nLOCAL_DATA_DIR=/srv/history\nb"\n'],
-  ])('changes neither file over %s, and names it', (_what, text) => {
+    ['a line that is not read as a setting', 'LOCAL_DATA_DIR\n', 1],
+    ['an exported one', 'A=1\r\n\r\nexport LOCAL_DATA_DIR /srv/history\r\n', 3],
+    ['a value that a later blank hides', 'LOCAL_DATA_DIR=/srv/history\nLOCAL_DATA_DIR=\n', 1],
+    ['one inside a quoted value', 'NOTE="a\nLOCAL_DATA_DIR=/srv/history\nb"\n', 2],
+  ])('changes neither file over %s, and names its line', (_what, text, line) => {
     write('timeline/.env.local', text);
     const said = refused();
-    expect(said).toContain('timeline/.env.local has a line for LOCAL_DATA_DIR');
+    expect(said).toContain(`timeline/.env.local has a line for LOCAL_DATA_DIR (line ${line})`);
     expect(said).not.toContain('/srv');
     expect(read('timeline/.env.local')).toBe(text);
     expect(fs.existsSync(file('frontend/.env.local'))).toBe(false);

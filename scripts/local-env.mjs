@@ -13,7 +13,17 @@
 // wins: the last line for a name is the one that is read.
 
 import { randomBytes } from 'node:crypto'
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  appendFileSync,
+  chmodSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { envReader } from './read-env.mjs'
 
@@ -46,35 +56,47 @@ function open(root, name, parse) {
     text,
     parse,
     own: (key) => own[key]?.trim() || '',
-    value: (key) => own[key]?.trim() || base[key]?.trim() || '',
+    base: (key) => base[key]?.trim() || '',
+    // What is in effect: a line in .env.local wins, a blank one too.
+    value: (key) => (key in own ? own[key] : (base[key] ?? '')).trim(),
   }
 }
 
+const isTrue = (value) => ['true', '1', 'yes'].includes(value.toLowerCase())
+
 /**
- * Whether the file has a line for a setting that is not what is read for it: a
- * line the reader skips, or a value that a later blank line hides. Adding the
- * setting would then override something a person wrote.
+ * Whether timeline/.env sets up cloud mode, rather than being a copy of the
+ * example, which says false to local mode but does not confirm the deployment.
  */
-function hasUnreadLine(env, name) {
+const isCloudSetup = (env) =>
+  !isTrue(env.base('LOCAL_EXECUTION_ENABLED')) &&
+  isTrue(env.base('CLOUD_SINGLE_REPLICA_STATE')) &&
+  env.base('NEO4J_URI') !== ''
+
+/**
+ * The number of the file's line for a setting that is not what is read for it,
+ * or 0: a line the reader skips, or a value that a later blank line hides.
+ * Adding the setting would then override something a person wrote.
+ */
+function unreadLine(env, name) {
   const begins = new RegExp(`^\\s*(?:export\\s+)?${name}(?![\\w.-])`)
-  return env.text
-    .split(/\r\n?|\n/)
-    .filter((line) => begins.test(line))
-    .some((line) => env.parse(line)[name]?.trim() !== '')
+  const lines = env.text.split(/\r\n?|\n/)
+  return lines.findIndex((line) => begins.test(line) && env.parse(line)[name]?.trim() !== '') + 1
 }
 
 /** The text to add to a file for some settings, once it is sure that it can be added. */
 function planned(env, settings) {
   const names = Object.keys(settings)
-  if (names.length === 0) return { env, names, addition: '' }
+  if (names.length === 0) return { env, names, settings, addition: '' }
   const refuse = (why) => {
     throw new Error(`${env.label} ${why}. No file was changed. It still needs: ${names.join(', ')}.`)
   }
 
   if (env.text.includes('\0')) refuse('is not UTF-8 text, so its settings are not read. Save it as UTF-8 and run this again')
-  const unread = names.filter((name) => hasUnreadLine(env, name))
+  const unread = names.filter((name) => unreadLine(env, name))
   if (unread.length > 0) {
-    refuse(`has a line for ${unread.join(', ')} that is not what is read for it. Leave one line, NAME=value, and run this again`)
+    const where = unread.map((name) => `${name} (line ${unreadLine(env, name)})`).join(', ')
+    refuse(`has a line for ${where} that is not what is read for it. Leave one line, NAME=value, and run this again`)
   }
 
   const eol = env.text.includes('\r\n') ? '\r\n' : '\n'
@@ -86,11 +108,23 @@ function planned(env, settings) {
   const wrong = Object.entries({ ...before, ...settings }).some(([name, value]) => after[name] !== value)
   if (wrong) refuse('cannot be added to (is a quote left open?). Close it and run this again')
 
-  if (env.exists && !isWritable(env.file)) {
-    const mode = (statSync(env.file).mode & 0o777).toString(8)
-    refuse(`cannot be written (mode ${mode}). Make it writable (chmod u+w) and run this again`)
+  if (!env.exists && isLink(env.file)) refuse('is a link to a file that is not there. Make that file, or remove the link, and run this again')
+  const folder = path.dirname(env.file)
+  if (!existsSync(folder)) refuse('cannot be made: its folder is not there')
+  const target = env.exists ? env.file : folder
+  if (!isWritable(target)) {
+    const mode = (statSync(target).mode & 0o777).toString(8)
+    refuse(`cannot be ${env.exists ? '' : 'made: its folder cannot be '}written (mode ${mode}). Make it writable (chmod u+w) and run this again`)
   }
-  return { env, names, addition }
+  return { env, names, settings, addition }
+}
+
+function isLink(file) {
+  try {
+    return lstatSync(file).isSymbolicLink()
+  } catch {
+    return false
+  }
 }
 
 function isWritable(file) {
@@ -121,7 +155,7 @@ function makePrivate(env) {
 }
 
 /** Write what was planned, into a file that only its owner reads before the key is in it. */
-function add({ env, names, addition }) {
+function add({ env, names, settings, addition }) {
   if (env.exists) makePrivate(env)
   if (names.length === 0) {
     console.log(`${env.label} has every setting local mode needs; nothing added.`)
@@ -131,6 +165,12 @@ function add({ env, names, addition }) {
   } else {
     writeFileSync(env.file, addition, { mode: 0o600, flag: 'wx' })
     console.log(yellow(`Created ${env.label} with ${names.join(', ')}.`))
+  }
+
+  const overridden = names.filter((name) => env.base(name) && env.base(name) !== settings[name])
+  if (overridden.length > 0) {
+    const weaker = env.label.replace(/\.local$/, '')
+    console.log(yellow(`Note: ${weaker} has another value for ${overridden.join(', ')}. The one in ${env.label} is now used instead.`))
   }
 }
 
@@ -146,12 +186,15 @@ function main(root) {
   const missing = (env, settings) =>
     Object.fromEntries(Object.entries(settings).filter(([name]) => !env.value(name)))
 
+  // A .env.local someone made beside a working cloud setup in .env: that stays
+  // in charge. Otherwise only .env.local counts for the mode, since a .env
+  // copied from the example says false, and this script runs local mode.
+  const keepsCloud = backend.exists && !backend.own('LOCAL_EXECUTION_ENABLED') && isCloudSetup(backend)
+
   const plans = [
     planned(backend, {
-      // Only .env.local counts here: a .env copied from the example says false,
-      // and this script runs local mode.
-      ...(backend.own('LOCAL_EXECUTION_ENABLED') ? {} : { LOCAL_EXECUTION_ENABLED: 'true' }),
-      ...missing(backend, { LOCAL_DATA_DIR: './data', ADMIN_API_KEY: key }),
+      ...(backend.own('LOCAL_EXECUTION_ENABLED') || keepsCloud ? {} : { LOCAL_EXECUTION_ENABLED: 'true' }),
+      ...missing(backend, { ...(keepsCloud ? {} : { LOCAL_DATA_DIR: './data' }), ADMIN_API_KEY: key }),
     }),
     // A relative API address, so a browser elsewhere on a tailnet goes through Vite's proxy.
     planned(
@@ -161,11 +204,11 @@ function main(root) {
   ]
   plans.forEach(add)
 
-  const mode = backend.own('LOCAL_EXECUTION_ENABLED').toLowerCase()
-  if (mode && !['true', '1', 'yes'].includes(mode)) {
-    console.log(
-      yellow('Note: timeline/.env.local turns local mode off (LOCAL_EXECUTION_ENABLED), so the backend needs Neo4j and Redis.')
-    )
+  const mode = backend.own('LOCAL_EXECUTION_ENABLED')
+  if (keepsCloud || (mode && !isTrue(mode))) {
+    const by = keepsCloud ? 'timeline/.env' : backend.label
+    console.log(yellow(`Note: ${by} turns local mode off (LOCAL_EXECUTION_ENABLED), so the backend needs Neo4j and Redis.`))
+    if (keepsCloud) console.log(yellow('  To use local mode instead, put LOCAL_EXECUTION_ENABLED=true in timeline/.env.local.'))
   }
 
   if (!sent && !isAppKey(key)) {
