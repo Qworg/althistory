@@ -116,6 +116,9 @@ between stops it (`MERGE_STALE`). To merge exactly what an earlier `--dry-run`
 showed, give the `targetVersion` and `sourceVersion` it reported as
 `--expected-target-version` and `--expected-source-version`.
 
+A running app gives a merge a minute (`MERGE_TIMEOUT_MS` on the server); past
+it the command fails with the code `REQUEST_TIMEOUT`, and nothing was merged.
+
 Two graphs with no version in common are refused (`MERGE_UNRELATED`) unless
 `--allow-unrelated` is given: everything in the source is then added, and every
 record that differs is a conflict. A history with versions missing is refused
@@ -279,7 +282,9 @@ Because a run writes as it goes, a person with the app open sees the graph fill
 in.
 
 - **Ctrl-C** cancels the job: it stops before its next write, and what it had
-  written stays in the graph (the error says how much). A second Ctrl-C quits.
+  written stays in the graph (the error says how much); a branch that is still
+  copying its source is removed. The CLI waits up to 10 seconds for the run to
+  stop, to say what it left. A second Ctrl-C quits.
   A run that outlives 30 minutes (`ALTHISTORY_GENERATION_TIMEOUT_MS` changes
   it) is cancelled the same way.
 - **The key** needs the `generate` permission (or `write:graphs`,

@@ -131,6 +131,9 @@ export const useCausalPathExploration = (initialOptions?: Partial<PathExploratio
       // Highlight the first path if available
       if (pathsWithMetrics.length > 0 && pathsWithMetrics[0]) {
         highlightPath(pathsWithMetrics[0])
+      } else {
+        // Nothing leads on from this event: the last one's path goes.
+        setCurrentHighlight(null)
       }
 
     } catch (err) {

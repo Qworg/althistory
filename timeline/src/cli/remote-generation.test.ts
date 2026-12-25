@@ -63,6 +63,8 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
   let script: Scripted[];
   let polls: number;
   let cancelled: boolean;
+  /** How many reads after a cancel still find the run stopping. */
+  let stopping: number;
   let startStatus: number;
 
   const slept: number[] = [];
@@ -74,6 +76,7 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     script = [];
     polls = 0;
     cancelled = false;
+    stopping = 0;
     startStatus = 202;
     slept.length = 0;
     const app: Express = express();
@@ -110,6 +113,12 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
     });
     app.get('/api/generate/jobs/:id', (_req, res) => {
       polls += 1;
+      if (cancelled && stopping > 0) {
+        stopping -= 1;
+        const state = { status: 'cancelled' as const, progress: 40, phase: 'events', message: 'Cancelled' };
+        res.json({ ...view(state), unwinding: true });
+        return;
+      }
       const state = cancelled
         ? {
             status: 'cancelled' as const,
@@ -248,6 +257,17 @@ describe('RemoteEngine generation against a stand-in daemon', () => {
       code: 'GENERATION_CANCELLED',
     });
     expect(requests.filter((request) => request.path.endsWith('/cancel'))).toHaveLength(1);
+  });
+
+  it('reads on until a cancelled run has stopped, so that what it says stays is all of it', async () => {
+    script = [{ status: 'running', progress: 10, phase: 'events', message: 'x' }];
+    stopping = 3;
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      engineWith().generateTimeline({ premise: 'p', divergencePoint: 'd' }, { signal: controller.signal })
+    ).rejects.toMatchObject({ message: expect.stringContaining('2 events, 1 arc and 0 links stay in graph g-new') });
+    expect(stopping).toBe(0);
   });
 
   it('cancels a job that outlives its time limit, and says so', async () => {

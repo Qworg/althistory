@@ -6,6 +6,7 @@ import * as path from 'path';
 import * as v8 from 'v8';
 import * as vm from 'vm';
 import { openPack, readPackEnvelope, treeOfPack } from './treeStorage';
+import type { UnreadableRecord } from '../models/Graph';
 import { VersionRepository } from './VersionRepository';
 
 /**
@@ -73,6 +74,23 @@ describe('VersionRepository pack lookups', () => {
     readFile.mockClear();
     expect(await repository.getObject('g1', 'f'.repeat(64))).toBeNull();
     expect(packReads(readFile)).toBe(0);
+  });
+
+  it('reads each pack once for a whole version that only packs hold (#171)', async () => {
+    const objects = path.join(dir, 'graphs', 'g1', 'objects');
+    const { tree } = (await repository.getHeadTree('g1'))!;
+    for (const hash of Object.values(tree.events)) await fs.promises.unlink(path.join(objects, `${hash}.json`));
+    const packs = await fs.promises.readdir(path.join(dir, 'graphs', 'g1', 'packs'));
+
+    const readFile = vi.spyOn(fs.promises, 'readFile');
+    // The newest version is in no pack, so neither is its own event.
+    const unreadable: UnreadableRecord[] = [];
+    const whole = await repository.resolveTree('g1', tree, { unreadable });
+    expect(packReads(readFile)).toBeLessThanOrEqual(packs.length);
+    expect(Object.keys(whole.events).length + unreadable.length).toBe(16);
+    expect(Object.keys(whole.events).length).toBeGreaterThanOrEqual(10);
+    // In the order the tree names them, as they were read one by one.
+    expect(Object.keys(whole.events)).toEqual(Object.keys(tree.events).filter((id) => id in whole.events));
   });
 
   it('reads a long history without opening the trees of any pack', async () => {

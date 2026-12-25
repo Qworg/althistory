@@ -3,11 +3,12 @@
  * a run announces on the live change feed, ownership, and the cost limits.
  */
 
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { loadConfig, initializeDatabaseManager } from '@/utils';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { initializeContainer, cleanupContainer, type Container } from '@/container';
 import type { LLMClient } from '@/services/llm/LLMClient';
 import type { ExtractedEvent } from '@/services/ingestion/types';
@@ -18,6 +19,7 @@ import {
   type GenerationRequest,
 } from './GenerationJobService';
 import { ChangeFeedService, type ChangeRecord } from './ChangeFeedService';
+import { VersionRepository } from '@/repositories/VersionRepository';
 
 const OWNER = { keyId: 'key-owner', name: 'agent-key' };
 const OTHER = { keyId: 'key-other', name: 'other-key' };
@@ -55,7 +57,7 @@ function modelClient(events: ExtractedEvent[], gate?: Promise<void>): LLMClient 
 
 /** Resolves once the job leaves `running`, or fails the test. */
 async function settled(service: GenerationJobService, id: string, keyId = OWNER.keyId): Promise<GenerationJobView> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 25_000;
   for (;;) {
     const job = service.get(id, keyId);
     if (job && job.status !== 'running') return job;
@@ -239,6 +241,25 @@ describe('GenerationJobService', () => {
       expect(expanded.written.events).toBe(2);
     });
 
+    it('says that an expansion waits for another write to the graph, then goes on', async () => {
+      const service = serviceWith();
+      const base = await settled(service, service.start(TIMELINE, OWNER).id);
+      const graphId = base.graphId as string;
+      let finish!: () => void;
+      const other = withGraphWrite(graphId, () => new Promise<void>((resolve) => (finish = resolve)));
+      const { id } = service.start({ kind: 'expand', options: { graphId, eventCount: 2 } }, OWNER);
+      await vi.waitFor(() =>
+        expect(service.get(id, OWNER.keyId)?.message).toBe('Waiting for another change to this graph to finish')
+      );
+      expect(service.get(id, OWNER.keyId)).toMatchObject({ status: 'running', written: { events: 0, arcs: 0 } });
+      finish();
+      await other;
+      const done = await settled(service, id);
+      expect(done.status).toBe('completed');
+      // It says so only while it is true.
+      expect(done.message).toMatch(/^Wrote 2 events/);
+    });
+
     it('fails the job, saying why, when the run cannot go on', async () => {
       const service = serviceWith();
       const empty = await container.graphService.createGraph({ name: 'Empty graph' });
@@ -263,11 +284,15 @@ describe('GenerationJobService', () => {
       const job = service.start(TIMELINE, OWNER);
 
       const cancelled = service.cancel(job.id, OWNER.keyId);
-      expect(cancelled?.status).toBe('cancelled');
+      // What it leaves is not known until the model has answered, and it says so.
+      expect(cancelled).toMatchObject({ status: 'cancelled', unwinding: true });
+      expect(cancelled?.message).not.toContain('nothing was written');
       release();
-      await service.shutdown();
+      await service.idle();
 
-      expect(service.get(job.id, OWNER.keyId)?.status).toBe('cancelled');
+      const ended = service.get(job.id, OWNER.keyId) as GenerationJobView;
+      expect(ended).toMatchObject({ status: 'cancelled', message: 'Cancelled; nothing was written' });
+      expect(ended).not.toHaveProperty('unwinding');
       expect((await container.graphService.listGraphs()).total).toBe(graphsBefore);
     });
 
@@ -331,6 +356,136 @@ describe('GenerationJobService', () => {
       expect(done.message).toContain(`graph ${madeGraph}`);
       const last = [...heard].reverse().find((record) => record.kind === 'generation' && record.graphId === madeGraph);
       expect(last).toMatchObject({ status: 'cancelled', message: done.message });
+    });
+
+    describe('a branch that is still being made', () => {
+      /** Every graph there is, those not shown included. */
+      const allGraphs = async (): Promise<string[]> => {
+        const { graphRepository } = container;
+        const hidden = await graphRepository.findAll({ status: 'copying', limit: 1000 });
+        const shown = await graphRepository.findAll({ limit: 1000 });
+        return [...hidden.graphs, ...shown.graphs].map(({ id }) => id).sort();
+      };
+      const directories = async (): Promise<string[]> => (await fs.readdir(path.join(dataDir, 'graphs'))).sort();
+
+      const branchOf = async (service: GenerationJobService): Promise<GenerationRequest> => {
+        const base = await settled(service, service.start(TIMELINE, OWNER).id);
+        return {
+          kind: 'branch',
+          options: {
+            sourceGraphId: base.graphId as string,
+            divergeAtEventId: base.result?.events[1].id as string,
+            counterfactualPrompt: 'The wall breaks',
+            branchName: 'Wall breaks',
+            eventCount: 3,
+          },
+        };
+      };
+
+      it.each([
+        ['as the copy starts', 0],
+        ['in the first copy', 20],
+        ['in the second copy', 70],
+        ['when everything is copied', 98],
+      ])('is removed by a cancel %s, and nobody ever saw it', async (_when, from) => {
+        const service = serviceWith();
+        const request = await branchOf(service);
+        const [before, files] = [await allGraphs(), await directories()];
+        const { onProgress } = service as unknown as { onProgress: (record: unknown, progress: unknown) => void };
+        let reached = false;
+        let id = '';
+        vi.spyOn(service as unknown as { onProgress: typeof onProgress }, 'onProgress').mockImplementation(
+          (record, progress) => {
+            onProgress.call(service, record, progress);
+            const { phase, message } = progress as { phase: string; message: string };
+            const percent = Number(/\((\d+)%\)/.exec(message)?.[1]);
+            if (!reached && phase === 'copying' && percent >= from) {
+              reached = true;
+              expect(service.cancel(id, OWNER.keyId)).toMatchObject({ status: 'cancelled', unwinding: true });
+            }
+          }
+        );
+        heard.length = 0;
+        id = service.start(request, OWNER).id;
+        await service.idle();
+
+        expect(reached).toBe(true);
+        const done = service.get(id, OWNER.keyId) as GenerationJobView;
+        expect(done).toMatchObject({ status: 'cancelled', message: 'Cancelled; nothing was written' });
+        expect(done).not.toHaveProperty('unwinding');
+        expect(done).not.toHaveProperty('graphId');
+        expect(await allGraphs()).toEqual(before);
+        expect(await directories()).toEqual(files);
+        expect(
+          heard.filter(({ kind, ...rest }) => kind === 'graph' && 'operation' in rest && rest.operation === 'create')
+        ).toEqual([]);
+      });
+
+      it('stops reading a large source part of the way, not at its end', async () => {
+        const service = serviceWith();
+        const request = await branchOf(service);
+        const { sourceGraphId } = (request as Extract<GenerationRequest, { kind: 'branch' }>).options;
+        const added = Array.from({ length: 300 }, (_, i) => ({
+          type: 'event' as const,
+          id: `more-${i}`,
+          data: {
+            id: `more-${i}`,
+            graphId: sourceGraphId,
+            description: `More ${i}`,
+            timestamp: '1300-01-01T00:00:00Z',
+          },
+        }));
+        await container.graphRepository.commitChanges(
+          sourceGraphId,
+          { added, modified: [], deleted: [] },
+          'import',
+          'More'
+        );
+        const before = await allGraphs();
+        const { getObject } = VersionRepository.prototype;
+        let id = '';
+        let readAfter = 0;
+        const read = vi.spyOn(VersionRepository.prototype, 'getObject').mockImplementation(function (
+          this: VersionRepository,
+          ...args
+        ) {
+          const job = service.get(id, OWNER.keyId);
+          if (job?.status === 'cancelled') readAfter++;
+          else if (job?.phase === 'copying') service.cancel(id, OWNER.keyId);
+          return getObject.apply(this, args);
+        });
+        id = service.start(request, OWNER).id;
+        await service.idle();
+        read.mockRestore();
+        expect(service.get(id, OWNER.keyId)).toMatchObject({
+          status: 'cancelled',
+          message: 'Cancelled; nothing was written',
+        });
+        expect(readAfter).toBeLessThan(100);
+        expect(await allGraphs()).toEqual(before);
+      });
+
+      it('is removed when the run fails before it is whole', async () => {
+        const service = serviceWith();
+        const request = await branchOf(service);
+        const before = await allGraphs();
+        const finish = vi.spyOn(container.graphService, 'finishCopy').mockRejectedValueOnce(new Error('disk full'));
+        const failed = await settled(service, service.start(request, OWNER).id);
+        finish.mockRestore();
+        expect(failed).toMatchObject({ status: 'failed', error: 'disk full' });
+        expect(await allGraphs()).toEqual(before);
+      });
+
+      it('is announced once, whole, as a branch', async () => {
+        const service = serviceWith();
+        const request = await branchOf(service);
+        heard.length = 0;
+        const done = await settled(service, service.start(request, OWNER).id);
+        const made = heard.filter((record) => record.kind === 'graph' && record.graphId === done.graphId);
+        expect(made).toHaveLength(1);
+        expect(made[0]).toMatchObject({ operation: 'create', summary: expect.stringContaining('Branched “') });
+        expect((await container.graphService.getGraph(done.graphId as string)).status).toBe('active');
+      });
     });
 
     it('reports what the graph holds when the cancel came after the last write', async () => {
@@ -434,9 +589,12 @@ describe('GenerationJobService', () => {
       // Cancelling marks the job cancelled, but its model call is still in
       // flight and still spending the key, so it keeps its slot: otherwise
       // start-cancel-start would run past every limit.
+      expect(() => service.start(TIMELINE, OWNER)).toThrow('wait for one to finish or cancel it');
       service.cancel(a.id, OWNER.keyId);
       expect(service.get(a.id, OWNER.keyId)?.status).toBe('cancelled');
       expect(() => service.start(TIMELINE, OWNER)).toThrow(GenerationLimitError);
+      // And it says why.
+      expect(() => service.start(TIMELINE, OWNER)).toThrow('1 of them cancelled and still stopping');
       release();
       await service.idle();
       expect(() => service.start(TIMELINE, OWNER)).not.toThrow();
@@ -519,6 +677,7 @@ describe('GenerationJobService', () => {
         expect(error).toBeInstanceOf(GenerationLimitError);
         // The first start leaves the window 50 minutes from now.
         expect((error as GenerationLimitError).retryAfterSeconds).toBe(50 * 60);
+        expect((error as GenerationLimitError).message).toContain('try again in 50 minutes');
       }
       // Another key is not charged for it.
       expect(() => service.start({ ...TIMELINE, options: { ...TIMELINE.options, dryRun: true } }, OTHER)).not.toThrow();

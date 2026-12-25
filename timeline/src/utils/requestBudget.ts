@@ -129,6 +129,11 @@ export class RequestBudget {
     this.committed = true;
   }
 
+  /** Stop the work at its next checkpoint, committed or not: only for work that is then removed whole. */
+  cancel(): void {
+    this.controller.abort(new RequestCancelledError('Cancelled'));
+  }
+
   /** Run out the budget now, as the timer would. For tests, so a timeout lands at an exact point. */
   expireNow(): void {
     this.expire();
@@ -187,6 +192,27 @@ export function detachedFromRequest<T>(fn: () => T): T {
     ),
     fn
   );
+}
+
+/**
+ * As `detachedFromRequest`, for work that `signal` stops: every checkpoint in
+ * it throws from then on, those after a commit too, so whatever it wrote may be
+ * half done. The caller removes all of it, outside this budget.
+ */
+export async function detachedUntil<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  const budget = new RequestBudget(
+    0,
+    () => undefined,
+    () => true
+  );
+  const stop = (): void => budget.cancel();
+  if (signal?.aborted) stop();
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    return await storage.run(budget, fn);
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
 }
 
 /** Whether `error`, or anything it wraps, is the cancellation of a timed-out request. */

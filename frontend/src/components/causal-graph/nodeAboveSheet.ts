@@ -25,24 +25,34 @@ function bandAboveSheet(canvas: HTMLElement, canvasTop: number): { from: number;
   return { from, to: Math.min(canvas.clientHeight || Infinity, sheet.getBoundingClientRect().top - canvasTop) }
 }
 
-/** How wide the canvas is up to a tool's panel lying over its right side, where that panel covers the middle; its whole width otherwise. */
-function widthBesidePanel(canvas: HTMLElement): number {
-  const width = canvas.clientWidth
-  const panel = canvas.parentElement?.querySelector('[data-tool-panel]')
-  if (!panel || getComputedStyle(panel).position !== 'absolute') return width
-  const free = panel.getBoundingClientRect().left - canvas.getBoundingClientRect().left
-  return free > NODE_ROOM_PX && free < width / 2 + NODE_ROOM_PX ? free : width
+/** The pixels of the canvas that something lies over, from each of its edges. */
+export interface Covered {
+  top?: number
+  right: number
+  bottom: number
 }
 
-/** The pan that puts a node, at a zoom, in the middle of what a sheet or a tool's panel leaves; null where the middle of the canvas will do. */
-export function panIntoView(cy: Core, at: { x: number; y: number }, zoom: number): { x: number; y: number } | null {
-  const canvas = cy.container?.()
-  if (!canvas) return null
-  const sheet = bandAboveSheet(canvas, canvas.getBoundingClientRect().top)
-  const band = sheet && sheet.to > sheet.from ? sheet : { from: 0, to: canvas.clientHeight }
-  const width = widthBesidePanel(canvas)
-  if (band !== sheet && width === canvas.clientWidth) return null
-  return { x: width / 2 - at.x * zoom, y: (band.from + band.to) / 2 - at.y * zoom }
+/**
+ * What lies over the canvas: a tool's panel beside its right edge, or, on a
+ * phone, the sheet of the tool or of the inspector (and the row of tools over
+ * the top, as little is left then). A path is fitted into the rest.
+ */
+export function coveredOnCanvas(canvas: HTMLElement | null): Covered {
+  if (!canvas) return { right: 0, bottom: 0 }
+  const box = canvas.getBoundingClientRect()
+  const panel = canvas.parentElement?.querySelector('[data-tool-panel]') ?? null
+  const isSheet = (element: Element | null) => element !== null && getComputedStyle(element).position === 'fixed'
+  const sheets = [panel, document.querySelector(`[${SHEET_ATTRIBUTE}]`)].filter(isSheet) as Element[]
+  if (sheets.length > 0) {
+    const tools = canvas.parentElement?.querySelector('[data-graph-tools]')
+    return {
+      top: tools ? Math.max(0, tools.getBoundingClientRect().bottom - box.top) : 0,
+      right: 0,
+      bottom: Math.max(0, box.bottom - Math.min(...sheets.map((sheet) => sheet.getBoundingClientRect().top))),
+    }
+  }
+  const beside = panel?.getBoundingClientRect()
+  return { right: beside && beside.width > 0 ? Math.max(0, box.right - beside.left) : 0, bottom: 0 }
 }
 
 /**

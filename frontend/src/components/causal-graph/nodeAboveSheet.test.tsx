@@ -2,7 +2,8 @@ import { useRef } from 'react'
 import { render } from '@testing-library/react'
 import type { Core } from 'cytoscape'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { panIntoView, shiftIntoBand, useNodeAboveSheet } from './nodeAboveSheet'
+import { fitBeside } from './causalGraphPresentation'
+import { coveredOnCanvas, shiftIntoBand, useNodeAboveSheet } from './nodeAboveSheet'
 
 const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 390, width: 390 }) as DOMRect
 
@@ -56,33 +57,32 @@ describe('the selected node and the sheet over the page (#182)', () => {
     expect(scrollBy).not.toHaveBeenCalled()
   })
 
-  it('centres a path’s step in what the sheet leaves, or in the canvas without one', () => {
+  it('leaves the sheet and the tools over the canvas out of what a path is fitted into', () => {
     const { container, unmount } = render(<Page cy={cy} sheet="fixed" eventId="a" />)
-    const canvas = container.querySelector('[data-graph-tools]')!.nextElementSibling
-    const drawn = { ...cy, container: () => canvas } as unknown as Core
-    // Here the page is not scrolled: the tools end 106 px down the canvas, the sheet starts at 134.
-    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toEqual({ x: 163 - 200, y: 120 - 100 })
+    const canvas = container.querySelector('[data-graph-tools]')!.nextElementSibling as HTMLElement
+    // The canvas is at 300–800, the tools end at 406 and the sheet starts at 434.
+    const covered = coveredOnCanvas(canvas)
+    expect(covered).toEqual({ top: 106, right: 0, bottom: 366 })
+    // A lone event goes in the middle of the 28 px between them.
+    const { zoom, pan } = fitBeside({ x1: 100, y1: 50, x2: 100, y2: 50 }, { width: 326, height: 500 }, covered, 0, 2)
+    expect({ x: 100 * zoom + pan.x, y: 50 * zoom + pan.y }).toEqual({ x: 163, y: 120 })
     unmount()
-    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toBeNull()
+    expect(coveredOnCanvas(canvas)).toEqual({ right: 0, bottom: 0 })
   })
 
-  // At 844 by 390 the open panel lay over the middle, where the followed event was put.
-  it('centres it beside a tool’s panel that lies over the middle, and in the canvas beside a smaller one', () => {
-    const canvas = document.createElement('div')
+  it('leaves out a tool’s panel beside the right edge, and takes the higher of two sheets', () => {
+    const { container } = render(<Page cy={cy} sheet="fixed" eventId="a" />)
+    const canvas = container.querySelector('[data-graph-tools]')!.nextElementSibling as HTMLElement
     const panel = document.createElement('div')
     panel.setAttribute('data-tool-panel', '')
+    canvas.after(panel)
+    panel.style.position = 'fixed'
+    panel.getBoundingClientRect = () => box(420, 368)
+    expect(coveredOnCanvas(canvas).bottom).toBe(380)
+    container.querySelector<HTMLElement>('[data-inspector-sheet]')!.style.position = 'static'
     panel.style.position = 'absolute'
-    document.body.append(document.createElement('div'))
-    document.body.lastElementChild!.append(canvas, panel)
-    Object.defineProperty(canvas, 'clientWidth', { value: 500 })
-    Object.defineProperty(canvas, 'clientHeight', { value: 300 })
-    canvas.getBoundingClientRect = () => ({ ...box(0, 300), left: 30 })
-    const drawn = { container: () => canvas } as unknown as Core
-    panel.getBoundingClientRect = () => ({ ...box(60, 200), left: 190 })
-    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toEqual({ x: 80 - 200, y: 150 - 100 })
-    panel.getBoundingClientRect = () => ({ ...box(60, 200), left: 430 })
-    expect(panIntoView(drawn, { x: 100, y: 50 }, 2)).toBeNull()
-    canvas.parentElement!.remove()
+    panel.getBoundingClientRect = () => ({ ...box(360, 200), left: 190, width: 184 })
+    expect(coveredOnCanvas(canvas)).toEqual({ right: 200, bottom: 0 })
   })
 
   it('brings a selected link’s middle above the sheet', () => {

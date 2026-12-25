@@ -1,3 +1,5 @@
+import { useEffect, type Ref } from 'react'
+import { focusMainView, focusWasLost } from '@/components/a11y/lostFocus'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { openToolbarTool, TOOLBAR_NEEDS } from './toolbarTools'
 
@@ -11,6 +13,8 @@ interface EmptyGraphStateProps {
   onClearFilters?: () => void
   /** What the view would show, for the filtered message: "events", "actors". */
   noun?: string
+  /** The filtered message's heading, for a view that puts the focus there. */
+  headingRef?: Ref<HTMLHeadingElement>
 }
 
 /**
@@ -21,14 +25,21 @@ interface EmptyGraphStateProps {
  * first: extracting from a source (with a review before anything is added),
  * then adding an event by hand, then importing an export.
  */
-export function EmptyGraphState({ kind, onClearFilters, noun = 'events' }: EmptyGraphStateProps) {
+export function EmptyGraphState({ kind, onClearFilters, noun = 'events', headingRef }: EmptyGraphStateProps) {
   const extracting = useKeyAccess(...TOOLBAR_NEEDS['ingest-data']!)
   const creating = useKeyAccess(...TOOLBAR_NEEDS['create-event']!)
   const importing = useKeyAccess(...TOOLBAR_NEEDS['import-data']!)
+  // Its button goes with it once there is something to show.
+  useEffect(
+    () => () => {
+      if (focusWasLost()) focusMainView()
+    },
+    []
+  )
   if (kind === 'filtered') {
     return (
       <div className="mx-auto max-w-prose py-12 text-center" data-testid="empty-graph-filtered">
-        <h3 className="font-display text-xl font-semibold text-ink">No {noun} match the filters</h3>
+        <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink">No {noun} match the filters</h3>
         <p className="mt-2 text-sm text-ink-secondary text-pretty">
           The graph has history, but the current search, dates or actors leave nothing to show.
         </p>

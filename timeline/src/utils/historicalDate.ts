@@ -18,11 +18,38 @@ import {
   toInstant,
 } from '@althistory/calendar';
 
+const UNKNOWN_DATE = 'an unknown date';
+
 /** "May 31, 1847", or in a world "Thaw 4, 312 AR". An unparseable value yields "an unknown date". */
 export function formatHistoricalDate(value: Date | string | number, calendar?: WorldCalendarSet): string {
   const date = toInstant(value);
-  if (Number.isNaN(date.getTime())) return 'an unknown date';
+  if (Number.isNaN(date.getTime())) return UNKNOWN_DATE;
   return formatInLocale(date, 'en-US', calendar ?? null);
+}
+
+/** "May 31, 1847", "Mar 15, 44 BC": what `formatHistoricalDate` writes where there is no world. */
+const PLAIN_DATE = /^[A-Z][a-z]{2} \d{1,2}, [\d,]*\d(?: BC)?$/;
+
+/** Whether a text is a date as `formatHistoricalDate` writes it, and no more than that. */
+export function isFormattedDate(text: string, calendar?: WorldCalendarSet): boolean {
+  if (PLAIN_DATE.test(text) || text === UNKNOWN_DATE) return true;
+  if (!calendar) return false;
+  const read = readDateEntry(text, calendar);
+  return read.ok && formatHistoricalDate(read.iso, calendar) === text;
+}
+
+/** Whether a text is a span as `formatHistoricalSpan` writes it, and no more than that. */
+export function isFormattedSpan(text: string, calendar?: WorldCalendarSet): boolean {
+  if (text.startsWith('on ')) return isFormattedDate(text.slice(3), calendar);
+  if (!text.startsWith('from ')) return false;
+  // A world's month can have a " to " in its name: any of them may be the one between the dates.
+  const parts = text.slice(5).split(' to ');
+  return parts.some(
+    (_, i) =>
+      i > 0 &&
+      isFormattedDate(parts.slice(0, i).join(' to '), calendar) &&
+      isFormattedDate(parts.slice(i).join(' to '), calendar)
+  );
 }
 
 /**
@@ -55,7 +82,7 @@ export function formatTypedDate(
 ): string {
   const time = toAxisTime(value);
   const text = formatDateEntry(value, precision, null, edge);
-  if (time === null || text === '') return 'an unknown date';
+  if (time === null || text === '') return UNKNOWN_DATE;
   const back = readDateEntry(text, null, edge);
   return back.ok && back.time === time ? text : `${text} (${value.toISOString()})`;
 }

@@ -65,7 +65,7 @@ const GRAPH_HEADER_PARAMETER = {
 const ERROR_RESPONSES: Record<string, string> = {
   400: 'The request was malformed or failed validation.',
   404: 'The graph, entity or job does not exist.',
-  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
+  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a merge `MERGE_TIMEOUT_MS`, 60 seconds). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
 };
@@ -524,6 +524,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'that is not in conflict takes or declines that change.',
       },
       dryRun: { type: 'boolean', description: 'Report what the merge would do, and write nothing.' },
+      afterWrites: {
+        type: 'boolean',
+        description:
+          'With `dryRun`: answer only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while ' +
+          'they are not). For a merge whose answer was lost: `upToDate` then says whether it was made.',
+      },
       expectedTargetVersion: {
         type: 'integer',
         nullable: true,
@@ -1004,8 +1010,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   InferredPressure: {
     type: 'object',
     properties: {
-      id: { type: 'string' },
-      description: { type: 'string' },
+      id: { type: 'string', description: 'No two pressures of one answer share an id.' },
+      description: {
+        type: 'string',
+        description:
+          'As it was put when kept. The text the detection writes names the time its events span, so it follows the events a kept pressure still rests on.',
+      },
       confidence_score: { type: 'number' },
       pressure_type: {
         type: 'string',
@@ -1022,8 +1032,51 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           end: { type: 'string', format: 'date-time' },
         },
       },
+      affected_arc_ids: { type: 'array', items: { type: 'string' }, description: 'The arcs it acts on.' },
+      status: {
+        type: 'string',
+        enum: ['kept', 'suggested'],
+        description: '`kept`: a record of the graph. `suggested`: found by rule just now, stored nowhere.',
+      },
+      tentative: {
+        type: 'boolean',
+        description: 'Only suggested, or kept with a confidence below 0.5 or with none of its events left.',
+      },
     },
-    required: ['id', 'description', 'confidence_score', 'pressure_type', 'evidence'],
+    required: [
+      'id',
+      'description',
+      'confidence_score',
+      'pressure_type',
+      'evidence',
+      'evidence_event_ids',
+      'affected_arc_ids',
+      'status',
+      'tentative',
+    ],
+  },
+  KeepPressureRequest: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Left out, one made from its type and events: the id the suggestion has.',
+      },
+      description: { type: 'string' },
+      confidence_score: { type: 'number', minimum: 0, maximum: 1 },
+      pressure_type: { type: 'string', enum: ['economic', 'social', 'environmental', 'political'] },
+      evidence_event_ids: { type: 'array', items: { type: 'string' }, minItems: 1 },
+      affected_arc_ids: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['description', 'confidence_score', 'pressure_type', 'evidence_event_ids'],
+  },
+  RestoredPressure: {
+    type: 'object',
+    properties: {
+      pressure: { $ref: '#/components/schemas/InferredPressure' },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['pressure', 'deletedInVersion'],
   },
   ExportRequest: {
     type: 'object',
@@ -1080,13 +1133,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       progress: { type: 'number' },
       progressMessage: { type: 'string' },
+      records: {
+        type: 'object',
+        description: 'While its records are being written: how many of them are.',
+        properties: { done: { type: 'integer' }, total: { type: 'integer' } },
+      },
       cancellable: {
         type: 'boolean',
         description:
           'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
       },
       cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
-      result: { type: 'object' },
+      result: {
+        type: 'object',
+        properties: {
+          warnings: { type: 'array', items: { type: 'object' } },
+          warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+        },
+      },
       error: { type: 'string' },
     },
   },
@@ -1310,6 +1374,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       valid: { type: 'boolean' },
       errors: { type: 'array', items: { type: 'object' } },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
     },
     required: ['valid'],
   },
@@ -1963,6 +2028,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+    },
+  },
+  ImportWarningGroups: {
+    type: 'array',
+    description: 'The same warnings by their code: how many of each there are, and the first five of them.',
+    items: {
+      type: 'object',
+      properties: {
+        code: { type: 'string' },
+        count: { type: 'integer' },
+        first: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['code', 'count', 'first'],
     },
   },
   ImportCounts: {
@@ -2174,6 +2253,84 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       dryRun: { type: 'boolean' },
     },
   },
+  HistoryCheck: {
+    type: 'object',
+    properties: {
+      graphId: { type: 'string' },
+      checked: {
+        type: 'object',
+        properties: {
+          events: { type: 'integer' },
+          arcs: { type: 'integer' },
+          relationships: { type: 'integer' },
+        },
+      },
+      totals: {
+        type: 'object',
+        description: 'How many findings there are at each level.',
+        properties: { problem: { type: 'integer' }, thin: { type: 'integer' }, idea: { type: 'integer' } },
+      },
+      findings: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string' },
+            level: { type: 'string', enum: ['problem', 'thin', 'idea'] },
+            total: { type: 'integer' },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  message: { type: 'string' },
+                  entities: {
+                    type: 'array',
+                    description:
+                      'The events and arcs it is about. `missing` marks one the graph names but does not hold.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        type: { type: 'string', enum: ['event', 'arc'] },
+                        id: { type: 'string' },
+                        name: { type: 'string', description: "An event's description, or an arc's name." },
+                        timestamp: { type: 'string' },
+                        metadata: { type: 'object' },
+                        start_time: { type: 'string' },
+                        end_time: { type: 'string' },
+                        missing: { type: 'boolean' },
+                      },
+                      required: ['type', 'id'],
+                    },
+                  },
+                  start: { type: 'string' },
+                  end: { type: 'string' },
+                  count: { type: 'integer' },
+                  details: { type: 'object' },
+                },
+                required: ['message', 'entities'],
+              },
+            },
+          },
+          required: ['kind', 'level', 'total', 'items'],
+        },
+      },
+      notJudged: {
+        type: 'array',
+        description: 'The checks there was too little to make: that they found nothing says nothing.',
+        items: {
+          type: 'object',
+          properties: {
+            kind: { type: 'string', enum: ['long_gap', 'arc_uneven'] },
+            message: { type: 'string' },
+            count: { type: 'integer', description: 'How many arcs, for `arc_uneven`.' },
+          },
+          required: ['kind', 'message'],
+        },
+      },
+    },
+    required: ['graphId', 'checked', 'totals', 'findings', 'notJudged'],
+  },
   GenerationJob: {
     type: 'object',
     properties: {
@@ -2181,10 +2338,19 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       kind: { type: 'string', enum: ['timeline', 'branch', 'expand'] },
       status: { type: 'string', enum: ['running', 'completed', 'failed', 'cancelled'] },
       progress: { type: 'integer', description: '0 to 100.' },
-      phase: { type: 'string', description: 'planning, drafting, graph, arcs, events, links or done.' },
+      phase: {
+        type: 'string',
+        description: 'planning, drafting, copying (a branch), graph, arcs, events, links or done.',
+      },
       message: { type: 'string' },
+      unwinding: {
+        type: 'boolean',
+        enum: [true],
+        description:
+          'Only on a cancelled job whose run has not stopped yet: `written`, `graphId` and `message` are final once it is gone, and it counts toward the limits until then.',
+      },
       dryRun: { type: 'boolean' },
-      graphId: { type: 'string', description: 'The graph being written, once it exists.' },
+      graphId: { type: 'string', description: 'The graph being written, once it can be opened.' },
       source: {
         type: 'string',
         enum: ['model', 'template'],

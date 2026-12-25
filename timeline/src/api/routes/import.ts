@@ -30,6 +30,7 @@ import {
   MAX_IMPORT_SIZE_BYTES,
 } from '../../services/ImportService';
 import type { HeadReplacedHook } from '../../services/LiveStoreSyncService';
+import { withWarningGroups } from '../../services/importWarnings';
 import { AlthistoryExport } from '../../services/ExportService';
 import { GraphBeingCopiedError, ValidationError } from '../../utils/errors';
 import { createLogger } from '../../utils/logger';
@@ -846,7 +847,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
           conflictResolution,
         });
 
-        res.json({ valid, errors, warnings, summary });
+        res.json(withWarningGroups({ valid, errors, warnings, summary }));
       } catch (error) {
         next(error);
       }
@@ -903,7 +904,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
           manualResolutions: manualResolutionsOf(req.body.manualResolutions),
         });
 
-        res.json(preview);
+        res.json(withWarningGroups(preview));
       } catch (error) {
         next(error);
       }
@@ -1032,7 +1033,7 @@ export function createImportRouter(config: ImportRouterConfig): Router {
 
           // FIX B#49: Add async: false for consistent response shape
           const rebuild = result.success ? liveStore?.takeReport?.(targetGraphId) : undefined;
-          const response = { ...result, ...(rebuild ? { rebuild } : {}), async: false };
+          const response = { ...withWarningGroups(result), ...(rebuild ? { rebuild } : {}), async: false };
 
           if (result.success) {
             res.status(201).json(response);

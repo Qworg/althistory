@@ -8,7 +8,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { motionMs } from '@/utils/motion'
 import { useAnnounceSettled } from '@/components/a11y/announcer'
 import { useTouchScreen } from '@/hooks/useMediaQuery'
-import { useNodeAboveSheet } from './nodeAboveSheet'
+import { coveredOnCanvas, useNodeAboveSheet } from './nodeAboveSheet'
 import { useKeyHint } from '@/hooks/useSingleKeyShortcuts'
 import {
   toCytoscapeLayoutOptions,
@@ -35,7 +35,9 @@ import { formatEventDate } from '@/utils/historicalTime'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import {
   eventNodeLabel,
-  eventNodeCanvasLabel,
+  eventNodeLabels,
+  fitBeside,
+  pickFullLabels,
   hoverReadoutPlacement,
   formatActorTarget,
   describeEvent,
@@ -139,6 +141,8 @@ export interface CausalNodeData {
   id: string
   event: Event
   label: string
+  /** The label with more of the event's name, drawn where there is room. */
+  labelFull?: string
   /** 0–1: the node's reach relative to the graph's furthest-reaching event. Drawn as size. */
   weight: number
   /** How many events this one sets in motion (the timeline's reach). */
@@ -661,6 +665,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         const sizing = nodeLabelSizing(zoom)
         cy.batch(() => {
           cy.nodes().style(sizing)
+          cy.nodes().forEach(node => { node.removeClass?.('label-full') })
         })
         // Then hide labels that would overprint a more important one (see
         // pickVisibleLabels). Boxes are read after the sizing above applies.
@@ -686,11 +691,27 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           })
           if (body && Number.isFinite(body.x1)) bodies.push({ id: node.id(), box: { x1: body.x1, y1: body.y1, x2: body.x2, y2: body.y2 } })
         })
-        const visible = pickVisibleLabels(boxes, 3 / (zoom > 0 ? zoom : 1), bodies)
+        const gap = 3 / (zoom > 0 ? zoom : 1)
+        const visible = pickVisibleLabels(boxes, gap, bodies)
+        // The rest of a name goes on further lines, as wide as the ones it has.
+        const fontPx = Number.parseFloat(sizing['font-size'])
+        const lineChars = Number.parseFloat(sizing['text-max-width']) / (fontPx * 0.56)
+        const lines = (text: unknown) => String(text ?? '').split('\n').reduce((n, line) => n + Math.ceil(line.length / (lineChars * 0.85)), 0)
+        const full = pickFullLabels(
+          boxes.flatMap(box => {
+            if (!visible.has(box.id)) return []
+            const data = cy.getElementById(box.id).data() as CausalNodeData
+            const more = data.labelFull !== undefined && data.labelFull !== data.label
+            return [{ ...box, extraHeight: more ? Math.max(1, lines(data.labelFull) - lines(data.label)) * fontPx * 1.2 : 0 }]
+          }),
+          gap,
+          bodies
+        )
         cy.batch(() => {
           measured.forEach(node => {
             if (visible.has(node.id())) node.removeClass('label-culled')
             else node.addClass('label-culled')
+            if (full.has(node.id())) node.addClass('label-full')
           })
         })
       }
@@ -700,7 +721,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         run()
       }
     }
-    cy.on('zoom', scheduleLabelSizing)
+    // 'ripple': applyRipple changed which events are traced, and so whose label goes first
+    cy.on('zoom ripple', scheduleLabelSizing)
     cy.on('add', 'node', scheduleLabelSizing)
     // Moving a node or changing the selection changes which labels collide
     cy.on('dragfree select unselect', 'node', scheduleLabelSizing)
@@ -766,6 +788,11 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         scheduleLabelSizing()
         return
       }
+      // Another layout still moves the events (one run over the empty canvas
+      // ends while the first real one runs): where they are now is neither
+      // their place nor what to frame. That layout's own end does both.
+      layoutEnded(event?.layout)
+      if (runningLayouts.size > 0) return
       // A force layout settles into a round cloud; spread it to the canvas's
       // aspect first, so the fit below fills the canvas rather than its middle.
       const layoutName = (event?.layout as { options?: { name?: string } } | undefined)?.options?.name
@@ -776,8 +803,16 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       // The events' positions, merged into the saved ones (an event filtered
       // off the canvas keeps its own). A full layout is no hand arrangement.
       savePositions(eventPositions(cy.nodes()), false)
-      layoutEnded(event?.layout)
       if (cy.nodes().length === 0) return
+      // A pan to the selected event may still be running, begun when the event
+      // stood where the layout had not yet moved it: it would undo the fit.
+      cy.stop?.(true)
+      // Over the selected event's sheet, on a phone: half of it would be behind.
+      const over = coveredOnCanvas(containerRef.current)
+      if (over.bottom > 0 && cy.height() - over.bottom - (over.top ?? 0) >= MIN_FIT_ROOM_PX) {
+        cy.viewport(fitBeside(cy.nodes().boundingBox(), { width: cy.width(), height: cy.height() }, over, FIT_PADDING))
+        return
+      }
       cy.fit(undefined, FIT_PADDING)
     })
 
@@ -805,10 +840,12 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }))
     )
     const maxReach = Math.max(0, ...reach.values())
+    const labels = eventNodeLabels(events, calendar)
     const nodes: CausalNodeData[] = events.map(event => ({
       id: event.id,
       event,
-      label: eventNodeCanvasLabel(event, calendar),
+      label: labels.get(event.id)?.label ?? '',
+      labelFull: labels.get(event.id)?.full ?? '',
       reach: reach.get(event.id) ?? 0,
       weight: maxReach > 0 ? Math.pow((reach.get(event.id) ?? 0) / maxReach, 0.75) : 0.5,
       isSelected: selectedEventsRef.current.includes(event.id),
@@ -897,7 +934,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         relationship,
         relationshipType: relationship.relationship_type,
         weight: relationship.weight,
-        label: `W: ${relationship.weight.toFixed(2)} | C: ${relationship.confidence.toFixed(2)}`,
+        label: `weight ${relationship.weight.toFixed(2)} · confidence ${relationship.confidence.toFixed(2)}`,
         isSelected: false,
         isHighlighted: false,
         isCrossGraph: isCross,
@@ -1161,6 +1198,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         element.addClass(keep.has(element.id()) ? 'ripple' : 'ripple-faded')
       })
     })
+    cy.emit?.('ripple')
   }, [isInitialized])
 
 
@@ -1176,24 +1214,6 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       ? { cause: second, effect: first }
       : { cause: first, effect: second }
   }, [selectedEvents, events])
-
-  // Draw Link: the single way to make a link. With two events selected it
-  // opens the relationship form for that pair; otherwise it toggles the
-  // click-the-cause-then-the-effect mode.
-  const toggleLinkCreationMode = useCallback(() => {
-    if (readOnly || !linking.allowed) return
-    // Entering (or leaving) link mode re-renders; ignore a background tap emitted
-    // in this same task so it cannot immediately cancel the mode just entered.
-    armBackgroundTapGuard()
-    if (!isCreatingLink && selectedPair) {
-      if (checkLinkCandidate(selectedPair.cause, selectedPair.effect)) {
-        setPendingLink(selectedPair)
-      }
-      return
-    }
-    setIsCreatingLink(prev => !prev)
-    setLinkCreationSource(null)
-  }, [readOnly, linking.allowed, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate])
 
   // Cancel link creation
   const cancelLinkCreation = useCallback(() => {
@@ -1266,14 +1286,38 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     setActiveTool(null)
   }, [activeTool, navigationState.isNavigating, stopExploration])
 
+  // Draw Link: the single way to make a link. With two events selected it
+  // opens the relationship form for that pair; otherwise it toggles the
+  // click-the-cause-then-the-effect mode.
+  const toggleLinkCreationMode = useCallback(() => {
+    if (readOnly || !linking.allowed) return
+    // Entering (or leaving) link mode re-renders; ignore a background tap emitted
+    // in this same task so it cannot immediately cancel the mode just entered.
+    armBackgroundTapGuard()
+    if (!isCreatingLink && selectedPair) {
+      if (checkLinkCandidate(selectedPair.cause, selectedPair.effect)) {
+        setPendingLink(selectedPair)
+      }
+      return
+    }
+    // The events to click must be in sight: an open tool's panel lies over them.
+    if (!isCreatingLink) {
+      closeTool()
+    }
+    setIsCreatingLink(prev => !prev)
+    setLinkCreationSource(null)
+  }, [readOnly, linking.allowed, armBackgroundTapGuard, isCreatingLink, selectedPair, checkLinkCandidate, closeTool])
+
   const toggleTool = useCallback((tool: 'paths' | 'suggestions') => {
     if (activeTool === tool) {
       closeTool()
       return
     }
     if (!toolTargetEventId) return
-    // Opening one tool closes the other.
+    // Opening one tool closes the other, and stops a link being drawn.
     if (activeTool === 'paths') stopExploration()
+    setIsCreatingLink(false)
+    setLinkCreationSource(null)
     setActiveTool(tool)
     setFocusToolPanel(true)
   }, [activeTool, closeTool, toolTargetEventId, stopExploration])
@@ -1288,6 +1332,8 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
   useEffect(() => {
     if (!activeTool) return
     if (!toolTargetEventId) {
+      // Its path goes with it, and the view goes back
+      if (activeTool === 'paths') stopExploration()
       setActiveTool(null)
       return
     }
@@ -1298,7 +1344,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
     }
     // The chain depth is read by startExploration: a new depth explores again.
     // Another graph (a branch has the same event ids) runs it again for that graph.
-  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId])
+  }, [activeTool, toolTargetEventId, chainDepth, activeGraphId, stopExploration])
 
   // Handle keyboard shortcuts
   const handleKeyDown = useCallback((event: KeyboardEvent) => {
@@ -1617,6 +1663,9 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
 
   const touch = useTouchScreen()
   const keyHint = useKeyHint()
+  // Measured when a path is fitted.
+  const covered = useCallback(() => coveredOnCanvas(containerRef.current), [])
+
   const nodeTooltipId = useId()
   const keysHintId = useId()
 
@@ -1665,6 +1714,20 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       }
     }
   }, [events, selectedEvents, setSelectedEvents, onNodeClick, navigationState.isNavigating])
+
+  // The pointer can leave the canvas (for a panel, the sidebar) without
+  // leaving the node or link it was on, as Cytoscape sees it: what the hover
+  // showed goes all the same.
+  const clearHover = useCallback(() => {
+    cyRef.current?.elements('.highlighted').removeClass('highlighted show-label')
+    setHoveredNode(null)
+    setNodeTooltipPosition(null)
+    setHoveredRelationship(null)
+    setTooltipPosition(null)
+    setHoveredSuggestion(null)
+    onNodeHover?.(null)
+    onEdgeHover?.(null)
+  }, [onNodeHover, onEdgeHover])
 
   // The canvas's size, for placing the hover readout (see hoverReadoutPlacement).
   const canvasSize = () => ({
@@ -1768,6 +1831,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal relationships`}
           aria-describedby={hoveredNode ? `${keysHintId} ${nodeTooltipId}` : keysHintId}
           onKeyDown={handleGraphKeyDown}
+          onMouseLeave={clearHover}
           className={`w-full ${canvasClassName} bg-canvas rounded-lg border border-line focus:outline-none focus:ring-2 focus:ring-selected`}
           style={{ minHeight: `${canvasMinHeight}px` }}
         />
@@ -1790,6 +1854,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             currentStepIndex={navigationState.currentStepIndex}
             showCumulativeStrength={true}
             animationDuration={500}
+            covered={covered}
           />
         )}
 
@@ -1891,7 +1956,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
         {/* Path Navigation panel (Explore Paths). On a phone it is a sheet over
             the inspector's, so its steps and the graph are both in view. */}
         {enablePathExploration && showNavigationControls && activeTool === 'paths' && (
-          <div ref={toolPanelRef} data-tool-panel role="group" aria-label="Causal paths" tabIndex={0} className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-96 overflow-y-auto space-y-2 sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
+          <div ref={toolPanelRef} data-tool-panel role="group" aria-label="Causal paths" tabIndex={0} className="absolute top-14 [@media(pointer:coarse)]:top-16 right-4 z-20 w-80 max-w-[calc(100%-2rem)] max-h-[calc(100%-6rem)] overflow-y-auto space-y-2 sheet:fixed sheet:inset-x-0 sheet:!top-auto sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-[31] sheet:w-auto sheet:max-w-none sheet:max-h-[42dvh] sheet:rounded-t-lg sheet:border sheet:border-line sheet:bg-card sheet:p-2 sheet:shadow-xl">
             {/* Mounted while the paths load, so the choice keeps its focus. */}
             <div className="bg-card border border-line rounded-lg shadow-lg px-3 py-2 flex items-center justify-between gap-3 text-sm">
               <label htmlFor={chainDepthId} className="text-ink-secondary">
@@ -2199,6 +2264,9 @@ function relationshipOf(edge: EdgeSingular): CausalRelationship | null {
 
 /** More events new to a graph than this, none of them placed by hand, and it is laid out afresh. */
 const FEW_NEW_EVENTS = 3
+
+/** The least height (px) worth fitting a graph into, over a sheet: under it, the whole canvas is used. */
+const MIN_FIT_ROOM_PX = 160
 
 /** A graph's saved arrangement, as the canvas reads it. */
 interface SavedArrangement {

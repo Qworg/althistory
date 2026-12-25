@@ -85,6 +85,10 @@ export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmit
             Please enter a valid Wikipedia article URL (e.g. https://en.wikipedia.org/wiki/...)
           </p>
         )}
+        <p className="mt-1 text-xs text-ink-muted">
+          Only Wikipedia articles: the server does not open other addresses. For another page, copy its text into the
+          Text tab, or run <code className="font-mono-code">althistory --direct ingest url</code> with the app stopped.
+        </p>
       </div>
 
       <div className="rounded-md border border-line p-3">

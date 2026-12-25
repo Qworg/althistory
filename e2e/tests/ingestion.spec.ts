@@ -49,7 +49,7 @@ test.describe('ingestion wizard', () => {
     // payload must carry the selection.
     await dialog.getByLabel('Select event evt-2').check()
     await expect(dialog.getByRole('heading', { name: 'Events (2/2 selected)' })).toBeVisible()
-    await dialog.getByRole('button', { name: /^(Add 3 to |Import selected \(3\))/ }).click()
+    await dialog.getByRole('button', { name: /^(Add|Import selected) \(?2 events and 1 arc/ }).click()
     await expect(dialog.getByRole('heading', { name: 'Import complete' })).toBeVisible()
     await expect(
       dialog.getByText('Imported 2 events, 1 arcs and 0 relationships.'),

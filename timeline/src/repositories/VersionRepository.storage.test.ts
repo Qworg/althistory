@@ -398,6 +398,39 @@ describe('VersionRepository storage', () => {
       180_000
     );
 
+    it('or a cancel between a tree and its version leaves the old head, in the same process too', async () => {
+      const repository = open();
+      await seed(repository);
+      for (let i = 0; i < 5; i++) await edit(repository, `edit ${i}`);
+      const head = await repository.getLatestVersion('g');
+      const files = treeFiles().length;
+      const cancelled = repository.commit(
+        'g',
+        changes({ modified: [event('e9', 'cancelled')], deleted: [{ type: 'event', id: 'e10' }] }),
+        'import',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        {
+          beforeRecord: () => {
+            throw new Error('cancelled');
+          },
+        }
+      );
+      await expect(cancelled).rejects.toThrow('cancelled');
+      // Its tree is on the disk, and nothing names it.
+      expect(treeFiles()).toHaveLength(files + 1);
+      expect(await repository.getLatestVersion('g')).toEqual(head);
+      expect((await repository.readHead('g'))!.data).toEqual(plain.data);
+
+      await edit(repository, 'after the cancel', 'e10');
+      expect(await readAll()).toEqual(new Map());
+      await repository.gc('g');
+      expect(treeFiles()).toHaveLength(files + 1);
+      expect(await readAll()).toEqual(new Map());
+    });
+
     it('at any step of packing loses no version', async () => {
       const setUp = open();
       await seed(setUp, 60);

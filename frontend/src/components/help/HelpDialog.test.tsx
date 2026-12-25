@@ -13,6 +13,7 @@ import { LAYOUT_SHORTCUTS, ACTION_SHORTCUTS } from '@/utils/layoutManagerUtils'
 import { VIEW_SHORTCUT_CONFIGS } from '@/hooks/useViewShortcuts'
 import { answerShellReads } from '@/test/apiStubs'
 import { stubPhone } from '@/test/touchScreen'
+import { READS, setBrowserKey } from '@/test/browserKey'
 
 /** The dialog plus the `?` listener, without the rest of the layout. */
 function HelpHarness() {
@@ -152,6 +153,9 @@ describe('Help & reference', () => {
 
       shortcutsTab.focus()
       fireEvent.keyDown(shortcutsTab, { key: 'ArrowRight' })
+      const pointerTab = screen.getByRole('tab', { name: 'Mouse' })
+      expect(pointerTab).toHaveFocus()
+      fireEvent.keyDown(pointerTab, { key: 'ArrowRight' })
       expect(glossaryTab).toHaveAttribute('aria-selected', 'true')
       expect(glossaryTab).toHaveFocus()
       expect(screen.getByRole('tabpanel', { name: 'Glossary' })).toBeVisible()
@@ -205,6 +209,33 @@ describe('Help & reference', () => {
         expect(screen.getByRole('region', { name: 'Touch' })).toHaveTextContent('Scroll the pageSwipe up or down, also over the timeline')
       } finally {
         vi.unstubAllGlobals()
+      }
+    })
+
+    it('says what the mouse does, and to a key that only reads nothing it may not do', () => {
+      renderWithProviders(<HelpHarness />)
+      act(() => useHelpStore.getState().openHelp('pointer'))
+      const panel = screen.getByRole('tabpanel', { name: 'Mouse' })
+      expect(panel).toHaveTextContent('Add an eventDouble-click an empty place')
+      expect(panel).toHaveTextContent('Make an arcShift+drag across a stretch')
+      expect(panel).toHaveTextContent('Edit, delete, branch from it, and moreRight-click it')
+
+      act(() => setBrowserKey(READS))
+      expect(panel).not.toHaveTextContent('Double-click')
+      expect(panel).toHaveTextContent('Open its menuRight-click it')
+      expect(panel).not.toHaveTextContent('Edit, delete')
+      act(() => setBrowserKey(null))
+    })
+
+    it('names the other ways in: the command line, the API and the MCP server', () => {
+      renderWithProviders(<HelpHarness />)
+      act(() => useHelpStore.getState().openHelp())
+      for (const [name, path] of [
+        ['command line', 'timeline/src/cli/README.md'],
+        ['HTTP API', 'docs/api-integration.md'],
+        ['MCP server for AI agents', 'docs/mcp-agent-guide.md'],
+      ] as const) {
+        expect(screen.getByRole('link', { name })).toHaveAttribute('href', expect.stringContaining(path))
       }
     })
 
@@ -272,9 +303,12 @@ describe('Help & reference', () => {
   })
 
   describe('accessibility', () => {
-    it('has no axe violations on either tab', async () => {
+    it('has no axe violations on any tab', async () => {
       renderWithProviders(<HelpHarness />)
       act(() => useHelpStore.getState().openHelp())
+      expect(await axe(getHelpDialog())).toHaveNoViolations()
+
+      fireEvent.click(screen.getByRole('tab', { name: 'Mouse' }))
       expect(await axe(getHelpDialog())).toHaveNoViolations()
 
       fireEvent.click(screen.getByRole('tab', { name: 'Glossary' }))

@@ -7,7 +7,7 @@
 
 import { storedCalendarSet } from '@althistory/calendar';
 import { bodyInstant } from '../worldDates';
-import { Router, Response, NextFunction, RequestHandler } from 'express';
+import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
 import {
   RequestWithContainer,
   AuthenticatedRequest,
@@ -840,7 +840,12 @@ graphRoutes.get(
         throw new ValidationError('Offset must be a non-negative number', 'offset', offset);
       }
 
-      const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset);
+      const { q = '' } = req.query;
+      if (typeof q !== 'string' || q.length > 200) {
+        throw new ValidationError('q must be text of at most 200 characters', 'q', q);
+      }
+
+      const result = await service.getVersionHistory(req.params.id, parsedLimit, parsedOffset, q);
 
       res.json({
         success: true,
@@ -918,6 +923,19 @@ graphRoutes.post(
   }
 );
 
+/** The `Idempotency-Key` of a request that may be sent again, if it has one. */
+function idempotencyKeyOf(req: Request): string | undefined {
+  const key = req.get('Idempotency-Key');
+  if (key === undefined) return undefined;
+  if (!/^[\x21-\x7e]{8,200}$/.test(key)) {
+    throw new ValidationError(
+      'Idempotency-Key must be 8 to 200 visible characters: a new UUID for each branch',
+      'Idempotency-Key'
+    );
+  }
+  return key;
+}
+
 /**
  * POST /graphs/:id/branch - Create a branch from a graph, or from one of its versions
  */
@@ -931,7 +949,16 @@ graphRoutes.post(
 
       // The service checks the name and description, by type (#86).
       const request: BranchGraphRequest = req.body;
-      const branchGraph = await service.branchGraph(req.params.id, request);
+      const key = idempotencyKeyOf(req);
+      const branchGraph =
+        key === undefined
+          ? await service.branchGraph(req.params.id, request)
+          : await service.branchGraphOnce(
+              req.params.id,
+              request,
+              key,
+              (req as RequestWithContainer & AuthenticatedRequest).apiKey?.id
+            );
 
       res.status(201).json({
         success: true,
@@ -1013,6 +1040,9 @@ graphRoutes.post(
       if (request.dryRun !== undefined && typeof request.dryRun !== 'boolean') {
         throw new ValidationError('dryRun must be a boolean', 'dryRun', request.dryRun);
       }
+      if (request.afterWrites !== undefined && typeof request.afterWrites !== 'boolean') {
+        throw new ValidationError('afterWrites must be a boolean', 'afterWrites', request.afterWrites);
+      }
 
       // The route validates the values as well as the service, because a service
       // that is only safe when its one caller validates is not safe. An invalid
@@ -1029,7 +1059,11 @@ graphRoutes.post(
       }
 
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
-      const result = await service.mergeGraph(req.params.id, request);
+      const result = await service.mergeGraph(
+        req.params.id,
+        request,
+        (req as RequestWithContainer & AuthenticatedRequest).apiKey?.id
+      );
 
       // What the merge found and would do, the same in a preview, a refusal and a result.
       const report = {

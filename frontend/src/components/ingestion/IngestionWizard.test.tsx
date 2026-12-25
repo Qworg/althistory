@@ -641,6 +641,16 @@ describe('IngestionWizard', () => {
     )
     expect(screen.getByRole('alert')).toHaveTextContent(/valid Wikipedia article URL/i)
     expect(screen.getByRole('button', { name: /Extract events/ })).toBeDisabled()
+    // And what to do with another page.
+    expect(screen.getByText(/the server does not open other addresses/)).toHaveTextContent(/copy its text into the Text tab/)
+  })
+
+  it('says on the button what is added, by kind and not as one number', async () => {
+    const user = userEvent.setup()
+    mockedText.mockResolvedValue(makePreview())
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    await extractFromText(user)
+    expect(screen.getByRole('button', { name: 'Import selected (1 event and 1 arc)' })).toBeEnabled()
   })
 
   it('sorts rows in EntityReviewTable when column headers are clicked', async () => {

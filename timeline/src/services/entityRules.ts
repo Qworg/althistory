@@ -33,11 +33,16 @@ export function isScore(value: unknown): value is number {
 /** The longest id a client may give a new entity. */
 export const MAX_ID_LENGTH = 200;
 
+/** The one id that cannot be stored (see {@link suppliedIdProblem}). */
+export const UNSTORABLE_ID = '__proto__';
+
 /**
  * Why an id a client gives a new entity cannot be used, or undefined when it
  * can (or none is given). An id is a segment of the URL its entity is read,
  * edited and deleted at: one that is not text, has space at its ends or a
  * slash in it, or is `.` or `..` would name an entity nothing could reach.
+ * `__proto__` is no key of a plain object, which is how a graph's version holds
+ * its entities: what was stored under it was lost.
  */
 export function suppliedIdProblem(id: unknown): string | undefined {
   if (id === undefined || id === null) return undefined;
@@ -48,6 +53,7 @@ export function suppliedIdProblem(id: unknown): string | undefined {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f/\\]/.test(id) || id === '.' || id === '..')
     return 'id must not contain a slash, a backslash or a control character, or be "." or ".."';
+  if (id === UNSTORABLE_ID) return `id must not be "${UNSTORABLE_ID}"`;
   return undefined;
 }
 

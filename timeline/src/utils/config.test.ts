@@ -15,6 +15,21 @@ describe('Configuration System', () => {
     process.env = originalEnv;
   });
 
+  describe('MERGE_TIMEOUT_MS', () => {
+    it('is a minute unless it is set, and refuses one no merge could finish in', () => {
+      process.env.NODE_ENV = 'test';
+      process.env.LOCAL_EXECUTION_ENABLED = 'true';
+      delete process.env.MERGE_TIMEOUT_MS;
+      expect(loadConfig().performance.mergeTimeoutMs).toBe(60000);
+      process.env.MERGE_TIMEOUT_MS = '180000';
+      expect(loadConfig().performance.mergeTimeoutMs).toBe(180000);
+      for (const wrong of ['5', 'soon']) {
+        process.env.MERGE_TIMEOUT_MS = wrong;
+        expect(() => loadConfig()).toThrow(ConfigurationError);
+      }
+    });
+  });
+
   describe('API_AUTH_REQUIRED (the entity routes)', () => {
     // `/api/events`, `/api/arcs`, `/api/causal`, `/api/temporal` and
     // `/api/inference` used to be mounted without authentication. They now

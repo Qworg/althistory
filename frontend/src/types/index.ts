@@ -86,6 +86,12 @@ export interface InferredPressure {
     start: string
     end: string
   }
+  /** The arcs it acts on. */
+  affected_arc_ids?: string[]
+  /** `kept`: a record of the graph. `suggested` (or left out): found by rule just now, stored nowhere. */
+  status?: 'kept' | 'suggested'
+  /** Only suggested, or kept with little confidence. */
+  tentative?: boolean
   /**
    * The backend does not send these. They are kept optional so an older
    * cached response still typechecks; nothing renders them.
@@ -613,6 +619,8 @@ export interface GraphMergeRequest {
   manualResolutions?: Record<string, ManualResolution>
   /** Preview the merge without committing it. */
   dryRun?: boolean
+  /** With `dryRun`: answered only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while they are not). */
+  afterWrites?: boolean
   /** The versions the preview compared: the merge is refused when either graph has moved on. */
   expectedTargetVersion?: number | null
   expectedSourceVersion?: number | null
@@ -901,6 +909,8 @@ export interface ImportJob {
   progress: number
   /** Human-readable progress message from backend */
   progressMessage?: string
+  /** While its records are being written: how many of them are. */
+  records?: { done: number; total: number }
   createdAt: string
   startedAt?: string
   completedAt?: string

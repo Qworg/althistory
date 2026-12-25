@@ -6,6 +6,7 @@
 
 // React import not needed with new JSX transform
 import { ImportResult, EntityCounts } from '@/types'
+import { ImportWarnings } from './ImportWarnings'
 import { NoCausesHint } from './NoCausesHint'
 import { RestoreReplaced } from './RestoreReplaced'
 
@@ -25,6 +26,19 @@ export interface ImportExecuteStepProps {
   isTooLateToCancel?: boolean
   /** The last attempt was cancelled, and imported nothing. */
   isCancelled?: boolean
+  /** While the records are being written: how many of them are. */
+  records?: { done: number; total: number } | null
+  /** What the import is doing, in the server's words, when it is not counting records. */
+  doing?: string | null
+  /** Set when the import makes a new graph: what it will be called, and hold. */
+  newGraph?: { name: string; counts: EntityCounts } | null
+  /** The graph it is merged into, or replaces. */
+  targetName?: string
+  /** Opens the graph the import made. */
+  onOpenGraph?: () => void
+  isOpening?: boolean
+  /** Why the imported graph could not be opened. */
+  openError?: string | null
   /** Set when the import replaces a graph: the last step then says what that deletes, and where the current state is kept. */
   replaces?: { graphName: string; deletes: EntityCounts; currentVersion: number | null } | null
 }
@@ -40,7 +54,7 @@ function listed({ events, arcs, relationships, pressures }: EntityCounts): strin
     ] as const
   )
     .filter(([count]) => count > 0)
-    .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`)
+    .map(([count, one, many]) => `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`)
   if (parts.length === 0) return null
   return parts.length === 1 ? parts[0]! : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]!}`
 }
@@ -110,10 +124,19 @@ export function ImportExecuteStep({
   replaces = null,
   isTooLateToCancel = false,
   isCancelled = false,
+  records = null,
+  doing = null,
+  newGraph = null,
+  targetName,
+  onOpenGraph,
+  isOpening = false,
+  openError = null,
 }: ImportExecuteStepProps) {
   const hasStarted = isExecuting || result !== null || error !== null
   const isSuccess = result?.success === true
   const isFailed = result?.success === false || error !== null
+  const opens = isSuccess && newGraph !== null && onOpenGraph !== undefined
+  const target = targetName ? `“${targetName}”` : 'the open graph'
 
   return (
     <div className="space-y-6">
@@ -142,7 +165,7 @@ export function ImportExecuteStep({
           {/* FIX #8: Handle indeterminate progress (-1) for sync imports */}
           {progress === -1 ? (
             <>
-              <div className="flex justify-between text-sm text-ink-secondary">
+              <div className="flex justify-between gap-3 text-sm text-ink-secondary">
                 <span>Processing...</span>
               </div>
               <div className="w-full bg-line rounded-full h-3 overflow-hidden" role="progressbar" aria-label="Import in progress">
@@ -157,11 +180,11 @@ export function ImportExecuteStep({
             </>
           ) : (
             <>
-              <div className="flex justify-between text-sm text-ink-secondary">
+              <div className="flex justify-between gap-3 text-sm text-ink-secondary">
                 <span>Progress</span>
                 <span>{progress}%</span>
               </div>
-              <div className="w-full bg-line rounded-full h-3" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+              <div className="w-full bg-line rounded-full h-3" role="progressbar" aria-label="Import in progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
                 <div
                   className="bg-baseline h-3 rounded-full transition-all duration-300"
                   style={{ width: `${progress}%` }}
@@ -172,7 +195,9 @@ export function ImportExecuteStep({
                   ? 'Cancelling import...'
                   : isTooLateToCancel
                   ? 'Too late to cancel: the import is being saved and will finish.'
-                  : 'Processing entities...'}
+                  : records
+                  ? `${records.done.toLocaleString('en-US')} of ${records.total.toLocaleString('en-US')} records`
+                  : (doing ?? 'Processing entities...')}
               </p>
               {/* FIX #17: Cancel button for async imports */}
               {onCancel && !isCancelling && !isTooLateToCancel && (
@@ -212,10 +237,9 @@ export function ImportExecuteStep({
                   Import Successful
                 </h3>
                 <p className="mt-1 text-sm text-green-700">
-                  Graph version: {result.graphVersion}
-                </p>
-                <p className="text-sm text-green-700">
-                  Graph ID: {result.graphId}
+                  {newGraph
+                    ? `The new graph “${newGraph.name}” is ready. It is not open yet.`
+                    : `Saved as version ${result.graphVersion} of ${target}. The state before it stays in Version history.`}
                 </p>
               </div>
             </div>
@@ -235,21 +259,7 @@ export function ImportExecuteStep({
           {/* A replace can be taken back: the graph as it was is the version before. */}
           {replaces && <RestoreReplaced graphId={result.graphId} version={result.graphVersion - 1} />}
 
-          {/* Warnings */}
-          {result.warnings.length > 0 && (
-            <div className="bg-yellow-50 rounded-lg p-4">
-              <h4 className="text-sm font-medium text-yellow-800 mb-2">
-                Warnings ({result.warnings.length})
-              </h4>
-              <ul className="space-y-1 text-sm text-yellow-700 max-h-32 overflow-y-auto">
-                {result.warnings.map((warning, index) => (
-                  <li key={index}>
-                    {warning.code}: {warning.message}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
+          <ImportWarnings warnings={result.warnings} />
         </div>
       )}
 
@@ -318,20 +328,27 @@ export function ImportExecuteStep({
             <div className="ml-3">
               <h3 className="text-sm font-medium text-blue-800">Ready to Import</h3>
               <p className="mt-1 text-sm text-blue-700">
-                All validations passed. Click "Start Import" to begin the import process.
-                This action will create a new version in your graph.
+                {newGraph
+                  ? `This makes a new graph, “${newGraph.name}”${listed(newGraph.counts) ? `, with ${listed(newGraph.counts)}` : ''}. Your other graphs stay as they are.`
+                  : `This brings the file into ${target} and saves it as a new version. The current state stays in Version history.`}
               </p>
             </div>
           </div>
         </div>
       )}
 
+      {openError && (
+        <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-ink">
+          {openError}
+        </p>
+      )}
+
       {/* Actions */}
-      <div className="flex justify-between pt-4 border-t border-line">
+      <div className="flex flex-wrap justify-between gap-3 pt-4 border-t border-line">
         <button
           type="button"
           onClick={onBack}
-          disabled={isExecuting}
+          disabled={isExecuting || isOpening}
           className="inline-flex items-center px-4 py-2 border border-line text-sm font-medium rounded-md text-ink-secondary bg-card hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:opacity-50"
         >
           {/* It goes back one step: after a failure, to the choices that made it. */}
@@ -350,7 +367,28 @@ export function ImportExecuteStep({
           </button>
         )}
 
-        {isSuccess && (
+        {opens && (
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onComplete}
+              disabled={isOpening}
+              className="inline-flex items-center px-4 py-2 border border-line text-sm font-medium rounded-md text-ink-secondary bg-card hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:opacity-50"
+            >
+              Not now
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGraph}
+              disabled={isOpening}
+              className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md shadow-sm text-on-accent bg-baseline hover:bg-baseline/90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-selected disabled:opacity-50"
+            >
+              {isOpening ? 'Opening…' : 'Open the imported graph'}
+            </button>
+          </div>
+        )}
+
+        {isSuccess && !opens && (
           <button
             type="button"
             onClick={onComplete}

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { differencesOf, differingFields, fieldOf, showField } from './mergeFields'
+import { differencesOf, differingFields, fieldOf, namedIn, showField } from './mergeFields'
 
 const show = (value: unknown) => showField({ metadata: { x: value } }, fieldOf('metadata.x'), new Map(), null)
 
@@ -24,5 +24,13 @@ describe('mergeFields', () => {
     const [a, b] = [{ metadata: { graphId: 'g1', importedAt: '2026-01-01', tags: ['a'] } }, { metadata: { graphId: 'g2', tags: ['b'] } }]
     expect(differencesOf(a, b).map(({ id }) => id)).toEqual(['metadata.tags'])
     expect(differingFields({ targetVersion: a, sourceVersion: b }).map(({ id }) => id)).toContain('metadata.graphId')
+  })
+
+  // #181: the cycle a merge would close was told in ids.
+  it('names the events of a refusal the server told in ids', () => {
+    const names = new Map([['event_1_a', 'The dam breaks'], ['event_2_b', 'The town floods']])
+    expect(namedIn('Causal cycle detected: event_1_a -> event_2_b -> event_1_a', names)).toBe(
+      'Causal cycle detected: “The dam breaks” -> “The town floods” -> “The dam breaks”'
+    )
   })
 })

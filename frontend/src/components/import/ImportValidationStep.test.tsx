@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { ImportValidationStep } from './ImportValidationStep'
@@ -223,7 +223,25 @@ describe('ImportValidationStep', () => {
       renderComponent(validationWithWarningsOnly)
       
       expect(screen.getByText('Warnings (1)')).toBeInTheDocument()
-      expect(screen.getByText('DEPRECATED_FIELD')).toBeInTheDocument()
+      expect(screen.getByText('Notes the import may overwrite')).toBeInTheDocument()
+      expect(screen.getByText(/Field "oldField" is deprecated/)).toBeInTheDocument()
+    })
+
+    it('lists thousands of warnings by kind, with a count and the first few of each (#171)', () => {
+      const many = (code: string, message: string, length: number) =>
+        Array.from({ length }, (_, i) => ({ code, message: `${message} ${i}`, path: `$.data.events[${i}]` }))
+      renderComponent({
+        ...validationWithWarningsOnly,
+        warnings: [...many('DEPRECATED_FIELD', 'Overwritten', 30561), ...many('RENAMED_ID', 'Renamed', 2)],
+      })
+      const warnings = screen.getByRole('region', { name: 'Warnings' })
+      expect(within(warnings).getByText('Warnings (30,563)')).toBeInTheDocument()
+      expect(within(warnings).getByText('(30,561)')).toBeInTheDocument()
+      expect(within(warnings).getByText('and 30,556 more like these')).toBeInTheDocument()
+      expect(within(warnings).getAllByText(/^Overwritten/)).toHaveLength(5)
+      // The other kind is not buried under the first.
+      expect(within(warnings).getByText('Links given a new id')).toBeInTheDocument()
+      expect(within(warnings).getAllByText(/^Renamed/)).toHaveLength(2)
     })
 
     it('should still enable continue button', () => {
@@ -293,7 +311,7 @@ describe('its markup (#183)', () => {
     for (const term of container.querySelectorAll('dt')) expect(term.closest('dl')).not.toBeNull()
     expect(screen.getByText('Time Range')).toBeInTheDocument()
     expect(await axe(container)).toHaveNoViolations()
-    // yellow-500 on yellow-50 measured 1.84:1.
-    expect(screen.getByText('data.arcs[0].parentId')).toHaveClass('text-yellow-800')
+    // yellow-500 on yellow-50 measured 1.84:1; the theme's muted ink reads on every surface.
+    expect(screen.getByText('data.arcs[0].parentId')).toHaveClass('text-ink-muted')
   })
 })

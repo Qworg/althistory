@@ -6,11 +6,9 @@ import { ExportPanel } from './ExportPanel'
 import { useExportManagement } from '@/hooks/useExport'
 import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
 import { AlthistoryExport, ExportJob, Graph } from '@/types'
-import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 
-/** The messages in the notification center: a failure is shown there, not only logged (#100). */
-const notices = () => useGlobalStore.getState().errors.map((e) => e.message)
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 // Mock dependencies
@@ -123,6 +121,7 @@ const createMockExportManagement = (
   isLoading: false,
   isCreating: false,
   isDownloading: false,
+  downloadProgress: null,
   isCancelling: false,
   isValidating: false,
   isSyncExporting: false,
@@ -308,7 +307,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Download the whole graph/i }))
       
       await waitFor(() => {
-        expect(notices()).toContain('The export failed, and nothing was changed: Export failed')
+        expect(screen.getByRole('alert')).toHaveTextContent('The graph was not downloaded: Export failed.')
       })
       
       consoleSpy.mockRestore()
@@ -534,7 +533,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
       
       await waitFor(() => {
-        expect(notices()).toContain('The export failed, and nothing was changed: Creation failed')
+        expect(screen.getByRole('alert')).toHaveTextContent('The export was not made: Creation failed.')
       })
       
       consoleSpy.mockRestore()
@@ -649,6 +648,92 @@ describe('ExportPanel', () => {
     })
   })
 
+  describe('a graph too large for one request (#171)', () => {
+    const large: Graph = { ...mockActiveGraph, metadata: { eventCount: 4000, arcCount: 40, relationshipCount: 2989, pressureCount: 0 } }
+    const job = (over: Partial<ExportJob>): ExportJob => ({ ...mockPendingJob, id: 'whole', ...over })
+    const download = () => screen.getByRole('button', { name: /Download the whole graph|Preparing the file/ })
+    let shown = 0
+    const show = (management: Partial<ExportManagement>) => {
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement(management))
+      // The panel is memoised: another class name makes it read the hook again.
+      return <ExportPanel collapsible={false} className={`shown-${++shown}`} />
+    }
+    const createExport = vi.fn().mockResolvedValue({ jobId: 'whole' })
+    const syncExport = vi.fn()
+    const downloadExport = vi.fn().mockResolvedValue(new Blob())
+
+    beforeEach(() => {
+      for (const mock of [createExport, syncExport, downloadExport]) mock.mockClear()
+      vi.mocked(useActiveGraph).mockReturnValue(createMockActiveGraphResult(large))
+    })
+
+    it('is prepared by a job, with its progress, and downloaded when it is ready', async () => {
+      const actions = { createExport, syncExport, downloadExport }
+      const { rerender } = render(show(actions))
+      await user.click(download())
+      expect(createExport).toHaveBeenCalledWith({ scope: 'full', includeProvenance: false })
+      expect(syncExport).not.toHaveBeenCalled()
+
+      rerender(show({ ...actions, activeJob: job({ progress: 40 }) }))
+      expect(download()).toBeDisabled()
+      expect(screen.getByText('40%')).toBeInTheDocument()
+      expect(screen.getByText(/It downloads by itself/)).toBeInTheDocument()
+      expect(downloadExport).not.toHaveBeenCalled()
+
+      rerender(show({ ...actions, activeJob: job({ status: 'completed', progress: 100 }) }))
+      await waitFor(() => expect(downloadExport).toHaveBeenCalledTimes(1))
+      expect(downloadExport).toHaveBeenCalledWith('whole', expect.stringMatching(/^Main Timeline_\d+\.json$/))
+      expect(download()).toBeEnabled()
+    })
+
+    it('says what the file its job made changed, once, and how much of it has come', async () => {
+      let ended!: () => void
+      const slow = vi.fn(() => new Promise<Blob>((resolve) => (ended = () => resolve(new Blob()))))
+      const actions = { createExport, downloadExport: slow }
+      const { rerender } = render(show(actions))
+      await user.click(download())
+      const made = job({ status: 'completed', result: { summary: { adjustments: { linksLeftOut: 2 } } } })
+      rerender(show({ ...actions, activeJob: made, completedJobs: [made], isDownloading: true, downloadProgress: { loaded: 3_100_000, total: 41_000_000 } }))
+      await waitFor(() => expect(slow).toHaveBeenCalledTimes(1))
+      expect(screen.getByText('3.1 of 41.0 MB')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Downloading…' })).toBeDisabled()
+      expect(screen.getAllByText('2 links left out')).toHaveLength(1)
+      ended()
+      rerender(show({ ...actions, activeJob: made, completedJobs: [made] }))
+      await waitFor(() => expect(download()).toBeEnabled())
+      expect(screen.getByRole('status')).toHaveTextContent('2 links left out')
+    })
+
+    it('says in the drawer why its job failed, and can be asked for again', async () => {
+      const { rerender } = render(show({ createExport }))
+      await user.click(download())
+      rerender(show({ createExport, activeJob: job({ status: 'failed', error: 'the disk is full' }) }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('The export failed: the disk is full')
+      expect(download()).toBeEnabled()
+    })
+
+    it('can be asked for again once it is cancelled', async () => {
+      const cancelExport = vi.fn().mockResolvedValue(undefined)
+      const { rerender } = render(show({ createExport }))
+      await user.click(download())
+      rerender(show({ createExport, cancelExport, activeJob: job({}) }))
+      await user.click(screen.getByRole('button', { name: 'Cancel' }))
+      expect(cancelExport).toHaveBeenCalledWith('whole')
+      rerender(show({ createExport, cancelExport }))
+      expect(download()).toBeEnabled()
+    })
+
+    it('turns to a job when one request turns out too short for a smaller graph', async () => {
+      vi.mocked(useActiveGraph).mockReturnValue(createMockActiveGraphResult(mockActiveGraph))
+      syncExport.mockRejectedValueOnce(Object.assign(new Error('Request timeout'), { status: 408 }))
+      render(show({ createExport, syncExport }))
+      await user.click(download())
+      expect(syncExport).toHaveBeenCalledTimes(1)
+      expect(createExport).toHaveBeenCalledWith({ scope: 'full', includeProvenance: false })
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
+  })
+
   describe('Download Completed Export', () => {
     it('should display recent exports section', async () => {
       render(<ExportPanel />)
@@ -717,7 +802,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByRole('button', { name: /^Download$/i }))
       
       await waitFor(() => {
-        expect(notices()).toContain('Download failed: Download failed')
+        expect(screen.getByRole('alert')).toHaveTextContent('The file was not downloaded: Download failed.')
       })
       
       consoleSpy.mockRestore()

@@ -86,6 +86,10 @@ export interface TimelineLegendProps {
   coverage?: TimelineEventsCoverage | null
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
+  /** Some of them are only suggested, and drawn dashed. */
+  hasSuggestedPressures?: boolean
+  /** On touch, some arc has several: each bar is drawn in its own part of the arc. */
+  hasSharedPressures?: boolean
   /** The link types the canvas draws (the key lists only these); all by default. */
   linkTypes?: readonly LinkType[]
   /** The confidence tiers among the marks (the key lists only these); all by default. */
@@ -119,6 +123,8 @@ export const TimelineLegend = memo(function TimelineLegend({
   undoKey,
   coverage,
   pressureTypes = [],
+  hasSuggestedPressures = false,
+  hasSharedPressures = false,
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
 }: TimelineLegendProps) {
@@ -160,6 +166,12 @@ export const TimelineLegend = memo(function TimelineLegend({
           {counts.links > 0 && ` · ${plural(counts.links, 'link', 'links')}`}
         </p>
       </div>
+      {/* Outside the key: with it folded, nobody learnt that the canvas can be edited. */}
+      <p className="mt-1.5 hidden [@media(pointer:fine)]:block">
+        {readOnly
+          ? 'Right-click for actions'
+          : `Double-click to add an event · Drag to change a date (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
+      </p>
       {/* Outside the key, where a finger is: a phone has no hover to learn from. */}
       <p className="mt-1.5 hidden [@media(pointer:coarse)]:block">
         Swipe sideways to move in time, up or down to scroll the page · Two fingers zoom · Hold and lift for actions
@@ -199,13 +211,10 @@ export const TimelineLegend = memo(function TimelineLegend({
                 {type} pressure
               </li>
             ))}
+            {hasSuggestedPressures && <li>dashed = suggested, not kept</li>}
+            {hasSharedPressures && <li>thin line = the whole arc it acts on; tap its thick part, which is no period</li>}
           </ul>
         )}
-        <p className="hidden [@media(pointer:fine)]:block">
-          {readOnly
-            ? 'Right-click for actions'
-            : `Double-click to add an event · Drag to retime (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
-        </p>
       </div>
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">

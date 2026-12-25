@@ -45,6 +45,11 @@ describe('the graph’s one history', () => {
     })
     expect(view.result.current.canUndo).toBe(false)
     expect(view.result.current.lastMessage).toMatch(/^Imported into this graph\. .*Versions/)
+    // Events added a few at a time are several versions: the last one's predecessor holds most of them.
+    act(() => {
+      window.dispatchEvent(new CustomEvent(BULK_WRITE_EVENT, { detail: { what: 'Added the generated events', graphId: null, added: true } }))
+    })
+    expect(view.result.current.lastMessage).toMatch(/To take them back, open Versions and restore the version from before them\.$/)
     view.unmount()
     layout.unmount()
   })

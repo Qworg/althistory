@@ -2,8 +2,10 @@ import { useId, useState, type FormEvent } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
-import { useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
-import type { Graph } from '@/types'
+import { useBranchGraph, useSwitchGraph, type BranchMade } from '@/hooks/useGraphs'
+import { StillWorking } from '@/components/ui/Waiting'
+import { BranchCreated, OpenMadeBranch } from '@/components/branch/BranchOutcome'
+import { branchFailureText, branchToOpen, type BranchMadeBefore } from '@/services/failureText'
 
 /** The API's limit on a graph name. */
 const API_NAME_LIMIT = 255
@@ -37,7 +39,8 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
   const suggestedDescription = `Branched from version ${version}${label ? ` (${quoted(label)})` : ''}.`
   const [name, setName] = useState(suggestedName)
   const [description, setDescription] = useState(suggestedDescription)
-  const [created, setCreated] = useState<Graph | null>(null)
+  const [created, setCreated] = useState<BranchMade | null>(null)
+  const [madeBefore, setMadeBefore] = useState<BranchMadeBefore | null>(null)
   const [error, setError] = useState<string | null>(null)
   const busy = branchGraph.isPending || switchGraph.isPending
   const dirty = !created && (name !== suggestedName || description !== suggestedDescription)
@@ -47,6 +50,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
     event.preventDefault()
     if (!name.trim() || busy) return
     setError(null)
+    setMadeBefore(null)
     try {
       setCreated(
         await branchGraph.mutateAsync({
@@ -55,18 +59,18 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
         })
       )
     } catch (err) {
-      setError(`Couldn’t create the branch: ${reasonOf(err)} Nothing was changed.`)
+      setError(branchFailureText(err, name))
+      setMadeBefore(branchToOpen(err))
     }
   }
 
-  const openBranch = async () => {
-    if (!created) return
+  const openBranch = async (branch: BranchMadeBefore) => {
     setError(null)
     try {
-      await switchGraph.mutateAsync(created.id)
+      await switchGraph.mutateAsync(branch.id)
       onClose()
     } catch (err) {
-      setError(`Couldn’t switch to ${quoted(created.name)}: ${reasonOf(err)}`)
+      setError(`Couldn’t switch to ${quoted(branch.name)}: ${reasonOf(err)}`)
     }
   }
 
@@ -88,7 +92,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
               <button type="button" onClick={onClose} disabled={busy} className={SECONDARY_BUTTON}>
                 Stay on {graph}
               </button>
-              <button type="button" onClick={() => void openBranch()} disabled={busy} className={PRIMARY_BUTTON}>
+              <button type="button" onClick={() => void openBranch(created)} disabled={busy} className={PRIMARY_BUTTON}>
                 {switchGraph.isPending ? 'Switching…' : 'Switch to branch'}
               </button>
             </>
@@ -109,7 +113,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
       <div className="space-y-4 text-sm text-ink-secondary">
         {created ? (
           <p role="status" className="text-ink">
-            Branch <span className="font-medium">{created.name}</span> created. {graph} is unchanged.
+            <BranchCreated branch={created} source={graph} /> {created.madeFrom === undefined && `${graph} is unchanged.`}
           </p>
         ) : (
           <form id={`${id}-form`} onSubmit={submit} className="space-y-4" noValidate>
@@ -153,12 +157,14 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
                 className={field}
               />
             </div>
+            {branchGraph.isPending && <StillWorking late="A large graph can take a minute." />}
           </form>
         )}
         {error && (
-          <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-ink">
+          <div role="alert" className="rounded-md border border-danger/40 bg-danger/10 p-3 text-ink">
             {error}
-          </p>
+            <OpenMadeBranch branch={madeBefore} onOpen={() => madeBefore && void openBranch(madeBefore)} disabled={busy} />
+          </div>
         )}
       </div>
     </ModalBase>

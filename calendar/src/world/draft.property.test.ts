@@ -76,6 +76,13 @@ describe('the world calendar editor', () => {
     expect(longer.ok && longer.set.calendars[0]!.epoch).toBe(1)
   })
 
+  it('shows the day before 0001-01-01 as its number: people have no year 0000', () => {
+    const world = readWorldDraft(newWorldDraft())
+    if (!world.ok) throw new Error('a new world checks out')
+    const shown = (epoch: number) => draftFromSet({ ...world.set, calendars: [{ ...world.set.calendars[0]!, epoch }] }).calendars[0]!.epoch
+    expect([shown(-719_163), shown(-719_162)]).toEqual(['-719163', '0001-01-01'])
+  })
+
   it('shows year 1 as a date a person can read, and reads it back as the same day', () => {
     expect(newWorldDraft().calendars[0]!.epoch).toBe('0001-01-01')
     const days = fc.integer({ min: -3_000_000, max: 4_000_000 })

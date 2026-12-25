@@ -4,10 +4,14 @@ import { Event } from '@/types'
 import { 
   formatPressureType, 
   getPressureTypeIconPath,
-  getConfidenceLevel 
+  getConfidenceLevel,
+  isKept,
+  pressureStatus
 } from '@/utils/pressureVisualization'
 import { formatHistoricalDate, formatHistoricalTimestamp, formatEventDate } from '@/utils/historicalTime'
 import { Portal } from '@/components/ui/Portal'
+import { type KeptPressures } from '@/hooks/useKeptPressures'
+import { gated } from '@/hooks/useKeyAccess'
 import { useDialog } from './useDialog'
 
 export interface PressureDetailModalProps {
@@ -17,6 +21,8 @@ export interface PressureDetailModalProps {
   onEvidenceEventClick?: (event: Event) => void
   onHighlightEvidence?: (events: Event[]) => void
   onClearHighlight?: () => void
+  /** Keeping it in the graph, or removing it; without this the dialog only shows it. */
+  keeping?: KeptPressures
   className?: string
 }
 
@@ -27,6 +33,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
   onEvidenceEventClick,
   onHighlightEvidence,
   onClearHighlight,
+  keeping,
   className = ''
 }) => {
   // Focus in and back to the opener, Tab kept inside, and Escape: the
@@ -36,6 +43,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
 
   if (!isOpen || !pressure) return null
 
+  const kept = isKept(pressure)
   const confidenceLevel = getConfidenceLevel(pressure.confidence_score)
   const confidencePercentage = Math.round(pressure.confidence_score * 100)
   const confidenceScore = pressure.confidence_score.toFixed(2)
@@ -82,7 +90,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
         onClick={handleBackdropClick}
         data-testid="pressure-detail-modal"
       >
-        <div ref={dialogRef} className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 max-h-[90vh] overflow-hidden">
+        <div ref={dialogRef} className="bg-card text-ink border border-line rounded-lg shadow-xl max-w-4xl w-full mx-4 flex max-h-[90dvh] flex-col overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between p-6 border-b border-line">
             <div className="flex items-center space-x-3">
@@ -98,7 +106,13 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
                 <h2 id="pressure-modal-title" className="font-display text-xl font-semibold text-ink">
                   {formatPressureType(pressure.pressure_type)} Pressure
                 </h2>
-                <div className="flex items-center space-x-4 mt-1">
+                <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-xs font-medium ${kept ? 'border-line bg-subtle text-ink' : 'border-dashed border-ink-muted text-ink-secondary'}`}
+                    data-testid="pressure-status"
+                  >
+                    {pressureStatus(pressure)}
+                  </span>
                   <span className={`px-2 py-1 rounded-full text-xs font-medium ${getConfidenceLevelBg(confidenceLevel)} ${getConfidenceLevelColor(confidenceLevel)}`}>
                     {confidenceLevel.toUpperCase()} CONFIDENCE
                   </span>
@@ -123,7 +137,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
           </div>
 
           {/* Content */}
-          <div className="p-6 overflow-y-auto max-h-[calc(90vh-120px)]">
+          <div className="min-h-0 flex-1 overflow-y-auto p-6">
             {/* Description */}
             <div className="mb-6">
               <h3 className="text-base font-semibold text-ink mb-2">Description</h3>
@@ -202,7 +216,7 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
                   <svg className="w-12 h-12 mx-auto mb-4 text-ink-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                   </svg>
-                  <p>No evidence events found for this pressure</p>
+                  <p>{isKept(pressure) ? 'None of the events it was found in is left in this graph.' : 'No evidence events found for this pressure'}</p>
                 </div>
               ) : (
                 <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -261,7 +275,38 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
           </div>
 
           {/* Footer */}
-          <div className="flex justify-end space-x-3 p-6 border-t border-line bg-subtle">
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-line bg-subtle px-6 py-4">
+            {keeping && (
+              <p className="min-w-0 flex-1 basis-60 text-sm text-ink-secondary">
+                {kept
+                  ? 'Part of your history: saved, exported and copied with it.'
+                  : 'Found by matching words in your events. Not part of your history until you keep it.'}
+              </p>
+            )}
+            {keeping?.error && (
+              <p role="alert" className="basis-full text-sm text-red-700 dark:text-red-300">
+                {keeping.error}
+              </p>
+            )}
+            {keeping && (
+              <button
+                type="button"
+                // Not `disabled`: that would drop the keyboard's place while it is stored.
+                aria-disabled={keeping.busy || undefined}
+                onClick={() => {
+                  if (keeping.busy) return
+                  if (!kept) void keeping.keep(pressure)
+                  // What is left of it may be no suggestion: nothing to show.
+                  else void keeping.remove(pressure).then((gone) => gone && onClose())
+                }}
+                className={`rounded-md px-4 py-2 text-sm font-medium transition-colors ${keeping.busy ? 'aria-disabled:cursor-wait' : 'aria-disabled:cursor-not-allowed'} aria-disabled:opacity-60 ${
+                  kept ? 'border border-line bg-card text-ink-secondary hover:bg-subtle' : 'bg-baseline text-on-accent hover:bg-baseline/90'
+                }`}
+                {...gated(keeping.access)}
+              >
+                {kept ? 'Remove from history' : 'Keep in history'}
+              </button>
+            )}
             <button
               onClick={onClose}
               className="px-4 py-2 text-sm font-medium text-ink-secondary bg-card border border-line rounded-md hover:bg-subtle transition-colors"

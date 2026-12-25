@@ -1,9 +1,10 @@
 import React, { useEffect, useCallback, useRef } from 'react'
-import type { Core, Css } from 'cytoscape'
+import type { Core, Css, EventObject } from 'cytoscape'
 import { CausalPath } from '@/types'
 import { motionMs } from '@/utils/motion'
-import { panIntoView } from './nodeAboveSheet'
-import { readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
+import type { Covered } from './nodeAboveSheet'
+import { isPreviewLayout } from '@/utils/layoutManagerUtils'
+import { fitBeside, readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
 
 export interface CausalPathHighlighterProps {
   cytoscapeInstance: Core | null
@@ -12,7 +13,17 @@ export interface CausalPathHighlighterProps {
   showCumulativeStrength?: boolean
   animationDuration?: number
   onPathAnimationComplete?: () => void
+  /** The pixels of the canvas something covers from its edges: the path is fitted into the rest. */
+  covered?: () => Covered
 }
+
+const NOTHING_COVERED = (): Covered => ({ right: 0, bottom: 0 })
+/** Space left around a fitted path (px): its labels hang under the nodes. */
+const PATH_FIT_PADDING = 60
+/** Where a panel or a sheet leaves less than this (px), a path that would be drawn smaller than... */
+const SMALL_ROOM_PX = 280
+/** ...this has its current step shown instead, at this size. */
+const STEP_ZOOM = 0.5
 
 // Only the style properties this component actually writes. Cytoscape models
 // these as (already-optional) members of Css.Node / Css.Edge, so the style bags
@@ -161,10 +172,17 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
   currentStepIndex = 0,
   showCumulativeStrength = true,
   animationDuration = 500,
-  onPathAnimationComplete
+  onPathAnimationComplete,
+  covered = NOTHING_COVERED
 }) => {
+  // The view as it was when the first path was shown, to go back to.
+  const viewBeforeRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(null)
   const animationRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previousPathRef = useRef<CausalPath | null>(null)
+  const stepRef = useRef(currentStepIndex)
+  stepRef.current = currentStepIndex
+  // Whether the view follows the steps, the path being too long for the room there is.
+  const followsStepsRef = useRef(false)
   // The elements the highlighter has styled, so that clearing touches only them.
   const styledIdsRef = useRef<Set<string>>(new Set())
 
@@ -275,6 +293,40 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     })
   }, [cytoscapeInstance, showCumulativeStrength, findEdge, track])
 
+  /**
+   * Bring the whole path into view, clear of the panel that lists it. On a
+   * small screen little is left of the canvas: a path too long for that is
+   * followed step by step, as whole it would be a row of dots.
+   */
+  const fitPath = useCallback((path: CausalPath) => {
+    if (!cytoscapeInstance) return
+    const onPath = new Set(path.events)
+    const nodes = cytoscapeInstance.nodes().filter((node) => onPath.has(node.id()))
+    if (nodes.length === 0) return
+    const size = { width: cytoscapeInstance.width(), height: cytoscapeInstance.height() }
+    const over = covered()
+    let view = fitBeside(nodes.boundingBox({ includeLabels: false }), size, over, PATH_FIT_PADDING)
+    const isCovered = over.right > 0 || over.bottom > 0
+    const room = Math.min(size.width - over.right, size.height - over.bottom - (over.top ?? 0))
+    const step = cytoscapeInstance.getElementById(path.events[stepRef.current] ?? '')
+    followsStepsRef.current = isCovered && room < SMALL_ROOM_PX && view.zoom < STEP_ZOOM && step.length > 0
+    if (followsStepsRef.current) {
+      const { x, y } = step.position()
+      view = fitBeside({ x1: x, y1: y, x2: x, y2: y }, size, over, 0, STEP_ZOOM)
+    }
+    cytoscapeInstance.stop()
+    cytoscapeInstance.animate(view, { duration: motionMs(animationDuration) })
+  }, [cytoscapeInstance, covered, animationDuration])
+
+  /** Whether an event is in the part of the canvas that can be seen. */
+  const inSight = useCallback((eventId: string): boolean => {
+    const node = cytoscapeInstance?.getElementById(eventId)
+    if (!cytoscapeInstance || !node || node.length === 0) return true
+    const { x, y } = node.renderedPosition()
+    const { top = 0, right, bottom } = covered()
+    return x >= 0 && y >= top && x <= cytoscapeInstance.width() - right && y <= cytoscapeInstance.height() - bottom
+  }, [cytoscapeInstance, covered])
+
   // Highlight entire path
   const highlightPath = useCallback((path: CausalPath) => {
     if (!cytoscapeInstance) return
@@ -310,22 +362,8 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     // Apply cumulative strength visualization
     applyCumulativeStrength(path)
 
-    // Fit view to show entire path
-    const pathElements = cytoscapeInstance.elements().filter(ele => 
-      ele.hasClass('path-highlighted')
-    )
-    
-    if (pathElements.length > 0) {
-      cytoscapeInstance.animate({
-        fit: {
-          eles: pathElements,
-          padding: 50
-        }
-      }, {
-        duration: motionMs(animationDuration)
-      })
-    }
-  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, findEdge, track])
+    fitPath(path)
+  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, fitPath, findEdge, track])
 
   // Highlight path with step progression
   const highlightPathWithSteps = useCallback((path: CausalPath, stepIndex: number) => {
@@ -384,24 +422,8 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     // Apply cumulative strength visualization
     applyCumulativeStrength(path)
 
-    // Focus on current step
-    if (stepIndex < path.events.length) {
-      const currentEventId = path.events[stepIndex]
-      if (!currentEventId) return
-      
-      const currentNode = cytoscapeInstance.getElementById(currentEventId)
-      
-      if (currentNode.length > 0) {
-        const zoom = Math.min(cytoscapeInstance.zoom() * 1.2, 2.0)
-        // On a phone the panel is a sheet over the canvas, or lies over its middle: the middle of what it leaves.
-        const pan = panIntoView(cytoscapeInstance, currentNode.position(), zoom)
-        cytoscapeInstance.animate(pan ? { pan, zoom } : { center: { eles: currentNode }, zoom }, {
-          duration: motionMs(animationDuration),
-          complete: onPathAnimationComplete
-        })
-      }
-    }
-  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, animationDuration, onPathAnimationComplete, findEdge, track])
+    onPathAnimationComplete?.()
+  }, [cytoscapeInstance, clearHighlights, applyCumulativeStrength, onPathAnimationComplete, findEdge, track])
 
   // Stop any ongoing animation
   const stopAnimation = useCallback(() => {
@@ -420,14 +442,24 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
 
     if (!highlightedPath) {
       clearHighlights()
+      previousPathRef.current = null
+      // Closed: the view goes back to what it was before the first path.
+      const before = viewBeforeRef.current
+      viewBeforeRef.current = null
+      if (before && !cytoscapeInstance.destroyed?.()) {
+        cytoscapeInstance.stop()
+        cytoscapeInstance.animate(before, { duration: motionMs(animationDuration) })
+      }
       return
     }
+    viewBeforeRef.current ??= { zoom: cytoscapeInstance.zoom(), pan: { ...cytoscapeInstance.pan() } }
 
-    // Check if this is a new path or step change
-    const isNewPath = previousPathRef.current?.events[0] !== highlightedPath.events[0]
+    // A new path, or a step along the same one? Every path of an exploration
+    // starts at the same event, so the whole path is compared.
+    const isNewPath = previousPathRef.current?.events.join('\n') !== highlightedPath.events.join('\n')
     
     if (isNewPath) {
-      // New path - highlight entire path first, then focus on current step.
+      // New path - show it whole first, then mark the current step.
       // The timer is kept so that closing the explorer (or a newer path or
       // step) cancels it: untracked, it styled the graph again after the
       // highlighter had cleared it.
@@ -437,14 +469,33 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
         highlightPathWithSteps(highlightedPath, currentStepIndex)
       }, animationDuration)
     } else {
-      // Same path, different step - animate transition
+      // Same path, another step: the view stays, unless the person has moved
+      // it and the step is out of sight.
       highlightPathWithSteps(highlightedPath, currentStepIndex)
+      const step = highlightedPath.events[currentStepIndex]
+      if (step && (followsStepsRef.current || !inSight(step))) fitPath(highlightedPath)
     }
 
     // Update previous path reference
     previousPathRef.current = highlightedPath
 
-  }, [cytoscapeInstance, highlightedPath, currentStepIndex, highlightPath, highlightPathWithSteps, clearHighlights, stopAnimation, animationDuration])
+  }, [cytoscapeInstance, highlightedPath, currentStepIndex, highlightPath, highlightPathWithSteps, clearHighlights, stopAnimation, animationDuration, fitPath, inSight])
+
+  // A layout that ran under the path moved every event and framed the whole
+  // graph: the path is shown again where it is now, and closing it goes back to
+  // the view the layout made, not to one of the old arrangement.
+  useEffect(() => {
+    if (!cytoscapeInstance || !highlightedPath) return
+    const refit = (event?: EventObject) => {
+      if (isPreviewLayout(event?.layout)) return
+      viewBeforeRef.current = { zoom: cytoscapeInstance.zoom(), pan: { ...cytoscapeInstance.pan() } }
+      fitPath(highlightedPath)
+    }
+    cytoscapeInstance.on('layoutstop', refit)
+    return () => {
+      cytoscapeInstance.off('layoutstop', refit)
+    }
+  }, [cytoscapeInstance, highlightedPath, fitPath])
 
   // Cleanup on unmount
   useEffect(() => {

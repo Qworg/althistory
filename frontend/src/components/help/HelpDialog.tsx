@@ -13,10 +13,13 @@ import { GLOSSARY, filterGlossary } from './glossary'
 import { Keycap } from './Keycap'
 import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useTouchScreen } from '@/hooks/useMediaQuery'
+import { PointerPanel } from './PointerPanel'
 import { useFeedbackStore } from '@/components/feedback/feedbackStore'
+import { REPO_URL } from '@/demo/flag'
 
 const TABS: ReadonlyArray<{ id: HelpTab; label: string }> = [
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
+  { id: 'pointer', label: 'Mouse' },
   { id: 'glossary', label: 'Glossary' },
 ]
 
@@ -123,6 +126,23 @@ function ShortcutsPanel() {
   )
 }
 
+const DOC_LINK = 'font-medium text-baseline underline hover:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded-sm'
+
+/** The other ways in, said once in the app. */
+function OtherWaysIn() {
+  const doc = (path: string, label: string) => (
+    <a href={`${REPO_URL}/blob/main/${path}`} target="_blank" rel="noreferrer" className={DOC_LINK}>
+      {label}
+    </a>
+  )
+  return (
+    <p className="mt-5 border-t border-line pt-3 text-sm text-ink-secondary">
+      Outside the browser there are a {doc('timeline/src/cli/README.md', 'command line')}, an{' '}
+      {doc('docs/api-integration.md', 'HTTP API')} and an {doc('docs/mcp-agent-guide.md', 'MCP server for AI agents')}.
+    </p>
+  )
+}
+
 function GlossaryPanel() {
   const [query, setQuery] = useState('')
   const inputId = useId()
@@ -165,7 +185,7 @@ function GlossaryPanel() {
 
 /**
  * The "Help & reference" dialog: every keyboard shortcut, grouped by where it
- * works, and the domain glossary. Mounted once in MainLayout; opened through
+ * works, what the mouse does, and the domain glossary. Mounted once in MainLayout; opened through
  * `useHelpStore` (header button, user menu, or `?`).
  */
 export function HelpDialog() {
@@ -297,9 +317,10 @@ export function HelpDialog() {
             tabIndex={0}
             className="focus:outline-none focus-visible:ring-2 focus-visible:ring-selected rounded-sm"
           >
-            {t.id === 'shortcuts' ? <ShortcutsPanel /> : <GlossaryPanel />}
+            {t.id === 'shortcuts' ? <ShortcutsPanel /> : t.id === 'pointer' ? <PointerPanel /> : <GlossaryPanel />}
           </div>
         ))}
+        <OtherWaysIn />
       </ModalBase>
     </div>
   )

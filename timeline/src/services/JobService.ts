@@ -23,6 +23,7 @@ import { assertWebhookTarget, assertWebhookTargetResolved, WebhookResolver } fro
 import { assertWebhookSecret, createWebhookSecret, webhookSignatureHeaders } from '../utils/webhookSignature';
 import { NotFoundError, ValidationError } from '../utils/errors';
 import { withGraphRead } from '../utils/graphReaders';
+import { detachedFromRequest } from '../utils/requestBudget';
 import { createLogger, ILogger } from '../utils/logger';
 
 export interface JobServiceConfig {
@@ -378,6 +379,9 @@ export class JobService extends EventEmitter {
     const estimatedTime = Math.ceil(estimatedSize / (1024 * 1024)) + 1;
 
     this.emit('jobCreated', { jobId: job.id, type: 'export' });
+    // Someone may be waiting for the file: it is begun now, not at the next poll (which still finds what this does not).
+    // Not on this request's time, nor for its client only: either may be gone before the file is written.
+    detachedFromRequest(() => this.processNextJobs()).catch((err) => this.logger.error('Job processing failed', err));
 
     return {
       jobId: job.id,
