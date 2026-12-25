@@ -401,6 +401,7 @@ arcRoutes.put(
         throw new NotFoundError(`Arc with ID ${id} not found`, 'Arc', id);
       }
 
+      const warnings: string[] = [];
       // The hierarchy decides the arc's level and parent, and moves its subtree
       // with it. An impossible parent, or a level that does not fit it, is a 400
       // and nothing is written. Undone, and not announced, if it cannot be versioned.
@@ -408,7 +409,8 @@ arcRoutes.put(
         requireGraphId(req),
         { arcRepository: repository, eventRepository },
         id,
-        updates
+        updates,
+        warnings
       );
 
       if (!updatedArc) {
@@ -421,6 +423,7 @@ arcRoutes.put(
         message: sameValue(existingArc.toJSON(), updatedArc.toJSON())
           ? 'Nothing to change: the arc already holds these values'
           : 'Arc updated successfully',
+        ...(warnings.length > 0 ? { warnings } : {}),
         requestId: req.requestId,
       });
     } catch (error) {
@@ -451,19 +454,12 @@ arcRoutes.delete(
         requireGraphId(req)
       );
 
-      // Check if arc exists first
-      const existingArc = await repository.findById(id);
-      if (!existingArc) {
-        throw new NotFoundError(`Arc with ID ${id} not found`, 'Arc', id);
-      }
-
       // Its child arcs move to its parent (or to the top), each with its own
       // subtree one level up; its events stay, unassigned from it.
-      const { deleted, moved, unassigned } = await new ArcHierarchyService(
+      const { deleted, name, moved, unassigned } = await new ArcHierarchyService(
         req.container.graphWriteVersioningService
       ).deleteArc(requireGraphId(req), { arcRepository: repository, eventRepository }, id);
 
-      // Another request deleted it since it was read above.
       if (!deleted) {
         throw new NotFoundError(`Arc with ID ${id} not found`, 'Arc', id);
       }
@@ -472,7 +468,7 @@ arcRoutes.delete(
         success: true,
         message:
           moved.length > 0 || unassigned.length > 0
-            ? describeMoves(existingArc.name, 'delete', moved.length, unassigned.length)
+            ? describeMoves(name, 'delete', moved.length, unassigned.length)
             : 'Arc deleted successfully',
         data: { id, movedChildArcs: moved, unassignedEvents: unassigned },
         requestId: req.requestId,

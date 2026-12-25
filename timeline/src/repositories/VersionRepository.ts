@@ -155,6 +155,9 @@ const KIND_TYPES = { events: 'event', arcs: 'arc', relationships: 'relationship'
 
 const MAX_KEPT_TREES = 8;
 
+/** Of so many records that cannot be read, it is looked at why (`unreadable`). */
+const REASONS_LOOKED_AT = 20;
+
 /** How many object files are read at once when a whole graph, or a part of one, is read. */
 const OBJECT_READS_AT_ONCE = 32;
 
@@ -360,6 +363,26 @@ function isFailedRead(error: unknown): boolean {
   return typeof code === 'string' && code !== 'ENOENT' && !code.startsWith('Z_');
 }
 
+/** Whether an error says that the machine was short of something for the moment, and nothing of the file. */
+function isBusy(error: unknown): boolean {
+  return ['EMFILE', 'ENFILE', 'EAGAIN', 'EBUSY', 'ENOMEM'].includes(
+    (error as NodeJS.ErrnoException | undefined)?.code ?? ''
+  );
+}
+
+/** The hash a record's object is stored under: it tells whether data put together again is what a lost object held. */
+export function hashOfRecord(type: EntityType, data: Record<string, unknown>): string {
+  return hashOf(JSON.stringify({ type, data } satisfies ContentObject));
+}
+
+/** A record whose object is lost, and what the history still has of it (`findOlderRecords`). */
+export interface LostRecord {
+  /** The hash of the lost object (`hashOfRecord`). */
+  hash: string;
+  /** The newest other state of the record that can be read, with the version that wrote it. */
+  older?: { version: number; data: Record<string, unknown> };
+}
+
 /**
  * What tells that a file is still the one that was read. The change time is in
  * it because a good copy put back over a damaged file can have its size and
@@ -474,6 +497,8 @@ export class VersionRepository {
 
   /** How many reads failed for another reason than a missing or damaged file (see `noteFailedRead`). */
   private failedReads = 0;
+  /** How many of these because the machine was short of something (`isBusy`). */
+  private busyReads = 0;
 
   /**
    * The pack files found damaged, by graph and file, with the file's stamp:
@@ -856,7 +881,7 @@ export class VersionRepository {
       data[kind][id] = entity;
     }
     // Judged without them, the graph would seem not to hold them.
-    if (unread.length > 0) throw new UnreadableRecordsError(graphId, unread);
+    if (unread.length > 0) throw await this.unreadable(graphId, unread, head.tree);
     const result = { hash: head.hash, data, objects };
     this.keepHeadData(graphId, result);
     return result;
@@ -1084,9 +1109,83 @@ export class VersionRepository {
       const obj = await this.getObject(graphId, hash);
       if (obj) result[id] = obj.data;
       else if (lost && (await this.isLost(graphId, hash))) lost.push(id);
-      else if (strict) throw new UnreadableRecordsError(graphId, [{ type, id }]);
+      else if (strict) throw await this.unreadable(graphId, [{ type, id }], tree);
     }
     return result;
+  }
+
+  /**
+   * What the history has of records of the head whose object is lost: for
+   * each, the newest other state of it that can be read. Every write of a
+   * record is in the changes of its version, so the versions' own records are
+   * gone through, newest first, one file at a time, and only until each has
+   * been found; no tree and no other object is read. An id the head does not
+   * name is absent. Throws when the machine was too busy to read something: an
+   * older state than there is must not be taken for the newest.
+   */
+  async findOlderRecords(graphId: string, type: EntityType, ids: string[]): Promise<Map<string, LostRecord>> {
+    const found = new Map<string, LostRecord>();
+    const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
+    if (!treeHash || ids.length === 0) return found;
+    const named = (await this.getTree(graphId, treeHash))[KIND_OF[type]];
+    /** The hashes of each that cannot be read. */
+    const lost = new Map<string, Set<string>>();
+    for (const id of ids) {
+      if (!Object.prototype.hasOwnProperty.call(named, id)) continue;
+      found.set(id, { hash: named[id]! });
+      lost.set(id, new Set([named[id]!]));
+    }
+    const busyReads = this.busyReads;
+    for await (const { version, changes } of this.versionsNewestFirst(graphId)) {
+      for (const { type: kind, id, hash } of [...changes.modified, ...changes.added]) {
+        const known = kind === type ? lost.get(id) : undefined;
+        if (!known || known.has(hash)) continue;
+        const object = await this.getObject(graphId, hash);
+        if (object) {
+          found.get(id)!.older = { version, data: object.data };
+          lost.delete(id);
+        } else known.add(hash);
+      }
+      if (lost.size === 0) break;
+    }
+    if (this.busyReads !== busyReads)
+      throw new UnreadableRecordsError(
+        graphId,
+        [...found.keys()].map((id) => ({ type, id })),
+        { passing: true }
+      );
+    return found;
+  }
+
+  /** The records of the versions that can be read, newest first, with only the packs of the one at hand in memory. */
+  private async *versionsNewestFirst(graphId: string): AsyncGenerator<VersionRef> {
+    // The loose ones are listed first: one packed meanwhile is then in a pack listed after it.
+    const loose = new Set(await this.looseVersionNumbers(graphId));
+    const packs = (await this.listPacks(graphId)).sort((a, b) => b.end - a.end);
+    const open = new Map<string, Map<number, VersionRef>>();
+    for (let version = Math.max(-1, ...loose, ...packs.map(({ end }) => end)); version >= 0; version--) {
+      checkpoint();
+      if (loose.has(version)) {
+        const read = await this.readVersionRef(graphId, version);
+        if ('ref' in read) {
+          yield read.ref;
+          continue;
+        }
+        if (isBusy(read.failure)) this.busyReads++;
+      }
+      for (const { file, start, end } of packs) {
+        if (version < start) open.delete(file);
+        if (version < start || version > end) continue;
+        if (!open.has(file)) {
+          const versions = (await this.readPack(graphId, file))?.versions ?? [];
+          open.set(file, new Map(versions.map((ref) => [ref.version, ref])));
+        }
+        const ref = open.get(file)!.get(version);
+        if (!ref) continue;
+        yield ref;
+        break;
+      }
+    }
   }
 
   /** The ids of one kind of entity the graph's head names (no objects are read). */
@@ -1159,7 +1258,8 @@ export class VersionRepository {
   async getObject(graphId: string, hash: string): Promise<ContentObject | null> {
     try {
       return await this.readOwnObject(graphId, hash);
-    } catch {
+    } catch (error) {
+      if (isBusy(error)) this.busyReads++;
       return (await this.getObjectsFromPacks(graphId, [hash])).get(hash) ?? null;
     }
   }
@@ -1171,12 +1271,24 @@ export class VersionRepository {
     return JSON.parse(content) as ContentObject;
   }
 
-  /** Whether the file of an object the head names is gone or holds something else, rather than unreadable just now. */
+  /** Whether an object the head names is gone or damaged wherever it was, rather than unreadable just now. */
   private async isLost(graphId: string, hash: string): Promise<boolean> {
-    return this.readOwnObject(graphId, hash).then(
-      () => false,
-      (error: NodeJS.ErrnoException) => error.code === undefined || error.code === 'ENOENT'
-    );
+    const failedReads = this.failedReads;
+    const own = await this.readOwnObject(graphId, hash).catch((error: unknown) => error as Error);
+    if (!(own instanceof Error) || isFailedRead(own)) return false;
+    return !(await this.getObjectsFromPacks(graphId, [hash])).has(hash) && this.failedReads === failedReads;
+  }
+
+  /** The error for records of `tree` that cannot be read: damaged ones, or a reading to try again. */
+  private async unreadable(
+    graphId: string,
+    records: UnreadableRecord[],
+    tree: TreeObject
+  ): Promise<UnreadableRecordsError> {
+    let passing = false;
+    for (const { type, id } of records.slice(0, REASONS_LOOKED_AT))
+      passing ||= !(await this.isLost(graphId, tree[KIND_OF[type]][id]!));
+    return new UnreadableRecordsError(graphId, records, { passing });
   }
 
   /**
@@ -1566,7 +1678,7 @@ export class VersionRepository {
       else if (unreadable) unreadable.push({ type, id });
       else unreported++;
     }
-    if (refused.length > 0) throw new UnreadableRecordsError(graphId, refused);
+    if (refused.length > 0) throw await this.unreadable(graphId, refused, tree);
     if (unreported > 0) {
       console.error(
         `${unreported} records of graph ${graphId} cannot be read and were left out of what was read of it`
@@ -2375,6 +2487,7 @@ export class VersionRepository {
       this.reportPack(graphId, packFile, error);
       if (isFailedRead(error)) {
         this.failedReads++;
+        if (isBusy(error)) this.busyReads++;
       } else if (stat) {
         const damaged = this.damagedPacks.get(graphId) ?? new Map<string, { stamp: string; whole: boolean }>();
         this.damagedPacks.set(graphId, damaged.set(packFile, { stamp: stampOf(stat), whole: pack === undefined }));

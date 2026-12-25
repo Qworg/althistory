@@ -438,10 +438,13 @@ eventRoutes.put(
         throw new DatabaseError('Failed to update event', 'update');
       }
 
+      const warnings: string[] = [];
       try {
         // Undone below if it cannot be versioned, so not announced then.
         await req.container.graphWriteVersioningService.recordEvent(requireGraphId(req), updatedEvent, 'update', {
           undoneOnFailure: true,
+          before: existingEvent,
+          warnings,
         });
       } catch (versionError) {
         try {
@@ -462,6 +465,7 @@ eventRoutes.put(
         success: true,
         data: updatedEvent.toJSON(),
         message: 'Event updated successfully',
+        ...(warnings.length > 0 ? { warnings } : {}),
         requestId: req.requestId,
       });
     } catch (error) {
@@ -492,23 +496,22 @@ eventRoutes.delete(
         requireGraphId(req)
       );
 
-      // Check if event exists first
-      const existingEvent = await repository.findById(id);
-      if (!existingEvent) {
+      // One that only the version head names (its record was damaged when the live store was last rebuilt) can go too.
+      const versioning = req.container.graphWriteVersioningService;
+      const headOnly = !(await repository.findById(id));
+      if (headOnly && !(await versioning.headNames(requireGraphId(req), 'event', id))) {
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 
       // What the version needs of the head is read before anything is deleted.
-      const record = await req.container.graphWriteVersioningService.planDeletion(requireGraphId(req), 'event', id, {
+      const record = await versioning.planDeletion(requireGraphId(req), 'event', id, {
         liveLinks: async () =>
           (await causalService.getAllRelationships())
             .filter((link) => link.cause_event_id === id || link.effect_event_id === id)
             .flatMap((link) => (link.id ? [link.id] : [])),
       });
-      const deleted = await repository.delete(id);
-
-      // Another request deleted it since it was read above.
-      if (!deleted) {
+      // Another request may have deleted it since it was read above.
+      if (!headOnly && !(await repository.delete(id))) {
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 

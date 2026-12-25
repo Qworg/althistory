@@ -1,6 +1,7 @@
 import { type UnreadableInDiff, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
+import { linkOnlyInHead } from '@/services/GraphWriteVersioningService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import type { GraphScopedRepositories } from '@/container';
@@ -624,13 +625,14 @@ export class DirectEngine implements IEngine {
       }
     }
 
+    const before = (await scoped.eventRepository.findById(eventId)) ?? undefined;
     const updated = await scoped.eventRepository.update(eventId, updatePayload);
     if (!updated) {
       throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
     }
 
     try {
-      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update');
+      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before });
     } catch {
       // Best-effort
     }
@@ -653,16 +655,19 @@ export class DirectEngine implements IEngine {
   private async deleteEventNow(graphId: string, eventId: string): Promise<void> {
     const container = await this.getInitializedContainer();
     const scoped = await this.scopedTo(graphId);
-    const deleted = await scoped.eventRepository.delete(eventId);
-    if (!deleted) {
-      throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
+    const versioning = container.graphWriteVersioningService;
+    if (!(await scoped.eventRepository.delete(eventId))) {
+      // One that only the version head names is taken out of it, as the API does.
+      if (!(await versioning.headNames(graphId, 'event', eventId)))
+        throw new NotFoundErrorCLI(`Event not found: ${eventId}`);
+      return versioning.recordDeletion(graphId, 'event', eventId);
     }
 
     // Versioned as the API's delete is: the event, its links and the
     // pressures' evidence that named it go from the head too (#81), or the
     // graph's export would still hold them.
     try {
-      await container.graphWriteVersioningService.recordDeletion(graphId, 'event', eventId);
+      await versioning.recordDeletion(graphId, 'event', eventId);
     } catch {
       // Best-effort, as the other writes here
     }
@@ -856,7 +861,7 @@ export class DirectEngine implements IEngine {
     }
 
     try {
-      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update');
+      await container.graphWriteVersioningService.recordEvent(graphId, updated, 'update', { before: event });
     } catch {
       // Best effort
     }
@@ -962,11 +967,15 @@ export class DirectEngine implements IEngine {
   private async deleteCausalLinkNow(graphId: string, causeId: string, effectId: string): Promise<void> {
     const container = await this.getInitializedContainer();
     const scoped = await this.scopedTo(graphId);
+    const versioning = container.graphWriteVersioningService;
+    const pair = { cause_event_id: causeId, effect_event_id: effectId };
+    const headOnly = await linkOnlyInHead(versioning, scoped.causalService, graphId, pair);
+    if (headOnly !== undefined) return versioning.recordDeletion(graphId, 'relationship', headOnly);
     const deletedId = await scoped.causalService.deleteCausalLink(causeId, effectId);
     // Versioned as the API's delete is, or a rollback or an export would
     // still hold the link.
     try {
-      await container.graphWriteVersioningService.recordDeletion(graphId, 'relationship', deletedId);
+      await versioning.recordDeletion(graphId, 'relationship', deletedId);
     } catch {
       // Best-effort, as the other writes here
     }

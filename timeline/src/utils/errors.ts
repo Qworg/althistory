@@ -513,20 +513,31 @@ const NAMED_RECORDS = 20;
  */
 export class UnreadableRecordsError extends DataCorruptionError {
   readonly code = 'DATA_CORRUPTION';
+  readonly passing: boolean;
 
   constructor(
     public readonly graphId: string,
     public readonly records: ReadonlyArray<{ type: string; id: string }>,
-    /** What gets the graph out of it, as a sentence. */
-    wayOut?: string
+    {
+      wayOut,
+      passing = false,
+    }: {
+      /** What gets the graph out of it, as a sentence. */
+      wayOut?: string;
+      /** Reading failed for a reason that may pass (too many open files): nothing says that a file is damaged. */
+      passing?: boolean;
+    } = {}
   ) {
     const [first] = records;
-    super(
-      (records.length === 1
-        ? `A record of the graph cannot be read: ${first.type} ${first.id}. Its file is missing or damaged.`
-        : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}). ` +
-          'Their files are missing or damaged.') + (wayOut ? ` ${wayOut}` : '')
-    );
+    const one = records.length === 1;
+    const which = one
+      ? `A record of the graph cannot be read: ${first.type} ${first.id}.`
+      : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}).`;
+    const why = passing
+      ? `${one ? 'Its file' : 'A file of theirs'} could not be read just now: try again.`
+      : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
+    super([which, why, ...(wayOut ? [wayOut] : [])].join(' '));
+    this.passing = passing;
   }
 }
 

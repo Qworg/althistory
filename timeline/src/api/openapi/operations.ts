@@ -50,6 +50,8 @@ export interface OperationSpec {
    * `bare` -- the routes that answer the payload itself.
    */
   envelope?: 'data' | 'bare';
+  /** Whether the envelope can carry `warnings`: what the caller should be told of an edit that was made. */
+  warnings?: boolean;
   /** Whether the payload is a list of the response schema. */
   responseIsList?: boolean;
   /** The status code of a successful response. */
@@ -488,11 +490,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'Change an event. Only the fields that are given are changed.',
     request: 'EventUpdate',
     response: 'Event',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'DELETE /api/events/:id': {
-    summary: 'Delete an event, and the relationships that refer to it.',
+    summary:
+      'Delete an event, and the relationships that refer to it. Also one that only the version history still names, ' +
+      'because its stored record was damaged when the graph was last rebuilt from it.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -586,6 +591,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'or `metadata.parentArcId` makes it top level.',
     request: 'ArcUpdate',
     response: 'Arc',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
@@ -648,6 +654,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     request: 'CausalLinkUpdate',
     requestRequired: true,
     response: 'CausalRelationship',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
