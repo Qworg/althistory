@@ -38,10 +38,10 @@ describe('what a failed request is said to be', () => {
       expect(text).not.toMatch(/nothing was changed/i)
     }
     expect(branchFailureText(failed(500, 'The disk is full'), 'What if')).toBe(
-      "Couldn't create the branch: The disk is full. Try again; it never makes a second one."
+      "Couldn't create the branch: The disk is full. Create it again as it is: if it was made you get that one, and no second unless the graph has changed since."
     )
     expect(branchFailureText(Object.assign(failed(503, 'x'), { code: 'BRANCH_IN_PROGRESS' }), 'What if')).toMatch(
-      /^The branch is still being made\. .*never a second\.$/
+      /^The branch is still being made\. .*and no second unless the graph has changed since\.$/
     )
     const damaged = 'No branch was made. A record of the graph cannot be read: event e1. Its file is missing or damaged.'
     expect(branchFailureText(Object.assign(failed(500, damaged), { code: 'DATA_CORRUPTION' }), 'What if')).toBe(

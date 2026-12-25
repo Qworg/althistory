@@ -84,7 +84,8 @@ well; [`ingestion.md`](ingestion.md) describes the modes and what they cost.
 
 Nothing is written straight away. The extraction lands in a **review table**:
 correct an actor, fix a date, untick a row you do not want, then add them
-with the button that names the graph they go into (*Add 3 to The Engine Age*).
+with the button that says what goes into which graph (*Add 3 events to The
+Engine Age*).
 Sentences with no date the reader recognises are counted above the table
 rather than dropped silently.
 
@@ -106,10 +107,27 @@ what an earlier one held and what differs from now, and branches from it or
 restores it. A deleted graph stays under *Deleted* in the Graph Manager until
 you restore it or delete it permanently (with its backups and exports).
 
+Two more items of the **Graph** menu help when a history is thin:
+
+- **Generate…** drafts a new history from an idea, a branch from an event, or
+  events to fill a stretch. With a language model set up on the server, the
+  model writes a new history or a branch, and whoever runs the server pays for
+  one request a run, or up to three when it fails. Without a model the events
+  are placeholders to rewrite, and the panel says so before and after. A branch
+  leaves out the original's later events unless you choose to keep them. A run
+  goes on when the panel is closed, and can be cancelled: a branch that is still
+  being copied is then removed, and anything else already written stays.
+- **Check this history…** lists what contradicts itself (an effect dated before
+  its cause, a loop of causes, an event outside its arc), what is thin (long
+  silences, events nothing leads to or follows from, events in no arc) and
+  periods that could be arcs. Each event and arc it names has a button that
+  shows it on the timeline.
+
 ## 8. The same, from a script
 
-Everything in the interface is also a CLI command and an MCP tool, so agents
-and scripts can build histories too:
+Building, generating, branching and exporting histories are also CLI commands
+and MCP tools, so agents and scripts can do them too. *Check this history…* is
+in the app and the API ([`api-integration.md`](api-integration.md#checking-a-history)):
 
 ```bash
 ./bin/althistory graph create "The Engine Age"

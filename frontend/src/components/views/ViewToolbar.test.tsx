@@ -102,6 +102,14 @@ describe('ViewToolbar', () => {
     })
   })
 
+  it('makes a new history with no graph open, and checks only an open one', () => {
+    localStorage.removeItem('active_graph_id')
+    renderWithProviders(<ViewToolbar viewMode="timeline" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
+    expect(screen.getByRole('menuitem', { name: 'Generate…' })).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByRole('menuitem', { name: 'Check this history…' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
   describe('with a key that may only read (#178)', () => {
     const addError = vi.fn()
     beforeEach(() => vi.mocked(useGlobalStore.getState).mockReturnValue({ ...useGlobalStore.getInitialState?.(), errors: [], addError } as ReturnType<typeof useGlobalStore.getState>))
@@ -125,6 +133,14 @@ describe('ViewToolbar', () => {
       }
       expect(screen.getByRole('button', { name: 'Read-only key' })).toBeInTheDocument()
       expect(screen.queryByText('Edits save as you go')).not.toBeInTheDocument()
+    })
+
+    it('offers a key that only reads the check of the history, and not Generate', () => {
+      setBrowserKey(READS)
+      renderWithProviders(<ViewToolbar viewMode="timeline" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Graph' }))
+      expect(screen.getByRole('menuitem', { name: 'Check this history…' })).not.toHaveAttribute('aria-disabled')
+      expect(screen.getByRole('menuitem', { name: 'Generate…' })).toHaveAttribute('aria-disabled', 'true')
     })
 
     it('holds back only what is missing', () => {
@@ -591,7 +607,7 @@ describe('ViewToolbar', () => {
       expect(screen.getByText('Branch or copy…')).toHaveClass('whitespace-nowrap')
     })
 
-    const graphActions = ['Branch or copy…', 'Calendar…', 'Simulate forward…', 'Versions', 'Export', 'Recent copies']
+    const graphActions = ['Branch or copy…', 'Calendar…', 'Simulate forward…', 'Generate…', 'Check this history…', 'Versions', 'Export', 'Recent copies']
 
     it('collapses the graph-management actions behind a closed menu button', () => {
       renderWithProviders(<ViewToolbar viewMode="timeline" />)

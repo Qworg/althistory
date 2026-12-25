@@ -107,6 +107,9 @@ const POLL_START_MS = 400;
 const POLL_MAX_MS = 2000;
 /** Consecutive failed reads of a job before the wait is given up. */
 const POLL_MAX_FAILURES = 5;
+/** How long a cancelled run is waited for, to say what it left. */
+const SETTLE_MS = 10_000;
+
 /** How long a generation may run before the engine cancels it. */
 const DEFAULT_GENERATION_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -117,6 +120,8 @@ interface GenerationJobPayload {
   progress: number;
   phase?: string;
   message?: string;
+  /** A cancelled job whose run has not stopped yet: what it leaves is not final. */
+  unwinding?: boolean;
   graphId?: string;
   source?: string;
   error?: string;
@@ -1415,6 +1420,8 @@ export class RemoteEngine implements IEngine {
     const jobUrl = `/api/generate/jobs/${segment(job.id)}`;
     const deadline = Date.now() + this.generationTimeoutMs;
     let cancelSent = false;
+    /** How long a cancelled run is waited for: a model may take a minute to answer. */
+    let settleBy = Infinity;
     let timedOut = false;
     let delay = POLL_START_MS;
     let failures = 0;
@@ -1423,6 +1430,8 @@ export class RemoteEngine implements IEngine {
     const cancel = async (): Promise<void> => {
       if (cancelSent) return;
       cancelSent = true;
+      settleBy = Date.now() + SETTLE_MS;
+      delay = POLL_START_MS;
       try {
         await this.client.post(`${jobUrl}/cancel`);
       } catch {
@@ -1449,7 +1458,7 @@ export class RemoteEngine implements IEngine {
           'GENERATION_FAILED'
         );
       }
-      if (job.status === 'cancelled') {
+      if (job.status === 'cancelled' && (!job.unwinding || Date.now() > settleBy)) {
         throw timedOut
           ? new CLIError(
               `Generation did not finish within ${Math.round(this.generationTimeoutMs / 1000)}s and was cancelled${describeWrittenSoFar(job)}`,

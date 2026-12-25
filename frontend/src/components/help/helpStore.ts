@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 
-export type HelpTab = 'shortcuts' | 'glossary'
+export type HelpTab = 'shortcuts' | 'pointer' | 'glossary'
 
 interface HelpState {
   isOpen: boolean

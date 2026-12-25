@@ -160,6 +160,15 @@ export const TimelineLegend = memo(function TimelineLegend({
           {counts.links > 0 && ` · ${plural(counts.links, 'link', 'links')}`}
         </p>
       </div>
+      {/* Outside the key: with it folded, nobody learnt that the canvas can be edited. */}
+      <p className="mt-1.5 hidden [@media(pointer:fine)]:block">
+        {readOnly
+          ? 'Right-click for actions'
+          : `Double-click to add an event · Drag to change a date (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
+      </p>
+      <p className="mt-1.5 hidden [@media(pointer:coarse)]:block">
+        {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
+      </p>
       <div id={keyId} hidden={!open} className="mt-2 space-y-1.5 rounded-md border border-line bg-subtle px-3 py-2">
         {hasLinks && shownLinks.length > 0 && (
           <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Causal links">
@@ -196,14 +205,6 @@ export const TimelineLegend = memo(function TimelineLegend({
             ))}
           </ul>
         )}
-        <p className="hidden [@media(pointer:fine)]:block">
-          {readOnly
-            ? 'Right-click for actions'
-            : `Double-click to add an event · Drag to retime (Esc cancels, ${undoKey} undoes) · Shift+drag to make an arc · Right-click for actions`}
-        </p>
-        <p className="hidden [@media(pointer:coarse)]:block">
-          {!readOnly && 'Hold an event, or an arc’s edge, then drag to retime or resize · '}Hold and lift for actions · Two fingers zoom
-        </p>
       </div>
       {coverage && (coverage.window || coverage.loaded < coverage.total) && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">

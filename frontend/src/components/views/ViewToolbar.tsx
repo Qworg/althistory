@@ -46,6 +46,8 @@ const SimulationLauncherPanel = lazyChunk(
   () => import('@/components/branch/SimulationLauncherPanel'),
   (m) => m.SimulationLauncherPanel
 )
+const GeneratePanel = lazyChunk(() => import('@/components/generate/GeneratePanel'), (m) => m.GeneratePanel)
+const HistoryCheckPanel = lazyChunk(() => import('@/components/checks/HistoryCheckPanel'), (m) => m.HistoryCheckPanel)
 
 /** In an open panel while its contents are fetched. */
 function PanelChunkLoading() {
@@ -102,13 +104,16 @@ const NEEDS_GRAPH_ACTION_IDS = new Set([
   'export-data',
   'version-history',
   'simulate-forward',
-  'graph-calendar'
+  'graph-calendar',
+  'check-history'
 ])
 
 const GRAPH_MENU_ACTION_IDS = new Set([
   'copy-graph',
   'graph-calendar',
   'simulate-forward',
+  'generate-history',
+  'check-history',
   'copy-progress',
   'export-data',
   'version-history'
@@ -119,7 +124,10 @@ const GRAPH_MENU_ACTION_IDS = new Set([
  * Copies is one item: its panel shows running and recent copies and opens the
  * full Copy history, which used to be a second menu item of its own.
  */
-const GRAPH_MENU_ORDER = ['copy-graph', 'graph-calendar', 'simulate-forward', 'version-history', 'export-data', 'copy-progress']
+const GRAPH_MENU_ORDER = ['copy-graph', 'graph-calendar', 'simulate-forward', 'generate-history', 'check-history', 'version-history', 'export-data', 'copy-progress']
+
+/** Left out of the in-browser demo: the server does the work, and there is none. */
+const NEEDS_SERVER_ACTION_IDS = new Set(['generate-history', 'check-history'])
 
 /** Graph-level actions shown beside the Graph menu on desktop. */
 const GRAPH_TOOL_ACTION_IDS = new Set(['branch-divergence'])
@@ -167,6 +175,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   const [showCalendar, setShowCalendar] = useState(false)
   const [showVersionHistory, setShowVersionHistory] = useState(false)
   const [showSimulation, setShowSimulation] = useState(false)
+  const [showGenerate, setShowGenerate] = useState(false)
+  const [showCheck, setShowCheck] = useState(false)
   const [comparisonData, setComparisonData] = useState<{
     originalName: string
     copiedName: string
@@ -206,6 +216,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   const importGraphId = useBoundGraphId(showImportWizard) ?? activeGraphId
   const ingestGraphId = useBoundGraphId(showIngestionWizard) ?? activeGraphId
   const simulationGraphId = useBoundGraphId(showSimulation) ?? activeGraphId
+  const generateGraphId = useBoundGraphId(showGenerate)
+  const checkGraphId = useBoundGraphId(showCheck)
   const switchGraphMutation = useSwitchGraph()
   const deleteGraphMutation = useDeleteGraph()
 
@@ -474,6 +486,30 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         tooltip: 'Extend this graph forward in steps, driven by its inferred pressures; preview before keeping'
       },
       {
+        id: 'generate-history',
+        label: 'Generate…',
+        // A pen with a spark: text written for you.
+        icon: (
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 20l1-4L15.5 5.5a2.1 2.1 0 013 3L8 19l-4 1z" />
+            <path strokeLinecap="round" strokeLinejoin="round" d="M19 14v5M16.5 16.5h5" />
+          </svg>
+        ),
+        onClick: () => setShowGenerate(true),
+        tooltip: 'Draft a new history, a branch from an event, or events to fill a stretch'
+      },
+      {
+        id: 'check-history',
+        label: 'Check this history…',
+        icon: (
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h10M4 12h6M4 18h6M13 16l3 3 5-6" />
+          </svg>
+        ),
+        onClick: () => setShowCheck(true),
+        tooltip: 'Find contradictions, loops of causes, long silences, and events or arcs left on their own'
+      },
+      {
         id: 'version-history',
         label: 'Versions',
         // Stacked snapshots, so it does not share Copy history's clock.
@@ -557,7 +593,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   )
 
   const viewSpecificActions = requireGraph(getViewSpecificActions()).filter(action => !action.hidden)
-  const commonActions = requireGraph(getCommonActions())
+  const commonActions = requireGraph(getCommonActions()).filter(action => !DEMO_MODE || !NEEDS_SERVER_ACTION_IDS.has(action.id))
   const graphMenuActions = commonActions
     .filter(action => GRAPH_MENU_ACTION_IDS.has(action.id))
     .sort((a, b) => GRAPH_MENU_ORDER.indexOf(a.id) - GRAPH_MENU_ORDER.indexOf(b.id))
@@ -931,6 +967,33 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
               graphId={simulationGraphId ?? ''}
               graphName={activeGraph?.name ?? 'this graph'}
             />
+          </Suspense>
+        </ChunkLoadBoundary>
+      </PanelBase>
+
+      {/* Generation: a run goes on with the panel closed, and is found here again. */}
+      <PanelBase isOpen={showGenerate} onClose={() => setShowGenerate(false)} title="Generate" width="34rem" graphId={generateGraphId}>
+        <ChunkLoadBoundary what="the generation panel">
+          <Suspense fallback={<PanelChunkLoading />}>
+            <GeneratePanel
+              graphId={generateGraphId}
+              graphName={activeGraph?.name ?? 'this graph'}
+              onLeave={() => setShowGenerate(false)}
+            />
+          </Suspense>
+        </ChunkLoadBoundary>
+      </PanelBase>
+
+      <PanelBase isOpen={showCheck} onClose={() => setShowCheck(false)} title="Check this history" width="34rem" graphId={checkGraphId}>
+        <ChunkLoadBoundary what="the history check">
+          <Suspense fallback={<PanelChunkLoading />}>
+            {checkGraphId && (
+              <HistoryCheckPanel
+                graphId={checkGraphId}
+                graphName={activeGraph?.name ?? 'this graph'}
+                onLeave={() => setShowCheck(false)}
+              />
+            )}
           </Suspense>
         </ChunkLoadBoundary>
       </PanelBase>

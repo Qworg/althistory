@@ -22,6 +22,14 @@ describe('TimelineLegend', () => {
     expect(within(screen.getByRole('list', { name: 'Event confidence' })).queryByText('speculative')).not.toBeInTheDocument()
   })
 
+  it('says what the mouse and touch do with the key folded', () => {
+    render(<TimelineLegend {...base} />)
+    const key = document.getElementById(screen.getByRole('button', { name: 'Key' }).getAttribute('aria-controls')!)!
+    for (const text of [/Double-click to add an event/, /Hold and lift for actions/]) {
+      expect(key).not.toContainElement(screen.getByText(text))
+    }
+  })
+
   it('says how much of a graph past a thousand events is loaded, and of a crowded stretch drawn', () => {
     const { rerender } = render(<TimelineLegend {...base} coverage={{ total: 1000, loaded: 1000, window: null }} />)
     // Everything is loaded: nothing to say.

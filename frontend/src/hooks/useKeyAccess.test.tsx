@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { gated, keyAccess, useKeyAccess, useReadOnlyKey } from './useKeyAccess'
+import { anyGenerationAccess, gated, generationAccess, keyAccess, useKeyAccess, useReadOnlyKey } from './useKeyAccess'
 import { useGlobalStore } from '@/stores/globalStore'
 import { keyInfo, READS, setBrowserKey } from '@/test/browserKey'
 
@@ -50,6 +50,18 @@ describe('useKeyAccess', () => {
 
   it('admin holds every permission, as on the server', () => {
     expect(keyAccess(keyInfo(['admin']), 'write:events', 'import').allowed).toBe(true)
+  })
+
+  it('lets a key generate with the permission, or with every write the run makes', () => {
+    const writes = ['write:events', 'write:arcs'] as const
+    expect(generationAccess(null, 'branch').allowed).toBe(true)
+    expect(generationAccess(keyInfo([...READS, 'generate']), 'timeline').allowed).toBe(true)
+    expect(generationAccess(keyInfo([...READS, ...writes]), 'expand').allowed).toBe(true)
+    expect(generationAccess(keyInfo([...READS, ...writes]), 'branch').allowed).toBe(false)
+    // A new graph would be outside a key that is limited to some.
+    expect(generationAccess(keyInfo([...READS, 'generate'], { allowedGraphs: ['g1'] }), 'timeline').allowed).toBe(false)
+    expect(anyGenerationAccess(keyInfo([...READS, 'generate'], { allowedGraphs: ['g1'] })).allowed).toBe(true)
+    expect(anyGenerationAccess(keyInfo(READS)).allowed).toBe(false)
   })
 
   it('names only what is missing', () => {

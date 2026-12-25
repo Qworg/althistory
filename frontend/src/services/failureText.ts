@@ -66,8 +66,8 @@ export function branchToOpen(error: unknown): BranchMadeBefore | null {
 
 /**
  * Why the branch `name` was not made, or that nobody knows whether it was. Its
- * request carries an Idempotency-Key (`useBranchGraph`), so sending it again is
- * safe.
+ * request carries an Idempotency-Key (`useBranchGraph`), so sending it again
+ * makes no second one, unless the graph has changed since: that is another branch.
  */
 export function branchFailureText(error: unknown, name: string): string {
   const before = madeBefore(error)
@@ -83,7 +83,7 @@ export function branchFailureText(error: unknown, name: string): string {
     )
   }
   if ((error as { code?: unknown } | null)?.code === 'BRANCH_IN_PROGRESS') {
-    return 'The branch is still being made. Create it again as it is in a moment: you get that one, never a second.'
+    return 'The branch is still being made. Create it again as it is in a moment: you get that one, and no second unless the graph has changed since.'
   }
   const message = error instanceof Error ? error.message.trim() : ''
   const reason = !message ? 'The server did not say why.' : /[.!?]$/.test(message) ? message : `${message}.`
@@ -92,7 +92,7 @@ export function branchFailureText(error: unknown, name: string): string {
   // An error of the server's own can come after the branch was made.
   const after =
     mayBeDone(error)
-      ? 'Try again; it never makes a second one.'
+      ? 'Create it again as it is: if it was made you get that one, and no second unless the graph has changed since.'
       : reason.endsWith('Nothing was changed.')
       ? 'Try again.'
       : nothingChanged(error)
@@ -147,6 +147,8 @@ export function describeLoadFailure(error: unknown): string {
   const kind = failureKind(error)
   if (kind === 'refused') return 'Too many requests were sent in a short time. Wait a moment, then try again.'
   if (kind === 'unanswered') return 'The server didn’t answer.'
+  // "Request timeout": the server gave up, as it does with any read that takes too long.
+  if (statusOf(error) === 408) return 'It took longer than the server allows, so the server stopped. Try again in a moment, when it may have less to do.'
   const message = error instanceof Error ? error.message.trim() : ''
   return serverErrorText(statusOf(error)!, message)
 }

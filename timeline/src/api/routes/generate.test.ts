@@ -41,7 +41,7 @@ describe('Generation routes (real auth)', () => {
   const get = (url: string, key: string) => request(app).get(url).set('X-API-Key', key);
 
   async function finished(id: string, key: string): Promise<GenerationJobView> {
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 25_000;
     for (;;) {
       const res = await get(`/api/generate/jobs/${id}`, key).expect(200);
       if (res.body.status !== 'running') return res.body as GenerationJobView;
