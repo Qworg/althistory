@@ -1846,7 +1846,8 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     properties: {
       total: { type: 'integer', description: 'The events that match.' },
       first: {
-        type: ['string', 'null'],
+        type: 'string',
+        nullable: true,
         format: 'date-time',
         description: 'The moment of the first; null when none matches.',
       },
