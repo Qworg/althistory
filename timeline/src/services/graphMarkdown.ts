@@ -47,6 +47,9 @@ export function markdownCode(text: string, { inTable = true }: { inTable?: boole
   return `${fence}${pad}${cell}${pad}${fence}`;
 }
 
+/** How many unreadable records a Markdown export names. */
+const MAX_UNREADABLE_NAMED = 20;
+
 /** Text on one line of a Markdown list item: one line, whatever it held. */
 function markdownLine(text: string): string {
   return text.replace(LINE_BREAKS, ' ');
@@ -114,10 +117,10 @@ function markdownDate(
 export function contextMarkdown(
   graph: Pick<
     ParsedExportDocument,
-    'graphId' | 'graphName' | 'description' | 'events' | 'arcs' | 'relationships' | 'calendar'
+    'graphId' | 'graphName' | 'description' | 'events' | 'arcs' | 'relationships' | 'calendar' | 'unreadable'
   >
 ): string {
-  const { graphId, graphName, description, events, arcs, relationships, calendar } = graph;
+  const { graphId, graphName, description, events, arcs, relationships, calendar, unreadable } = graph;
   const { events: sortedEvents, arcs: sortedArcs, eventOf, arcOf, effectsOf } = outlineOf(graph);
 
   // Every piece of text below came from a page, a model or a person: it is
@@ -129,6 +132,15 @@ export function contextMarkdown(
   if (calendar) {
     md += `> **Calendar:** ${markdownLine(describeCalendarSet(calendar).split('\n').join('; '))}. Each date below is the world's date, then its place on the timeline in brackets; `;
     md += `tools take a date in the world's notation (as written here) or a timeline timestamp.\n\n`;
+  }
+
+  // Whoever reads only this (an agent, through MCP) would take them for records the graph does not have.
+  if (unreadable.length > 0) {
+    const named = unreadable
+      .slice(0, MAX_UNREADABLE_NAMED)
+      .map(({ type, id }) => `${markdownLine(type)} ${markdownCode(id, { inTable: false })}`);
+    if (unreadable.length > named.length) named.push(`${unreadable.length - named.length} more`);
+    md += `> **Incomplete:** ${unreadable.length} ${unreadable.length === 1 ? 'record' : 'records'} of the graph could not be read, because a file is damaged or missing, and ${unreadable.length === 1 ? 'is' : 'are'} not below: ${named.join(', ')}. ${unreadable.length === 1 ? 'It was' : 'They were'} not deleted.\n\n`;
   }
 
   if (description) {

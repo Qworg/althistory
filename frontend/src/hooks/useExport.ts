@@ -22,7 +22,7 @@ export const exportKeys = {
   jobsList: (filters?: { status?: string }) => [...exportKeys.jobs(), filters] as const,
   job: (id: string) => [...exportKeys.jobs(), id] as const,
   stats: () => [...exportKeys.all, 'stats'] as const,
-  count: (graphId: string, filters: ExportFilters | null) => [...exportKeys.all, 'count', graphId, filters] as const,
+  count: (graphId: string, filters: ExportFilters | 'all' | null) => [...exportKeys.all, 'count', graphId, filters] as const,
 }
 
 /**
@@ -155,13 +155,15 @@ export function useSyncDocument() {
 }
 
 /**
- * How many records an export of these events would hold; asks nothing without
- * filters. Always asked again: the graph may have changed since.
+ * How many records an export of these events, or of the whole graph (`'all'`),
+ * would hold; asks nothing for null. Always asked again: the graph may have
+ * changed since.
  */
-export function useExportCount(graphId: string | null, filters: ExportFilters | null) {
+export function useExportCount(graphId: string | null, filters: ExportFilters | 'all' | null) {
   return useQuery({
     queryKey: exportKeys.count(graphId ?? '', filters),
-    queryFn: ({ signal }) => apiClient.export.count({ graphId: graphId!, scope: 'filtered', filters: filters! }, signal),
+    queryFn: ({ signal }) => 
+      apiClient.export.count(filters === 'all' ? { graphId: graphId!, scope: 'full' } : { graphId: graphId!, scope: 'filtered', filters: filters! }, signal),
     enabled: graphId !== null && filters !== null,
     staleTime: 0,
     gcTime: 0,

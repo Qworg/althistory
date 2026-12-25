@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { ExportPanel } from './ExportPanel'
@@ -9,6 +9,7 @@ import { useActiveGraphId, useActiveGraph, useGraphs } from '@/hooks/useGraphs'
 import { useActorSearch, useActorSummary } from '@/hooks/useActorEvents'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { AlthistoryExport, ApiKey, ExportCounts, ExportJob, Graph } from '@/types'
+import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 
 import { VAEL, vael } from '@/test/fixtures/worldCalendars'
@@ -195,6 +196,18 @@ describe('ExportPanel', () => {
       
       expect(screen.getByText('Choose a graph from the header to export it.')).toBeInTheDocument()
     })
+  })
+
+  // #165: a filtered view exported whole, and nothing said so.
+  it('says that the filters on screen are not applied, when there are any', () => {
+    const note = /Your on-screen filters are not applied/
+    const before = useGlobalStore.getState().activeFilters
+    const { rerender } = render(<ExportPanel collapsible={false} />)
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    act(() => useGlobalStore.setState({ activeFilters: { ...before, searchQuery: 'engine' } }))
+    rerender(<ExportPanel collapsible={false} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+    act(() => useGlobalStore.setState({ activeFilters: before }))
   })
 
   describe('Panel Header', () => {
@@ -422,6 +435,37 @@ describe('ExportPanel', () => {
       expect(field).toHaveAccessibleDescription(/could not be listed/)
       await user.type(field, 'Murat{Enter}')
       expect(screen.getByRole('button', { name: 'Remove Murat' })).toBeInTheDocument()
+    })
+
+    it('counts the whole of a small graph too, and says what could not be read', () => {
+      vi.mocked(useExportCount).mockReturnValue(answer({ ...COUNTS, unreadable: 2 }))
+      render(<ExportPanel collapsible={false} />)
+      expect(useExportCount).toHaveBeenLastCalledWith('graph1', 'all')
+      expect(
+        screen.getByText('The file will have 47 events, 3 arcs and 1 link. 2 records could not be read, because their files on the server are damaged or missing. The file will not have them.')
+      ).toBeInTheDocument()
+    })
+
+    it('says what a graph has when its file is not counted: a large one, or no answer', () => {
+      vi.mocked(useExportCount).mockReturnValue(answer(undefined, { isError: true }))
+      const { unmount } = render(<ExportPanel collapsible={false} />)
+      expect(screen.getByText(/^The graph has /)).toBeInTheDocument()
+      unmount()
+      vi.mocked(useActiveGraph).mockReturnValue(
+        createMockActiveGraphResult({ ...mockActiveGraph, metadata: { eventCount: 6000, arcCount: 40, relationshipCount: 0, pressureCount: 0 } })
+      )
+      render(<ExportPanel collapsible={false} />)
+      expect(useExportCount).toHaveBeenLastCalledWith('graph1', null)
+      expect(screen.getByText('The graph has 6,000 events and 40 arcs.')).toBeInTheDocument()
+    })
+
+    it('says of a document that it lacks what could not be read', () => {
+      const summary = { graphId: 'graph1', graphName: 'Main Timeline', scope: 'full', format: 'html', adjustments: { unreadable: 1, linksLeftOut: 1 } } as const
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: [{ ...mockCompletedJob, result: { summary } }] }))
+      render(<ExportPanel collapsible={false} />)
+      expect(
+        screen.getByText('1 record could not be read, because its file on the server is damaged or missing. This document does not have it. This document also differs from the graph. It says how, at its start.')
+      ).toBeInTheDocument()
     })
 
     it('says what the file will have before it is made', async () => {
@@ -1211,6 +1255,20 @@ describe('ExportPanel, for a graph with records an import would refuse', () => {
     expect(screen.getByText('2 links left out')).toBeInTheDocument()
     expect(screen.getByText(/correct the records in the graph and export again/)).toBeInTheDocument()
     expect(screen.getByText('Arc "K" does not lie within its parent "P"')).toBeInTheDocument()
+  })
+
+  it('says first which records could not be read, and never that nothing is lost', () => {
+    const jobWith = (id: string, adjustments: Record<string, number>) => ({
+      ...mockCompletedJob, id, result: { ...mockCompletedJob.result, summary: { scope: 'full' as const, adjustments } },
+    })
+    vi.mocked(useExportManagement).mockReturnValue(
+      createMockExportManagement({ completedJobs: [jobWith('a', { unreadable: 2 }), jobWith('b', { unreadable: 1, linksLeftOut: 1 })] })
+    )
+    render(<ExportPanel collapsible={false} />)
+    expect(screen.getByText(/^2 records could not be read.*This file does not have them/)).toBeInTheDocument()
+    expect(screen.getByText(/^1 record could not be read.*This file does not have it/)).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing is lost/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^Nothing else is lost/)).toBeInTheDocument()
   })
 
   it('says it of a file prepared in the background, and nothing of one that is the graph as it is', () => {

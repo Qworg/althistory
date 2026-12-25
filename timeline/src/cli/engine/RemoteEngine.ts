@@ -1,5 +1,6 @@
+import { comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
-import type { MergeGraphRequest, MergeResult } from '../../models/Graph';
+import type { MergeGraphRequest, MergeResult, UnreadableRecord } from '../../models/Graph';
 import { assertSafeGraphId } from '@/utils/GraphContextStore';
 import { randomUUID } from 'crypto';
 import axios, { AxiosInstance } from 'axios';
@@ -14,7 +15,7 @@ import {
   storedCalendarSet,
   toInstant,
 } from '@althistory/calendar';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import { IEngine, type GenerationRunHooks } from './IEngine';
 import {
@@ -472,6 +473,15 @@ export class RemoteEngine implements IEngine {
     }
   }
 
+  async getGraphStorage(id: string): Promise<GraphStorage> {
+    try {
+      const res = await this.client.get(`/api/graphs/${graphSegment(id)}/storage`);
+      return unwrap(res.data) as unknown as GraphStorage;
+    } catch (err) {
+      return this.handleError(err, `reading the size of graph ${id}`);
+    }
+  }
+
   async listVersions(id: string, limit = 50): Promise<{ versions: VersionDto[]; total: number }> {
     try {
       const res = await this.client.get(`/api/graphs/${graphSegment(id)}/versions`, { params: { limit } });
@@ -536,6 +546,11 @@ export class RemoteEngine implements IEngine {
   async diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>> {
     try {
       const [source, target] = await Promise.all([this.fetchGraphData(sourceId), this.fetchGraphData(targetId)]);
+      const unreadable = { source: source.unreadable, target: target.unreadable };
+      const compared = comparable(unreadable);
+      for (const kind of ['events', 'arcs', 'relationships'] as const) {
+        for (const side of [source, target]) side[kind] = side[kind].filter(({ id }) => compared(kind, id));
+      }
 
       const sourceEvents = new Map(source.events.map((e) => [e.id, e]));
       const targetEvents = new Map(target.events.map((e) => [e.id, e]));
@@ -581,17 +596,19 @@ export class RemoteEngine implements IEngine {
               )
           ).length,
         },
+        ...unreadableField(unreadable),
       };
     } catch (err) {
       return this.handleError(err, `diffing graphs ${sourceId} vs ${targetId}`);
     }
   }
 
-  /** The events, arcs and relationships of one graph, from `GET /graphs/:id/data`. */
+  /** The events, arcs and relationships of one graph, and what of it could not be read, from `GET /graphs/:id/data`. */
   private async fetchGraphData(graphId: string): Promise<{
     events: Record<string, unknown>[];
     arcs: Record<string, unknown>[];
     relationships: Record<string, unknown>[];
+    unreadable: UnreadableRecord[];
   }> {
     const res = await this.client.get(`/api/graphs/${graphSegment(graphId)}/data`);
     const payload = unwrap(res.data);
@@ -602,6 +619,10 @@ export class RemoteEngine implements IEngine {
       events: asRecords(data.events),
       arcs: asRecords(data.arcs),
       relationships: asRecords(data.relationships),
+      unreadable: asRecords(isRecord(res.data) ? res.data.unreadable : undefined).map(({ type, id }) => ({
+        type: type as UnreadableRecord['type'],
+        id: String(id),
+      })),
     };
   }
 
@@ -643,9 +664,10 @@ export class RemoteEngine implements IEngine {
     }
   }
 
-  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+  async deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }> {
     try {
-      await this.client.post(`/api/graphs/${graphSegment(id)}/delete-permanently`, { name });
+      const { data } = await this.client.post(`/api/graphs/${graphSegment(id)}/delete-permanently`, { name });
+      return { complete: data?.data?.complete !== false };
     } catch (err) {
       return this.handleError(err, `permanently deleting graph ${id}`);
     }

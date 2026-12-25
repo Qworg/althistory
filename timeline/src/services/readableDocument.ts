@@ -23,7 +23,7 @@ import { NO_EVIDENCE_PLACEHOLDER } from '@/utils/linkEvidence';
 import { rangeBound } from '@/utils/rangeBound';
 import { arcsOfEvent } from './copyHierarchy';
 import type { ExportRelationship, ParsedExportDocument } from './exportDocument';
-import { type ExportAdjustments, describeCounts } from './exportable';
+import { type ExportAdjustments, describeCounts, unreadableCount } from './exportable';
 import { type GraphOutline, outlineOf } from './graphMarkdown';
 
 /** The files a graph is written to besides its JSON export. */
@@ -96,7 +96,7 @@ function filterWords(
 
 /** That the document differs from the graph, and how (see `exportable.ts`). */
 function* noticeBlocks(counts: ExportAdjustments['counts']): Generator<Block> {
-  const unreadable = 'unreadable' in counts && typeof counts.unreadable === 'number' ? counts.unreadable : 0;
+  const unreadable = unreadableCount(counts);
   const changes = describeCounts(counts);
   if (unreadable > 0) {
     yield {

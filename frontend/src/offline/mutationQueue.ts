@@ -110,6 +110,21 @@ export class QueueStorageError extends Error {
   }
 }
 
+/**
+ * Where the tab that sends a write names it, just before taking it out of the
+ * queue: other tabs see the entry go, and this tells them it was sent and not
+ * refused or discarded. Emptied at once; only the `storage` event matters.
+ */
+const SENT_KEY = 'althistory.offline-mutation-sent.v1'
+
+/** The writes that left the queue because the server took them, as far as this tab has seen. */
+const sentIds = new Set<string>()
+
+/** Whether a write no longer queued was sent; if not, the server refused it or it was discarded. */
+export function wasSent(id: string): boolean {
+  return sentIds.has(id)
+}
+
 type QueueListener = (queue: QueuedMutation[]) => void
 
 const listeners = new Set<QueueListener>()
@@ -358,8 +373,9 @@ export function enqueueMutation(input: EnqueueMutationInput): QueuedMutation {
  * Remove one queued write by id. A no-op if it is already gone. Throws
  * `QueueStorageError` when an existing entry could not be removed, so a caller
  * does not report a delivered write as removed while it is still on disk.
+ * `sent` says that the server took it (see `wasSent`).
  */
-export function removeMutation(id: string): void {
+export function removeMutation(id: string, { sent = false }: { sent?: boolean } = {}): void {
   const storage = requireStorage('remove')
   const key = entryKey(id)
   let present = false
@@ -371,6 +387,14 @@ export function removeMutation(id: string): void {
     })
   }
   if (!present) return
+  if (sent) {
+    try {
+      storage.setItem(SENT_KEY, id)
+      storage.removeItem(SENT_KEY)
+    } catch {
+      // Another tab then takes it for dropped, until it reads the entity again.
+    }
+  }
   try {
     storage.removeItem(key)
   } catch (error) {
@@ -380,6 +404,7 @@ export function removeMutation(id: string): void {
       { cause: error },
     )
   }
+  if (sent) sentIds.add(id)
   notify(readMutationQueue())
 }
 
@@ -437,6 +462,10 @@ export function clearMutationQueue(): void {
  * tab that made the change.
  */
 function handleStorageEvent(event: StorageEvent): void {
+  if (event.key === SENT_KEY) {
+    if (event.newValue !== null) sentIds.add(event.newValue)
+    return
+  }
   if (event.key !== null && !isMutationQueueStorageKey(event.key)) return
   notify(readMutationQueue())
 }

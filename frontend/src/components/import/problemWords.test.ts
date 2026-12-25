@@ -100,6 +100,27 @@ describe('problemKinds', () => {
     ])
   })
 
+  it('tells what an export changed from what it could not read (#171)', () => {
+    const at = (path: string, message: string) => ({ code: 'EXPORT_ADJUSTED', path: `$.metadata.adjustments${path}`, message })
+    const lost = 'The export left out event "event_9": The event event_9 could not be read: its file is damaged or missing'
+    const link = 'The export left out relationship "r": Link r names the event event_9, which could not be read'
+    expect(
+      problemKinds(
+        [
+          at('', 'The export could not read 1 of the records of the graph this file came from, so the file does not have them. Look for them in an older export or a backup'),
+          at('', 'The graph this file came from broke rules an import checks, so the export changed or left out 230 of its records. Keep the file: their originals are only in its metadata.adjustments'),
+          at('.leftOut[0]', lost),
+          at('.leftOut[1]', link),
+          at('', "And 130 more, listed in the file's metadata.adjustments"),
+        ],
+        names
+      )
+    ).toEqual([
+      { said: 'When this file was exported, 1 record of the graph could not be read, so the file does not have it. Look for it in an older export or a backup.', records: [lost] },
+      { said: 'When this file was exported, 230 records that break the rules of an import were changed or left out. The file has each original.', records: [link] },
+    ])
+  })
+
   it('says once that a list is no list', () => {
     const problems = ['events must be an array', 'Events must be an array'].map((message) => ({ code: 'INVALID_TYPE', message, path: '$.data.events' }))
     expect(problemKinds(problems, names)).toEqual([{ said: 'The file’s events are not a list, so they cannot be read.', records: [] }])

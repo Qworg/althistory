@@ -1,3 +1,4 @@
+import { type UnreadableInDiff, comparable, unreadableField } from './unreadable';
 import { mergeGraphs, type MergeOptions, type MergeOutcome } from './mergeGraphs';
 import { ArcHierarchyService, momentText } from '@/services/ArcHierarchyService';
 import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
@@ -124,7 +125,7 @@ import {
   datePrecisionOf,
   formatHistoricalDateAt,
 } from '@althistory/calendar';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 import { needsCalendar, precisionMetadata, readAgentTimestamp, withNewDatePrecision } from '../utils/timestamps';
 import type { IGraph } from '@/models/Graph';
 import { validateCausalRelationshipFields } from '@/services/CausalService';
@@ -261,7 +262,8 @@ export class DirectEngine implements IEngine {
   /** The service's refusal of a graph, as the CLI answers it. */
   private refuseGraph(error: unknown, id: string): never {
     if (error instanceof NotFoundError) throw new NotFoundErrorCLI(`Graph not found: ${id}`);
-    if (error instanceof GraphBeingCopiedError) throw new CLIError(error.message);
+    if (error instanceof GraphBeingCopiedError)
+      throw new CLIError(error.message, ExitCode.GENERAL_ERROR, 'GRAPH_BEING_COPIED');
     throw error;
   }
 
@@ -362,6 +364,11 @@ export class DirectEngine implements IEngine {
     };
   }
 
+  async getGraphStorage(id: string): Promise<GraphStorage> {
+    const container = await this.getInitializedContainer();
+    return container.graphService.getStorage(id);
+  }
+
   async setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto> {
     const container = await this.getInitializedContainer();
     const updated = await container.graphService.updateGraph(id, { calendar });
@@ -396,8 +403,15 @@ export class DirectEngine implements IEngine {
     const container = await this.getInitializedContainer();
     await this.requireGraph(sourceId);
     await this.requireGraph(targetId);
-    const sourceData = await container.graphRepository.checkout(sourceId);
-    const targetData = await container.graphRepository.checkout(targetId);
+    const unreadable: UnreadableInDiff = { source: [], target: [] };
+    const sourceData = await container.graphRepository.checkout(sourceId, undefined, { unreadable: unreadable.source });
+    const targetData = await container.graphRepository.checkout(targetId, undefined, { unreadable: unreadable.target });
+    const compared = comparable(unreadable);
+    for (const kind of ['events', 'arcs', 'relationships'] as const) {
+      for (const data of [sourceData, targetData]) {
+        for (const id of Object.keys(data[kind])) if (!compared(kind, id)) delete data[kind][id];
+      }
+    }
 
     const sourceEvents = Object.keys(sourceData.events);
     const targetEvents = Object.keys(targetData.events);
@@ -426,6 +440,7 @@ export class DirectEngine implements IEngine {
         added: Object.keys(targetData.relationships).filter((id) => !sourceData.relationships[id]).length,
         deleted: Object.keys(sourceData.relationships).filter((id) => !targetData.relationships[id]).length,
       },
+      ...unreadableField(unreadable),
     };
   }
 
@@ -450,9 +465,9 @@ export class DirectEngine implements IEngine {
     return toGraphSummary(container, await container.graphService.restoreGraph(id));
   }
 
-  async deleteGraphPermanently(id: string, name: string): Promise<void> {
+  async deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }> {
     const container = await this.getInitializedContainer();
-    await container.graphService.deleteGraphPermanently(id, name);
+    return container.graphService.deleteGraphPermanently(id, name);
   }
 
   async createEvent(...[graphId, data]: Parameters<IEngine['createEvent']>): ReturnType<IEngine['createEvent']> {

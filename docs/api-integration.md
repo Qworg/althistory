@@ -275,7 +275,18 @@ from if there is one, or the graph changed last.
   find it again. It becomes active only when no graph is.
 - `POST /api/graphs/:id/delete-permanently` (`admin`) removes a deleted graph
   for good. The body is `{"name": "..."}`, the graph's name; any other is a
-  `400`. A graph that is not deleted answers `409` `GRAPH_NOT_DELETED`.
+  `400`. A graph that is not deleted answers `409` `GRAPH_NOT_DELETED`. Its
+  backups and the finished exports made from it go too; what was downloaded, and
+  what exports of other graphs embedded from it, stays.
+
+A permanent deletion is refused with `409` `GRAPH_IN_USE` while a copy, an
+export, a branch, a merge or a read of the whole graph is under way (a copy or
+an export job counts from its start): ask again when it is done. Deleting,
+restoring and removing a graph wait their turn as a write does, so they can
+answer `503` `GRAPH_BUSY`. A removal the server could not finish, because it was
+stopped or a file would not go (`data.complete` is `false`), is finished when it
+next starts, or when the same request is sent again; the graph is gone from the
+first moment.
 
 `POST /api/graphs/:id/branch` takes an optional `version`: the branch then
 starts from the graph as it was at that version, and a merge between the two
@@ -295,6 +306,13 @@ repeated request is the branch as it was made: if the graph has changed since,
 its `branchPoint` is older than the graph's newest version. Send a new key to
 have a branch with those changes.
 
+What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
+`500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
+the record, and nothing is made. An export goes through, so that the rest can be
+saved: it leaves the record out and names it in `metadata.adjustments`
+([export-format.md](export-format.md#what-an-export-settles)). `GET
+/api/graphs/:id/data` shows what there is, and names the rest in `unreadable`.
+
 ## Permissions
 
 | Permission | Grants |
@@ -302,9 +320,9 @@ have a branch with those changes.
 | `read:events` | Read events: `GET /api/events*`, `GET /api/arcs/:id/events`, `GET /api/causal/chain/:eventId`, `GET /api/causal/relationships/:eventId`, the temporal views, and the inference analyses. |
 | `write:events` | Create, update and delete events (`POST`/`PUT`/`DELETE /api/events`), take back a deletion (`POST /api/events/:id/restore`: the same id, with its links), and run `POST /api/inference/simulate`, which persists the events it infers. |
 | `read:arcs` | Read arcs: `GET /api/arcs*`, and the temporal views. |
-| `write:arcs` | Create, update and delete arcs. |
+| `write:arcs` | Create, update and delete arcs, and take back a deletion (`POST /api/arcs/:id/restore`: the same id, with its events and child arcs). |
 | `read:relationships` | Read causal links and suggestions. |
-| `write:relationships` | Create, update and delete causal links; `POST /api/inference/simulate` also writes them. |
+| `write:relationships` | Create, update and delete causal links, and take back a deletion (`POST /api/causal/link/:id/restore`: the same id); `POST /api/inference/simulate` also writes them. |
 | `read:graphs`, `write:graphs` | Read, and create/update/delete/restore, graphs. |
 | `export` | Export a graph. |
 | `import` | Import a document into a graph. |
@@ -867,6 +885,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
 | `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
+| `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole. Nothing was removed. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
@@ -892,8 +911,8 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, `GET /graphs/:id/data` and `POST /graphs/:id/branch` have longer ones, and so has a merge: `MERGE_TIMEOUT_MS`, 60 s). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |

@@ -1,12 +1,14 @@
 /** Deleting, restoring and switching from the Graph Manager, with the real hooks over a small server (#167). */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { GraphManagerModal } from './GraphManagerModal'
 import { apiClient } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
+import { setWaitingSwitch } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
+import { READS, setBrowserKey } from '@/test/browserKey'
 import type { Graph } from '@/types'
 
 const graph = (id: string, name: string, rest: Partial<Graph> = {}): Graph =>
@@ -85,7 +87,27 @@ beforeEach(() => {
   })
   vi.spyOn(api, 'deletePermanently').mockImplementation(async (id) => {
     graphs = graphs.filter((each) => each.id !== id)
+    return true
   })
+})
+
+it.each([
+  ['a key that only reads', READS, [true, true]],
+  ['a key that changes graphs and is no admin', [...READS, 'write:graphs' as const], [null, true]],
+  ['an admin key', ['admin' as const], [null, null]],
+])('offers %s what it may do with a deleted graph', async (_key, permissions, [restore, remove]) => {
+  graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, status: 'deleted' } : each))
+  setBrowserKey([...permissions])
+  try {
+    const user = open()
+    await user.click(await screen.findByRole('tab', { name: 'deleted' }))
+    const heldBack = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled')
+    await screen.findByRole('button', { name: 'Restore Vael' })
+    expect(heldBack('Restore Vael')).toBe(restore && 'true')
+    expect(heldBack('Delete Vael permanently')).toBe(remove && 'true')
+  } finally {
+    act(() => setBrowserKey(null))
+  }
 })
 
 describe('deleting a graph (#167)', () => {
@@ -172,6 +194,57 @@ describe('the Deleted section (#167)', () => {
     expect(await screen.findByText('“Vael” was permanently deleted.')).toBeInTheDocument()
     expect(apiClient.graphs.deletePermanently).toHaveBeenLastCalledWith('vael', 'Vael')
     expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
+    // Not lost with the row its button was in.
+    expect(screen.getByText('“Vael” was permanently deleted.')).toHaveFocus()
+  })
+
+  it('takes a name with a run of spaces as it can be typed, and says what goes with it', async () => {
+    graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, name: 'Vael,  as it was' } : each))
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: /^Delete Vael.*permanently$/ }))
+    const dialog = screen.getByRole('dialog', { name: /^Permanently delete/ })
+    expect(dialog).toHaveTextContent('are removed for good, with the server’s backups and exports of it. Files you downloaded stay.')
+    await user.type(within(dialog).getByRole('textbox'), 'Vael, as it was')
+    expect(within(dialog).getByRole('button', { name: 'Delete permanently' })).toBeEnabled()
+  })
+
+  it('does not say that what is done there applies to the open graph, when that changes elsewhere', async () => {
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    act(() => setWaitingSwitch({ id: 'clerks', name: 'Clerks Prevail' }))
+    // Neither in the dialog nor over the list behind it.
+    expect(screen.queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('tab', { name: 'graphs' }))
+    expect(screen.getByTestId('graph-changed-notice')).toBeInTheDocument()
+    act(() => setWaitingSwitch(null))
+  })
+
+  it('tells two deleted graphs of one name apart by when they were deleted', async () => {
+    graphs = [
+      ...graphs,
+      graph('vael-2', 'Vael', { status: 'deleted', deleted: { at: '2026-03-01T00:00:07Z', from: 'active' } }),
+      graph('ash', 'Ash', { status: 'deleted', deleted: { at: '2026-03-01T00:00:00Z', from: 'active' } }),
+    ]
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    const restores = await screen.findAllByRole('button', { name: /^Restore Vael, deleted .*2026/ })
+    expect(new Set(restores.map((button) => button.getAttribute('aria-label'))).size).toBe(2)
+    expect(screen.getAllByRole('button', { name: /^Delete permanently: Vael, deleted .*2026/ })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Restore Ash' })).toBeInTheDocument()
+  })
+
+  it('says when some of the files of a graph deleted for good are still there', async () => {
+    vi.mocked(apiClient.graphs.deletePermanently).mockResolvedValue(false)
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    const dialog = within(screen.getByRole('dialog', { name: /^Permanently delete/ }))
+    await user.type(dialog.getByRole('textbox'), 'Vael')
+    await user.click(dialog.getByRole('button', { name: 'Delete permanently' }))
+    expect(await screen.findByText(/^“Vael” was permanently deleted\. Some of its files could not be removed/)).toHaveFocus()
   })
 })
 

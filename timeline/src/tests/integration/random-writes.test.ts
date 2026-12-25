@@ -1,6 +1,6 @@
 /**
  * Any sequence of writes the app accepts -- through the API, its batches and
- * transactions, the stream, the direct engine, a rollback, an event's restore
+ * transactions, the stream, the direct engine, a rollback, the restore of an event, an arc or a link
  * and merges with a branch that is written to as well, some of them at the same
  * moment -- leaves a graph (and its branch) whose export is written unchanged and
  * imports, which the validation routes pass, and whose live store and history
@@ -10,6 +10,7 @@
  */
 
 import { type Server, createServer } from 'http';
+import { compareInstants } from '@althistory/calendar';
 import type { AddressInfo } from 'net';
 import { WebSocket } from 'ws';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -140,6 +141,11 @@ function writerOf(
     confidence: score(),
   });
   const several = <T>(make: () => T): T[] => Array.from({ length: 1 + below(4) }, make);
+  /** Two of a list, not the same one twice; fewer if it has fewer. */
+  const twoOf = <T>(all: readonly T[]): T[] => {
+    const first = below(all.length);
+    return all.length < 2 ? [...all] : [all[first]!, all[(first + 1 + below(all.length - 1)) % all.length]!];
+  };
   const step = (): Body => {
     const [type, data] = pick<() => [string, Body]>([
       () => ['create_event', event()],
@@ -214,16 +220,42 @@ function writerOf(
       return attempt(`rollback to ${version}`, () => api.container.graphService.rollbackGraph(graphId, version));
     },
   ];
+  /** Takes back a deletion the graph's history has, of an event, an arc or a link, or asks for one it has not. */
   const restore = async (): Promise<string> => {
     const { versions } = await api.container.graphRepository.getVersionHistory(graphId, 1000, 0);
-    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
-    const there = new Set((await eventRepository.findAll()).map(({ id }) => id));
+    const { eventRepository, arcRepository, causalService } = await api.container.graphScopedRepositories(graphId);
+    const idsOf = (list: Array<{ id?: string }>) => new Set(list.map(({ id }) => id));
+    const [type, url, there, others] = await pick([
+      async () => ['event', '/api/events', idsOf(await eventRepository.findAll()), EVENTS] as const,
+      async () => ['arc', '/api/arcs', idsOf(await arcRepository.findAll()), ARCS] as const,
+      async () =>
+        ['relationship', '/api/causal/link', idsOf(await causalService.getAllRelationships()), ['l1']] as const,
+    ])();
     const gone = versions
       .flatMap(({ changes }) => changes.deleted)
-      .filter(({ type, id }) => type === 'event' && !there.has(id));
-    return send('post', `/api/events/${gone.length > 0 ? pick(gone).id : pick(EVENTS)}/restore`);
+      .filter((deleted) => deleted.type === type && !there.has(deleted.id));
+    return send('post', `${url}/${gone.length > 0 ? pick(gone).id : pick(others)}/restore`);
   };
-  writes.push(restore, restore, restore);
+  const unlink = async (): Promise<string> => {
+    const { causalService } = await api.container.graphScopedRepositories(graphId);
+    const all = await causalService.getAllRelationships();
+    if (all.length === 0) return 'no link to delete';
+    const { id, cause_event_id: causeEventId, effect_event_id: effectEventId } = pick(all);
+    return send('delete', '/api/causal/link', { id, causeEventId, effectEventId });
+  };
+  /** A link between two events that are there, the earlier one the cause: one drawn from any two is nearly always refused. */
+  const rightLink = async (): Promise<string> => {
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const [one, other] = twoOf(await eventRepository.findAll());
+    if (!one || !other) return 'no two events to link';
+    const [cause, effect] = compareInstants(one.timestamp, other.timestamp) <= 0 ? [one, other] : [other, one];
+    return send('post', '/api/causal/link', {
+      causeEventId: cause.id,
+      effectEventId: effect.id,
+      relationship: { type: 'direct', weight: 0.5, confidence: 0.5, evidence: 'why' },
+    });
+  };
+  writes.push(rightLink, rightLink, rightLink, unlink, restore, restore, restore, restore, restore);
   if (stream)
     writes.push(
       () => stream('event', event()),
@@ -316,7 +348,7 @@ async function expectSound(graphId: string, said: string): Promise<void> {
 
 describe('any writes the app accepts', () => {
   /** How often a restore and a merge went through, over every seed. */
-  const did = { restored: 0, merged: 0 };
+  const did = { events: 0, arcs: 0, links: 0, merged: 0 };
   it.each(SEEDS)(
     'leave a graph that exports, imports and checks clean (seed %i)',
     { timeout: 60_000 },
@@ -341,13 +373,18 @@ describe('any writes the app accepts', () => {
       stream.close();
       // A run in which nearly everything is refused would prove nothing.
       expect(log.filter((line) => /^(2\d\d|ok)/.test(line)).length).toBeGreaterThan(WRITES / 5);
-      did.restored += log.filter((line) => /^201 .*\/restore/.test(line)).length;
+      const restored = (url: string) =>
+        log.filter((line) => line.startsWith(`201 post /api/${url}/`) && /\/restore /.test(line)).length;
+      did.events += restored('events');
+      did.arcs += restored('arcs');
+      did.links += restored('causal/link');
       did.merged += log.filter((line) => /^ok merge/.test(line)).length;
     }
   );
 
-  it.skipIf(SEEDS.length < 12)('restored events and merged branches among them', () => {
-    expect(did.restored, JSON.stringify(did)).toBeGreaterThan(SEEDS.length);
+  it.skipIf(SEEDS.length < 12)('restored events, arcs and links and merged branches among them', () => {
+    for (const kind of ['events', 'arcs', 'links'] as const)
+      expect(did[kind], JSON.stringify(did)).toBeGreaterThan(SEEDS.length / 2);
     expect(did.merged).toBeGreaterThan(SEEDS.length);
   });
 });

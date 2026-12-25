@@ -4,6 +4,7 @@
 
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as path from 'path';
 import {
   AsyncJob,
   JobStatus,
@@ -22,6 +23,7 @@ import type { ApiKey } from '../models/ApiKey';
 import { assertWebhookTarget, assertWebhookTargetResolved, WebhookResolver } from '../utils/webhookTarget';
 import { assertWebhookSecret, createWebhookSecret, webhookSignatureHeaders } from '../utils/webhookSignature';
 import { NotFoundError, ValidationError } from '../utils/errors';
+import { withGraphRead } from '../utils/graphReaders';
 import { createLogger, ILogger } from '../utils/logger';
 
 export interface JobServiceConfig {
@@ -447,6 +449,32 @@ export class JobService extends EventEmitter {
   }
 
   /**
+   * Remove the finished exports of a graph that is going for good: the jobs
+   * and their files, and any file a job no longer names (one a stopped server
+   * had begun to write). An export not begun yet finds no graph, and fails
+   * saying so.
+   */
+  async removeExportsOf(graphId: string): Promise<void> {
+    for (const job of await this.jobRepository.findAll({
+      type: 'export',
+      status: ['completed', 'failed', 'cancelled'],
+    })) {
+      if ((job.parameters as ExportJobParams).graphId !== graphId) continue;
+      if (job.result?.outputPath) await fs.promises.rm(job.result.outputPath, { force: true });
+      await this.jobRepository.delete(job.id);
+    }
+    const directory = path.join(this.dataDir, 'exports');
+    const names = await fs.promises.readdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const name of names) {
+      if (/^export_(.+)_\d+\.json$/.exec(name)?.[1] === graphId)
+        await fs.promises.rm(path.join(directory, name), { force: true });
+    }
+  }
+
+  /**
    * Get the result file path for a completed export job
    */
   async getExportFilePath(jobId: string): Promise<string | null> {
@@ -485,10 +513,13 @@ export class JobService extends EventEmitter {
       const promise = this.processJob(job);
       this.activeJobs.set(job.id, promise);
 
-      // Clean up when done
-      promise.finally(() => {
-        this.activeJobs.delete(job.id);
-      });
+      // Clean up when done. A job rejects only when its end could not be
+      // written (a full disk): unhandled, that would stop the whole server.
+      void promise
+        .catch((err) => this.logger.error('Could not record the end of an export job', err, { jobId: job.id }))
+        .finally(() => {
+          this.activeJobs.delete(job.id);
+        });
     }
   }
 
@@ -502,7 +533,11 @@ export class JobService extends EventEmitter {
 
       switch (job.type) {
         case 'export':
-          result = await this.executeExportJob(job);
+          // Counted as a read of the graph from here to the end of the job, so
+          // the graph is not removed for good under it.
+          result = await withGraphRead((job.parameters as ExportJobParams).graphId, 'export', () =>
+            this.executeExportJob(job)
+          );
           break;
         case 'import':
         case 'ingest':

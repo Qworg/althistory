@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { branchFailureText, branchToOpen, describeLoadFailure, describeWriteFailure, failureKind, outcomeUnknown, outOfTimeText, serverErrorText } from './failureText'
+import { refusalStem } from './rateLimitNotice'
 
 const failed = (status: number | undefined, message: string) => Object.assign(new Error(message), { status })
 
@@ -42,6 +43,10 @@ describe('what a failed request is said to be', () => {
     expect(branchFailureText(Object.assign(failed(503, 'x'), { code: 'BRANCH_IN_PROGRESS' }), 'What if')).toMatch(
       /^The branch is still being made\. .*never a second\.$/
     )
+    const damaged = 'No branch was made. A record of the graph cannot be read: event e1. Its file is missing or damaged.'
+    expect(branchFailureText(Object.assign(failed(500, damaged), { code: 'DATA_CORRUPTION' }), 'What if')).toBe(
+      `Couldn't create the branch: ${damaged}`
+    )
     expect(branchFailureText(failed(404, 'Graph not found'), 'What if')).toBe(
       "Couldn't create the branch: Graph not found. Nothing was changed; try again."
     )
@@ -69,5 +74,12 @@ describe('what a failed request is said to be', () => {
     expect(describeWriteFailure(failed(409, 'Request failed with status code 409'))).toBe('The server refused it (409).')
     expect(describeWriteFailure(failed(0, 'Network error'))).toBe('The server didn’t answer.')
     expect(describeWriteFailure(failed(429, 'Too many requests'))).toBe('')
+  })
+
+  it('says why a write failed when the reading before it was refused: its notice speaks only of loading', () => {
+    const refused = (method: string) =>
+      Object.assign(failed(429, 'Too many requests'), { refusal: refusalStem({ method, url: '/events/e1' }) })
+    expect(describeWriteFailure(refused('get'))).toBe('Too many requests were sent in a short time.')
+    expect(describeWriteFailure(refused('put'))).toBe('')
   })
 })

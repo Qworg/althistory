@@ -11,8 +11,10 @@ import { ModalBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { QueuedEditNotice } from './QueuedEditNotice'
+import { useQueuedEdits } from './useQueuedEdits'
 import { EventLiveValues } from './EventLiveValues'
-import { changedFields, followChange, NO_CHANGE_ELSEWHERE, withChange, type ElsewhereChange } from './changedElsewhere'
+import { changedFields, followChange, NO_CHANGE_ELSEWHERE, stillLost, withChange, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
 import { describeWriteFailure } from '@/services/failureText'
 
@@ -244,6 +246,8 @@ interface EventDetailModalProps {
    * point the user chose rather than at an empty field.
    */
   initialTimestamp?: string
+  /** How precisely that point was picked: a year picked on a view of centuries reads as a year. */
+  initialPrecision?: DatePrecision
   /** The graph the form writes to; left out, the one the tab had open as the form opened. */
   graphId?: string | null
   /** How many causal links go with the event if it is deleted, when the caller knows. */
@@ -280,6 +284,8 @@ const EMPTY_FORM: EventFormData = {
   causeEvidence: '',
 }
 
+const NONE_LOST: string[] = []
+
 /** What each field is called in the notice of a change made elsewhere. */
 const FIELD_NAMES: Partial<Record<keyof EventFormData, string>> = {
   description: 'description',
@@ -315,6 +321,7 @@ export function EventDetailModal({
   relatedArcs = [],
   causalRelationships = [],
   initialTimestamp,
+  initialPrecision = 'day',
   graphId,
   linkCount,
   className = ''
@@ -348,6 +355,18 @@ export function EventDetailModal({
   // the whole day, month or year (in the calendar shown), not the instant.
   const baseForm = useRef<EventFormData>(EMPTY_FORM)
   const baseEvent = useRef<Event | null>(event)
+  // The copy `baseEvent` was made from: that one has the edits queued offline laid over it.
+  const readEvent = useRef<Event | null>(event)
+  // The fields of an edit held that was refused or discarded: the form keeps their text, as a change not saved.
+  const [lostFields, setLostFields] = useState<string[]>(NONE_LOST)
+  const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId, () => {
+    if (!readEvent.current) return
+    const base = baseForm.current
+    baseEvent.current = withEdits(readEvent.current)
+    baseForm.current = formOf(baseEvent.current, fieldCalendar.current)
+    const lost = changedFields(base, baseForm.current)
+    if (lost.length > 0) setLostFields((before) => [...before, ...lost])
+  })
   const fieldCalendar = useRef(worldCalendar)
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
 
@@ -399,29 +418,34 @@ export function EventDetailModal({
   givenEvent.current = event
   useEffect(() => {
     const calendar = fieldCalendar.current
-    const filledFrom = givenEvent.current
+    const filledFrom = opened(givenEvent.current)
+    readEvent.current = givenEvent.current
     const filled = filledFrom
       ? formOf(filledFrom, calendar)
-      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '' }
+      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, initialPrecision, calendar) : '' }
     baseEvent.current = filledFrom
     baseForm.current = filled
     formNow.current = filled
     setFormData(filled)
     setElsewhere(NO_CHANGE_ELSEWHERE)
+    setLostFields(NONE_LOST)
     setErrors({})
     setShowDeleteConfirm(false)
-  }, [eventId, isOpen, initialTimestamp])
+  }, [eventId, isOpen, initialTimestamp, initialPrecision, opened])
 
   // The event as it is now, while the form is open: the caller's copy, or one
   // read again. An untouched field follows it; an edited one is kept, and the
   // notice says what a save would replace.
-  const followEvent = useCallback((now: Event) => {
-    const known = baseEvent.current
-    if (!known || known === now || known.id !== now.id) return
+  const followEvent = useCallback((read: Event) => {
+    const known = readEvent.current
+    if (!known || known === read || known.id !== read.id) return
+    readEvent.current = read
+    const now = reread(read)
     const next = formOf(now, fieldCalendar.current)
     const { form, followed, kept } = followChange(formNow.current, baseForm.current, next)
     baseEvent.current = now
     baseForm.current = next
+    setLostFields((lost) => stillLost(lost, form, next))
     if (followed.length > 0) {
       formNow.current = form
       setFormData(form)
@@ -434,7 +458,7 @@ export function EventDetailModal({
         kept.map((field) => ({ field: FIELD_NAMES[field] ?? field, now: shorten(next[field]) }))
       )
     )
-  }, [])
+  }, [reread])
   useEffect(() => {
     if (event) followEvent(event)
   }, [event, followEvent])
@@ -445,6 +469,11 @@ export function EventDetailModal({
   const dirtyFields = changedFields(formData, baseForm.current).filter(
     (field) => field !== 'causeType' || formData.causeId !== ''
   )
+  const editsLost = lostFields.some((field) => (dirtyFields as string[]).includes(field))
+  useEffect(() => {
+    // Sent again, taken back, or read as saved: a later change to the form is not that edit.
+    if (!editsLost) setLostFields(NONE_LOST)
+  }, [editsLost, lostFields])
   const { requestClose, dialog: discardDialog } = useDiscardGuard(isOpen && dirtyFields.length > 0, onClose)
 
   const validateForm = (): boolean => {
@@ -636,6 +665,7 @@ export function EventDetailModal({
       {event && hasQueryClient && boundGraphId && (
         <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} />
       )}
+      <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost} />
       <ChangedElsewhereNotice what="event" change={elsewhere} />
       {/* noValidate: the browser's own "Please fill out this field."
           bubbles are replaced by the messages under each field. */}

@@ -26,6 +26,8 @@
 import type { Container } from '../container';
 import type { IGraph } from '../models/Graph';
 import type { AsyncJob, CopyJobParams } from '../models/AsyncJob';
+import { DataCorruptionError } from '../utils/errors';
+import { beginGraphRead } from '../utils/graphReaders';
 import { detachedFromRequest } from '../utils/requestBudget';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import { versionCopyFromHead } from './CopyVersioning';
@@ -64,6 +66,8 @@ interface CopyRun {
   cancelRequested: boolean;
   /** Set once the copy has finished copying and is recording its end: too late to cancel. */
   finishing: boolean;
+  /** What of the source cannot be read, when that is why the copy failed. */
+  damage?: string;
 }
 
 /** Each running copy's state, by job id. */
@@ -152,6 +156,9 @@ function write(container: Pick<CopyContainer, 'jobRepository'>, job: AsyncJob): 
  * Record a copy job and start the copy. Resolves once the job is recorded;
  * the copy carries on after the request has been answered. If the job cannot
  * be recorded, the target graph is removed here and the call rejects.
+ *
+ * The source is counted as being read from here to the end of the copy, so it
+ * is not removed for good under it.
  */
 export async function startCopyJob(container: CopyContainer, plan: CopyRequestPlan): Promise<AsyncJob> {
   const parameters: CopyJobParams = {
@@ -164,12 +171,15 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
     madeCopying: true,
   };
   let job: AsyncJob | undefined;
+  let endRead: (() => void) | undefined;
   try {
+    endRead = beginGraphRead(plan.sourceGraphId, 'copy');
     job = await container.jobRepository.create({ type: 'copy', parameters });
     job.start();
     job.progressMessage = 'Copying';
     await write(container, job);
   } catch (error) {
+    endRead?.();
     // The graph goes; the job, if it was made, says why and whether the
     // removal finished (the next start finishes it), not `processing` for ever.
     const removed = await discardCopy(container, plan.target.id);
@@ -187,6 +197,7 @@ export async function startCopyJob(container: CopyContainer, plan: CopyRequestPl
   const run = detachedFromRequest(() => runCopy(container, plan, job, state));
   running.set(job.id, run);
   void run.finally(() => {
+    endRead();
     running.delete(job.id);
     runs.delete(job.id);
   });
@@ -213,7 +224,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
     if (!result.success) {
       // The store's own words stay in the server log; the job says it plainly.
       console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, result.errors);
-      await failCopy(container, job, target.id);
+      await failCopy(container, job, target.id, state.damage);
       return;
     }
     if (stopping) return;
@@ -241,7 +252,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
     // Failing now: a cancel that comes while the copy is removed is refused, not answered 202.
     state.finishing = true;
     console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, error);
-    await failCopy(container, job, target.id);
+    await failCopy(container, job, target.id, state.damage);
   }
 }
 
@@ -258,20 +269,25 @@ async function cancelCopy(container: CopyContainer, job: AsyncJob, targetGraphId
   });
 }
 
-const FAILED = 'The copy failed and was removed; nothing of it was kept. The reason is in the server log.';
+const FAILED = 'The copy failed and was removed; nothing of it was kept.';
 
 /**
  * Remove a failed copy and record it failed. A removal that did not finish
  * (the store it writes to is down) is recorded too, so the next start tries
  * it again rather than leaving the copy's nodes behind with no record.
  */
-async function failCopy(container: CopyContainer, job: AsyncJob, targetGraphId: string): Promise<void> {
+async function failCopy(
+  container: CopyContainer,
+  job: AsyncJob,
+  targetGraphId: string,
+  reason = 'The reason is in the server log.'
+): Promise<void> {
   if (stopping) return;
   const removed = await discardCopy(container, targetGraphId);
   if (stopping) return;
   const outcome: CopyOutcome = { removed };
   await settle(container, job, (j) => {
-    j.fail(FAILED);
+    j.fail(`${FAILED} ${reason}`);
     j.result = { summary: { ...outcome } };
   });
 }
@@ -293,9 +309,10 @@ async function copyInto(
   // The copy's first version is the source's head (what a branch records), made before the live
   // store is written: a copy that cannot be versioned has written nothing.
   let versionedNodes = 0;
+  let versioned: CopyPlan['versioned'];
   const beforeCopy = async (selected: ReadonlySet<string> | null): Promise<CopyPlan> => {
     checkCancel();
-    const versioned = await versionCopyFromHead(
+    const recorded = await versionCopyFromHead(
       container,
       sourceGraphId,
       target.id,
@@ -303,9 +320,13 @@ async function copyInto(
       selected,
       { onProgress: during(0, VERSIONED_AT) },
       copyType === 'filtered' ? filter?.minConfidence : undefined
-    );
-    versionedNodes = versioned.versionedNodes ?? 0;
-    return versioned;
+    ).catch((error: unknown) => {
+      if (error instanceof DataCorruptionError) state.damage = error.message;
+      throw error;
+    });
+    versionedNodes = recorded.versionedNodes ?? 0;
+    versioned = recorded.versioned;
+    return recorded;
   };
 
   let written = 0;
@@ -387,6 +408,16 @@ async function copyInto(
         success: false,
         errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`],
       };
+    }
+  }
+  // A last look before the copy is reported complete: its version names as
+  // many records as were taken from the source's.
+  if (result.success && versioned && !state.cancelRequested) {
+    const held = await container.graphRepository.getHeadCounts(target.id);
+    const short = (['events', 'arcs', 'relationships'] as const).filter((kind) => held[kind] !== versioned![kind]);
+    if (short.length > 0) {
+      const said = short.map((kind) => `${held[kind]} of ${versioned![kind]} ${kind}`).join(', ');
+      result = { ...result, success: false, errors: [...(result.errors ?? []), `The copy holds ${said}`] };
     }
   }
   // A full copy keeps the events' ids, so the suggestions rejected in the

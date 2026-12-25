@@ -35,6 +35,8 @@ export interface ParsedExportDocument {
   events: Event[];
   arcs: Arc[];
   relationships: ExportRelationship[];
+  /** The records of the graph that could not be read when the document was made, so that it does not have them. */
+  unreadable: ReadonlyArray<{ type: string; id: string }>;
   /** The graph's calendars; one that does not check out is left out. */
   calendar?: WorldCalendarSet;
   /** What each stored pressure says. */
@@ -173,9 +175,16 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     if (/^https?:\/\/\S+$/i.test(source)) sources.add(source);
   }
 
-  const adjusted = isRecord(metadata.adjustments) ? metadata.adjustments.counts : undefined;
+  const adjustments = isRecord(metadata.adjustments) ? metadata.adjustments : {};
+  const adjusted = adjustments.counts;
+  const unreadable = (Array.isArray(adjustments.leftOut) ? adjustments.leftOut : []).flatMap((entry: unknown) =>
+    isRecord(entry) && entry.record === null
+      ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }]
+      : []
+  );
 
   return {
+    unreadable,
     graphId: readString(metadata.graphId),
     graphName: readString(metadata.graphName),
     description: readOptionalString(metadata.description),

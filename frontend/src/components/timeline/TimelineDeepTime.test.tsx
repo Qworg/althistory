@@ -114,14 +114,15 @@ describe('a fortnight before 1 CE, on the main timeline', () => {
 })
 
 describe('one event before 1 CE, on the main timeline', () => {
-  it('labels its twenty-second default view once a tick, each naming its time to the second', () => {
+  // It stood on an axis of twenty seconds, which said nothing of when it was (#164).
+  it('labels the year around it once a tick, in BCE', () => {
     render(<Timeline events={[event('a', '-000043-03-15T12:00:00.000Z')]} arcs={[]} width={1300} height={400} />)
     const labels = axisLabels()
     expect(labels.length).toBeGreaterThan(2)
     expect(new Set(labels).size, JSON.stringify(labels)).toBe(labels.length)
     for (const label of labels) {
-      expect(label).toMatch(/^(44-03-15 BCE )?\d{2}:\d{2}:\d{2}$/)
-      if (label.includes('BCE')) expect(readHistoricalText(label, 'start').ok, label).toBe(true)
+      expect(label).toMatch(/^4[345]-\d{2} BCE$/)
+      expect(readHistoricalText(label, 'start').ok, label).toBe(true)
     }
   })
 })

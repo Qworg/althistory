@@ -449,6 +449,45 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['version', 'operation', 'timestamp'],
   },
+  StorageUse: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: { type: 'integer', description: 'The space the files take on disk, in bytes (whole blocks).' },
+    },
+    required: ['files', 'bytes'],
+  },
+  GraphStorage: {
+    type: 'object',
+    properties: {
+      files: { type: 'integer' },
+      bytes: {
+        type: 'integer',
+        description: 'The space all of it takes on disk, in bytes. Backups and export files are not counted.',
+      },
+      sharedBytes: {
+        type: 'integer',
+        description:
+          'How much of `bytes` is in files with other hard links: those a branch shares with its original, or a ' +
+          'backup made of links. Adding up several graphs counts these more than once, and deleting this graph does ' +
+          'not free them while the other links are there.',
+      },
+      parts: {
+        type: 'object',
+        properties: {
+          objects: { $ref: '#/components/schemas/StorageUse' },
+          versions: { $ref: '#/components/schemas/StorageUse' },
+          packs: { $ref: '#/components/schemas/StorageUse' },
+          live: { $ref: '#/components/schemas/StorageUse' },
+          other: { $ref: '#/components/schemas/StorageUse' },
+        },
+        description:
+          '`objects`: the records, and the trees of recent versions. `versions`: the recent versions. `packs`: older ' +
+          'versions, compressed. `live`: the graph as it is now (local mode). `other`: its metadata.',
+      },
+    },
+    required: ['files', 'bytes', 'sharedBytes', 'parts'],
+  },
   VersionLabelRequest: {
     type: 'object',
     properties: {
@@ -631,6 +670,46 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       deletedInVersion: { type: 'integer' },
     },
     required: ['event', 'links', 'lostLinks', 'deletedInVersion'],
+  },
+  RestoredArc: {
+    type: 'object',
+    properties: {
+      arc: { $ref: '#/components/schemas/Arc' },
+      events: { type: 'array', items: { type: 'string' }, description: 'The ids of the events back in the arc.' },
+      childArcs: { type: 'array', items: { type: 'string' }, description: 'The ids of the arcs back under it.' },
+      leftEvents: {
+        type: 'array',
+        description: 'The events that were in it and stay as they are now, and why.',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string' }, reason: { type: 'string' } },
+          required: ['id', 'reason'],
+        },
+      },
+      leftChildArcs: {
+        type: 'array',
+        description: 'The arcs that were under it and stay as they are now, and why.',
+        items: {
+          type: 'object',
+          properties: { id: { type: 'string' }, reason: { type: 'string' } },
+          required: ['id', 'reason'],
+        },
+      },
+      releasedFromParent: {
+        type: 'string',
+        description: 'The arc it was under, when that arc is gone or no longer covers it: it is then top level.',
+      },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['arc', 'events', 'childArcs', 'leftEvents', 'leftChildArcs', 'deletedInVersion'],
+  },
+  RestoredLink: {
+    type: 'object',
+    properties: {
+      relationship: { $ref: '#/components/schemas/CausalRelationship' },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['relationship', 'deletedInVersion'],
   },
   Event: {
     type: 'object',
@@ -1002,6 +1081,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       arcs: { type: 'integer' },
       relationships: { type: 'integer' },
       pressures: { type: 'integer' },
+      unreadable: {
+        type: 'integer',
+        description:
+          'How many records of the graph could not be read (a damaged or missing file), so that the export does not have them. Left out when all could be read.',
+      },
     },
     required: ['events', 'arcs', 'relationships', 'pressures'],
   },

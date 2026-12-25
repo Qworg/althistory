@@ -334,6 +334,11 @@ export interface ErrorState {
    * away a little after it.
    */
   retryAt?: number
+  /**
+   * Set on a notice that only confirms something the page also shows ("Created
+   * the graph"): it goes away by itself, so it does not stay over the page.
+   */
+  passing?: boolean
 }
 
 // User preferences that should be persisted
@@ -465,6 +470,15 @@ export interface GraphContents {
   events: Event[]
   arcs: Arc[]
   relationships: CausalRelationship[]
+  /** Left out where only the events, arcs and links are read (Compare branches). */
+  pressures?: InferredPressure[]
+  /** Records the version names whose files are missing or damaged: they are in none of the lists. */
+  unreadable?: UnreadableRecord[]
+}
+
+export interface UnreadableRecord {
+  type: 'event' | 'arc' | 'relationship' | 'pressure'
+  id: string
 }
 
 export interface DeletedParent {
@@ -638,6 +652,27 @@ export interface RestoredEvent {
   releasedFromArc?: string
 }
 
+/** What an arc's deletion let go of (`DELETE /api/arcs/:id`), by id. */
+export interface DeletedArc {
+  /** Its child arcs, now where it was. */
+  movedChildArcs: string[]
+  /** Its events, now in no arc. */
+  unassignedEvents: string[]
+}
+
+/** An arc whose deletion was taken back (`POST /api/arcs/:id/restore`). */
+export interface RestoredArc {
+  arc: Arc
+  /** The ids of the events back in it, and of the arcs back under it. */
+  events: string[]
+  childArcs: string[]
+  /** What it held and does not now: moved, changed or deleted since. */
+  leftEvents: Array<{ id: string; reason: string }>
+  leftChildArcs: Array<{ id: string; reason: string }>
+  /** The arc it was under, when it could not go back there: it is top level. */
+  releasedFromParent?: string
+}
+
 // Export Types
 export type ExportJobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
 
@@ -658,6 +693,8 @@ export interface ExportCounts {
   arcs: number
   relationships: number
   pressures: number
+  /** How many records of the graph could not be read, so that the file does not have them; absent when all could. */
+  unreadable?: number
 }
 
 export interface ExportJob {
@@ -712,7 +749,8 @@ export type ExportAdjustmentCounts = Partial<
     | 'eventsLeftOut'
     | 'arcsLeftOut'
     | 'linksLeftOut'
-    | 'pressuresLeftOut',
+    | 'pressuresLeftOut'
+    | 'unreadable',
     number
   >
 >
@@ -721,7 +759,8 @@ export type ExportAdjustmentCounts = Partial<
 export interface ExportAdjustments {
   counts: ExportAdjustmentCounts
   changed: Array<{ type: string; id: string; reasons: string[]; original: Record<string, unknown> }>
-  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> }>
+  /** `record` is null for one the server could not read. */
+  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> | null }>
 }
 
 /**

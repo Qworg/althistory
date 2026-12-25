@@ -28,7 +28,7 @@ import {
 } from '@althistory/calendar';
 import { importedMetadata, readImportedTime } from '@/utils/importedTime';
 import { IMPORT_STAMPS, withoutImportStamps } from '@/utils/importStamps';
-import { NotFoundError } from '@/utils/errors';
+import { DataCorruptionError, NotFoundError } from '@/utils/errors';
 import { READABLE_EXPORT_VERSIONS } from '@/utils/exportVersion';
 import { JobRepository } from '../repositories/JobRepository';
 import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories/VersionRepository';
@@ -48,7 +48,7 @@ import {
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import type { VersionRef } from '../models/Graph';
+import type { EntityType, UnreadableRecord, VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
@@ -235,6 +235,11 @@ function plannedCounts(plan: ImportPlan): Record<'created' | 'updated' | 'skippe
     }
   }
   return counts;
+}
+
+/** Pass on that a graph's version is damaged, where another failure to read it means it holds nothing yet. */
+function rethrowDamage(error: unknown): void {
+  if (error instanceof DataCorruptionError) throw error;
 }
 
 /** A required text field as the models take it: a string with something besides whitespace. */
@@ -2005,9 +2010,10 @@ export class ImportService {
     let graph = emptyGraphState();
     if (target) {
       try {
-        graph = await this.loadExistingGraph(target);
-      } catch {
+        graph = await this.loadExistingGraph(target, options.mode);
+      } catch (error) {
         // A graph with no version yet holds nothing.
+        rethrowDamage(error);
       }
     }
     const validation = await this.validateFormat(local, calendar ?? null);
@@ -2103,8 +2109,7 @@ export class ImportService {
     graph?: ImportGraphState
   ): Promise<PlannedDocument> {
     const target = options.mode === 'create-new' ? undefined : options.graphId;
-    const state =
-      graph ?? (target ? await this.loadExistingGraph(target).catch(() => emptyGraphState()) : emptyGraphState());
+    const state = graph ?? (target ? await this.graphState(target, options.mode) : emptyGraphState());
     // An event and an arc share one id namespace in the live store: an id the
     // target graph uses for the other kind is refused under every resolution.
     const otherKindErrors = target ? this.otherKindIdErrors(document, state, options.mode) : [];
@@ -2179,17 +2184,32 @@ export class ImportService {
   }
 
   /** A graph as an import finds it (its head), for `planDocument`; one with no version yet holds nothing. */
-  async graphState(graphId: string): Promise<ImportGraphState> {
-    return this.loadExistingGraph(graphId).catch(() => emptyGraphState());
+  async graphState(graphId: string, mode?: ImportMode): Promise<ImportGraphState> {
+    return this.loadExistingGraph(graphId, mode).catch((error: unknown) => {
+      rethrowDamage(error);
+      return emptyGraphState();
+    });
   }
 
-  private async loadExistingGraph(graphId: string): Promise<ExistingGraphData> {
-    const data = await this.graphRepository.checkout(graphId);
+  /**
+   * The graph an import is judged against. A record that cannot be read is left
+   * out of it, and stays in the graph as it is unless the document brings it
+   * anew. For a `replace` its id is there, so that it is taken out with the rest.
+   */
+  private async loadExistingGraph(graphId: string, mode?: ImportMode): Promise<ExistingGraphData> {
+    const unreadable: UnreadableRecord[] = [];
+    const data = await this.graphRepository.checkout(graphId, undefined, { unreadable });
+    const entities = (kind: keyof ExistingGraphData, type: EntityType): StoredEntity[] => [
+      ...this.toEntityList(data[kind]),
+      ...unreadable
+        .filter((record) => mode === 'replace' && record.type === type)
+        .map(({ id }) => ({ id }) as StoredEntity),
+    ];
     return {
-      events: this.toEntityList(data.events),
-      arcs: this.toEntityList(data.arcs),
-      relationships: this.toEntityList(data.relationships),
-      pressures: this.toEntityList(data.pressures),
+      events: entities('events', 'event'),
+      arcs: entities('arcs', 'arc'),
+      relationships: entities('relationships', 'relationship'),
+      pressures: entities('pressures', 'pressure'),
     };
   }
 
@@ -2250,6 +2270,7 @@ export class ImportService {
     try {
       graphData = await this.loadExistingGraph(targetGraphId);
     } catch (error) {
+      rethrowDamage(error);
       // Graph doesn't exist or error loading - no conflicts
       this.logger.warn('Could not load graph for conflict detection', { graphId: targetGraphId, error });
       return [];

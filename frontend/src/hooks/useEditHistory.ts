@@ -2,12 +2,22 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { keyAccess, sayWhyNot, useKeyAccess, type KeyAccess } from '@/hooks/useKeyAccess'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { subscribeMutationQueue } from '@/offline/mutationQueue'
+import type { QueuedWrite } from '@/offline/waiting'
 import type { Permission } from '@/types'
 
 /**
+ * What an undo or a redo came to: applied; refused or failed (the history stays
+ * where it was, so the user can see why and retry); or stood aside, because
+ * what it would change was changed elsewhere since. Then the entry goes, and
+ * the status line says `standAside`. A step whose write waits to be sent is
+ * applied, and `queued` says what becomes of it.
+ */
+export type EditStepResult = boolean | { standAside: string } | { queued: QueuedWrite }
+
+/**
  * One reversible edit. `undo` and `redo` perform the write (and any guardrail
- * check) themselves and resolve to whether it was applied; a refused or failed
- * step leaves the history where it was, so the user can see why and retry.
+ * check) themselves and resolve to what it came to.
  */
 export interface EditHistoryEntry {
   /**
@@ -17,8 +27,12 @@ export interface EditHistoryEntry {
    * its calendars after the edit.
    */
   description: string | (() => string)
-  undo: () => Promise<boolean>
-  redo: () => Promise<boolean>
+  /** For an edit whose own write waits to be sent: what becomes of it. */
+  queued?: QueuedWrite
+  /** Whether the edit stands although it was undone: the undo waited to be sent, and was refused or discarded. */
+  stands?: () => boolean
+  undo: () => Promise<EditStepResult>
+  redo: () => Promise<EditStepResult>
   /** What this browser's key must hold to undo or redo it: it may have lost it, or be another key, since the edit. */
   needs?: Permission
 }
@@ -34,8 +48,9 @@ export interface UseEditHistoryOptions {
    * A name under which the history passes to the component that replaces
    * this one in the same render, while `resetKey` stays the same: a view
    * remounted to show another of the world's calendars (WorldCalendarBoundary)
-   * keeps what can be undone. A view that is simply unmounted takes its
-   * history with it, as before.
+   * keeps what can be undone. Components mounted together under one name share
+   * the one history (every view of a graph, so that Undo always takes back the
+   * latest change, whichever view made it); it goes with the last of them.
    */
   keepAs?: string
 }
@@ -44,15 +59,26 @@ interface HistoryState {
   key: unknown
   past: EditHistoryEntry[]
   future: EditHistoryEntry[]
-  /** The latest edit, undo or redo; written out when it is shown. */
-  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null } | null
+  /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
+  message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null; queued?: QueuedWrite } | { text: string | (() => string | null) } | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
+  /** The undos and redos asked for while one is under way, run after it in turn. */
+  waiting: Array<'past' | 'future'>
+  /** Moves on when the history is forgotten, so that a step under way then does not write into the new one. */
+  epoch: number
   /** The mounted components showing this history, re-rendered when it changes. */
   views: Set<() => void>
 }
 
 const kept = new Map<string, HistoryState>()
+/** The key presses already acted on: the views that share a history all hear each one. */
+const taken = new WeakSet<KeyboardEvent>()
+/** The order the entries were made in. */
+const madeAs = new WeakMap<EditHistoryEntry, number>()
+let made = 0
+/** How many mounted components hold each name. */
+const holders = new Map<string, number>()
 
 const neededBy = (entry: EditHistoryEntry | undefined): Permission[] => (entry?.needs ? [entry.needs] : [])
 
@@ -60,23 +86,80 @@ function describe(entry: EditHistoryEntry): string {
   return typeof entry.description === 'function' ? entry.description() : entry.description
 }
 
+const NOT_SAVED = { Made: 'Not saved', Undone: 'Undo not saved', Redone: 'Redo not saved' }
+
 function messageOf(message: HistoryState['message']): string | null {
   if (!message) return null
+  if ('text' in message) return typeof message.text === 'function' ? message.text() : message.text
   const text = describe(message.entry)
-  return message.step ? `${message.step}: ${text}` : text
+  if (message.queued?.dropped()) return `${NOT_SAVED[message.step ?? 'Made']}: ${text}`
+  const waits = message.queued?.waits()
+  if (!message.step) return waits ? `Queued: ${text}. ${waits}` : text
+  return `${message.step}: ${text}${waits ? `. Queued: ${waits.charAt(0).toLowerCase()}${waits.slice(1)}` : ''}`
+}
+
+/** Puts edits whose undo was never saved back among those to undo: an older one cannot be taken back from under them. */
+function settle(held: HistoryState): void {
+  // A step under way moves its own entry; it settles when it is done.
+  if (held.busy) return
+  const standing = held.future.filter((entry) => entry.stands?.())
+  if (standing.length === 0) return
+  held.future = held.future.filter((entry) => !standing.includes(entry))
+  // In the order they were made: a discard gives up the writes one by one.
+  held.past = [...held.past, ...standing].sort((a, b) => (madeAs.get(a) ?? 0) - (madeAs.get(b) ?? 0))
 }
 
 /** The history kept under `name` for `key`, or a new one (kept, when named, in its place). */
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
   if (held && Object.is(held.key, key)) return held
-  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, views: new Set() }
+  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, waiting: [], epoch: 0, views: new Set() }
   if (name) kept.set(name, fresh)
   return fresh
 }
 
+/**
+ * Takes back (or makes again) the latest entry. Returns whether it was: a
+ * step that was refused or stood aside is said, and waits for a further key
+ * before the change before it is touched.
+ */
+async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boolean> {
+  const entry = held[from][held[from].length - 1]
+  if (!entry) return false
+  // The shortcuts come here too, so it is said here, not by the buttons alone.
+  const access = keyAccess(useBrowserKeyStore.getState().info, ...neededBy(entry))
+  if (!access.allowed) {
+    sayWhyNot(access)
+    return false
+  }
+  const { epoch } = held
+  const before = new Set(held.past)
+  let result: EditStepResult
+  try {
+    result = await (from === 'past' ? entry.undo() : entry.redo())
+  } catch {
+    result = { standAside: `Nothing was ${from === 'past' ? 'undone' : 'redone'}: that change could not be applied.` }
+  }
+  // Forgotten meanwhile (an import, another graph): there is nothing to move.
+  if (held.epoch !== epoch) return false
+  if (result === false) return false
+  // By entry, not by place: a change made while this ran is on top of it now.
+  held[from] = held[from].filter((other) => other !== entry)
+  if (typeof result === 'object' && 'standAside' in result) {
+    held.message = { text: result.standAside }
+    return false
+  }
+  const newer = held.past.filter((other) => !before.has(other))
+  if (from === 'future') held.past = [...held.past.filter((other) => before.has(other)), entry, ...newer]
+  // A change made since is not to be gone back past: as ever, it ends what can be redone.
+  else if (newer.length === 0) held.future = [...held.future, entry]
+  held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone', ...(typeof result === 'object' ? { queued: result.queued } : {}) }
+  return true
+}
+
 export interface EditHistory {
-  record: (entry: EditHistoryEntry) => void
+  /** `madeIn` is the history (its `resetKey`) an edit belongs to: one that finishes after another graph was opened is not put in that graph's. */
+  record: (entry: EditHistoryEntry, madeIn?: unknown) => void
   undo: () => Promise<void>
   redo: () => Promise<void>
   canUndo: boolean
@@ -86,7 +169,8 @@ export interface EditHistory {
   redoAccess: KeyAccess
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
-  clear: () => void
+  /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. `madeIn` as for {@link record}. */
+  clear: (because?: string | (() => string | null), madeIn?: unknown) => void
 }
 
 /**
@@ -103,14 +187,21 @@ export function useEditHistory({
   const [initial] = useState(() => historyFor(keepAs, resetKey))
   const history = useRef(initial)
 
-  // Held under its name while mounted. The component that replaces this one
-  // took it while rendering, before this cleanup; its own effect holds it again.
+  // Held under its name while any component shows it. The component that
+  // replaces this one took it while rendering, before this cleanup; its own
+  // effect holds it again.
   useEffect(() => {
     if (!keepAs) return
-    const held = history.current
-    kept.set(keepAs, held)
+    kept.set(keepAs, history.current)
+    holders.set(keepAs, (holders.get(keepAs) ?? 0) + 1)
     return () => {
-      if (kept.get(keepAs) === held) kept.delete(keepAs)
+      const left = (holders.get(keepAs) ?? 1) - 1
+      if (left > 0) {
+        holders.set(keepAs, left)
+        return
+      }
+      holders.delete(keepAs)
+      kept.delete(keepAs)
     }
   }, [keepAs])
   const [, rerenderThis] = useReducer((n: number) => n + 1, 0)
@@ -128,25 +219,44 @@ export function useEditHistory({
     for (const view of history.current.views) view()
   }, [])
 
-  const clear = useCallback(() => {
+  // What waited was sent, or never will be.
+  useEffect(
+    () =>
+      subscribeMutationQueue(() => {
+        settle(history.current)
+        rerender()
+      }),
+    [rerender]
+  )
+
+  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
+    if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     history.current.past = []
     history.current.future = []
-    history.current.message = null
+    history.current.waiting = []
+    history.current.epoch += 1
+    history.current.message = because ? { text: because } : null
     rerender()
   }, [rerender])
 
   // A different graph has different entities: its history does not apply.
   useEffect(() => {
     if (Object.is(history.current.key, resetKey)) return
+    // What waits its turn there is not run once another graph is open.
+    history.current.waiting = []
     history.current = historyFor(keepAs, resetKey)
     if (keepAs) kept.set(keepAs, history.current)
     rerender()
   }, [resetKey, keepAs, rerender])
 
-  const record = useCallback((entry: EditHistoryEntry) => {
+  const record = useCallback((entry: EditHistoryEntry, madeIn?: unknown) => {
+    if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
+    madeAs.set(entry, (made += 1))
     history.current.past = [...history.current.past, entry].slice(-limit)
     history.current.future = []
-    history.current.message = { entry, step: null }
+    // What was asked for before this change was made does not mean this change.
+    history.current.waiting = []
+    history.current.message = { entry, step: null, queued: entry.queued }
     rerender()
   }, [limit, rerender])
 
@@ -154,26 +264,26 @@ export function useEditHistory({
   // graph's has been shown since; only that history's views redraw.
   const step = useCallback(async (from: 'past' | 'future') => {
     const held = history.current
-    const entry = held[from][held[from].length - 1]
-    if (!entry || held.busy) return
-    // The shortcuts come here too, so it is said here, not by the buttons alone.
-    const access = keyAccess(useBrowserKeyStore.getState().info, ...neededBy(entry))
-    if (!access.allowed) {
-      sayWhyNot(access)
+    // Keys pressed while a step runs wait their turn: three quick presses undo three changes.
+    if (held.busy) {
+      held.waiting.push(from)
       return
+    }
+    const redraw = () => {
+      if (history.current === held) rerender()
+      else for (const view of held.views) view()
     }
     held.busy = true
     try {
-      if (await (from === 'past' ? entry.undo() : entry.redo())) {
-        const to = from === 'past' ? 'future' : 'past'
-        held[from] = held[from].slice(0, -1)
-        held[to] = [...held[to], entry]
-        held.message = { entry, step: from === 'past' ? 'Undone' : 'Redone' }
-        if (history.current === held) rerender()
-        else for (const view of held.views) view()
+      for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
+        if (!(await runStep(held, next))) held.waiting = []
+        redraw()
       }
     } finally {
       held.busy = false
+      settle(held)
+      // What it put back is among those to undo now: the buttons say so.
+      redraw()
     }
   }, [rerender])
   const undo = useCallback(() => step('past'), [step])
@@ -183,6 +293,8 @@ export function useEditHistory({
     if (!enableShortcuts) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      // Another view of the same history took it.
+      if (event.defaultPrevented || taken.has(event)) return
       // Text fields have their own undo; a modal dialog owns the keyboard.
       if (shouldIgnoreAppShortcut(event)) return
       const key = event.key.toLowerCase()
@@ -190,9 +302,11 @@ export function useEditHistory({
       const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && event.ctrlKey && !event.shiftKey)
       if (isUndo && history.current.past.length > 0) {
         event.preventDefault()
+        taken.add(event)
         void undo()
       } else if (isRedo && history.current.future.length > 0) {
         event.preventDefault()
+        taken.add(event)
         void redo()
       }
     }

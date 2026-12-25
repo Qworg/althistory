@@ -10,6 +10,7 @@ import { CountRows } from './CountRows'
 import { listed } from './importCounts'
 import { ImportErrors } from './ImportProblems'
 import { ImportWarnings } from './ImportWarnings'
+import { NoCausesHint } from './NoCausesHint'
 import { RestoreReplaced } from './RestoreReplaced'
 
 export interface ImportExecuteStepProps {
@@ -215,6 +216,7 @@ export function ImportExecuteStep({
               ]}
               none="Nothing changed."
             />
+            <NoCausesHint imported={result.imported} skipped={result.skipped} />
           </div>
 
           {/* A replace can be taken back: the graph as it was is the version before. */}

@@ -22,6 +22,12 @@ export function describeExportCounts({ events, arcs, relationships, pressures }:
   return joinList(said.filter(([count]) => count > 0).map(([count, noun]) => countNoun(count, noun))) || 'no records'
 }
 
+/** What of a graph could not be read, said the same of a file made, a document made and a file to be made. */
+export const describeUnreadable = (count: number) =>
+  count === 1
+    ? '1 record could not be read, because its file on the server is damaged or missing.'
+    : `${count.toLocaleString('en-US')} records could not be read, because their files on the server are damaged or missing.`
+
 /**
  * "Events by Ada or Babbage, from Jan 1, 1834 to Dec 31, 1835". `calendar` is
  * the graph's; undefined when the graph is gone, and with it how to say a date.

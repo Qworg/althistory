@@ -11,6 +11,7 @@ import { measureLabelWidth } from './labelWidth'
 import { useFontEpoch } from './useFontEpoch'
 import { PLATE_ASCENT, PLATE_DESCENT, PLATE_PAD, planPinnedText, type PlacedLabelBox } from './pinnedLabel'
 import { layoutEventLabels, truncateLabel, TIMELINE_LABEL_CONFIG, type EventLabelPlacement, type LabelLayoutConfig } from './eventLabelLayout'
+import { paddedExtent } from './timelineExtent'
 import { DEFAULT_ACTOR_MARGIN, actorAxisMaxTicks } from './timelineLayout'
 import { compareInstants, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 
@@ -118,6 +119,8 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   const transformWidthRef = useRef<number | null>(null)
   const transformMarginRef = useRef(marginProp.left)
 
+  const worldCalendar = useWorldCalendar()
+
   // Calculate original time extent from events (memoized, doesn't change with zoom)
   const originalTimeExtent = useMemo(() => {
     if (events.length === 0) {
@@ -132,12 +135,14 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
     const [first, last] = extent
     // Pad by a share of the span, not a fixed day: on a span of years one day
     // put the first and last events on the chart's edges.
+    // One moment alone has no span: it gets the years, or the year, around it.
+    if (compareInstants(first, last) === 0) return paddedExtent(events, [], worldCalendar)!
     const padding = Math.max(86400000, msApart(first, last) * 0.03)
     return {
       start: clampedAddInstantMs(first, -padding),
       end: clampedAddInstantMs(last, padding)
     }
-  }, [events])
+  }, [events, worldCalendar])
 
   const [state, setState] = useState<ActorTimelineState>({
     zoomLevel: 1,
@@ -263,7 +268,6 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
 
   // Axis ticks. The interval and labels follow the visible span, as the d3
   // axis did: scale.ticks(interval) is exactly what axisBottom computed.
-  const worldCalendar = useWorldCalendar()
   const rawTicks = useMemo(() => {
     const timeSpanMs = msApart(state.visibleTimeRange.start, state.visibleTimeRange.end)
     // In a world calendar, its own years, months, days and hours; otherwise
@@ -302,7 +306,8 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
   // A set before 1 CE writes long labels ("9000-03-01 BCE"): they are fitted
   // to the room rather than turned (an end label anchored inside the SVG, ticks
   // that would overprint dropped, times of day given a caption naming their
-  // day). Any other set is drawn as it always was.
+  // day). Any other set is drawn whole, with a caption for what its labels leave
+  // unsaid of the date.
   const { ticks: xTicks, caption: axisCaption, captionFull: axisCaptionFull, captionX: axisCaptionX, fitted: fittedAxis } = useMemo(
     () =>
       fitAxis(
@@ -674,19 +679,20 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
                           dx={rotateTickLabels ? '-.8em' : undefined}
                           dy={rotateTickLabels ? '.15em' : '.71em'}
                           transform={rotateTickLabels ? 'rotate(-45)' : undefined}
+                          x={rotateTickLabels ? undefined : tick.dx}
                           textAnchor={rotateTickLabels ? 'end' : tick.anchor}
                           fontSize={11}
                           className="font-mono-code axis-tick"
                           style={{ fill: 'var(--text-secondary)' }}
                         >
-                          {tick.label}
+                          {tick.bare && !rotateTickLabels ? null : tick.label}
                         </text>
                       </g>
                     ))}
                     {axisCaption && (
                       <text
                         x={axisCaptionX ?? 0}
-                        y={36}
+                        y={rotateTickLabels ? 56 : 36}
                         aria-label={axisCaptionFull}
                         textAnchor="start"
                         fontSize={11}
@@ -951,7 +957,7 @@ export const ActorTimeline: React.FC<ActorTimelineProps> = ({
         {tooltipFor && (
           <div
             role="tooltip"
-            className="actor-timeline-tooltip pointer-events-none absolute z-20 max-w-[300px] rounded-md bg-[#0f172a]/95 p-3 text-xs text-[#f8fafc] shadow-lg ring-1 ring-white/10"
+            className="actor-timeline-tooltip pointer-events-none absolute z-20 max-w-[300px] [overflow-wrap:anywhere] rounded-md bg-[#0f172a]/95 p-3 text-xs text-[#f8fafc] shadow-lg ring-1 ring-white/10"
             style={{
               left: Math.min(margin.left + tooltipFor.x + 12, Math.max(0, width - 300)),
               top: margin.top + tooltipFor.y + 12

@@ -45,6 +45,8 @@ export default defineConfig({
       'src/tests/integration/cloud-request-timeout.test.ts',
       // #106: search, list filters, actor summary and causal neighbourhoods in Neo4j, with their plans.
       'src/tests/integration/cloud-search-views.test.ts',
+      // An arc's or a link's deletion taken back: from the version files into Neo4j, once.
+      'src/tests/integration/cloud-restores.test.ts',
     ],
     // These suites share one Neo4j instance and each deletes every node with
     // its label in its own hooks, so running the files concurrently makes them

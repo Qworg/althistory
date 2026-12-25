@@ -29,6 +29,7 @@ import {
   ArcRepository,
   GraphRepository,
   VersionRepository,
+  allowVersionWrites,
   refuseVersionWrites,
   clearVersionWriteRefusals,
   JobRepository,
@@ -44,6 +45,7 @@ import { recoverInterruptedCopies, resumeCopies, stopCopies } from '@/services/g
 import { recoverInterruptedImports } from '@/services/importRecovery';
 import {
   acquireRepairLock,
+  removeBackupsOf,
   repairLiveStores,
   type LiveOnlyPlan,
   type LiveStoreRepairResult,
@@ -248,6 +250,7 @@ export class Container implements ServiceContainer {
         inferenceService: this.inferenceService,
         validationService: this.validationService,
         graphScopedRepositories: (graphId: string) => this.graphScopedRepositories(graphId),
+        requireGraph: (graphId: string) => this.graphService.requireGraph(graphId),
         // Versions each milestone and announces it on the live feed.
         recorder: this.graphWriteVersioningService,
         // A hop of months or years is stepped in the graph's own calendar.
@@ -584,7 +587,7 @@ export class Container implements ServiceContainer {
           this.graphRepository.checkout(
             graphId,
             undefined,
-            options?.missing ? { missing: options.missing as never } : {}
+            options?.unreadable ? { unreadable: options.unreadable } : {}
           ),
         scopedRepositories: (graphId) => this.graphScopedRepositories(graphId),
         clearLiveStore: (graphId) => this.clearLiveStore(graphId),
@@ -669,6 +672,27 @@ export class Container implements ServiceContainer {
     await this.graphContextStore.remove(graphId);
   }
 
+  /**
+   * Remove all that is kept of a graph outside its version store, for a graph
+   * that is going for good: its live data, the backups and the copies a repair
+   * set aside, the exports made from it, and the record of a rebuild under way.
+   */
+  private async removeGraphData(graphId: string): Promise<void> {
+    const steps = [
+      () => this.removeLiveStore(graphId),
+      () => this.liveStoreSyncService.forget(graphId),
+      () => removeBackupsOf(graphId, this.backupDirectory),
+      () => this.jobService.removeExportsOf(graphId),
+    ];
+    const failures: unknown[] = [];
+    for (const step of steps) await step().catch((error: unknown) => void failures.push(error));
+    if (failures.length > 0) throw failures[0];
+  }
+
+  private get backupDirectory(): string {
+    return path.join(this.config.localExecution.dataDirectory, 'backups');
+  }
+
   get graphService(): GraphService {
     if (!this._graphService) {
       this._graphService = new GraphService({
@@ -685,7 +709,7 @@ export class Container implements ServiceContainer {
           if (change.operation === 'delete') this.changeFeedService.forget(graphId);
         },
         beforeRestore: (graphId) => this.repairDeletedGraph(graphId),
-        removeLiveData: (graphId) => this.removeLiveStore(graphId),
+        removeGraphData: (graphId) => this.removeGraphData(graphId),
         // A merge never commits a graph whose own export would not import.
         exportProblems: (graph, data, everyFault) => this.exportService.problemsOf(graph, data, everyFault),
       });
@@ -905,6 +929,10 @@ export class Container implements ServiceContainer {
       }
       if (settlesJobs) await this.repairMetadata();
       await this.jobService.initialize({ settleOthers: settlesJobs });
+      // A graph a stopped process was removing for good: its folder is out of
+      // the way already, and the rest of it goes now. After the job service has
+      // read its jobs, before it takes one up.
+      if (settlesJobs) await this.graphService.finishRemovals();
       this.jobService.start();
 
       // Initialize Phase 3: Authentication services (all modes)
@@ -980,8 +1008,13 @@ export class Container implements ServiceContainer {
    */
   private async repairDeletedGraph(graphId: string): Promise<void> {
     if (this.config.localExecution.enabled) {
+      // Its repair may have failed when the app started, before it was
+      // deleted, and its writes been refused since: it is tried again.
+      await this.graphContextStore.allowWrites(graphId);
+      allowVersionWrites(this.config.localExecution.dataDirectory, graphId);
       const { failed } = await this.checkLiveStores([graphId]);
       if (failed.length > 0) {
+        await this.refuseGraphWrites(graphId);
         throw new GraphRepairFailedError(
           graphId,
           `Graph '${graphId}' was not restored: its contents could not be checked against its newest version ` +
@@ -998,12 +1031,20 @@ export class Container implements ServiceContainer {
       graphIds: async () => graphIds,
       latestVersion: (graphId) => this.graphRepository.getLatestVersion(graphId),
       liveStoreFile: (graphId) => this.graphContextStore.getFilePath(graphId),
-      backupDirectory: path.join(this.config.localExecution.dataDirectory, 'backups'),
+      backupDirectory: this.backupDirectory,
       planLiveOnly: (graphId) => this.planLiveOnly(graphId),
       materialize: (graphId) => this.liveStoreSyncService.materialize(graphId, 'sync'),
       withStore: (graphId, use) => this.graphContextStore.withStore(graphId, use),
       heartbeat,
     });
+  }
+
+  /** Refuse writes to a graph whose live store could not be repaired, until a repair succeeds. */
+  private async refuseGraphWrites(graphId: string): Promise<void> {
+    const refusal = new GraphRepairFailedError(graphId);
+    await this.graphContextStore.refuseWrites(graphId, refusal);
+    // A rollback, merge or import commits a version before it rebuilds the live store: refused there first.
+    refuseVersionWrites(this.config.localExecution.dataDirectory, graphId, refusal);
   }
 
   private async repairLiveStores(heartbeat?: () => Promise<void>): Promise<void> {
@@ -1018,10 +1059,7 @@ export class Container implements ServiceContainer {
     // its reads but refuses writes to it, which would build on what the head
     // no longer holds; the next start repairs it again.
     for (const graphId of failed) {
-      const refusal = new GraphRepairFailedError(graphId);
-      await this.graphContextStore.refuseWrites(graphId, refusal);
-      // A rollback, merge or import commits a version before it rebuilds the live store: refused there first.
-      refuseVersionWrites(this.config.localExecution.dataDirectory, graphId, refusal);
+      await this.refuseGraphWrites(graphId);
     }
     const versionedGraphs = Object.keys(versioned);
     if (versionedGraphs.length > 0)

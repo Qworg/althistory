@@ -24,7 +24,7 @@ import {
   ApproveIngestionOptions,
 } from '../types';
 import type { CausalPathsResult } from '../utils/causalPaths';
-import type { CalendarInput } from '../../models/Graph';
+import type { CalendarInput, GraphStorage } from '../../models/Graph';
 
 /**
  * What a caller can ask of a generation run: to hear how it is going, and to be
@@ -67,6 +67,8 @@ export interface IEngine {
   getGraph(id: string): Promise<GraphSummaryDto>;
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
+  /** What the graph takes on disk. */
+  getGraphStorage(id: string): Promise<GraphStorage>;
   /** `version` ("2" or "v2") is the version the branch starts from; the newest without it. */
   branchGraph(id: string, name: string, version?: string): Promise<GraphSummaryDto>;
   /** Merge `sourceId` into `targetId`; refused (a `CLIError`) rather than choosing a side (see `mergeGraphs.ts`). */
@@ -81,7 +83,8 @@ export interface IEngine {
   deleteGraph(id: string): Promise<void>;
   restoreGraph(id: string): Promise<GraphSummaryDto>;
   /** Remove a deleted graph for good; `name` is its name, which guards against a wrong id. */
-  deleteGraphPermanently(id: string, name: string): Promise<void>;
+  /** `complete` is false when some of the graph's files could not be removed; the same call again tries them. */
+  deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }>;
 
   // Event CRUD
   createEvent(

@@ -6,8 +6,9 @@ import { inAxisRange, isoOfAxisTime, storedCalendarSet, toAxisTime } from '@alth
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
-import { writeFileAtomically } from '@/utils/atomicWrite';
+import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
 import { DataCorruptionError } from '@/utils/errors';
+import { closeForRemoval, isGraphGone, reopenGraph } from '@/utils/graphReaders';
 import { logger } from '@/utils/logger';
 import {
   Graph,
@@ -20,6 +21,9 @@ import {
   VersionOperation,
   MergeParent,
   EntityType,
+  UnreadableRecord,
+  GraphStorage,
+  StorageUse,
   TreeObject,
 } from '../models/Graph';
 import {
@@ -47,6 +51,16 @@ export interface GraphListOptions {
   limit?: number;
   offset?: number;
 }
+
+/** A graph whose removal for good was begun and not finished. */
+export interface UnfinishedRemoval {
+  id: string;
+  /** Its name, when its record can still be read. */
+  name?: string;
+}
+
+/** Where a graph's folder is moved when it is removed for good, before anything of it is deleted. */
+const REMOVING_DIRECTORY = 'graphs-removing';
 
 export interface GraphListResult {
   graphs: IGraph[];
@@ -159,6 +173,8 @@ export class GraphRepository {
     // The first durable step is the point of no return (see requestBudget.ts).
     beginCommit();
     const graph = new Graph(data);
+    // An id given again (only a test or a tool gives one) names a graph that is there.
+    reopenGraph(graph.id);
     // Refused before anything is written: a graph the index cannot take in would be left as a folder nothing lists.
     await this.requireIndex();
 
@@ -209,10 +225,11 @@ export class GraphRepository {
    * whose metadata could not be read, and the two mean different things to a
    * caller: a missing graph is a dangling reference, an unreadable one is
    * damaged. The index says which ids exist, so a caller can tell them apart.
+   * One whose removal for good was begun does not, whatever is left of it.
    */
   async exists(id: string): Promise<boolean> {
     const index = await this.loadIndex();
-    return index.graphs.includes(id);
+    return index.graphs.includes(id) && !(await this.isBeingRemoved(id));
   }
 
   /**
@@ -263,43 +280,60 @@ export class GraphRepository {
   }
 
   /**
-   * Update a graph
+   * Read, change and write a graph's record (`graph.json`) as one step. Two
+   * changes at once each read the record and wrote it back with only their
+   * own: the counts a write refreshes put back the status of a graph deleted
+   * meanwhile. `change` gives the new record, or null to leave it as it is.
+   * `after` runs in the same step, once the record is written.
    */
-  async update(id: string, updates: UpdateGraphData): Promise<Graph | null> {
-    const existing = await this.findById(id);
-    if (!existing) {
-      return null;
-    }
+  private changeRecord(
+    id: string,
+    change: (graph: Graph) => Graph | null,
+    after?: (graph: Graph) => Promise<void>
+  ): Promise<Graph | null> {
+    return this.underRecordLock(id, async () => {
+      const existing = await this.findById(id);
+      const changed = existing && change(existing);
+      if (!changed) return null;
+      await this.writeRecord(changed);
+      await after?.(changed);
+      return changed;
+    });
+  }
 
-    const updated = existing.update(updates);
-    await this.saveGraphMetadata(updated);
+  /** Run `work` once every change queued before it to the graph's record is done. */
+  private underRecordLock<T>(id: string, work: () => Promise<T>): Promise<T> {
+    // By file: every service has a repository of its own over the same graphs.
+    return queued(recordQueues, path.resolve(this.getGraphMetadataPath(id)), work);
+  }
 
-    return updated;
+  /**
+   * Update a graph. `onlyIf` is asked of the graph as it is when the change is
+   * made; null when it says no, or there is no such graph.
+   */
+  async update(id: string, updates: UpdateGraphData, onlyIf?: (graph: Graph) => boolean): Promise<Graph | null> {
+    return this.changeRecord(id, (graph) => (onlyIf && !onlyIf(graph) ? null : graph.update(updates)));
   }
 
   /**
    * Soft delete a graph: it keeps its files, and `restore` brings it back. If
    * it was the active graph, `promoteActiveGraph` says which is active next.
+   * False when it is not there, or deleted already.
    */
   async delete(id: string): Promise<boolean> {
     await this.requireIndex();
-    const existing = await this.findById(id);
-    if (!existing) {
-      return false;
-    }
-
-    const deleted = existing.update({ status: 'deleted' });
-    await this.saveGraphMetadata(deleted);
-    this.versionRepository.forgetGraph?.(id);
-
     // Remove from active if it was active; the next active graph is one
     // that can be opened (not a copy still filling, #47).
     let wasActive = false;
-    await this.mutateIndex((index) => {
-      if (index.activeGraphId !== id) return false;
-      wasActive = true;
-      index.activeGraphId = null;
-    });
+    const deleted = await this.changeRecord(
+      id,
+      (graph) => (graph.status === 'deleted' ? null : graph.update({ status: 'deleted' })),
+      async () => {
+        wasActive = await this.clearActive(id);
+      }
+    );
+    if (!deleted) return false;
+    this.versionRepository.forgetGraph?.(id);
     if (wasActive) await this.promoteActiveGraph(deleted.parentGraphId);
 
     return true;
@@ -312,51 +346,132 @@ export class GraphRepository {
    */
   async restore(id: string): Promise<Graph | null> {
     await this.requireIndex();
-    const existing = await this.findById(id);
-    if (existing?.status !== 'deleted') return null;
-    // A graph deleted before its status was recorded comes back active.
-    const status = existing.deleted?.from ?? 'active';
-    if (status === 'active') return this.activate(id);
-    return this.update(id, { status });
+    return this.changeRecord(
+      id,
+      // A graph deleted before its status was recorded comes back active.
+      (graph) => (graph.status === 'deleted' ? graph.update({ status: graph.deleted?.from ?? 'active' }) : null),
+      (graph) => (graph.status === 'active' ? this.activateIfNone(id) : Promise.resolve())
+    );
   }
 
   /**
-   * Permanently delete a graph and all its data
+   * Permanently delete a graph and all its data. For a graph people could
+   * open, the live data, backups and exports go between the two steps
+   * (`GraphService.deleteGraphPermanently`).
    */
   async hardDelete(id: string): Promise<boolean> {
+    if (!(await this.beginRemoval(id))) return false;
+    await this.finishRemoval(id);
+    return true;
+  }
+
+  /**
+   * The first step of a removal, and the one that cannot be undone: the
+   * graph's folder is moved out of `graphs/` in one rename, so that a process
+   * killed at any point leaves either the whole graph or none that can be
+   * opened, and the next start finds what is left (`unfinishedRemovals`).
+   * Throws `GraphInUseError` while something reads the graph whole. False
+   * when there is no such graph.
+   */
+  async beginRemoval(id: string): Promise<boolean> {
     await this.requireIndex();
     beginCommit();
-    const existing = await this.findById(id);
-    if (!existing) {
-      return false;
-    }
+    const parentId = await this.underRecordLock(id, async () => {
+      const existing = await this.findById(id);
+      if (!existing) return false;
+      closeForRemoval(id);
+      try {
+        await fs.promises.mkdir(path.join(this.dataDir, REMOVING_DIRECTORY), { recursive: true });
+        await renameDirectory(path.join(this.dataDir, 'graphs', id), this.removingPath(id));
+      } catch (error) {
+        reopenGraph(id);
+        throw error;
+      }
+      this.versionRepository.forgetGraph?.(id);
+      return existing.parentGraphId ?? null;
+    });
+    if (parentId === false) return false;
+    await syncDirectory(path.join(this.dataDir, 'graphs'));
+    await syncDirectory(path.join(this.dataDir, REMOVING_DIRECTORY));
+    await this.takeOffIndex(id, parentId ?? undefined);
+    return true;
+  }
 
-    // Delete version data
-    await this.versionRepository.deleteGraph(id);
-
+  /** The last step of a removal: what is left of the graph goes, and with it the record that it was being removed. Can be done again. */
+  async finishRemoval(id: string): Promise<void> {
+    beginCommit();
+    await this.takeOffIndex(id);
     // What people said about its suggested links goes with it.
     await removeSuggestionFeedback(this.dataDir, id);
+    await fs.promises.rm(this.removingPath(id), { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
 
-    // Delete metadata
-    const metadataPath = this.getGraphMetadataPath(id);
-    try {
-      await fs.promises.unlink(metadataPath);
-    } catch {
-      // Ignore if already deleted
-    }
+  /** The removals a stopped process began and did not finish. */
+  async unfinishedRemovals(): Promise<UnfinishedRemoval[]> {
+    const entries = await fs.promises
+      .readdir(path.join(this.dataDir, REMOVING_DIRECTORY), { withFileTypes: true })
+      .catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+    return Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map(async ({ name: id }) => {
+          const record = await fs.promises
+            .readFile(path.join(this.removingPath(id), 'graph.json'), 'utf-8')
+            .then((content) => JSON.parse(content) as Partial<IGraph>)
+            .catch(() => null);
+          return { id, ...(typeof record?.name === 'string' ? { name: record.name } : {}) };
+        })
+    );
+  }
 
-    // Remove from index
+  private removingPath(id: string): string {
+    return path.join(this.dataDir, REMOVING_DIRECTORY, id);
+  }
+
+  private async isBeingRemoved(id: string): Promise<boolean> {
+    return fs.promises.access(this.removingPath(id)).then(
+      () => true,
+      () => false
+    );
+  }
+
+  /** Whether a graph of this id was removed for good, as far as is known: since the process started, or not to the end yet. */
+  async wasRemoved(id: string): Promise<boolean> {
+    return isGraphGone(id) || (await this.isBeingRemoved(id));
+  }
+
+  private async takeOffIndex(id: string, parentId?: string): Promise<void> {
     let wasActive = false;
     await this.mutateIndex((index) => {
+      if (!index.graphs.includes(id) && index.activeGraphId !== id) return false;
       index.graphs = index.graphs.filter((gid) => gid !== id);
       if (index.activeGraphId === id) {
         wasActive = true;
         index.activeGraphId = null;
       }
     });
-    if (wasActive) await this.promoteActiveGraph(existing.parentGraphId);
+    if (wasActive) await this.promoteActiveGraph(parentId);
+  }
 
-    return true;
+  /** No graph is active if this one was; whether it was. */
+  private async clearActive(id: string): Promise<boolean> {
+    let wasActive = false;
+    await this.mutateIndex((index) => {
+      if (index.activeGraphId !== id) return false;
+      wasActive = true;
+      index.activeGraphId = null;
+    });
+    return wasActive;
+  }
+
+  private activateIfNone(id: string): Promise<void> {
+    return this.mutateIndex((index) => {
+      if (index.activeGraphId) return false;
+      index.activeGraphId = id;
+    });
   }
 
   /**
@@ -369,12 +484,16 @@ export class GraphRepository {
    */
   private async promoteActiveGraph(parentId?: string): Promise<void> {
     const { graphs } = await this.findAll({ status: 'active', limit: Number.MAX_SAFE_INTEGER });
-    const successor = graphs.find((graph) => graph.id === parentId) ?? graphs[0];
-    if (!successor) return;
-    await this.mutateIndex((current) => {
-      if (current.activeGraphId !== null) return false;
-      current.activeGraphId = successor.id;
-    });
+    const parent = graphs.find((graph) => graph.id === parentId);
+    for (const { id } of parent ? [parent, ...graphs] : graphs) {
+      // Judged as it is now: another deletion may have taken it since it was listed.
+      const usable = await this.underRecordLock(id, async () => {
+        if ((await this.findById(id))?.status !== 'active') return false;
+        await this.activateIfNone(id);
+        return true;
+      });
+      if (usable) return;
+    }
   }
 
   /**
@@ -392,16 +511,14 @@ export class GraphRepository {
    * Set the active graph
    */
   async setActiveGraph(id: string): Promise<boolean> {
-    const graph = await this.findById(id);
-    if (!graph || graph.status !== 'active') {
-      return false;
-    }
-
-    await this.mutateIndex((index) => {
-      index.activeGraphId = id;
+    return this.underRecordLock(id, async () => {
+      const graph = await this.findById(id);
+      if (!graph || graph.status !== 'active') return false;
+      await this.mutateIndex((index) => {
+        index.activeGraphId = id;
+      });
+      return true;
     });
-
-    return true;
   }
 
   /**
@@ -411,13 +528,11 @@ export class GraphRepository {
    */
   async activate(id: string): Promise<Graph | null> {
     await this.requireIndex();
-    const activated = await this.update(id, { status: 'active' });
-    if (!activated) return null;
-    await this.mutateIndex((index) => {
-      if (index.activeGraphId) return false;
-      index.activeGraphId = id;
-    });
-    return activated;
+    return this.changeRecord(
+      id,
+      (graph) => (graph.status === 'copying' || graph.status === 'active' ? graph.update({ status: 'active' }) : null),
+      () => this.activateIfNone(id)
+    );
   }
 
   /**
@@ -529,8 +644,7 @@ export class GraphRepository {
    * otherwise leave the metadata of the earlier one.
    */
   private refreshMetadata(graphId: string, known?: KnownTree): Promise<void> {
-    const key = path.resolve(this.getSummaryPath(graphId));
-    const run = (metadataQueues.get(key) ?? Promise.resolve()).then(async () => {
+    return queued(metadataQueues, path.resolve(this.getSummaryPath(graphId)), async () => {
       if (!(await this.findById(graphId))) return;
       const latest = await this.versionRepository.getLatestVersion(graphId);
       const reckoned =
@@ -538,13 +652,6 @@ export class GraphRepository {
         (await this.recount(graphId));
       await this.storeMetadata(graphId, reckoned);
     });
-    const settled = run.catch(() => undefined);
-    metadataQueues.set(key, settled);
-    // The last in the queue lets the key go, so the map does not keep every graph.
-    void settled.then(() => {
-      if (metadataQueues.get(key) === settled) metadataQueues.delete(key);
-    });
-    return run;
   }
 
   /**
@@ -674,7 +781,7 @@ export class GraphRepository {
   ): Promise<ResolvedGraphData> {
     // Options are forwarded only when given, so a plain checkout keeps its two-argument call.
     const read = (at: number): Promise<ResolvedGraphData> =>
-      options.strict || options.missing
+      options.strict || options.unreadable
         ? this.versionRepository.checkout(graphId, at, options)
         : this.versionRepository.checkout(graphId, at);
     if (version !== undefined) {
@@ -772,7 +879,8 @@ export class GraphRepository {
    * a later merge starts from it (`services/mergeHistory.ts`).
    *
    * `id` is the branch's id, for a request that can be sent again; whatever a
-   * stopped try left under it, which no list names, is removed first.
+   * stopped try left under it, which no list names, is removed first. A try
+   * that fails or runs out of time leaves nothing.
    */
   async branch(
     sourceGraphId: string,
@@ -806,17 +914,37 @@ export class GraphRepository {
     const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null, id);
 
     // Copy the state at the recorded fork point, read before anything is
-    // written. A past version is read strictly: a record left out because it
-    // cannot be read would be taken by a later merge for one the branch deleted.
-    const sourceData = forkVersion
-      ? await this.checkout(sourceGraphId, forkVersion.version, version === undefined ? {} : { strict: true })
-      : await this.checkout(sourceGraphId);
+    // written. Strictly: a record left out because it cannot be read would be
+    // missing from the branch, and a later merge would take it for deleted.
+    const sourceData = await this.checkout(sourceGraphId, forkVersion?.version, { strict: true });
 
     // Initialize version storage
     checkpoint();
     if (id !== undefined && !(await this.exists(id))) await this.versionRepository.clearUnlisted(id);
+    try {
+      await this.writeBranch(branchGraph, source, sourceData, forkVersion);
+    } catch (error) {
+      // Unlisted, so nobody can have opened it. Listed, it is whole.
+      const listed = await this.exists(branchGraph.id).catch(() => true);
+      if (!listed) await this.versionRepository.clearUnlisted(branchGraph.id).catch(() => undefined);
+      throw error;
+    }
+
+    // Update metadata
+    await this.refreshMetadata(branchGraph.id);
+
+    return (await this.findById(branchGraph.id)) ?? branchGraph;
+  }
+
+  /** Write a branch: its first version, its record and, last, its place in the list of graphs. */
+  private async writeBranch(
+    branchGraph: Graph,
+    source: Graph,
+    sourceData: ResolvedGraphData,
+    forkVersion: VersionRef | null
+  ): Promise<void> {
     await this.versionRepository.initializeGraph(branchGraph.id);
-    if (forkVersion) await this.versionRepository.shareObjects(sourceGraphId, forkVersion.version, branchGraph.id);
+    if (forkVersion) await this.versionRepository.shareObjects(source.id, forkVersion.version, branchGraph.id);
 
     const changes: EntityChanges = {
       added: [],
@@ -850,11 +978,6 @@ export class GraphRepository {
     await this.mutateIndex((index) => {
       index.graphs.push(branchGraph.id);
     });
-
-    // Update metadata
-    await this.refreshMetadata(branchGraph.id);
-
-    return (await this.findById(branchGraph.id)) ?? branchGraph;
   }
 
   /**
@@ -876,8 +999,13 @@ export class GraphRepository {
     // That very version, so the summary describes the tree it is labelled
     // with; only its events are read, the other kinds are counted from it.
     const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
-    const missing: Array<{ type: EntityType; id: string }> = [];
-    const data = await this.versionRepository.checkoutSelected(graphId, latest.version, { events: 'all' }, { missing });
+    const unreadable: UnreadableRecord[] = [];
+    const data = await this.versionRepository.checkoutSelected(
+      graphId,
+      latest.version,
+      { events: 'all' },
+      { unreadable }
+    );
 
     const summary = emptySummary(latest.treeHash);
     for (const event of Object.values(data.events)) contribute(summary, event as Record<string, unknown>, 1);
@@ -887,7 +1015,7 @@ export class GraphRepository {
     // a moment's read error cannot drop an actor for good, and an object lost
     // for good costs each later commit one lookup, not a recount (the version
     // store indexes its packs, so a hash in none of them reads no pack again).
-    for (const { type, id } of missing) {
+    for (const { type, id } of unreadable) {
       if (type !== 'event') continue;
       const hash = own(tree.events, id);
       // Both reads are of one version, so this should not happen; if it does, keep
@@ -935,6 +1063,50 @@ export class GraphRepository {
     return this.versionRepository.gc(graphId);
   }
 
+  /**
+   * What the graph takes on disk. It asks for the size of each file and reads
+   * none. `live` names the files of its live store, under the data directory.
+   */
+  async getStorage(graphId: string, live: string[] = []): Promise<GraphStorage> {
+    const none = (): StorageUse => ({ files: 0, bytes: 0 });
+    const parts = { objects: none(), versions: none(), packs: none(), live: none(), other: none() };
+    let sharedBytes = 0;
+    const add = async (part: StorageUse, file: string): Promise<void> => {
+      // One removed since it was listed (packed, a temporary file) is not counted.
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (!stat?.isFile()) return;
+      // Small files take a whole block; Windows does not say how many.
+      const bytes = stat.blocks === undefined ? stat.size : stat.blocks * 512;
+      part.files += 1;
+      part.bytes += bytes;
+      if (stat.nlink > 1) sharedBytes += bytes;
+    };
+    const graphDir = path.join(this.dataDir, 'graphs', graphId);
+    for (const [part, dir] of [
+      [parts.objects, path.join(graphDir, 'objects')],
+      [parts.versions, path.join(graphDir, 'versions')],
+      [parts.packs, path.join(graphDir, 'packs')],
+      [parts.other, graphDir],
+    ] as const) {
+      const files = await fs.promises.readdir(dir).catch((error: unknown) => {
+        if (isMissingFile(error)) return [];
+        throw error;
+      });
+      for (let i = 0; i < files.length; i += 100) {
+        await Promise.all(files.slice(i, i + 100).map((file) => add(part, path.join(dir, file))));
+      }
+    }
+    for (const file of live) await add(parts.live, path.join(this.dataDir, file));
+
+    const all = Object.values(parts);
+    return {
+      files: all.reduce((sum, part) => sum + part.files, 0),
+      bytes: all.reduce((sum, part) => sum + part.bytes, 0),
+      sharedBytes,
+      parts,
+    };
+  }
+
   // Private helper methods
 
   private getGraphMetadataPath(graphId: string): string {
@@ -954,11 +1126,16 @@ export class GraphRepository {
     }
   }
 
+  /** Save the record of a new graph, making its folder. */
   private async saveGraphMetadata(graph: Graph): Promise<void> {
     beginCommit();
-    const graphDir = path.join(this.dataDir, 'graphs', graph.id);
-    await fs.promises.mkdir(graphDir, { recursive: true });
+    await fs.promises.mkdir(path.join(this.dataDir, 'graphs', graph.id), { recursive: true });
+    await this.writeRecord(graph);
+  }
 
+  /** Write a graph's record into the folder it has: one removed meanwhile is not made again. */
+  private async writeRecord(graph: Graph): Promise<void> {
+    beginCommit();
     const metadataPath = this.getGraphMetadataPath(graph.id);
     // As stored: a calendar field a newer rule refuses is kept on disk, not dropped by an unrelated edit.
     // Atomically: a reader that caught the file half written reported the graph missing (#45).
@@ -1049,13 +1226,7 @@ export class GraphRepository {
     // Keyed by file, not by repository: GraphService, ImportService and the
     // container each make their own repository over the same index.
     const key = path.resolve(this.graphsIndexPath);
-    const run = (indexQueues.get(key) ?? Promise.resolve()).then(work);
-    // A failed change must not block the ones queued after it.
-    indexQueues.set(
-      key,
-      run.catch(() => undefined)
-    );
-    return run;
+    return queued(indexQueues, key, work);
   }
 }
 
@@ -1233,6 +1404,37 @@ function isMissingFile(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
+
+/**
+ * Run `work` once everything queued under `key` before it is done. Work that
+ * fails does not hold up what is queued after it, and the last in a queue
+ * lets the key go.
+ */
+function queued<T>(queues: Map<string, Promise<unknown>>, key: string, work: () => Promise<T>): Promise<T> {
+  const run = (queues.get(key) ?? Promise.resolve()).then(work);
+  const settled = run.catch(() => undefined);
+  queues.set(key, settled);
+  void settled.then(() => {
+    if (queues.get(key) === settled) queues.delete(key);
+  });
+  return run;
+}
+
+/** On Windows a folder with a file open in it cannot be moved for a moment (EPERM, EBUSY, EACCES); it is retried briefly. */
+async function renameDirectory(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fs.promises.rename(from, to);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt >= 4 || !['EPERM', 'EBUSY', 'EACCES'].includes(code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+}
+
+/** The queue of changes to each graph's record, shared by every repository in the process. */
+const recordQueues = new Map<string, Promise<unknown>>();
 
 /** The queue of changes to each index file, shared by every repository in the process. */
 const indexQueues = new Map<string, Promise<unknown>>();

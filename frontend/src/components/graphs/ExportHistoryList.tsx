@@ -9,7 +9,7 @@ import { memo, useCallback, useState } from 'react'
 import { ExportJob, ExportJobStatus, Graph } from '@/types'
 import { countNoun, quoted } from '@/components/branch/branchUi'
 import { gated, type KeyAccess } from '@/hooks/useKeyAccess'
-import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
+import { DocumentAdjustmentsNotice, ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
 import { describeExportCounts, describeExportFilters, describeSize, EXPORT_FORMATS } from './exportWords'
 
 interface ExportHistoryListProps {
@@ -42,9 +42,6 @@ function graphOf(job: ExportJob, graphs: readonly Graph[] | undefined): { name: 
   if (graph && graph.name !== name) return { name: quoted(name), since: `now ${quoted(graph.name)}`, graph }
   return { name: quoted(name), since: graphs && !graph ? 'the graph was deleted since' : undefined, graph }
 }
-
-/** Of a document to read, which has no originals to keep. */
-export const DOCUMENT_DIFFERS = 'This document differs from the graph. It says how, at its start.'
 
 const statusConfig: Record<ExportJobStatus, { 
   icon: React.ReactNode
@@ -241,7 +238,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
                 {format === 'json' ? (
                   <ExportAdjustmentsNotice counts={summary.adjustments} />
                 ) : (
-                  <p className="text-xs text-ink-secondary">{DOCUMENT_DIFFERS}</p>
+                  <DocumentAdjustmentsNotice counts={summary.adjustments} className="text-xs text-ink-secondary" />
                 )}
               </div>
             )}

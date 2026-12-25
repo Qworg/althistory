@@ -73,6 +73,8 @@ export interface ExportCounts {
   arcs: number;
   relationships: number;
   pressures: number;
+  /** How many records of the graph could not be read, so that the file does not have them; absent when all could. */
+  unreadable?: number;
 }
 
 export interface ExportJobParams {

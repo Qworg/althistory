@@ -7,6 +7,8 @@ import { nothingChanged } from './keyRefusals'
  * check a connection that is fine.
  */
 
+import { refusalStem } from './rateLimitNotice'
+
 /** The server's (or axios's) words for a 5xx that say nothing. */
 const BARE_FAILURE = /^(internal server error|request failed with status code \d+|network error)\.?$/i
 
@@ -85,6 +87,8 @@ export function branchFailureText(error: unknown, name: string): string {
   }
   const message = error instanceof Error ? error.message.trim() : ''
   const reason = !message ? 'The server did not say why.' : /[.!?]$/.test(message) ? message : `${message}.`
+  // A damaged record stays damaged, and the server says that no branch was made.
+  if ((error as { code?: unknown } | null)?.code === 'DATA_CORRUPTION') return `Couldn't create the branch: ${reason}`
   // An error of the server's own can come after the branch was made.
   const after =
     mayBeDone(error)
@@ -94,6 +98,10 @@ export function branchFailureText(error: unknown, name: string): string {
       : nothingChanged(error)
   return `Couldn't create the branch: ${reason} ${after}`
 }
+
+/** Whether what the server refused for load was a read, by what the API client says of it. */
+const isRefusedRead = (error: unknown): boolean =>
+  (error as { refusal?: unknown }).refusal === refusalStem({ method: 'GET' })
 
 export type FailureKind = 'refused' | 'answered' | 'unanswered'
 
@@ -112,11 +120,13 @@ export function failureKind(error: unknown): FailureKind {
 /**
  * Why a write failed, in whole sentences, for the form that made it. Empty for
  * a 429: the API client's own notice is in the form already, counting the wait
- * down, and saying it here too would say it twice.
+ * down, and saying it here too would say it twice. Except when what was refused
+ * is the reading before the write: that notice speaks of loading data, and not
+ * of what was not saved.
  */
 export function describeWriteFailure(error: unknown): string {
   const kind = failureKind(error)
-  if (kind === 'refused') return ''
+  if (kind === 'refused') return isRefusedRead(error) ? 'Too many requests were sent in a short time.' : ''
   const message = error instanceof Error ? error.message.trim() : ''
   const status = statusOf(error)
   const said =

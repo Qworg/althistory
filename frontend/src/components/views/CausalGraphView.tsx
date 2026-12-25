@@ -19,9 +19,14 @@ import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
-import { useEvents, useCausalRelationships, useDeleteCausalLink, useDeleteEvent, useUpdateEvent } from '@/hooks/useAPI'
+import { useEvents, useCausalRelationships, useDeleteCausalLink, useUpdateEvent } from '@/hooks/useAPI'
 import { ContextMenu, ConfirmDialog } from '@/components/ui'
 import { EventDetailModal, CausalRelationshipModal } from '@/components/modals'
+import { useUndoableEventDelete } from '@/hooks/useUndoableEventDelete'
+import { linkName, useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { useInspectorIsSheet } from '@/hooks/useMediaQuery'
+import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
+import { EditStatusBar } from './EditStatusBar'
 import type { EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { CausalEventInspector } from '@/components/causal-graph/CausalEventInspector'
 import { truncateLabel, formatActorTarget } from '@/components/causal-graph/causalGraphPresentation'
@@ -240,6 +245,9 @@ export function CausalGraphView() {
     () => (selectedEventId ? filteredEvents.find((e) => e.id === selectedEventId) ?? null : null),
     [selectedEventId, filteredEvents]
   )
+  // The sheet covers the status line, and its Undo: it shows them then.
+  const inspectorIsSheet = useInspectorIsSheet()
+  const statusInSheet = selectedEventNow !== null && inspectorIsSheet
   const selectedEvent = selectedEventNow
 
   // A link can name the event to open on (`?event=<id>`), as on the timeline.
@@ -295,7 +303,20 @@ export function CausalGraphView() {
   // Mutation hooks
   const queryClient = useQueryClient()
   const deleteCausalLinkMutation = useDeleteCausalLink()
-  const deleteEventMutation = useDeleteEvent()
+  // The graph's one history of changes, shared with the timeline.
+  const editHistory = useGraphEditHistory()
+  const { recorded } = editHistory
+  const deleteEventUndoably = useUndoableEventDelete(editHistory.record, recorded.queued)
+  const nameOfLink = useCallback((link: CausalRelationship) => {
+    const name = (id: string) => fetchedEvents.find((event) => event.id === id)?.description
+    return linkName(name(link.cause_event_id), name(link.effect_event_id))
+  }, [fetchedEvents])
+  // Held here: a second click on Delete lands before the first re-rendered it.
+  const deletingRef = useRef(false)
+  const [isDeleting, setIsDeleting] = useState(false)
+  // "Add cause" / "Add effect", from the inspector and the node's menu
+  const [linking, setLinking] = useState<{ event: Event; direction: LinkDirection } | null>(null)
+  const handleAddLink = useCallback((event: Event, direction: LinkDirection) => setLinking({ event, direction }), [])
   const updateEventMutation = useUpdateEvent()
 
   const handleNodeClick = useCallback((event: Event) => {
@@ -388,11 +409,13 @@ export function CausalGraphView() {
 
   // Confirm delete
   const handleDeleteConfirm = useCallback(async () => {
-    if (!deleteConfirm) return
+    if (!deleteConfirm || deletingRef.current) return
+    deletingRef.current = true
+    setIsDeleting(true)
 
     try {
       if (deleteConfirm.type === 'event') {
-        await deleteEventMutation.mutateAsync({ id: deleteConfirm.item.id, ...inGraph })
+        await deleteEventUndoably(deleteConfirm.item as Event, fetchedRelationships, fetchedEvents, activeGraphId)
         if (selectedEvent?.id === deleteConfirm.item.id) {
           setSelectedEvent(null)
         }
@@ -405,6 +428,7 @@ export function CausalGraphView() {
           linkId: rel.id,
           ...inGraph
         })
+        recorded.linkDeleted(rel, nameOfLink(rel))
         if (selectedRelationship?.id === rel.id) {
           setSelectedRelationship(null)
         }
@@ -414,8 +438,11 @@ export function CausalGraphView() {
     } catch (error) {
       console.error('Failed to delete:', error)
       reportApiError(`Failed to delete ${deleteConfirm.type}`, error)
+    } finally {
+      deletingRef.current = false
+      setIsDeleting(false)
     }
-  }, [deleteConfirm, deleteEventMutation, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith, inGraph])
+  }, [deleteConfirm, deleteEventUndoably, fetchedEvents, fetchedRelationships, recorded, nameOfLink, deleteCausalLinkMutation, selectedEvent, selectedRelationship, setSelectedEvent, settleLinkDeleteWith, inGraph, activeGraphId])
 
   // Cancel delete
   const handleDeleteCancel = useCallback(() => {
@@ -426,26 +453,29 @@ export function CausalGraphView() {
   // Save event changes. A failure is the form's to say, here and below: it stays open.
   const handleEventSave = useCallback(async (updates: Partial<Event>, extras?: EventSaveExtras) => {
     if (editModal?.type === 'event') {
-      await updateEventMutation.mutateAsync({
+      const before = fetchedEvents.find((event) => event.id === editModal.item.id) ?? (editModal.item as Event)
+      const outcome = await updateEventMutation.mutateAsync({
         id: editModal.item.id,
         ...inGraph,
         data: updates,
         ...(extras?.metadataPatch ? { metadataPatch: extras.metadataPatch } : {}),
       })
+      if (outcome?.delivery === 'queued') recorded.queued(`edit "${before.description}"`, outcome)
+      else recorded.eventEdited(before, { ...before, ...updates })
       setEditModal(null)
     }
-  }, [editModal, updateEventMutation, inGraph])
+  }, [editModal, fetchedEvents, updateEventMutation, recorded, inGraph])
 
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
-      await deleteEventMutation.mutateAsync({ id: editModal.item.id, ...inGraph })
+      await deleteEventUndoably(editModal.item as Event, fetchedRelationships, fetchedEvents, activeGraphId)
       setEditModal(null)
       if (selectedEvent?.id === editModal.item.id) {
         setSelectedEvent(null)
       }
     }
-  }, [editModal, deleteEventMutation, selectedEvent, setSelectedEvent, inGraph])
+  }, [editModal, deleteEventUndoably, fetchedEvents, fetchedRelationships, selectedEvent, setSelectedEvent, activeGraphId])
 
   // The relationship modal has already sent its own request, by the link's
   // id. These only tell the view to read the links again (it holds no copy of
@@ -457,26 +487,32 @@ export function CausalGraphView() {
   }, [queryClient])
 
   // Relationship saved by the modal
-  const handleRelationshipSave = useCallback(() => {
+  const handleRelationshipSave = useCallback((saved: CausalRelationship) => {
+    if (editModal?.type === 'relationship') {
+      const before = editModal.item as CausalRelationship
+      recorded.linkEdited(before, { ...before, ...saved }, nameOfLink(before))
+    }
     refreshLinks()
     setEditModal(null)
-  }, [refreshLinks])
+  }, [editModal, refreshLinks, recorded, nameOfLink])
 
   // Relationship deleted by the modal
   const handleRelationshipDelete = useCallback((relationshipId?: string) => {
+    if (editModal?.type === 'relationship') {
+      const link = editModal.item as CausalRelationship
+      recorded.linkDeleted(link, nameOfLink(link))
+    }
     refreshLinks()
     setEditModal(null)
     if (relationshipId && selectedRelationship?.id === relationshipId) {
       setSelectedRelationship(null)
     }
-  }, [refreshLinks, selectedRelationship])
+  }, [editModal, refreshLinks, recorded, nameOfLink, selectedRelationship])
 
   // Close edit modal
   const handleEditModalClose = useCallback(() => {
     setEditModal(null)
   }, [])
-
-  const isDeleting = deleteCausalLinkMutation.isPending || deleteEventMutation.isPending
 
   return (
     <div className="flex flex-col h-full space-y-4">
@@ -488,7 +524,7 @@ export function CausalGraphView() {
             <h2 className="sr-only">Causal Graph</h2>
             {/* One line, for the input in use; the rest is in Help (?). */}
             <p className="text-xs text-ink-secondary">
-              <span className="[@media(pointer:coarse)]:hidden">Click a node to inspect it · right-click it to edit · hover a link for its weight</span>
+              <span className="[@media(pointer:coarse)]:hidden">Click a node to inspect it · arrow keys step through events · right-click one to edit or link it</span>
               <span className="hidden [@media(pointer:coarse)]:inline">Tap a node to inspect it</span>
             </p>
           </div>
@@ -569,6 +605,8 @@ export function CausalGraphView() {
         )}
       </div>
 
+      {!statusInSheet && <EditStatusBar history={editHistory} />}
+
       {/* The graph, with the selected event's inspector beside it on a wide
           screen and under it on a narrow one. */}
       {/* The inspector takes a column only while an event is selected: empty,
@@ -632,6 +670,7 @@ export function CausalGraphView() {
         )}
         {selectedEventNow && (
           <div className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl">
+            {statusInSheet && <EditStatusBar history={editHistory} className="mb-3" />}
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}
@@ -641,6 +680,7 @@ export function CausalGraphView() {
               onEdit={handleInspectorEdit}
               onEditLink={editLink}
               onDeleteLink={deleteLink}
+              onAddLink={handleAddLink}
               onClose={clearSelection}
               isLoading={relationshipsLoading}
               // At the edge of the part drawn, its chain goes on: say so.
@@ -663,6 +703,17 @@ export function CausalGraphView() {
           position={contextMenu.position}
           items={[
             { id: 'edit', label: 'Edit', onClick: handleEdit, ...withheld(contextMenu.type === 'event' ? editEvents : editLinks) },
+            ...(contextMenu.type === 'event'
+              ? (['cause', 'effect'] as const).map((direction) => ({
+                  id: `add-${direction}`,
+                  label: `Add ${direction}`,
+                  onClick: () => {
+                    setLinking({ event: contextMenu.item as Event, direction })
+                    setContextMenu(null)
+                  },
+                  ...withheld(editLinks),
+                }))
+              : []),
             { id: 'delete', label: 'Delete', onClick: handleDeleteRequest, danger: true, ...withheld(contextMenu.type === 'event' ? editEvents : editLinks) }
           ]}
           onClose={handleContextMenuClose}
@@ -692,6 +743,18 @@ export function CausalGraphView() {
           onClose={handleEditModalClose}
           onSave={handleEventSave}
           onDelete={handleEventDelete}
+        />
+      )}
+
+      {/* A cause or an effect for an event that is there already */}
+      {linking && (
+        <AddLinkDialog
+          event={linking.event}
+          direction={linking.direction}
+          events={fetchedEvents}
+          relationships={fetchedRelationships}
+          searchServer={capped}
+          onClose={() => setLinking(null)}
         />
       )}
 

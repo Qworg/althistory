@@ -3,7 +3,9 @@
  * as, what is said of them before and after, and what an import reports.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AlthistoryExport } from '@/services/ExportService';
 import { type LocalApi, localApi } from '@/test/localApi';
 
@@ -59,8 +61,8 @@ describe('moving a graph out and in', () => {
   });
   afterAll(() => api.close());
 
-  const finished = async (body: Record<string, unknown>) => {
-    const made = await api.send('post', '/api/export/jobs', graphId, body).expect(202);
+  const finished = async (body: Record<string, unknown>, of = graphId) => {
+    const made = await api.send('post', '/api/export/jobs', of, body).expect(202);
     const { jobId } = made.body.data as { jobId: string };
     for (;;) {
       const { data } = (await api.send('get', `/api/export/jobs/${jobId}`, null).expect(200)).body;
@@ -147,6 +149,38 @@ describe('moving a graph out and in', () => {
     expect(file.headers['content-disposition']).toContain(`.${extension}"`);
     const undated = (text: string) => text.replace(/Written by Althistory on [^.]*\./, '');
     expect(undated(file.text)).toBe(undated(sync.body.data.content));
+  });
+
+  it('exports a damaged graph, and says in the counts and in every file what could not be read', async () => {
+    const { graphId: damaged } = await api.importNew(DOCUMENT);
+    const { tree } = (await api.container.versionRepository.getHeadTree(damaged))!;
+    await fs.writeFile(path.join(api.dir, 'graphs', damaged, 'objects', `${tree.events.e3}.json`), '{"torn');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    // e3 is lost, and the link to it is left out whole.
+    const counts = { events: 2, arcs: 3, relationships: 1, pressures: 0, unreadable: 1 };
+    const counted = await api.send('post', '/api/export/count', damaged, { scope: 'full' }).expect(200);
+    expect(counted.body.data).toEqual(counts);
+    const ada = await api.send('post', '/api/export/count', damaged, ADA).expect(200);
+    expect(ada.body.data).toEqual({ ...counts, arcs: 2 });
+
+    const adjustments = { linksLeftOut: 1, unreadable: 1 };
+    const json = await api.send('post', '/api/export/sync', damaged, { scope: 'full' }).expect(200);
+    expect(json.body.data.metadata.adjustments.counts).toEqual(adjustments);
+    for (const format of ['readable', 'html']) {
+      const sync = await api.send('post', '/api/export/sync', damaged, { scope: 'full', format }).expect(200);
+      expect(sync.body.data.adjustments).toEqual(adjustments);
+      const { jobId, summary } = await finished({ graphId: damaged, scope: 'full', format }, damaged);
+      expect(summary).toMatchObject({ counts, adjustments });
+      const file = await api.send('get', `/api/export/jobs/${jobId}/download`, null).expect(200);
+      for (const text of [sync.body.data.content as string, file.text]) {
+        expect(text).toContain('This document is not complete.');
+        expect(text).toContain('1 record of the graph could not be read');
+        expect(text).toContain('but not what could not be read.');
+        expect(text).not.toContain('Babbage did e3');
+      }
+    }
+    errors.mockRestore();
   });
 
   it('refuses a format it does not know, and what only the JSON can hold', async () => {

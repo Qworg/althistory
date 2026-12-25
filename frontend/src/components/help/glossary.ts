@@ -137,6 +137,13 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'An independent duplicate of a graph, or of part of it (a time range, or the events matching a filter). Unlike a branch it keeps no link to the original and is not listed among its branches.',
   },
   {
+    id: 'world-calendar',
+    term: 'World calendar',
+    aliases: ['world', 'calendar', 'invented world', 'fictional calendar', 'month', 'era', 'day length'],
+    definition:
+      'A calendar of an invented world: its own months, festival days, leap years, eras and length of day. Set one when you create a graph, or with Graph > Calendar…; the graph’s dates are then written and read in it. A graph can have more than one.',
+  },
+  {
     id: 'version',
     term: 'Version',
     aliases: ['snapshot'],
@@ -148,7 +155,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Deleted graph',
     aliases: ['restore', 'undelete', 'delete'],
     definition:
-      'A graph you deleted keeps its events, arcs, links and versions, but is nowhere in the app except the Graph Manager’s Deleted section. Restore it there, or delete it permanently, which cannot be undone.',
+      'A graph you deleted keeps its events, arcs, links and versions, but is nowhere in the app except the Graph Manager’s Deleted section. Restore it there, or delete it permanently, with its backups and exports on the server, which cannot be undone.',
   },
   {
     id: 'bring-in-history',
@@ -156,13 +163,6 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     aliases: ['ingest', 'extract', 'extraction', 'review', 'import'],
     definition:
       'Adding events from elsewhere: extracted from text or Wikipedia, or imported from an export file. Extracted events are shown for review first, and only those you keep are written to the graph.',
-  },
-  {
-    id: 'world-calendar',
-    term: 'World calendar',
-    aliases: ['world', 'calendar', 'era', 'invented world'],
-    definition:
-      'The calendar of an invented world, with its own months, eras and length of day. A graph can have one or more, set when it is created or edited in the Graph Manager; its dates are then read and shown in them.',
   },
   {
     id: 'live-sync',

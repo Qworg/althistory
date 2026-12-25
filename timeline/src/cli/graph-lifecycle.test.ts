@@ -10,6 +10,7 @@ import { noApp } from '@/test/noApp';
 import { ExitCode } from './utils/exitCodes';
 import { DirectEngine } from './engine/DirectEngine';
 import { McpServer } from './mcp/McpServer';
+import { JobService } from '@/services/JobService';
 
 /** What a command printed: `data` of its envelope, or `error`. */
 async function cli(...args: string[]): Promise<{ code: number; data: any; error?: { code: string; message: string } }> {
@@ -93,7 +94,14 @@ describe('deleting and restoring a graph from the command line', () => {
     await cli('graph', 'delete', graph);
     expect((await purge('Another')).code).toBe(ExitCode.VALIDATION_FAILED);
     expect((await cli('graph', 'purge', graph)).code).toBe(ExitCode.VALIDATION_FAILED);
-    expect((await purge('A draft')).code).toBe(ExitCode.SUCCESS);
+    // Some of its files would not go.
+    const jobs = vi.spyOn(JobService.prototype, 'removeExportsOf').mockRejectedValueOnce(new Error('EBUSY'));
+    const first = await purge('A draft');
+    expect(first.code).toBe(ExitCode.SUCCESS);
+    expect(first.data).toMatchObject({ complete: false, message: expect.stringMatching(/Run the same command again/) });
+    jobs.mockRestore();
+    expect((await purge('A draft')).data).toEqual({ success: true, permanentlyDeleted: graph, complete: true });
+    expect((await purge('A draft')).code).toBe(ExitCode.NOT_FOUND);
     expect(await listed('--deleted')).toEqual([]);
     expect((await cli('graph', 'restore', graph)).code).toBe(ExitCode.NOT_FOUND);
   });
@@ -107,6 +115,34 @@ describe('deleting and restoring a graph from the command line', () => {
     expect(await said(data.id)).toEqual(['first']);
     expect((await cli('graph', 'branch', graph, 'B', '--from-version', '9')).code).toBe(ExitCode.NOT_FOUND);
     expect((await cli('graph', 'branch', graph, 'B', '--from-version', 'one')).code).toBe(ExitCode.VALIDATION_FAILED);
+  });
+
+  it('names what could not be read at the top of the Markdown an agent reads, and nothing for a whole graph', async () => {
+    const graph = await newGraph('The Engine Age');
+    await addEvent(graph, 'kept');
+    const { data: lost } = await addEvent(graph, 'the lost one');
+    const engine = new DirectEngine();
+    try {
+      const read = async (): Promise<string> => {
+        const params = { name: 'althistory_export_context', arguments: { graphId: graph } };
+        const answer = await new McpServer(engine).handleMessage(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params })
+        );
+        return JSON.parse(answer!).result.content[0].text as string;
+      };
+      expect(await read()).not.toContain('Incomplete');
+      const objects = path.join(dir, 'graphs', graph, 'objects');
+      for (const file of await fs.readdir(objects)) {
+        const text = await fs.readFile(path.join(objects, file), 'utf-8').catch(() => '');
+        if (text.startsWith('{"type":"event"') && text.includes('the lost one')) await fs.rm(path.join(objects, file));
+      }
+      const markdown = await read();
+      expect(markdown).toContain('| kept |');
+      expect(markdown).toContain(`**Incomplete:** 1 record of the graph could not be read`);
+      expect(markdown.slice(0, markdown.indexOf('## '))).toContain(`event \`${lost.id}\``);
+    } finally {
+      await engine.shutdown();
+    }
   });
 
   it('lets an agent list the deleted graphs and restore one, and finds them with no other tool', async () => {

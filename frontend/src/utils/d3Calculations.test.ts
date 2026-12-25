@@ -814,7 +814,30 @@ describe('axisTicks near a Date\'s lower bound', () => {
 
     it('leaves a world calendar\'s ticks alone, whatever Gregorian year they fall in', () => {
       const ticks = [0, 50, 100].map((x, i) => ({ date: new Date(`-000043-03-0${i + 1}T00:00:00Z`), x, label: 'Greywater 4, 312 AR' }))
-      expect(fitAxis(ticks, VAEL, room(100), [ticks[0]!.date, ticks[2]!.date], CHAR_PX)).toEqual({ ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' })), caption: null, fitted: false })
+      expect(fitAxis(ticks, VAEL, room(100), [ticks[0]!.date, ticks[2]!.date], CHAR_PX)).toMatchObject({ ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' })), fitted: false })
+    })
+
+    // The last label ran off the SVG's right edge ("2000" read "200").
+    it('draws an end label of an axis after 1 CE whole, and never over the one beside it', () => {
+      const YEAR = 365.25 * 86_400_000
+      for (const width of [280, 334, 700, 1300]) {
+        for (let years = 1; years < 400; years = Math.ceil(years * 1.3)) {
+          for (const over of [0, 0.02, 0.05]) {
+            const from = new Date('1900-01-01T00:00:00Z')
+            const to = new Date(+from + years * YEAR * (1 + over))
+            const { ticks } = fitAxis(place([from, to], width), null, room(width), [from, to], CHAR_PX)
+            const drawn = ticks.filter((tick) => !tick.bare).map(({ dx = 0, ...tick }) => ({ ...tick, x: tick.x + dx, slid: dx !== 0 }))
+            expect(drawn.length).toBeGreaterThanOrEqual(ticks.length - 1)
+            for (const tick of drawn) {
+              const [left, right] = labelExtent(tick, CHAR_PX)
+              expect(left).toBeGreaterThanOrEqual(ROOM.left - 0.01)
+              expect(right, `${width} ${years} ${tick.label}`).toBeLessThanOrEqual(width + ROOM.right + 0.01)
+            }
+            const ends = [drawn.slice(0, 2), drawn.slice(-2)].filter((pair) => pair.some((tick) => tick.slid))
+            for (const pair of ends) expect(overlaps(pair), `${width} ${years} ${JSON.stringify(pair)}`).toBe(false)
+          }
+        }
+      }
     })
 
     it('never drops a tick from an axis after 1 CE', () => {
@@ -826,14 +849,52 @@ describe('axisTicks near a Date\'s lower bound', () => {
             const from = new Date(start)
             const to = new Date(+from + span)
             const placed = place([from, to], width)
-            expect(fitAxis(placed, null, room(width), [from, to], CHAR_PX), `${width} ${start} ${span}`).toEqual({
+            expect(fitAxis(placed, null, room(width), [from, to], CHAR_PX), `${width} ${start} ${span}`).toMatchObject({
               ticks: placed.map((tick) => ({ ...tick, anchor: 'middle' })),
-              caption: null,
               fitted: false,
             })
           }
         }
       }
+    })
+  })
+
+  describe('what an axis after 1 CE says of its date (#165)', () => {
+    const axis = (from: string, to: string, calendar: Parameters<typeof fitAxis>[1] = null, count = 8, width = 1000) => {
+      const domain: [Date, Date] = [toInstant(from), toInstant(to)]
+      const scale = d3.scaleUtc().domain(domain).range([0, width])
+      const fitted = fitAxis(axisTicks(domain, count, calendar).map((tick) => ({ ...tick, x: scale(tick.date) })), calendar, { left: -56, right: width + 16 }, domain)
+      return { labels: fitted.ticks.map((tick) => tick.label), caption: fitted.caption, full: fitted.captionFull }
+    }
+
+    it('names the day under times of day, the year under days, and the month under weekdays', () => {
+      expect(axis('1969-07-20T20:17:30Z', '1969-07-20T20:17:50Z').caption).toBe('Jul 20, 1969')
+      expect(axis('1969-07-20T23:00:00Z', '1969-07-21T01:00:00Z').caption).toBe('Jul 20, 1969 – Jul 21, 1969')
+      expect(axis('1969-07-05T00:00:00Z', '1969-08-20T00:00:00Z').caption).toBe('1969')
+      expect(axis('1969-12-10T00:00:00Z', '1970-01-20T00:00:00Z').caption).toBe('1969 – 1970')
+      expect(axis('1969-07-05T00:00:00Z', '1969-07-15T00:00:00Z').caption).toBe('Jul 1969')
+      expect(axis('1969-01-05T00:00:00Z', '1970-02-15T00:00:00Z').caption).toBeNull()
+      expect(axis('1900-01-05T00:00:00Z', '1970-02-15T00:00:00Z').caption).toBeNull()
+      // Too narrow for both days: the first, and both in full to a screen reader.
+      expect(axis('1969-07-20T23:00:00Z', '1969-07-21T01:00:00Z', null, 2, 60)).toMatchObject({ caption: 'Jul 20, 1969 …', full: 'Jul 20, 1969 – Jul 21, 1969' })
+    })
+
+    it('never repeats a label, below a second or across days', () => {
+      expect(axis('1969-07-20T20:17:39.000Z', '1969-07-20T20:17:40.000Z', null, 5).labels).toEqual(['20:17:39.000', '20:17:39.200', '20:17:39.400', '20:17:39.600', '20:17:39.800', '20:17:40.000'])
+      expect(axis('1969-07-20T00:00:00Z', '1969-07-22T00:00:00Z', null, 5)).toMatchObject({ labels: ['Jul 20', '12:00', 'Jul 21', '12:00', 'Jul 22'], caption: 'Jul 20, 1969 – Jul 22, 1969' })
+      for (let span = 5; span < 4 * 86_400_000; span *= 1.7) {
+        const from = toInstant('1969-07-20T20:17:39.123Z')
+        const labels = axisTicks([from, new Date(+from + span)], 8, null).map((tick) => tick.label)
+        expect(labelsDistinctPerDay(labels), JSON.stringify(labels)).toBe(true)
+      }
+    })
+
+    it("names a world's day in its notation, only where its labels are times", () => {
+      const day = axisTicks([toInstant('1000-01-01T00:00:00Z'), toInstant('1000-01-03T00:00:00Z')], 3, VAEL)[0]!
+      const from = day.date.toISOString()
+      const later = (ms: number) => new Date(+day.date + ms).toISOString()
+      expect(axis(later(3_600_000), later(3_620_000), VAEL).caption).toBe(day.label)
+      expect(axis(from, later(400 * 86_400_000), VAEL).caption).toBeNull()
     })
   })
 

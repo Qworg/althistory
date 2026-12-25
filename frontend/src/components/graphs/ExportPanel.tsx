@@ -6,9 +6,9 @@
 
 import { useState, useCallback, useEffect, useRef, memo } from 'react'
 import { ActorPicker } from './ActorPicker'
-import { DOCUMENT_DIFFERS, ExportHistoryList } from './ExportHistoryList'
-import { ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
-import { describeExportCounts, EXPORT_FORMATS } from './exportWords'
+import { ExportHistoryList } from './ExportHistoryList'
+import { DocumentAdjustmentsNotice, ExportAdjustmentsNotice } from './ExportAdjustmentsNotice'
+import { describeExportCounts, describeUnreadable, EXPORT_FORMATS } from './exportWords'
 import { countNoun } from '@/components/branch/branchUi'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useExportCount, useExportManagement } from '@/hooks/useExport'
@@ -16,6 +16,8 @@ import { useActiveGraphId, useActiveGraph, useGraphs } from '@/hooks/useGraphs'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import type { TransferProgress } from '@/services/api'
 import { ExportAdjustmentCounts, ExportAdjustments, ExportFilters, ExportFormat, ExportJob } from '@/types'
+import { hasActiveFilters } from '@/components/filters/filterUtils'
+import { useGlobalStore } from '@/stores/globalStore'
 import { DateField } from '@/components/ui/DateField'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { dateFieldIso, dateFieldValue } from '@/utils/dateField'
@@ -76,6 +78,7 @@ export const ExportPanel = memo(function ExportPanel({
   const [scope, setScope] = useState<'full' | 'filtered'>('full')
   const [includeProvenance, setIncludeProvenance] = useState(false)
   const [filters, setFilters] = useState<ExportFilters>({})
+  const filtered = useGlobalStore((state) => hasActiveFilters(state.activeFilters))
   const [showFilters, setShowFilters] = useState(false)
   const [format, setFormat] = useState<ExportFormat>('json')
   // The range as typed: a date picker's value, or in a world its notation.
@@ -271,24 +274,36 @@ export const ExportPanel = memo(function ExportPanel({
   const filtersEmpty = scope === 'filtered' && !rangeUnread && !filters.timeRange && !filters.actors?.length
 
   // What the file would hold, counted by the server as it would make it.
-  const chosen = scope === 'filtered' && isExpanded && !rangeUnread && !filtersEmpty && access.allowed ? filters : null
+  // The whole of a large graph is not read for that: what the graph lists is said.
+  const wanted = scope === 'full' ? (records > 0 && records <= RECORDS_IN_ONE_REQUEST ? 'all' : null) : rangeUnread || filtersEmpty ? null : filters
+  const chosen = isExpanded && access.allowed ? wanted : null
   const settled = useDebounce(chosen, 300)
   const counted = useExportCount(activeGraphId, settled)
   const matching = settled === chosen && chosen ? counted.data : undefined
-  const nothingMatches = matching !== undefined && Object.values(matching).every((count) => count === 0)
-  const contents = !chosen
-    ? scope === 'full' && counts && records > 0
-      ? `The file will have ${describeExportCounts({ events: counts.eventCount, arcs: counts.arcCount, relationships: counts.relationshipCount, pressures: counts.pressureCount })}.`
-      : ''
-    : matching
-      ? nothingMatches
-        ? 'Nothing in this graph matches, so there is nothing to export.'
-        : matching.events === 0
-          ? `No events match. The file will have only ${describeExportCounts(matching)}.`
-          : `The file will have ${describeExportCounts(matching)}.`
-      : settled === chosen && counted.isError
-        ? 'What matches could not be counted. You can export it all the same.'
-        : 'Counting what matches…'
+  const nothingMatches =
+    scope === 'filtered' && matching !== undefined && matching.events + matching.arcs + matching.relationships + matching.pressures === 0
+  const uncounted = settled === chosen && counted.isError
+  const contains =
+    scope === 'full'
+      ? matching
+        ? `The file will have ${describeExportCounts(matching)}.`
+        : counts && records > 0 && (!chosen || uncounted)
+          ? `The graph has ${describeExportCounts({ events: counts.eventCount, arcs: counts.arcCount, relationships: counts.relationshipCount, pressures: counts.pressureCount })}.`
+          : ''
+      : !chosen
+        ? ''
+        : matching
+          ? nothingMatches
+            ? 'Nothing in this graph matches, so there is nothing to export.'
+            : matching.events === 0
+              ? `No events match. The file will have only ${describeExportCounts(matching)}.`
+              : `The file will have ${describeExportCounts(matching)}.`
+          : uncounted
+            ? 'What matches could not be counted. You can export it all the same.'
+            : 'Counting what matches…'
+  const contents = matching?.unreadable
+    ? `${contains} ${describeUnreadable(matching.unreadable)} The file will not have ${matching.unreadable === 1 ? 'it' : 'them'}.`
+    : contains
 
   if (!activeGraphId) {
     return (
@@ -334,6 +349,11 @@ export const ExportPanel = memo(function ExportPanel({
       {isExpanded && (
         <div className={collapsible ? 'p-4 space-y-4' : 'space-y-4'}>
           {!access.allowed && <p className="text-sm text-ink-secondary">{access.reason}</p>}
+          {filtered && (
+            <p className="rounded-md bg-subtle px-3 py-2 text-sm text-ink-secondary">
+              Your on-screen filters are not applied. To export part of the graph, pick “Only some events” below.
+            </p>
+          )}
 
           {/* Quick Export */}
           <div>
@@ -391,7 +411,7 @@ export const ExportPanel = memo(function ExportPanel({
                 {adjusted.format === 'json' ? (
                   <ExportAdjustmentsNotice counts={adjusted.counts} records={adjusted.records} />
                 ) : (
-                  <p className="text-sm text-ink-secondary">{DOCUMENT_DIFFERS}</p>
+                  <DocumentAdjustmentsNotice counts={adjusted.counts} className="text-sm text-ink-secondary" />
                 )}
               </div>
             )}

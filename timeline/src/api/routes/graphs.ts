@@ -750,11 +750,14 @@ graphRoutes.post(
   authorizeGraphAccess(graphIdFromParams) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
-      await req.container.graphService.deleteGraphPermanently(req.params.id, req.body?.name);
+      const { complete } = await req.container.graphService.deleteGraphPermanently(req.params.id, req.body?.name);
 
       res.json({
         success: true,
-        message: 'Graph permanently deleted',
+        data: { complete },
+        message: complete
+          ? 'Graph permanently deleted'
+          : 'Graph permanently deleted. Some of its files could not be removed; ask again, or the server removes them when it next starts',
         requestId: req.requestId,
       });
     } catch (error) {
@@ -1151,12 +1154,30 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
         relationships: Object.keys(data.relationships).length,
         pressures: Object.keys(data.pressures).length,
       },
+      // Records the version names whose files are missing or damaged: they are not in the data above.
+      ...(data.unreadable.length > 0 ? { unreadable: data.unreadable } : {}),
       requestId: req.requestId,
     });
   } catch (error) {
     next(error);
   }
 });
+
+/**
+ * GET /graphs/:id/storage - What a graph takes on disk
+ */
+graphRoutes.get(
+  '/:id/storage',
+  ...readGraphAuth,
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const data = await req.container.graphService.getStorage(req.params.id);
+      res.json({ success: true, data, requestId: req.requestId });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
 
 /**
  * POST /graphs/:id/gc - Run garbage collection on a graph

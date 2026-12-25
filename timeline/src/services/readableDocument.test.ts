@@ -241,6 +241,16 @@ Jan 1, 1834 to Dec 31, 1834
     expect(markdown(file({}))).not.toMatch(/not complete|differs/);
   });
 
+  it('names in the tables for a model what could not be read', () => {
+    const leftOut = [{ type: 'event', id: 'e-9', reasons: ['damaged'], record: null }];
+    const text = renderExport(
+      JSON.stringify(file({}, { adjustments: { counts: { unreadable: 1 }, leftOut } })),
+      'markdown'
+    );
+    expect(text).toContain('> **Incomplete:** 1 record of the graph could not be read');
+    expect(text).toContain('event `e-9`');
+  });
+
   it('keeps each source once, as a link', () => {
     const sourceRef = 'https://example.org/wiki/Engine_(1834)';
     const text = markdown(

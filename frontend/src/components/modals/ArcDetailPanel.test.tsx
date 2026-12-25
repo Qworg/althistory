@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
+import { clearMutationQueue, enqueueMutation, removeMutation } from '@/offline/mutationQueue'
 import { ArcDetailPanel } from './ArcDetailPanel'
 import {
   createMockArc,
@@ -75,6 +76,81 @@ describe('ArcDetailPanel', () => {
       expect(screen.getByTestId('changed-elsewhere-notice')).toHaveTextContent('Theirs')
       await user.click(screen.getByRole('button', { name: 'Save Changes' }))
       await waitFor(() => expect(onSave).toHaveBeenCalledWith({ name: 'Old name II' }))
+    })
+
+    it('says that its arc was deleted when no arc is left', () => {
+      const arc = createMockArc({ name: 'The only one' })
+      const panel = (props: object) => <ArcDetailPanel {...defaultProps} arc={arc} isOpen {...props} />
+      const { rerender } = render(panel({ arcs: [arc], arcsAreLoaded: true }))
+      expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
+      rerender(panel({ arcs: [], arcsAreLoaded: true }))
+      expect(screen.getByTestId('changed-elsewhere-notice')).toHaveTextContent(/deleted/)
+      expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled()
+      // No arcs because none were read says nothing of this one.
+      rerender(panel({ arcs: [], arcsAreLoaded: false }))
+      expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
+    })
+
+    it('shows an edit made offline when it is opened again, and sends only what is edited next', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ id: 'arc-off', name: 'Stored', description: 'As stored' })
+      const queued = enqueueMutation({ method: 'PUT', url: '/arcs/arc-off', body: { name: 'Renamed offline' }, entityKey: 'arc:arc-off', graphId: 'g1' })
+      try {
+        const panel = (now: typeof arc) => (
+          <ArcDetailPanel {...defaultProps} arc={arc} arcs={[now]} isOpen graphId="g1" onSave={onSave} />
+        )
+        const { rerender } = render(panel(arc))
+        expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
+        expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/not sent yet/)
+
+        // Sent, and the arc read again: nothing changed elsewhere.
+        act(() => removeMutation(queued.id, { sent: true }))
+        expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument()
+        expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
+        rerender(panel({ ...arc, name: 'Renamed offline' }))
+        expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
+
+        await user.type(screen.getByDisplayValue('As stored'), '!')
+        await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+        await waitFor(() => expect(onSave).toHaveBeenCalledWith({ description: 'As stored!' }))
+      } finally {
+        clearMutationQueue()
+      }
+    })
+
+    it('keeps the values of an edit made offline that was refused, unsaved, so that Save sends them', async () => {
+      const user = userEvent.setup()
+      const onSave = vi.fn().mockResolvedValue(undefined)
+      const arc = createMockArc({ id: 'arc-off', name: 'Stored', start_time: '1840-01-01T00:00:00.000Z', end_time: '1870-01-01T00:00:00.000Z' })
+      // The start as a drag leaves it: finer than the field shows.
+      const body = { name: 'Renamed offline', start_time: '1841-02-03T04:05:06.789Z' }
+      const queued = enqueueMutation({ method: 'PUT', url: '/arcs/arc-off', body, entityKey: 'arc:arc-off', graphId: 'g1' })
+      try {
+        const panel = (now: typeof arc) => (
+          <ArcDetailPanel {...defaultProps} arc={arc} arcs={[now]} isOpen graphId="g1" onSave={onSave} />
+        )
+        const { rerender } = render(panel(arc))
+        act(() => removeMutation(queued.id))
+        rerender(panel({ ...arc }))
+        expect(screen.queryByTestId('changed-elsewhere-notice')).not.toBeInTheDocument()
+        expect(screen.getByLabelText(/^name/i)).toHaveValue('Renamed offline')
+        expect(screen.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+        // The name taken back by hand: only the start is still an edit not saved.
+        await user.clear(screen.getByLabelText(/^name/i))
+        await user.type(screen.getByLabelText(/^name/i), 'Renamed offline')
+        expect(screen.getByTestId('queued-edit-notice')).toBeInTheDocument()
+        await user.click(screen.getByRole('button', { name: 'Save Changes' }))
+        await waitFor(() => expect(onSave).toHaveBeenCalledWith(body))
+
+        // Saved and read again: what is typed next is not the edit made offline.
+        rerender(panel({ ...arc, ...body }))
+        await waitFor(() => expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument())
+        await user.type(screen.getByLabelText(/^name/i), '!')
+        expect(screen.queryByTestId('queued-edit-notice')).not.toBeInTheDocument()
+      } finally {
+        clearMutationQueue()
+      }
     })
 
     it('asks before Escape drops a typed arc', async () => {

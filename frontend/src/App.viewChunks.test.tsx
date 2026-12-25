@@ -42,5 +42,6 @@ describe('App view chunks', () => {
     await vi.dynamicImportSettled()
 
     expect(imported).toEqual({ causal: 0, actor: 0 })
-  })
+    // It waits 2.1 s itself, which left a busy machine little of vitest's 5 s to load the app in.
+  }, 20_000)
 })

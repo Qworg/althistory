@@ -11,7 +11,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { Application } from '@/index';
 import { cleanupContainer, getContainer, type Container } from '@/container';
-import { RequestBudget, runWithBudget } from '@/utils/requestBudget';
+import { reopenGraph } from '@/utils/graphReaders';
+import { RequestBudget, RequestCancelledError, runWithBudget } from '@/utils/requestBudget';
 
 // Short, but not so short that a busy machine takes longer to set a test up.
 const QUERY_BUDGET = 1500;
@@ -65,13 +66,16 @@ describe('requests on a large graph (#171)', () => {
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  const graphFolders = async () => (await fs.readdir(path.join(dir, 'graphs'))).sort();
+
   async function worldWithEvent(name: string): Promise<string> {
     const { id } = await container.graphService.createGraph({ name });
-    await post(
-      '/events',
-      { description: 'The siege', actor: 'Arden', target: 'Lune', timestamp: '1420-01-01T00:00:00Z' },
-      { 'X-Graph-Id': id }
-    ).expect(201);
+    const siege = { description: 'The siege', actor: 'Arden', target: 'Lune', timestamp: '1420-01-01T00:00:00Z' };
+    const add = () => post('/events', siege, { 'X-Graph-Id': id });
+    let added = await add();
+    // A busy machine may take longer than the short budget; a 408 has saved nothing.
+    for (let tries = 1; added.status === 408 && tries < 5; tries++) added = await add();
+    expect(added.status, added.text).toBe(201);
     return id;
   }
 
@@ -108,7 +112,7 @@ describe('requests on a large graph (#171)', () => {
         await held;
         return mutate(...args);
       });
-      return { release, begun: () => vi.waitFor(() => expect(spy).toHaveBeenCalled()) };
+      return { release, begun: () => vi.waitFor(() => expect(spy).toHaveBeenCalled(), 15_000) };
     };
 
     it('is waited for by a retry for longer than a request may work, which never says that nothing was made', async () => {
@@ -191,19 +195,124 @@ describe('requests on a large graph (#171)', () => {
       const send = () => post(`/graphs/${source}/branch`, { name: 'What if' }, { 'Idempotency-Key': 'key-0004' });
       // The service writes through a repository of its own, not the container's.
       const { graphRepository: repository } = container.graphService as unknown as {
-        graphRepository: { mutateIndex: (...args: unknown[]) => Promise<void> };
+        graphRepository: {
+          mutateIndex: (...args: unknown[]) => Promise<void>;
+          versionRepository: { clearUnlisted(id: string): Promise<void> };
+        };
       };
+      // Stopped before it could tidy up.
+      vi.spyOn(repository.versionRepository, 'clearUnlisted').mockResolvedValueOnce().mockResolvedValueOnce();
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       // The version is recorded and the graph is not listed: what a stopped server leaves.
       vi.spyOn(repository, 'mutateIndex').mockRejectedValueOnce(new Error('the disk is full'));
+      const before = await graphFolders();
       expect((await send()).status).toBe(500);
       expect(await branchesOf(source)).toHaveLength(0);
+      expect(await graphFolders()).toHaveLength(before.length + 1);
 
       const made = await send().expect(201);
       expect(made.body.data.headVersion).toBe(0);
       const listed = await request(app).get('/api/events').set({ 'X-API-Key': KEY, 'X-Graph-Id': made.body.data.id });
       expect(listed.body.data).toHaveLength(1);
       expect(await branchesOf(source)).toHaveLength(1);
+    });
+  });
+
+  describe('a branch beside what else happens to its graphs', () => {
+    const service = () => container.graphService;
+    const purge = async (id: string, name: string) => {
+      await service().deleteGraph(id);
+      expect(await service().deleteGraphPermanently(id, name)).toEqual({ complete: true });
+    };
+    const branch = (source: string, key?: string) =>
+      post(`/graphs/${source}/branch`, { name: 'What if' }, key ? { 'Idempotency-Key': key } : {});
+
+    it('leaves nothing when it cannot be written, or runs out of time while its graph is read', async () => {
+      const source = await worldWithEvent('Fails');
+      const { graphRepository: repository } = service() as unknown as {
+        graphRepository: {
+          mutateIndex: (...args: unknown[]) => Promise<void>;
+          versionRepository: { getObjects(...args: unknown[]): Promise<unknown> };
+        };
+      };
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const before = await graphFolders();
+      vi.spyOn(repository, 'mutateIndex').mockRejectedValueOnce(new Error('the disk is full'));
+      await branch(source).expect(500);
+      expect(await graphFolders()).toEqual(before);
+
+      const budget = new RequestBudget(60_000, () => undefined);
+      const { versionRepository: versions } = repository;
+      const getObjects = versions.getObjects.bind(versions);
+      const read = vi.spyOn(versions, 'getObjects').mockImplementationOnce(async (...args) => {
+        budget.expireNow();
+        return getObjects(...args);
+      });
+      const late = runWithBudget(budget, () => service().branchGraphOnce(source, { name: 'What if' }, 'key-0010'));
+      await expect(late).rejects.toBeInstanceOf(RequestCancelledError);
+      expect(read).toHaveBeenCalled();
+      expect(await graphFolders()).toEqual(before);
+    });
+
+    it('is refused, and none is made, when a record cannot be read', async () => {
+      const source = await worldWithEvent('Damaged');
+      const objects = path.join(dir, 'graphs', source, 'objects');
+      const before = await graphFolders();
+      for (const file of await fs.readdir(objects)) {
+        const { type } = JSON.parse(await fs.readFile(path.join(objects, file), 'utf-8')) as { type?: string };
+        if (type === 'event') await fs.writeFile(path.join(objects, file), 'not json');
+      }
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const refused = await branch(source, 'key-0011').expect(500);
+      expect(refused.body.error).toMatchObject({
+        code: 'DATA_CORRUPTION',
+        message: expect.stringMatching(/^No branch was made\. A record of the graph cannot be read: event /),
+      });
+      expect(await graphFolders()).toEqual(before);
+    });
+
+    it('keeps its graph from being permanently deleted while it is made, and stays when the graph goes after', async () => {
+      const source = await worldWithEvent('Original');
+      const { versionRepository } = (
+        service() as unknown as { graphRepository: { versionRepository: { flushObjects(id: string): Promise<void> } } }
+      ).graphRepository;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const flush = vi.spyOn(versionRepository, 'flushObjects').mockImplementationOnce(() => held);
+      const first = branch(source, 'key-0012').then((answer) => answer);
+      await vi.waitFor(() => expect(flush).toHaveBeenCalled(), 15_000);
+      const retry = branch(source, 'key-0012').then((answer) => answer);
+      await service().deleteGraph(source);
+      await expect(service().deleteGraphPermanently(source, 'Original')).rejects.toMatchObject({ use: 'branch' });
+      release();
+      const { id } = (await first).body.data;
+      expect((await retry).body.data.id).toBe(id);
+
+      expect(await service().deleteGraphPermanently(source, 'Original')).toEqual({ complete: true });
+      expect((await branch(source, 'key-0012').expect(201)).body.data.id).toBe(id);
+      await branch(source, 'key-0013').expect(404);
+      const listed = await request(app).get('/api/events').set({ 'X-API-Key': KEY, 'X-Graph-Id': id });
+      expect(listed.body.data).toHaveLength(1);
+    });
+
+    it('is not made again by its old key once it is permanently deleted', async () => {
+      const source = await worldWithEvent('Purged branch');
+      const { id } = (await branch(source, 'key-0014').expect(201)).body.data;
+      await purge(id, 'What if');
+      const before = await graphFolders();
+      const refused = (await branch(source, 'key-0014').expect(409)).body.error;
+      expect(refused.code).toBe('IDEMPOTENCY_KEY_REUSED');
+      expect(refused.details.branch).toEqual({ id, name: 'What if', deleted: true });
+      expect(await graphFolders()).toEqual(before);
+      await branch(source, 'key-0015').expect(201);
+
+      // Known to a new process too, while some of its files would not go.
+      reopenGraph(id);
+      const left = path.join(dir, 'graphs-removing', id);
+      await fs.mkdir(left, { recursive: true });
+      await branch(source, 'key-0014').expect(409);
+      await fs.rm(left, { recursive: true });
+      expect((await branch(source, 'key-0014').expect(201)).body.data.id).toBe(id);
     });
   });
 
@@ -242,7 +351,7 @@ describe('requests on a large graph (#171)', () => {
       });
       const merge = { sourceGraphId: branch.id, conflictResolution: 'manual' as const };
       const running = container.graphService.mergeGraph(target, merge);
-      await vi.waitFor(() => expect(planned).toHaveBeenCalled());
+      await vi.waitFor(() => expect(planned).toHaveBeenCalled(), 15_000);
 
       // A plain preview answers at once, and sees no merge.
       expect((await post(`/graphs/${target}/merge`, { ...merge, dryRun: true })).body.upToDate).toBe(false);

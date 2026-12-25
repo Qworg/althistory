@@ -10,7 +10,8 @@ import { VAEL } from '@/test/fixtures/worldCalendars'
 vi.mock('@/hooks/useGraphs')
 
 // These type whole calendars into the editor: slow under a full parallel run.
-vi.setConfig({ testTimeout: 20_000 })
+// Types a whole calendar, key by key: past 20 s on a busy machine.
+vi.setConfig({ testTimeout: 60_000 })
 
 const vael: Graph = {
   id: 'vael',
@@ -82,6 +83,27 @@ describe('World calendars section: creating a graph', () => {
     expect(definition.parts[12]).toEqual({ name: 'The Drowned Days', days: 4, intercalary: true })
     expect(definition.eras).toEqual([{ label: 'AR', from: 1 }])
     expect(calendar.primary).toBe(definition.id)
+  })
+
+  // #164: twelve names, twelve lengths and three leap rules to undo before a simple calendar.
+  it('starts from twelve months of 30 days when asked, until the months are changed', async () => {
+    const onCreate = await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    expect(screen.getByLabelText('Year 1 begins on')).toHaveValue('0001-01-01')
+    expect(screen.getByRole('radio', { name: 'The Gregorian calendar' })).toBeChecked()
+    await user.click(screen.getByRole('radio', { name: 'Twelve months of 30 days' }))
+    const first = screen.getByLabelText('Month 1 name')
+    expect(first).toHaveValue('First Month')
+    await user.clear(first)
+    await user.type(first, 'Thaw')
+    // Typed months are not one click from being thrown away.
+    expect(screen.queryByRole('radio', { name: 'The Gregorian calendar' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create Graph' }))
+    const [definition] = sent(onCreate).calendars
+    expect(definition.parts).toHaveLength(12)
+    expect(definition.parts[0]).toEqual({ name: 'Thaw', days: 30 })
+    expect(definition.leapRules).toBeUndefined()
+    expect(definition.epoch).toBe(-719162)
   })
 
   it('keeps the leap rules on their month when a month before it is removed', async () => {

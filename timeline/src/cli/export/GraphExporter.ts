@@ -9,7 +9,7 @@ import { ValidationErrorCLI } from '../utils/exitCodes';
 import { type ExportRelationship, parseExportDocument } from '@/services/exportDocument';
 import { contextMarkdown } from '@/services/graphMarkdown';
 import { renderReadable } from '@/services/readableDocument';
-import { type ExportAdjustments, adjustmentCounts, describeCounts } from '@/services/exportable';
+import { type ExportAdjustments, adjustmentCounts, describeCounts, unreadableCount } from '@/services/exportable';
 
 /** The formats an export can be rendered in. */
 export type { ExportFormat, ExportRelationship };
@@ -41,7 +41,8 @@ export function renderExport(document: string, format: ExportFormat): string {
         parsed.events,
         parsed.arcs,
         parsed.relationships,
-        parsed.calendar
+        parsed.calendar,
+        parsed.unreadable
       );
     case 'readable':
     case 'html':
@@ -101,11 +102,26 @@ export async function exportResult(
 
 /** What the CLI says, on stderr, of an export that differs from its graph: what, how many, and what to do. */
 export function adjustmentNotice(counts: ExportAdjustments['counts'], format: ExportFormat): string {
+  const unreadable = unreadableCount(counts);
+  const settled = describeCounts(counts);
+  const lost =
+    unreadable > 0
+      ? [
+          `Warning: ${unreadable} ${unreadable === 1 ? 'record' : 'records'} of the graph could not be read (a file is damaged or missing), so this export does not have ${unreadable === 1 ? 'it' : 'them'}.`,
+          format === 'json'
+            ? 'Its metadata.adjustments names each one.'
+            : 'Export it as JSON to see which (metadata.adjustments).',
+          'Look for them in an older export or a backup of the data directory, and keep that.',
+          '',
+        ].join('\n')
+      : '';
+  if (settled.length === 0) return lost;
   return [
+    ...(lost ? [lost.trimEnd()] : []),
     'Note: the graph holds records that break rules an import checks, so this export differs from it:',
-    ...describeCounts(counts).map((line) => `  - ${line}`),
+    ...settled.map((line) => `  - ${line}`),
     format === 'json'
-      ? 'The file can be imported, and nothing is lost: its metadata.adjustments holds each original record and what is wrong with it.'
+      ? `The file can be imported, and nothing ${lost ? 'else ' : ''}is lost: its metadata.adjustments holds each original record and what is wrong with it.`
       : 'Export it as JSON to see each original record and what is wrong with it (metadata.adjustments).',
     'The graph was not changed. To put it right, correct those records and export again.',
     '',
@@ -120,9 +136,10 @@ export class GraphExporter {
     events: Event[],
     arcs: Arc[],
     relationships: ExportRelationship[],
-    calendar?: WorldCalendarSet
+    calendar?: WorldCalendarSet,
+    unreadable: ReadonlyArray<{ type: string; id: string }> = []
   ): string {
-    return contextMarkdown({ graphId, graphName, description, events, arcs, relationships, calendar });
+    return contextMarkdown({ graphId, graphName, description, events, arcs, relationships, calendar, unreadable });
   }
 
   /**
