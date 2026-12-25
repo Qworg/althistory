@@ -27,6 +27,7 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
+import { branchDivergence, type BranchDivergence } from './branchDivergence';
 import { GraphRepository, BranchFill, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
@@ -1420,6 +1421,14 @@ export class GraphService {
       const data = await this.graphRepository.checkout(graphId, version, { unreadable });
       return { ...data, unreadable };
     });
+  }
+
+  /** Where a branch departs from the graph it was made from (see `branchDivergence.ts`). */
+  async getBranchDivergence(graphId: string): Promise<BranchDivergence> {
+    const branch = await this.usableGraph(graphId);
+    if (branch.parentGraphId)
+      await this.usableGraph(branch.parentGraphId, 'The graph this branch was made from was not found');
+    return branchDivergence(this.graphRepository, branch);
   }
 
   /**

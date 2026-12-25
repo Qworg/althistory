@@ -11,7 +11,7 @@ import { compareInstants, toInstant } from '@althistory/calendar'
 import { apiClient, type EventPageQuery } from '@/services/api'
 import { resetTabGraphForTests, setTabGraphId } from '@/services/activeGraph'
 import type { Event, TimeRange } from '@/types'
-import { useTimelineEvents, SAMPLE_PAGES, CROWDED_PAGES, CROWDED_PAGE_SIZE, WINDOW_SETTLE_MS } from './useTimelineEvents'
+import { useTimelineEvents, WHOLE_PERIODS, WINDOW_PERIODS, WINDOW_SETTLE_MS } from './useTimelineEvents'
 import { useCreateEvent, useUpdateEvent } from './useAPI'
 import { matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 
@@ -43,7 +43,27 @@ function serve(all: Event[]) {
   vi.mocked(apiClient.events.getAll).mockImplementation(async (filters) => all.slice(0, filters?.limit ?? 50))
   vi.mocked(apiClient.events.getPage).mockImplementation(async (query: EventPageQuery) => {
     const inside = all.filter((e) => matchesEventFilter(e, query))
-    return { events: inside.slice(query.offset, query.offset + query.limit), total: inside.length }
+    const spread = (n: number) => Math.round((n * (inside.length - 1)) / (query.limit - 1))
+    const events =
+      query.spread && inside.length > query.limit
+        ? Array.from({ length: query.limit }, (_, n) => inside[spread(n)]!)
+        : inside.slice(query.offset, query.offset + query.limit)
+    return { events, total: inside.length }
+  })
+  vi.mocked(apiClient.events.getPeriods).mockImplementation(async ({ periods, ...filter }) => {
+    const times = all.filter((e) => matchesEventFilter(e, filter)).map((e) => toInstant(e.timestamp).getTime()).sort((a, b) => a - b)
+    if (times.length === 0) return { total: 0, first: null, last: null, periods: [] }
+    const [first, last] = [times[0]!, times[times.length - 1]!]
+    const width = Math.floor((last - first) / periods) + 1
+    const counts = new Map<number, number>()
+    for (const t of times) counts.set(Math.floor((t - first) / width), (counts.get(Math.floor((t - first) / width)) ?? 0) + 1)
+    const iso = (n: number) => new Date(first + n * width).toISOString()
+    return {
+      total: times.length,
+      first: new Date(first).toISOString(),
+      last: new Date(last).toISOString(),
+      periods: [...counts].map(([n, count]) => ({ start: iso(n), end: iso(n + 1), count })),
+    }
   })
   vi.mocked(apiClient.events.getById).mockImplementation(async (id: string) => {
     const found = all.find((e) => e.id === id)
@@ -51,6 +71,9 @@ function serve(all: Event[]) {
     return found
   })
 }
+
+/** Of 5,000: the first thousand, and every fifth of the rest. */
+const LOADED = 1000 + 800
 
 let client: QueryClient
 function setup(wanted: string | null = null, filter: ServerEventFilter | null = null) {
@@ -106,12 +129,13 @@ describe('useTimelineEvents', () => {
     const loaded = ids(result.current.events)
     expect(loaded.has('ev0')).toBe(true)
     expect(loaded.has('ev4999')).toBe(true)
-    for (const quarter of [1500, 2500, 3500, 4500]) {
-      expect([...loaded].some((id) => Math.abs(Number(id.slice(2)) - quarter) < 600)).toBe(true)
+    // No stretch of the history is without one: every fifth event at the least.
+    for (let n = 0; n < 5000; n += 10) {
+      expect(Array.from({ length: 10 }, (_, i) => `ev${n + i}`).some((id) => loaded.has(id))).toBe(true)
     }
-    // One request for the count, then the pages.
-    expect(vi.mocked(apiClient.events.getPage)).toHaveBeenCalledTimes(SAMPLE_PAGES + 1)
-    expect(result.current.coverage).toEqual({ total: 5000, loaded: 2000, window: null })
+    // One request, that says how many there are too.
+    expect(vi.mocked(apiClient.events.getPage).mock.calls.map(([q]) => q)).toEqual([{ limit: 1000, offset: 0, spread: true }])
+    expect(result.current.coverage).toEqual({ total: 5000, loaded: LOADED, window: null })
 
     const events = result.current.events!
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length)
@@ -124,7 +148,7 @@ describe('useTimelineEvents', () => {
     const all = makeEvents(5000)
     serve(all)
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
 
     // A write elsewhere: the graph grows by one, and everything reloads (slowly).
     all.push({ ...all[0]!, id: 'ev5000', timestamp: at(5000) })
@@ -137,7 +161,7 @@ describe('useTimelineEvents', () => {
     })
     await waitFor(() => expect(apiClient.events.getAll).toHaveBeenCalledTimes(2))
     expect(ids(result.current.events).has('ev4999')).toBe(true)
-    expect(result.current.events!.length).toBeGreaterThanOrEqual(2000)
+    expect(result.current.events!.length).toBeGreaterThanOrEqual(LOADED)
 
     release()
     await waitFor(() => expect(result.current.coverage?.total).toBe(5001))
@@ -147,8 +171,8 @@ describe('useTimelineEvents', () => {
   it('loads every event of the stretch in view once zooming pauses, by its time bounds', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
-    expect(ids(result.current.events).has('ev2100')).toBe(false)
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
+    expect(ids(result.current.events).has('ev2103')).toBe(false)
 
     // Days 2000–2400 in view: padded by half its width, 1800–2600 are read.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -159,7 +183,7 @@ describe('useTimelineEvents', () => {
     })
     vi.useRealTimers()
 
-    await waitFor(() => expect(ids(result.current.events).has('ev2100')).toBe(true))
+    await waitFor(() => expect(ids(result.current.events).has('ev2103')).toBe(true))
     // The two moves settled into one request, which can be called off.
     expect(windowCalls()).toHaveLength(1)
     expect(windowCalls()[0]![0]).toMatchObject({ startTime: at(1810), endTime: at(2610), offset: 0, limit: 1000 })
@@ -178,21 +202,21 @@ describe('useTimelineEvents', () => {
     const { result } = setup()
     // Too early: the drawn span is only the first page's.
     view(result, range(100, 300), range(0, 999))
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
     // The whole history in view (the timeline reports it on load): the overview's.
     view(result, range(-50, 5050))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(windowCalls()).toHaveLength(0)
   })
 
-  it('in a crowded stretch, draws small pages spread evenly over the view, and says how many', async () => {
+  it('in a crowded stretch, takes a sample evenly from the view, and says how many', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
 
     view(result, range(1500, 3500))
 
-    // 2,001 in view, padded to 4,001: pages spread across the view itself.
+    // 2,001 in view, padded to 4,001: a sample across the view itself.
     await waitFor(() => expect(result.current.coverage?.window).not.toBeNull())
     const viewed = (result.current.events ?? [])
       .map((e) => Number(e.id.slice(2)))
@@ -207,22 +231,20 @@ describe('useTimelineEvents', () => {
     }
     expect(ids(result.current.events).has('ev1500')).toBe(true)
     expect(ids(result.current.events).has('ev3500')).toBe(true)
-    // The padded read, the view's head, then the rest of the pages (the first is the head's),
-    // each read at the size it is used at.
-    expect(windowCalls()).toHaveLength(2 + CROWDED_PAGES - 1)
-    expect(windowCalls().slice(1).map(([q]) => q.limit)).toEqual(Array(CROWDED_PAGES).fill(CROWDED_PAGE_SIZE))
+    // The padded read, then the view's.
+    expect(windowCalls().map(([q]) => [q.startTime, q.spread])).toEqual([[at(500), undefined], [at(1500), true]])
   })
 
-  it('reads a stretch in view that fits a page whole, from the small page it starts with', async () => {
+  it('reads a stretch in view that fits a page whole', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
 
     // 601 in view, padded to 1,201: the view, whole, in two reads.
     view(result, range(2000, 2600))
     const missing = () => Array.from({ length: 601 }, (_, i) => `ev${2000 + i}`).filter((id) => !ids(result.current.events).has(id))
     await waitFor(() => expect(missing()).toEqual([]))
-    expect(windowCalls().slice(1).map(([q]) => [q.offset, q.limit])).toEqual([[0, CROWDED_PAGE_SIZE], [CROWDED_PAGE_SIZE, 601 - CROWDED_PAGE_SIZE]])
+    expect(windowCalls()).toHaveLength(2)
     expect(result.current.coverage?.window).toBeNull()
   })
 
@@ -234,7 +256,7 @@ describe('useTimelineEvents', () => {
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
     const { result } = renderHook(() => ({ timeline: useTimelineEvents(null), create: useCreateEvent() }), { wrapper })
-    await waitFor(() => expect(result.current.timeline.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.timeline.coverage?.loaded).toBe(LOADED))
     // The whole history in view: no window.
     view({ get current() { return result.current.timeline } }, range(-50, 5050))
     const requests = vi.mocked(apiClient.events.getPage).mock.calls.length
@@ -243,7 +265,7 @@ describe('useTimelineEvents', () => {
       await result.current.create.mutateAsync({ description: 'made', actor: 'A', target: 'B', timestamp: at(4321) })
     })
     await waitFor(() => expect(ids(result.current.timeline.events).has('made')).toBe(true))
-    expect(result.current.timeline.coverage).toMatchObject({ total: 5001, loaded: 2001 })
+    expect(result.current.timeline.coverage).toMatchObject({ total: 5001, loaded: LOADED + 1 })
     // In place: the overview is not read again.
     expect(vi.mocked(apiClient.events.getPage).mock.calls.length).toBe(requests)
   })
@@ -251,7 +273,7 @@ describe('useTimelineEvents', () => {
   it('tells the legend when the crowded stretch is as far as the timeline zooms', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
     view(result, range(1500, 3500), range(0, 4999), true)
     await waitFor(() => expect(result.current.coverage?.window?.atMaxZoom).toBe(true))
   })
@@ -259,7 +281,7 @@ describe('useTimelineEvents', () => {
   it('keeps the window inside the span the timeline draws', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
 
     // Zoomed out past the drawn span (days 1000–3000, say a filter's), the window stops at it.
     view(result, range(900, 2000), range(1000, 3000))
@@ -271,7 +293,7 @@ describe('useTimelineEvents', () => {
   it('drops a view still settling when the graph changes', async () => {
     serve(makeEvents(5000))
     const { result } = setup()
-    await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+    await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     act(() => {
@@ -294,14 +316,74 @@ describe('useTimelineEvents', () => {
     expect(result.current.wantedPending).toBe(false)
   })
 
-  it('reads what is left past the first page once, end to end, when the spread pages would overlap', async () => {
+  it('reads the rest of a graph of two pages whole, not as a sample', async () => {
     serve(makeEvents(1300))
     const { result } = setup()
     await waitFor(() => expect(result.current.coverage?.total).toBe(1300))
-    const reads = vi.mocked(apiClient.events.getPage).mock.calls.map(([q]) => q).filter((q) => q.limit > 1)
-    // 300 events past the first thousand: 250 and 50, not four pages of 250 over them.
-    expect(reads.map((q) => [q.offset, q.limit])).toEqual([[1000, 250], [1250, 50]])
+    expect(vi.mocked(apiClient.events.getPage).mock.calls.map(([q]) => [q.offset, q.spread])).toEqual([[0, true], [1000, undefined]])
     expect(result.current.coverage).toMatchObject({ total: 1300, loaded: 1300 })
+  })
+
+  describe('counts of what is not loaded (#171)', () => {
+    it('counts the whole history by period, and each write counts it again', async () => {
+      const all = makeEvents(5000)
+      serve(all)
+      const created = { ...all[0]!, id: 'made', timestamp: at(4321) }
+      vi.mocked(apiClient.events.create).mockImplementation(async () => {
+        all.push(created)
+        return created
+      })
+      client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      const { result } = renderHook(() => ({ timeline: useTimelineEvents(null), create: useCreateEvent() }), { wrapper })
+      await waitFor(() => expect(result.current.timeline.periods).not.toBeNull())
+      expect(vi.mocked(apiClient.events.getPeriods).mock.calls.map(([q]) => q)).toEqual([{ periods: WHOLE_PERIODS }])
+      expect(result.current.timeline.periods).toMatchObject({ whole: { total: 5000 }, window: null, loadedWhole: null })
+
+      await act(async () => {
+        await result.current.create.mutateAsync({ description: 'made', actor: 'A', target: 'B', timestamp: at(4321) })
+      })
+      await waitFor(() => expect(result.current.timeline.periods?.whole.total).toBe(5001))
+    })
+
+    it('counts a crowded window finer, and says which stretch is loaded whole', async () => {
+      serve(makeEvents(5000))
+      const { result } = setup()
+      await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
+      // Read whole, margins and all: nothing of it is missing, so nothing is asked.
+      view(result, range(2000, 2400))
+      await waitFor(() => expect(result.current.periods?.loadedWhole).toEqual(range(1800, 2600)))
+      expect(result.current.periods?.window).toBeNull()
+      expect(apiClient.events.getPeriods).toHaveBeenCalledTimes(1)
+      // The view whole, its margins not.
+      view(result, range(3000, 3600))
+      await waitFor(() => expect(result.current.periods?.window?.stretch).toEqual(range(2700, 3900)))
+      expect(result.current.periods?.loadedWhole).toEqual(range(3000, 3600))
+      expect(result.current.periods?.window?.counts.total).toBe(1201)
+      expect(vi.mocked(apiClient.events.getPeriods).mock.lastCall![0]).toEqual({
+        periods: WINDOW_PERIODS,
+        startTime: at(2700),
+        endTime: at(3900),
+      })
+      // Too full to read.
+      view(result, range(1500, 3500))
+      await waitFor(() => expect(result.current.periods?.window?.counts.total).toBe(4001))
+      expect(result.current.periods?.loadedWhole).toBeNull()
+    })
+
+    it('counts what the filters match, and nothing of a graph a page holds', async () => {
+      serve(makeEvents(5000).map((e, i) => ({ ...e, actor: `A${i % 2}` })))
+      const { result } = setup(null, { actor: ['A1'] })
+      await waitFor(() => expect(result.current.periods?.whole.total).toBe(2500))
+      expect(vi.mocked(apiClient.events.getPeriods).mock.calls.every(([q]) => q.actor?.[0] === 'A1')).toBe(true)
+
+      vi.mocked(apiClient.events.getPeriods).mockClear()
+      serve(makeEvents(40))
+      const small = setup()
+      await waitFor(() => expect(small.result.current.events).toHaveLength(40))
+      expect(small.result.current.periods).toBeNull()
+      expect(apiClient.events.getPeriods).not.toHaveBeenCalled()
+    })
   })
 
   describe('with filters (#106)', () => {
@@ -310,7 +392,7 @@ describe('useTimelineEvents', () => {
         makeEvents(5000).map((e, i) => (i === 4321 ? { ...e, description: 'The Needle Treaty' } : e))
       )
       const { result, rerender } = setup()
-      await waitFor(() => expect(result.current.coverage?.loaded).toBe(2000))
+      await waitFor(() => expect(result.current.coverage?.loaded).toBe(LOADED))
       view(result, range(1000, 3000))
       await waitFor(() => expect(windowCalls().length).toBeGreaterThan(1))
 
@@ -357,7 +439,7 @@ describe('useTimelineEvents', () => {
       const matches = result.current.events!.filter((e) => e.actor === 'A1')
       expect(result.current.coverage!.loaded).toBe(matches.length)
       expect(matches.some((e) => Number(e.id.slice(2)) > 4000)).toBe(true)
-      expect(vi.mocked(apiClient.events.getPage).mock.calls.every(([q]) => q.limit === 1 || q.actor?.[0] === 'A1')).toBe(true)
+      expect(vi.mocked(apiClient.events.getPage).mock.calls.every(([q]) => q.actor?.[0] === 'A1')).toBe(true)
     })
 
     it('reads the stretch in view under the filter, inside the filter’s own dates', async () => {

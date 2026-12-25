@@ -16,12 +16,25 @@ import { TimelineEvent } from './TimelineEvent'
 import { TimelineArc, type ArcResizeEdge } from './TimelineArc'
 import { useTimelineScales } from '@/hooks/useTimelineScales'
 import { useTimelineEventHandlers } from '@/hooks/useTimelineEventHandlers'
+import { computeTimeWindow, filterArcsInWindow, filterPressuresInWindow } from './timelineVirtualization'
 import {
-  computeTimeWindow,
-  filterArcsInWindow,
-  filterEventsInWindow,
-  filterPressuresInWindow
-} from './timelineVirtualization'
+  barText,
+  countBefore,
+  CROWDED_EVENTS,
+  countsFor,
+  crowdedAbove,
+  eventsByTime,
+  eventsWithin,
+  missingEvents,
+  missingIn,
+  periodBars,
+  periodKeyPrefix,
+  type PeriodBar,
+  type Span,
+} from './timelineDensity'
+import { TimelinePeriodBars, type DrawnBar } from './TimelinePeriodBars'
+import type { EventPeriods } from '@/services/api'
+import type { TimelinePeriods } from '@/hooks/useTimelineEvents'
 import { pressuresOnDrawnArcs } from '@/utils/pressureVisualization'
 import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, formatHistoricalEnd } from '@/utils/historicalTime'
 import { measureLabelInk, measureLabelWidth } from './labelWidth'
@@ -56,7 +69,10 @@ import {
   type TimelineLink,
 } from './timelineLinks'
 import {
-  buildNavModel,
+  arcLanes,
+  eventLane,
+  navModelOf,
+  nearestItem,
   keyboardTimeStep,
   markSpan,
   navigate,
@@ -70,7 +86,7 @@ import {
   type NavMove,
   type TimeStep,
 } from './timelineNavigation'
-import { type DatePrecision, datePrecisionOf, addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
+import { type DatePrecision, type AxisTime, datePrecisionOf, addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 import { restartTouch, type TouchPoint } from './touchRestart'
 
 /**
@@ -88,11 +104,31 @@ export interface TimelineGhost {
   divergence?: Date | null
   /** The id of the event the point of divergence names, when this graph has it: its label is protected. */
   divergenceEventId?: string | null
+  /** How many events each stretch of the baseline holds, when `events` is only a part of it. */
+  counts?: EventPeriods | null
+  /**
+   * The ids of the events only the branch and only the baseline has, when
+   * either is larger than what is loaded of it: an event that is not among
+   * those loaded may still be there.
+   */
+  differing?: { own: ReadonlySet<string>; dropped: ReadonlySet<string> } | null
 }
+
+/** How the canvas draws its events: each as a mark, stretches of them as bars, or marks with bars for what is not loaded. */
+export type TimelineDrawnAs = 'marks' | 'bars' | 'marks-and-bars'
 
 export interface TimelineProps {
   events: Event[]
   arcs: Arc[]
+  /**
+   * How many events each stretch of the history holds, when `events` is only
+   * a part of it: what is not loaded is drawn as bars with their counts.
+   */
+  periods?: TimelinePeriods | null
+  /** A text search is on: `events` are what it found, and stay marks for longer before they are drawn as bars. */
+  searched?: boolean
+  /** Told when the canvas changes how it draws the events (see TimelineDrawnAs). */
+  onDrawnAsChange?: (drawnAs: TimelineDrawnAs) => void
   pressures?: PressureWithContext[]
   width?: number
   /**
@@ -192,6 +228,7 @@ export interface TimelineProps {
 type HoveredElement =
   | { kind: 'event'; event: Event; x: number; y: number }
   | { kind: 'arc'; arc: ArcWithUIState; x: number; y: number }
+  | { kind: 'period'; bar: PeriodBar; x: number; y: number }
 
 /** A gesture in progress, resolved against the shared time scale on mouseup. */
 type TimelineDrag =
@@ -221,6 +258,18 @@ function finerPrecision(known: DatePrecision, unit: TimeStep['unit']): DatePreci
   if (known === 'day' || (unit !== 'year' && unit !== 'month')) return 'day'
   return known === 'month' || unit === 'month' ? 'month' : 'year'
 }
+
+/** A range's exact ends. */
+const spanOf = ({ start, end }: TimeRange): Span => ({ start: axisOf(start) ?? 0n, end: axisOf(end) ?? 0n })
+
+/** What is not loaded is drawn by itself, beside the marks for what is. */
+const NONE_LOADED = eventsByTime([])
+/** Marks another writer just changed stay marks among the bars, unless they are this many (an import). */
+const MOST_FRESH_MARKS = 50
+/** So do a branch's own events. */
+const MOST_OWN_MARKS = 100
+/** After a bar was opened, a double-click's second press creates no event. */
+const BAR_CLICK_ECHO_MS = 500
 
 /** Clamp an arc resize so the moved edge never crosses the other one. */
 function resizedBounds(arc: Arc, edge: ArcResizeEdge, timestamp: Date): { start: Date; end: Date } {
@@ -283,15 +332,18 @@ function viewOf(
   if (!(nextSpan > 0) || !(span > 0) || !(innerWidth > 0)) return null
   let range = visible
   let k = nextSpan / span
+  // How far into the new extent it starts: a distance, as a start before the
+  // first moment there is (deep time ends) is no date.
+  let from = msApart(next.start, visible.start)
   if (k > maxZoom || k < MIN_ZOOM) {
     // Past what the zoom allows on the new extent: the nearest it allows, about the same centre.
     k = Math.min(maxZoom, Math.max(MIN_ZOOM, k))
-    const centre = addInstantMs(visible.start, span / 2)
+    from += (span - nextSpan / k) / 2
     span = nextSpan / k
-    const start = addInstantMs(centre, -span / 2)
+    const start = addInstantMs(next.start, from)
     range = { start, end: addInstantMs(start, span) }
   }
-  const wanted = -k * (msApart(next.start, range.start) / nextSpan) * innerWidth
+  const wanted = -k * (from / nextSpan) * innerWidth
   // Inside the new extent (zoomed in, the plot's width of it), as d3 allows.
   const x = allowedX(wanted, k, innerWidth)
   if (x !== wanted) {
@@ -393,6 +445,9 @@ function highlightDraggedMark(mark: Element | null): () => void {
 const Timeline = memo(function Timeline({
   events,
   arcs,
+  periods = null,
+  searched = false,
+  onDrawnAsChange,
   pressures = [],
   width = 1000,
   widthMeasured = true,
@@ -482,6 +537,7 @@ const Timeline = memo(function Timeline({
   // domain resets the viewport). Its `events` array should be stable.
   const ghostEvents = ghost?.events
   const hasGhost = ghostEvents !== undefined
+  const differing = ghost?.differing ?? null
   const divergence = ghost?.divergence ?? null
   const hasBranchMarks = (branchMarks?.length ?? 0) > 0
   // The band at the top holds the open branch's divergence and its branches' marks.
@@ -493,6 +549,11 @@ const Timeline = memo(function Timeline({
     return links.filter(link => ids.has(link.causeId) && ids.has(link.effectId))
   }, [links, events])
   const hasLinks = drawableLinks.length > 0
+  // The bars stand in the band the links hang in, so a history that may be
+  // drawn as bars keeps the band at every zoom, linked or not.
+  const mayDrawBars = periods !== null || events.length > crowdedAbove(width - margin.left - margin.right, searched, false)
+  const hasBand = hasLinks || mayDrawBars
+  const fullOnAnyCanvas = periods !== null || events.length > CROWDED_EVENTS
   const pressureTouch = COARSE_POINTER && showPressureIndicators && pressures.some(pressure => pressure.isVisible)
   const layout = useMemo(
     () =>
@@ -500,11 +561,11 @@ const Timeline = memo(function Timeline({
         maxArcLevel,
         hasGhostLane: hasGhost,
         hasDivergence,
-        hasLinks,
+        hasLinks: hasBand,
         pressureTouch,
         margin,
       }),
-    [maxArcLevel, hasGhost, hasDivergence, hasLinks, pressureTouch, margin]
+    [maxArcLevel, hasGhost, hasDivergence, hasBand, pressureTouch, margin]
   )
   const ripple = useMemo(() => computeRipple(selectedEventId, drawableLinks), [selectedEventId, drawableLinks])
   // What each event sets in motion, shown at rest as mark size and link
@@ -769,10 +830,6 @@ const Timeline = memo(function Timeline({
 
   const arcLevelMap = useMemo(() => new Map(arcHierarchy.map(a => [a.id, a.renderLevel])), [arcHierarchy])
 
-  const visibleEvents = useMemo(
-    () => filterEventsInWindow(events, timeWindow),
-    [events, timeWindow]
-  )
   const visibleArcs = useMemo(
     () => filterArcsInWindow(arcHierarchy, timeWindow),
     [arcHierarchy, timeWindow]
@@ -785,16 +842,12 @@ const Timeline = memo(function Timeline({
     [pressures, arcs, arcLevelMap, timeWindow]
   )
 
-  // Y position of an arc row's bar, from the layout's arc top.
-  const { arcTop, arcPitch } = layout
-  const yScale = useCallback((level: number) => arcRowY(level, arcTop, arcPitch), [arcTop, arcPitch])
-
-  // A mark's radius at rest. On a narrow canvas the marks sit close, so the
-  // whole reach scale shrinks rather than letting the large marks overlap.
-  const markScale = innerWidth < 640 ? 0.7 : 1
-  const markBaseRadius = useCallback(
-    (id: string) => (hasLinks ? reachRadius(reach.get(id) ?? 0, maxReach) * markScale : 6 * markScale),
-    [hasLinks, reach, maxReach, markScale]
+  // Each date is read once, not once a frame: a frame looks its events up by time.
+  const loaded = useMemo(() => eventsByTime(events), [events])
+  const eventInstants = useMemo(() => new Map(events.map((ev) => [ev.id, toInstant(ev.timestamp)])), [events])
+  const xOf = useCallback(
+    (ev: Event) => xScale(eventInstants.get(ev.id) ?? toInstant(ev.timestamp)),
+    [xScale, eventInstants]
   )
 
   // ── Branch baseline (ghost) ──────────────────────────────────────────────
@@ -811,6 +864,11 @@ const Timeline = memo(function Timeline({
       const at = toAxisTime(toInstant(ev.timestamp))
       return at !== null && at >= divergenceTime
     }
+    if (differing) {
+      const among = (list: readonly Event[], ids: ReadonlySet<string>) =>
+        new Set(list.filter((ev) => ids.has(ev.id) && after(ev)).map((ev) => ev.id))
+      return { branchOwn: among(events, differing.own), dropped: among(ghostEvents, differing.dropped) }
+    }
     const activeIds = new Set(events.map(ev => ev.id))
     const activeSignatures = new Set(events.map(eventSignature))
     const baselineIds = new Set(ghostEvents.map(ev => ev.id))
@@ -824,16 +882,123 @@ const Timeline = memo(function Timeline({
       if (after(ev) && !activeIds.has(ev.id) && !activeSignatures.has(eventSignature(ev))) dropped.add(ev.id)
     }
     return { branchOwn, dropped }
-  }, [ghostEvents, events, divergenceTime])
+  }, [ghostEvents, differing, events, divergenceTime])
   const branchOwnIds = ghostComparison?.branchOwn
 
-  const visibleGhostEvents = useMemo(
-    () => (ghostEvents ? filterEventsInWindow(ghostEvents, timeWindow) : []),
-    [ghostEvents, timeWindow]
+  // ── Marks or bars ────────────────────────────────────────────────────────
+  // Above a few hundred events in view, a bar for each stretch of time in
+  // place of a mark for each event (timelineDensity.ts); and at any zoom a bar
+  // for each stretch with events that are not loaded.
+  const viewSpan = useMemo(() => spanOf(currentRange), [currentRange])
+  const windowSpan = useMemo(() => spanOf(timeWindow), [timeWindow])
+  const loadedWhole = useMemo(() => (periods?.loadedWhole ? spanOf(periods.loadedWhole) : null), [periods?.loadedWhole])
+  const wholeMissing = useMemo(
+    () => (periods ? missingEvents(periods.whole, loaded, loadedWhole) : null),
+    [periods, loaded, loadedWhole]
+  )
+  const windowMissing = useMemo(
+    () => (periods?.window ? missingEvents(periods.window.counts, loaded, loadedWhole, spanOf(periods.window.stretch)) : null),
+    [periods, loaded, loadedWhole]
+  )
+  const missing = useMemo(
+    () => (wholeMissing ? countsFor(viewSpan, wholeMissing.covers, wholeMissing, windowMissing, loadedWhole) : null),
+    [viewSpan, wholeMissing, windowMissing, loadedWhole]
+  )
+  const eventsInView =
+    countBefore(loaded.times, viewSpan.end + 1n) - countBefore(loaded.times, viewSpan.start) + missingIn(missing, viewSpan)
+  const viewMs = msApart(currentRange.start, currentRange.end)
+  // Zoomed in all the way there is nowhere to open a bar: what is there is drawn.
+  const zoomsFurther = viewMs > 0 && msApart(originalExtent.start, originalExtent.end) / viewMs < maxZoom * 0.999
+  const crowdedRef = useRef(false)
+  const crowded = zoomsFurther && eventsInView > crowdedAbove(innerWidth, searched, crowdedRef.current)
+  crowdedRef.current = crowded
+
+  // Among bars, the events someone asked for are marks all the same.
+  const keptAsMarks = useMemo(() => {
+    const kept = new Set<string>(highlightedEventIds)
+    if (selectedEventId) for (const id of [selectedEventId, ...ripple.causes, ...ripple.effects.keys()]) kept.add(id)
+    const freshIds = Object.keys(fresh.event)
+    if (freshIds.length <= MOST_FRESH_MARKS) for (const id of freshIds) kept.add(id)
+    if (branchOwnIds && branchOwnIds.size <= MOST_OWN_MARKS) for (const id of branchOwnIds) kept.add(id)
+    return kept
+  }, [highlightedEventIds, selectedEventId, ripple, fresh.event, branchOwnIds])
+  /** The events drawn as marks. */
+  const visibleEvents = useMemo(() => {
+    const inWindow = eventsWithin(loaded, windowSpan)
+    return crowded ? inWindow.filter((ev) => keptAsMarks.has(ev.id)) : inWindow
+  }, [loaded, windowSpan, crowded, keptAsMarks])
+  const bars = useMemo((): DrawnBar[] => {
+    if (!crowded && !missing) return []
+    return periodBars(crowded ? loaded : NONE_LOADED, missing, windowSpan, viewMs / innerWidth).map((bar) => {
+      const x = xScale(instantOfAxisTime(bar.start) ?? currentRange.start)
+      return { ...bar, x, width: Number(bar.end - bar.start) / (viewMs / innerWidth) }
+    })
+  }, [crowded, loaded, missing, windowSpan, viewMs, innerWidth, xScale, currentRange])
+  const drawnAs: TimelineDrawnAs = crowded ? 'bars' : bars.length > 0 ? 'marks-and-bars' : 'marks'
+  const onDrawnAsChangeRef = useRef(onDrawnAsChange)
+  onDrawnAsChangeRef.current = onDrawnAsChange
+  useEffect(() => {
+    onDrawnAsChangeRef.current?.(drawnAs)
+  }, [drawnAs])
+
+  // The baseline's lane, by the same rule on its own events.
+  const ghostLoaded = useMemo(() => (ghostEvents ? eventsByTime(ghostEvents) : NONE_LOADED), [ghostEvents])
+  const ghostCounts = ghost?.counts ?? null
+  const ghostMissing = useMemo(() => (ghostCounts ? missingEvents(ghostCounts, ghostLoaded, null) : null), [ghostCounts, ghostLoaded])
+  const ghostInView =
+    countBefore(ghostLoaded.times, viewSpan.end + 1n) - countBefore(ghostLoaded.times, viewSpan.start) + missingIn(ghostMissing, viewSpan)
+  const ghostCrowded = ghostInView > crowdedAbove(innerWidth, searched, false)
+  const visibleGhostEvents = useMemo(() => {
+    const dropped = ghostComparison?.dropped
+    const inWindow = eventsWithin(ghostLoaded, windowSpan)
+    if (!ghostCrowded) return inWindow
+    return dropped && dropped.size <= MOST_OWN_MARKS ? inWindow.filter((ev) => dropped.has(ev.id)) : []
+  }, [ghostLoaded, windowSpan, ghostCrowded, ghostComparison])
+  const ghostBars = useMemo(
+    () =>
+      ghostCrowded || ghostMissing
+        ? periodBars(ghostCrowded ? ghostLoaded : NONE_LOADED, ghostMissing, windowSpan, viewMs / innerWidth)
+        : [],
+    [ghostCrowded, ghostLoaded, ghostMissing, windowSpan, viewMs, innerWidth]
+  )
+
+  // The links drawn: those of the marks. Among bars, only the ripple being traced.
+  const linksInView = useMemo(() => {
+    const found: Array<{ link: TimelineLink; x1: number; x2: number }> = []
+    for (const link of drawableLinks) {
+      if (crowded && !ripple.links.has(link.id)) continue
+      const cause = eventInstants.get(link.causeId)
+      const effect = eventInstants.get(link.effectId)
+      if (!cause || !effect) continue
+      const x1 = xScale(cause)
+      const x2 = xScale(effect)
+      if (Math.max(x1, x2) < -40 || Math.min(x1, x2) > innerWidth + 40) continue
+      found.push({ link, x1, x2 })
+    }
+    return found
+  }, [drawableLinks, crowded, ripple, eventInstants, xScale, innerWidth])
+
+  // Y position of an arc row's bar, from the layout's arc top.
+  const { arcTop, arcPitch } = layout
+  const yScale = useCallback((level: number) => arcRowY(level, arcTop, arcPitch), [arcTop, arcPitch])
+
+  // A mark's radius at rest. On a narrow canvas the marks sit close, so the
+  // whole reach scale shrinks rather than letting the large marks overlap.
+  const markScale = innerWidth < 640 ? 0.7 : 1
+  const markBaseRadius = useCallback(
+    (id: string) => (hasLinks ? reachRadius(reach.get(id) ?? 0, maxReach) * markScale : 6 * markScale),
+    [hasLinks, reach, maxReach, markScale]
   )
 
   // ── Keyboard model: one tab stop, arrow keys between marks ───────────────
-  const navModel = useMemo(() => buildNavModel(events, arcHierarchy), [events, arcHierarchy])
+  // Where bars are drawn, the track's lane is what is on the canvas, bars and
+  // marks; else every event, in view or not.
+  const arcRows = useMemo(() => arcLanes(arcHierarchy), [arcHierarchy])
+  const wholeTrack = useMemo(() => eventLane(events), [events])
+  const navModel = useMemo(
+    () => navModelOf(arcRows, bars.length > 0 ? eventLane(visibleEvents, bars.map((bar) => ({ ...bar, end: bar.end - 1n }))) : wholeTrack),
+    [arcRows, wholeTrack, visibleEvents, bars]
+  )
   const eventsById = useMemo(() => new Map(events.map(ev => [ev.id, ev])), [events])
   const arcsById = useMemo(() => new Map(arcHierarchy.map(arc => [arc.id, arc])), [arcHierarchy])
 
@@ -845,24 +1010,14 @@ const Timeline = memo(function Timeline({
   const labelBelowRows = useMemo(() => {
     const band = layout.linkBand
     if (!band) return undefined
-    const ends: Array<{ x1: number; x2: number }> = []
-    for (const link of drawableLinks) {
-      const cause = eventsById.get(link.causeId)
-      const effect = eventsById.get(link.effectId)
-      if (!cause || !effect) continue
-      const x1 = xScale(toInstant(cause.timestamp))
-      const x2 = xScale(toInstant(effect.timestamp))
-      if (Math.max(x1, x2) < -40 || Math.min(x1, x2) > innerWidth + 40) continue
-      ends.push({ x1, x2 })
-    }
     // A row's text runs from about its ascent above the baseline to a descender below it, measured from the band's top (the stem's end).
     const bands = TIMELINE_BELOW_ROW_OFFSETS.map((offset): [number, number] => [
       offset - EVENT_STEM_LENGTH - LABEL_FONT_SIZE,
       offset - EVENT_STEM_LENGTH + 4,
     ])
-    const blocked = linkSpansInBands(ends, band.height, innerWidth, bands)
+    const blocked = linkSpansInBands(linksInView, band.height, innerWidth, bands)
     return TIMELINE_BELOW_ROW_OFFSETS.map((offset, index) => ({ offset, blocked: blocked[index] ?? [] }))
-  }, [layout.linkBand, drawableLinks, eventsById, xScale, innerWidth])
+  }, [layout.linkBand, linksInView, innerWidth])
 
   // Which visible events get a label, and where: where there is room, the
   // rows above the track first, then those under it (see eventLabelLayout.ts).
@@ -874,14 +1029,14 @@ const Timeline = memo(function Timeline({
       layoutEventLabels(
         visibleEvents.map(ev => ({
           id: ev.id,
-          x: xScale(toInstant(ev.timestamp)),
+          x: xOf(ev),
           description: ev.description,
           weight: reach.get(ev.id) ?? 0,
         })),
         innerWidth,
         { ...TIMELINE_LABEL_CONFIG, belowRows: labelBelowRows }
       ),
-    [visibleEvents, xScale, innerWidth, reach, labelBelowRows]
+    [visibleEvents, xOf, innerWidth, reach, labelBelowRows]
   )
 
   // The selected event's name where the layout had no room for it: on a plate
@@ -896,13 +1051,13 @@ const Timeline = memo(function Timeline({
     void fontEpoch
     const selected = selectedEventId ? visibleEvents.find((ev) => ev.id === selectedEventId) : undefined
     if (!selected || eventLabels.has(selected.id)) return null
-    const x = xScale(toInstant(selected.timestamp))
+    const x = xOf(selected)
     if (!(x >= 0 && x <= innerWidth)) return null
     const labels: PlacedLabelBox[] = []
     for (const ev of visibleEvents) {
       const placement = eventLabels.get(ev.id)
       if (!placement) continue
-      const markX = xScale(toInstant(ev.timestamp))
+      const markX = xOf(ev)
       const emphasised = highlightedEventIds?.has(ev.id) ?? false
       const labelWidth = measureLabelWidth(placement.text, LABEL_FONT_SIZE, emphasised ? 600 : 400)
       const ink = measureLabelInk(placement.text, LABEL_FONT_SIZE, emphasised ? 600 : 400)
@@ -933,16 +1088,7 @@ const Timeline = memo(function Timeline({
     // The label rows above the track, a plate-only row above them (the empty band the layout leaves under the arcs),
     // then under it (two rows where links hang there, one in the room a link-less track keeps). Below 1024px the
     // inspector's sheet is docked over the bottom of the page, so the rows above are tried alone first.
-    const links: PlateLink[] = []
-    for (const link of drawableLinks) {
-      const cause = eventsById.get(link.causeId)
-      const effect = eventsById.get(link.effectId)
-      if (!cause || !effect) continue
-      const x1 = xScale(toInstant(cause.timestamp))
-      const x2 = xScale(toInstant(effect.timestamp))
-      if (Math.max(x1, x2) < -40 || Math.min(x1, x2) > innerWidth + 40) continue
-      links.push({ id: link.id, x1, x2, traced: ripple.links.has(link.id) })
-    }
+    const links: PlateLink[] = linksInView.map(({ link, x1, x2 }) => ({ id: link.id, x1, x2, traced: ripple.links.has(link.id) }))
     // A narrow arc bar is not to be mistaken for the plate's label: a bar narrower than a plate is an obstacle (to the first pass).
     const softObstacles: PlacedLabelBox[] = []
     for (const arc of visibleArcs) {
@@ -999,7 +1145,7 @@ const Timeline = memo(function Timeline({
       stemLength: EVENT_STEM_LENGTH,
       labels: [...labels, ...bandObstacles],
       softObstacles,
-      marks: visibleEvents.map((other) => ({ id: other.id, x: xScale(toInstant(other.timestamp)) })),
+      marks: visibleEvents.map((other) => ({ id: other.id, x: xOf(other) })),
       links,
       texts: plateTexts,
       // Shorter still, measured the same way, for where no clear spot takes the ordinary forms (see selectionPlate.ts).
@@ -1008,7 +1154,7 @@ const Timeline = memo(function Timeline({
     })
     return found ? { id: selected.id, x, text: found.text, plan: found.plan } : null
     // fontEpoch: widths are measured again once the fonts have loaded.
-  }, [eventLabels, visibleEvents, selectedEventId, highlightedEventIds, ripple, xScale, innerWidth, eventY, markBaseRadius, layout.linkBand, layout.plateTopLimit, visibleArcs, yScale, drawableLinks, eventsById, ghost?.divergenceEventId, divergence, branchMarks, fontEpoch])
+  }, [eventLabels, visibleEvents, selectedEventId, highlightedEventIds, ripple, xScale, innerWidth, eventY, markBaseRadius, layout.linkBand, layout.plateTopLimit, visibleArcs, yScale, linksInView, xOf, ghost?.divergenceEventId, divergence, branchMarks, fontEpoch])
 
   // The labels drawn: the layout's, less any the selection's plate hides whole.
   const shownLabels = useMemo(() => {
@@ -1026,6 +1172,7 @@ const Timeline = memo(function Timeline({
   const hoveredDrawn = (() => {
     if (!hovered) return false
     if (hovered.kind === 'event') return eventsById.get(hovered.event.id)?.timestamp === hovered.event.timestamp
+    if (hovered.kind === 'period') return bars.some((bar) => bar.key === hovered.bar.key)
     const arc = arcsById.get(hovered.arc.id)
     return arc !== undefined && arc.start_time === hovered.arc.start_time && arc.end_time === hovered.arc.end_time
   })()
@@ -1044,16 +1191,17 @@ const Timeline = memo(function Timeline({
     const mounted = new Set<MarkKey>()
     for (const ev of visibleEvents) mounted.add(eventMarkKey(ev.id))
     for (const arc of visibleArcs) mounted.add(arcMarkKey(arc.id))
+    for (const bar of bars) mounted.add(bar.key)
     if (activeMarkKey && mounted.has(activeMarkKey)) return activeMarkKey
     if (selectedEventId && mounted.has(eventMarkKey(selectedEventId))) return eventMarkKey(selectedEventId)
-    let earliest: { key: MarkKey; t: Date } | null = null
-    for (const ev of visibleEvents) {
-      const t = toInstant(ev.timestamp)
-      const x = xScale(t)
-      if (x < 0 || x > innerWidth) continue
-      if (!earliest || compareInstants(t, earliest.t) < 0) earliest = { key: eventMarkKey(ev.id), t }
-    }
-    if (earliest) return earliest.key
+    // Both are in time order (an event with no readable date has no place).
+    const firstEvent = visibleEvents.find((ev) => {
+      const x = xOf(ev)
+      return x >= 0 && x <= innerWidth
+    })
+    const firstBar = bars.find((bar) => bar.x + bar.width > 0 && bar.x <= innerWidth)
+    if (firstBar && (!firstEvent || firstBar.x <= xOf(firstEvent))) return firstBar.key
+    if (firstEvent) return eventMarkKey(firstEvent.id)
     const firstArc = visibleArcs.find(arc => {
       const x1 = xScale(toInstant(arc.start_time))
       const x2 = xScale(toInstant(arc.end_time))
@@ -1062,7 +1210,7 @@ const Timeline = memo(function Timeline({
     if (firstArc) return arcMarkKey(firstArc.id)
     const anyMounted = mounted.values().next()
     return anyMounted.done ? null : anyMounted.value
-  }, [activeMarkKey, selectedEventId, visibleEvents, visibleArcs, xScale, innerWidth])
+  }, [activeMarkKey, selectedEventId, visibleEvents, visibleArcs, bars, xScale, xOf, innerWidth])
 
   // Memoized scale wrappers for PressureIndicators to prevent re-renders
   const timeScaleWrapper = useCallback((d: Date) => xScale(d), [xScale])
@@ -1094,11 +1242,15 @@ const Timeline = memo(function Timeline({
     innerWidth
   })
 
+  /** When a bar was last opened: the zoom may have put something else under the pointer since. */
+  const barOpenedAtRef = useRef(0)
+
   // Double-click on the BACKGROUND (not on a mark) creates an event, prefilled
   // with the timestamp under the pointer.
   const handleSvgDoubleClickGuarded = useCallback((e: React.MouseEvent<SVGSVGElement>) => {
     const target = e.target
-    if (target instanceof Element && target.closest('[data-timeline-mark]')) return
+    if (target instanceof Element && target.closest('[data-timeline-mark], [data-timeline-period]')) return
+    if (Date.now() - barOpenedAtRef.current < BAR_CLICK_ECHO_MS) return
     handleSvgDoubleClick(e)
   }, [handleSvgDoubleClick])
 
@@ -1744,7 +1896,9 @@ const Timeline = memo(function Timeline({
       const k = Math.min(maxZoom, (domainEventCount * TOUCH_SPACING_PX) / innerWidth)
       // Not over a view the user zoomed or panned to: one the extent change
       // kept, or one zoomed on a wide canvas that a resize has made narrow.
-      if (k > 1.2 && !viewKeptRef.current && !userZoomedRef.current) {
+      // Nor for a history too full for marks on any canvas, which opens whole:
+      // its bars are wide enough to tap.
+      if (k > 1.2 && !fullOnAnyCanvas && !viewKeptRef.current && !userZoomedRef.current) {
         let tx = 0
         const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
         if (divergenceAt) {
@@ -1764,7 +1918,7 @@ const Timeline = memo(function Timeline({
     return () => {
       svg.on('.zoom', null)
     }
-  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey])
+  }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey, fullOnAnyCanvas])
 
   // The stretch d3's transform shows now. It is ahead of `visibleTimeRange`
   // inside a commit that changed the extent: the effects above have set it.
@@ -1777,6 +1931,7 @@ const Timeline = memo(function Timeline({
     return start && end ? { start, end } : whole
   }
 
+  const showRangeRef = useRef<(range: TimeRange, animate?: boolean) => void>(() => {})
   const showRange = (range: TimeRange, animate = false) => {
     const zoom = zoomRef.current
     const view = viewOf(range, originalExtent, innerWidth, maxZoomRef.current)
@@ -1787,6 +1942,7 @@ const Timeline = memo(function Timeline({
     if (animate && !reduce && canGlide(d3.zoomTransform(svgRef.current), transform)) svg.transition().duration(300).call(zoom.transform, transform)
     else svg.call(zoom.transform, transform)
   }
+  showRangeRef.current = showRange
 
   // Filters: every match is in view when they change, whatever was zoomed to
   // before (a phone's opening zoom showed an empty chart over "1 event"), and
@@ -1958,14 +2114,75 @@ const Timeline = memo(function Timeline({
   // pointer pan or zoom culls from the window is removed from the DOM, and
   // browsers drop focus to <body> without a blur; focus then returns to the
   // canvas instead of leaving the timeline.
+  // A bar that opened into others or into marks, or a mark that joined a bar,
+  // hands its focus to what is drawn at its time.
   const focusWithinRef = useRef(false)
+  /** The time of the mark that has focus, or that focus was asked for. */
+  const focusTimeRef = useRef<AxisTime | null>(null)
   useEffect(() => {
     if (focusPendingMark()) return
     const active = document.activeElement
     if (focusWithinRef.current && (active === null || active === document.body)) {
-      svgRef.current?.focus({ preventScroll: true })
+      // A bar opened to the pixel starts at the view's edge, give or take the
+      // scale's rounding: a pixel out is in.
+      const asked = focusTimeRef.current
+      const pixel = (viewSpan.end - viewSpan.start) / BigInt(Math.max(1, Math.round(innerWidth))) + 1n
+      const at = asked === null || asked < viewSpan.start - pixel || asked > viewSpan.end + pixel
+        ? null
+        : asked < viewSpan.start ? viewSpan.start : asked > viewSpan.end ? viewSpan.end : asked
+      const track = navModel.lanes[navModel.lanes.length - 1]
+      const heir = at !== null && track ? nearestItem(track, at, viewSpan) : null
+      const found = heir ? svgRef.current?.querySelector(`[data-mark-key="${CSS.escape(heir)}"]`) : null
+      if (found instanceof SVGElement) found.focus({ preventScroll: true })
+      else svgRef.current?.focus({ preventScroll: true })
     }
   })
+
+  // Zoom to a bar's stretch of time. From the keyboard at once, focus going to
+  // the first thing in it; a pointer glides there and leaves focus be.
+  const openBar = useCallback((bar: PeriodBar, byPointer: boolean) => {
+    const start = instantOfAxisTime(bar.start)
+    const end = instantOfAxisTime(bar.end)
+    if (!start || !end) return
+    setHovered(null)
+    if (byPointer) {
+      barOpenedAtRef.current = Date.now()
+      focusWithinRef.current = false
+      if (document.activeElement instanceof SVGElement) document.activeElement.blur()
+    }
+    const [d0, d1] = xScaleRef.current.domain()
+    const inView = msApart(d0, d1)
+    // A bar about as wide as the view: closer in on its middle, or it would open onto itself.
+    const middle = addInstantMs(start, msApart(start, end) / 2)
+    const range = msApart(start, end) > inView / 2
+      ? { start: addInstantMs(middle, -inView / 8), end: addInstantMs(middle, inView / 8) }
+      : { start, end }
+    // Where the view will begin: the first bar may start before the history does.
+    if (!byPointer) focusTimeRef.current = toAxisTime(compareInstants(range.start, d0) < 0 ? d0 : range.start)
+    showRangeRef.current(range, byPointer)
+  }, [])
+
+  const handleBarHoverEnter = useCallback((bar: PeriodBar, position: { x: number; y: number }) => {
+    setHovered({ kind: 'period', bar, x: position.x, y: position.y })
+  }, [])
+
+  const [, setFocusRequest] = useState(0)
+  // Pan to a moment (when it is out of view), and give focus to what is drawn there.
+  const focusTime = useCallback((at: AxisTime) => {
+    const date = instantOfAxisTime(at)
+    const svg = svgRef.current
+    if (!date || !svg) return
+    focusTimeRef.current = at
+    const [d0, d1] = xScaleRef.current.domain()
+    if (compareInstants(date, d0) < 0 || compareInstants(date, d1) > 0) {
+      const half = msApart(d0, d1) / 2
+      showRangeRef.current({ start: addInstantMs(date, -half), end: addInstantMs(date, half) })
+    }
+    // The effect above finds it once it is drawn.
+    setFocusRequest((n) => n + 1)
+    if (document.activeElement instanceof SVGElement) document.activeElement.blur()
+    focusWithinRef.current = true
+  }, [])
 
   // Move keyboard focus to a mark, panning it into view first when it is off
   // screen (or not mounted at all) so focus is never invisible.
@@ -1995,10 +2212,19 @@ const Timeline = memo(function Timeline({
     focusPendingMark()
   }, [navModel, originalExtent, focusPendingMark])
 
-  // The step a keyboard retime/resize moves by, from what is on screen.
-  const keyboardStep = useCallback(() => {
+  // The step a keyboard retime/resize moves by, from what is on screen. Kept
+  // while the keys stay on one mark and the view is not zoomed: moving the
+  // first or last event changes the extent, and with it the years on screen,
+  // and "right, left" is to end where it began.
+  const heldStepRef = useRef<{ key: MarkKey; zoom: number; step: TimeStep } | null>(null)
+  const keyboardStep = useCallback((key: MarkKey) => {
+    const zoom = zoomScaleRef.current
+    const held = heldStepRef.current
+    if (held && held.key === key && held.zoom === zoom) return held.step
     const [d0, d1] = xScaleRef.current.domain() as [Date, Date]
-    return keyboardTimeStep(msApart(d0, d1))
+    const step = keyboardTimeStep(msApart(d0, d1))
+    heldStepRef.current = { key, zoom, step }
+    return step
   }, [])
 
   // Open a mark's context menu from the keyboard, anchored under the mark.
@@ -2031,7 +2257,7 @@ const Timeline = memo(function Timeline({
   const moveMarkInTime = useCallback((key: MarkKey, direction: -1 | 1) => {
     const parsed = parseMarkKey(key)
     if (!parsed) return
-    const step = keyboardStep()
+    const step = keyboardStep(key)
     if (parsed.kind === 'event') {
       const ev = eventsById.get(parsed.id)
       if (!ev) return
@@ -2050,9 +2276,28 @@ const Timeline = memo(function Timeline({
   const resizeArcEdge = useCallback((arcId: string, edge: ArcResizeEdge, direction: -1 | 1) => {
     const arc = arcsById.get(arcId)
     if (!arc) return
-    const moved = offsetByStep(toInstant(edge === 'start' ? arc.start_time : arc.end_time), keyboardStep(), direction)
+    const moved = offsetByStep(toInstant(edge === 'start' ? arc.start_time : arc.end_time), keyboardStep(arcMarkKey(arcId)), direction)
     onArcResizeRef.current?.(arc, resizedBounds(arc, edge, moved))
   }, [arcsById, keyboardStep])
+
+  // Where the history has its next event past a moment, loaded or not.
+  const eventBeyond = useCallback((at: AxisTime, way: 'prev' | 'next'): AxisTime | null => {
+    const found: AxisTime[] = []
+    const place = way === 'next' ? countBefore(loaded.times, at + 1n) : countBefore(loaded.times, at) - 1
+    if (loaded.times[place] !== undefined) found.push(loaded.times[place])
+    if (wholeMissing) {
+      for (const n of wholeMissing.places) {
+        const middle = wholeMissing.origin + wholeMissing.width * BigInt(n) + wholeMissing.width / 2n
+        if (way === 'next' ? middle > at : middle < at) found.push(middle)
+      }
+    }
+    return found.reduce<AxisTime | null>((best, t) => (best === null || (way === 'next' ? t < best : t > best) ? t : best), null)
+  }, [loaded, wholeMissing])
+  const goToEnd = useCallback((end: 'first' | 'last') => {
+    // The ends of the history are loaded (its overview holds them).
+    const at = end === 'first' ? loaded.times[0] : loaded.times[loaded.times.length - 1]
+    if (at !== undefined) focusTime(at)
+  }, [loaded, focusTime])
 
   // Keys on a focused mark. Enter/Space (select) and Shift+Enter (expand an
   // arc) are answered by the mark itself; everything else lands here.
@@ -2060,8 +2305,19 @@ const Timeline = memo(function Timeline({
     const isArc = key.startsWith('arc:')
     const move = (to: NavMove) => {
       const range = xScaleRef.current.domain() as [Date, Date]
+      const onTrack = navModel.index.get(key)?.lane === navModel.lanes.length - 1
+      // Among bars the lane is only what is drawn: its ends, and what lies past them, are looked up.
+      if (bars.length > 0 && onTrack && (to === 'first' || to === 'last')) {
+        goToEnd(to)
+        return
+      }
       const next = navigate(navModel, key, to, { start: range[0], end: range[1] })
       if (next) focusMark(next)
+      else if (bars.length > 0 && onTrack && (to === 'prev' || to === 'next')) {
+        const span = markSpan(navModel, key)
+        const beyond = span && eventBeyond(to === 'next' ? span.end : span.start, to)
+        if (beyond) focusTime(beyond)
+      }
     }
 
     if ((event.key === 'F10' && event.shiftKey) || event.key === 'ContextMenu') {
@@ -2141,7 +2397,7 @@ const Timeline = memo(function Timeline({
         svgRef.current?.focus()
         return
     }
-  }, [navModel, focusMark, openMarkMenu, moveMarkInTime, resizeArcEdge, handleViewportKey])
+  }, [navModel, bars, focusMark, focusTime, eventBeyond, goToEnd, openMarkMenu, moveMarkInTime, resizeArcEdge, handleViewportKey])
 
   // One keydown handler for the whole canvas: keys on a mark navigate or act
   // on it; keys on the canvas itself pan and zoom, and Enter/Home/End step
@@ -2166,6 +2422,11 @@ const Timeline = memo(function Timeline({
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
+      if (bars.length > 0) {
+        event.preventDefault()
+        goToEnd(event.key === 'Home' ? 'first' : 'last')
+        return
+      }
       const track = navModel.lanes[navModel.lanes.length - 1]
       const item = event.key === 'Home' ? track?.[0] : track?.[track.length - 1]
       if (item) {
@@ -2175,7 +2436,7 @@ const Timeline = memo(function Timeline({
       return
     }
     handleViewportKey(event)
-  }, [handleMarkKey, handleViewportKey, focusMark, tabStopKey, navModel])
+  }, [handleMarkKey, handleViewportKey, focusMark, goToEnd, bars, tabStopKey, navModel])
 
   const handleBlur = useCallback((event: React.FocusEvent<SVGSVGElement>) => {
     const next = event.relatedTarget
@@ -2187,20 +2448,26 @@ const Timeline = memo(function Timeline({
     focusWithinRef.current = true
     const target = event.target
     const key = target instanceof Element ? target.closest('[data-mark-key]')?.getAttribute('data-mark-key') : null
-    if (key) setActiveMarkKey(key)
-  }, [])
+    focusTimeRef.current = null
+    if (!key) return
+    setActiveMarkKey(key)
+    const span = markSpan(navModel, key)
+    if (span && !key.startsWith('arc:')) focusTimeRef.current = key.startsWith(periodKeyPrefix) ? span.start : (span.start + span.end) / 2n
+  }, [navModel])
 
   const instructionsId = useId()
   // Per-instance clip id: two timelines on one page must not share one.
   const clipId = `timeline-clip-${instructionsId.replace(/:/g, '')}`
   const ghostLabel = ghost?.label
   const canvasLabel = useMemo(() => {
-    const base = `Timeline with ${events.length} events and ${arcs.length} arcs`
+    const total = periods?.whole.total ?? 0
+    const held = total > events.length ? `${total} events (${events.length} loaded)` : `${events.length} events`
+    const base = `Timeline with ${held} and ${arcs.length} arcs${drawnAs === 'bars' ? ', drawn as bars that count the events of each stretch of time' : ''}`
     if (ghostLabel === undefined || !ghostEvents) return base
     const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
     const diverges = divergenceAt ? `, diverging ${formatHistoricalTimestamp(divergenceAt)}` : ''
-    return `${base}. Branch of ${ghostLabel}${diverges}; the baseline's ${ghostEvents.length} events are drawn faintly beneath for comparison`
-  }, [events.length, arcs.length, ghostLabel, ghostEvents, divergenceTime])
+    return `${base}. Branch of ${ghostLabel}${diverges}; the baseline's ${ghostCounts?.total ?? ghostEvents.length} events are drawn faintly beneath for comparison`
+  }, [events.length, periods, drawnAs, arcs.length, ghostLabel, ghostEvents, ghostCounts, divergenceTime])
 
   return (
     <div ref={containerRef} className={`timeline-container relative ${className}`}>
@@ -2211,7 +2478,8 @@ const Timeline = memo(function Timeline({
         the event track, Home and End jump to the ends of the lane, Enter selects, Shift with left or right
         arrow moves the mark in time, Shift+F10 opens its actions, and Escape returns to the canvas. On an arc,
         Shift+Enter expands or collapses its sub-arcs, left bracket moves its start and right bracket its end
-        outward, and with Shift inward.
+        outward, and with Shift inward. Where there are too many events to draw one by one, or some are not
+        loaded, a bar stands for a stretch of time and says how many events it holds: Enter zooms in on it.
       </p>
       {/* A composite widget, not an image: role="img" made the marks
           presentational. The canvas is focusable for pan/zoom (Escape from a
@@ -2406,6 +2674,23 @@ const Timeline = memo(function Timeline({
                   Baseline: {ghost.label}
                 </text>
                 <g aria-hidden="true" className="opacity-50 [.high-contrast_&]:opacity-90">
+                  {/* Too many for a mark each, or not loaded: a band, as strong as the stretch is full. */}
+                  {(() => {
+                    const most = ghostBars.reduce((max, bar) => Math.max(max, bar.count), 0)
+                    return ghostBars.map((bar) => (
+                      <rect
+                        key={bar.key}
+                        className="timeline-ghost-period"
+                        data-count={bar.count}
+                        x={xScale(instantOfAxisTime(bar.start) ?? currentRange.start) + 0.5}
+                        y={(layout.ghostY ?? 0) - 4}
+                        width={Math.max(1, Number(bar.end - bar.start) / (viewMs / innerWidth) - 1)}
+                        height={8}
+                        style={{ fill: 'var(--accent-baseline)' }}
+                        fillOpacity={0.3 + (0.7 * bar.count) / most}
+                      />
+                    ))
+                  })()}
                   {visibleGhostEvents.map(ev => {
                     const dropped = ghostComparison?.dropped.has(ev.id) ?? false
                     return (
@@ -2431,18 +2716,28 @@ const Timeline = memo(function Timeline({
               </g>
             )}
 
+            {/* Stretches of time counted instead of drawn event by event, in the
+                band the links hang in (timelineDensity.ts). Under the links: a
+                traced ripple is drawn over them. */}
+            {layout.linkBand && bars.length > 0 && (
+              <TimelinePeriodBars
+                bars={bars}
+                hollow={!crowded}
+                floor={layout.linkBand.top + layout.linkBand.height}
+                height={layout.linkBand.height}
+                tabStopKey={tabStopKey}
+                onOpen={openBar}
+                onHoverEnter={handleBarHoverEnter}
+                onHoverLeave={handleHoverLeave}
+              />
+            )}
+
             {/* Causal links, in the band under the stems (timelineLinks.ts).
                 Decorative to assistive tech: the inspector lists the causes
                 and effects of the selection in words. */}
-            {layout.linkBand && (
+            {layout.linkBand && hasLinks && (
               <g className="timeline-links" data-testid="timeline-links" aria-hidden="true" pointerEvents="none">
-                {drawableLinks.map(link => {
-                  const cause = eventsById.get(link.causeId)
-                  const effect = eventsById.get(link.effectId)
-                  if (!cause || !effect) return null
-                  const x1 = xScale(toInstant(cause.timestamp))
-                  const x2 = xScale(toInstant(effect.timestamp))
-                  if (Math.max(x1, x2) < -40 || Math.min(x1, x2) > innerWidth + 40) return null
+                {linksInView.map(({ link, x1, x2 }) => {
                   const role = ripple.links.get(link.id)
                   const onRipple = role !== undefined
                   // At rest a link is coloured by its type, as in the causal
@@ -2529,7 +2824,7 @@ const Timeline = memo(function Timeline({
                 const placement = shownLabels.get(ev.id)
                 const firstRow = TIMELINE_LABEL_CONFIG.rowOffsets[0] ?? -20
                 if (!placement) return null
-                const x = xScale(toInstant(ev.timestamp))
+                const x = xOf(ev)
                 const dimmed =
                   isTracing && ev.id !== selectedEventId && !ripple.causes.has(ev.id) && !ripple.effects.has(ev.id)
                 // Beside its mark (a linked one's title clears the link): a dash from the mark's line to the text.
@@ -2592,7 +2887,7 @@ const Timeline = memo(function Timeline({
 
             {/* Events - using memoized TimelineEvent component */}
             {visibleEvents.map(ev => {
-              const x = xScale(toInstant(ev.timestamp))
+              const x = xOf(ev)
               return (
                 <TimelineEvent
                   key={ev.id}
@@ -2862,6 +3157,12 @@ const Timeline = memo(function Timeline({
               <div className="text-sm font-semibold">{hovered.event.description}</div>
               <div className="mt-0.5 text-ink-secondary">{hovered.event.actor} → {hovered.event.target}</div>
               <div className="font-mono-code text-ink-muted">{formatEventDate(hovered.event)}</div>
+            </>
+          ) : hovered.kind === 'period' ? (
+            <>
+              <div className="font-mono-code text-sm font-semibold">{barText(hovered.bar).period}</div>
+              <div className="mt-0.5 text-ink-secondary">{barText(hovered.bar).count}</div>
+              <div className="mt-0.5 text-ink-muted">Click to zoom in</div>
             </>
           ) : (
             <>

@@ -3,7 +3,8 @@ import { memo, useId, useState } from 'react'
 import { LINK_DASH, type LinkType } from './timelineLinks'
 import { DEFAULT_PRESSURE_COLORS } from '@/types/pressure'
 import { PressureTypeMark } from './PressureIndicators'
-import type { TimelineEventsCoverage } from '@/hooks/useTimelineEvents'
+import type { TimelineEventsCoverage, Unanswered } from '@/hooks/useTimelineEvents'
+import type { TimelineDrawnAs } from './Timeline'
 
 export type LegendPressureType = keyof typeof DEFAULT_PRESSURE_COLORS
 
@@ -61,11 +62,11 @@ function ConfidenceSwatch({ tier }: { tier: 'firm' | 'probable' | 'speculative' 
   )
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`
 
 /** "1 of 22 events" while some are hidden, "22 events" when all are shown. */
 const countOf = (shown: number, total: number | undefined, one: string, many: string) =>
-  total !== undefined && total > shown ? `${shown} of ${plural(total, one, many)}` : plural(shown, one, many)
+  total !== undefined && total > shown ? `${shown.toLocaleString()} of ${plural(total, one, many)}` : plural(shown, one, many)
 
 export interface TimelineLegendProps {
   /** What the canvas holds, after the filters. */
@@ -84,6 +85,16 @@ export interface TimelineLegendProps {
    * more than were read of it, how many of those.
    */
   coverage?: TimelineEventsCoverage | null
+  /** The graph's links, when the canvas may hold only some: "1,374 of 2,989 links". */
+  totalLinks?: number
+  /** How the canvas draws the events now. */
+  drawnAs?: TimelineDrawnAs
+  /** Stretches with events that are not loaded are drawn, as bars with their counts. */
+  unloadedDrawn?: boolean
+  /** Why events that are not loaded do not load, when they do not. */
+  unanswered?: Unanswered
+  /** The confidence filter is on. It is the view's own: it is applied to the events loaded, and `counts` are of what it leaves. */
+  confidenceFiltered?: boolean
   /** The pressure types drawn as lines on the arc bars. */
   pressureTypes?: LegendPressureType[]
   /** Some of them are only suggested, and drawn dashed. */
@@ -94,6 +105,76 @@ export interface TimelineLegendProps {
   linkTypes?: readonly LinkType[]
   /** The confidence tiers among the marks (the key lists only these); all by default. */
   tiers?: readonly ('firm' | 'probable' | 'speculative')[]
+}
+
+/** A few of the canvas's bars; hollow for events not loaded. */
+function BarsSwatch({ hollow = false }: { hollow?: boolean }) {
+  return (
+    <svg width="20" height="12" viewBox="0 0 20 12" aria-hidden="true" className="shrink-0 text-baseline">
+      {[[1, 5], [7, 10], [13, 7]].map(([x, height]) => (
+        <rect
+          key={x}
+          x={x! + 0.5}
+          y={11.5 - height!}
+          width="5"
+          height={height}
+          fill={hollow ? 'none' : 'currentColor'}
+          fillOpacity={hollow ? undefined : 0.8}
+          stroke={hollow ? 'currentColor' : 'none'}
+          strokeDasharray={hollow ? '2 1.5' : undefined}
+        />
+      ))}
+    </svg>
+  )
+}
+
+/** Why what is not loaded does not load as the user moves about; empty when it does. */
+const whyNotLoaded = { offline: 'cannot load while you are offline', failed: 'could not be loaded: zoom or pan to try again' } as const
+
+/**
+ * What the canvas shows of the events, when it is not simply all of them:
+ * null when it is.
+ */
+function eventsShown({
+  coverage,
+  drawnAs,
+  unloadedDrawn,
+  hasLinks,
+  unanswered,
+  certainOnly,
+}: {
+  coverage: TimelineEventsCoverage | null | undefined
+  drawnAs: TimelineDrawnAs
+  unloadedDrawn: boolean
+  hasLinks: boolean
+  unanswered: Unanswered
+  /** How many events pass the confidence filter, which is applied to those loaded only; null when it is off. */
+  certainOnly: number | null
+}): string | null {
+  const matching = coverage?.filtered ? ' that match the filters' : ''
+  const window = coverage?.window && coverage.window.loaded < coverage.window.total ? coverage.window : null
+  const partial = coverage && (window || coverage.loaded < coverage.total) ? coverage : null
+  const of = partial && `${partial.loaded.toLocaleString()} of ${partial.total.toLocaleString()} events${matching}`
+  const sure = partial && certainOnly !== null ? `${plural(certainOnly, 'event', 'events')} of the confidence chosen, among the ${of} that are loaded` : null
+  const loads = unanswered ? whyNotLoaded[unanswered] : null
+  if (drawnAs === 'bars') {
+    const links = hasLinks ? ' and their links' : ''
+    const which = sure ? `: ${sure}` : partial && !unloadedDrawn ? `, of the ${of} that are loaded` : ''
+    return `Too many events here to draw one by one: each bar counts those in its stretch of time${which}. Zoom in, or choose a bar, to see the events${links}.${
+      partial && loads ? ` Those not loaded ${loads}.` : ''
+    }`
+  }
+  if (!partial) return null
+  if (sure) return `Showing ${sure}. ${loads ? `The rest ${loads}.` : 'More load as you zoom in or pan.'}`
+  if (window?.atMaxZoom) {
+    return `Showing ${window.loaded.toLocaleString()} of the ${window.total.toLocaleString()} events${matching} in view. The timeline zooms in no further; the CLI and export include every event.`
+  }
+  if (unloadedDrawn && drawnAs === 'marks') {
+    return `Every event in view is shown; ${of} are loaded. ${loads ? `The rest ${loads}.` : 'More load as you zoom out or pan.'}`
+  }
+  return unloadedDrawn
+    ? `Showing ${of}. The rest are counted by the dashed bars, and ${loads ?? 'load as you zoom in or pan'}.`
+    : `Showing ${of}; blank stretches may not be loaded yet. ${loads ? `The rest ${loads}.` : 'More load as you zoom in or pan.'}`
 }
 
 /** A short sample of a trace colour, for the tracing line. */
@@ -127,10 +208,22 @@ export const TimelineLegend = memo(function TimelineLegend({
   hasSharedPressures = false,
   linkTypes = LINK_TYPES.map((l) => l.type),
   tiers = ['firm', 'probable', 'speculative'],
+  totalLinks,
+  drawnAs = 'marks',
+  unloadedDrawn = false,
+  unanswered = null,
+  confidenceFiltered = false,
 }: TimelineLegendProps) {
   const readOnly = useReadOnlyKey()
   const [open, setOpen] = useState(false)
   const keyId = useId()
+  const shown = eventsShown({ coverage, drawnAs, unloadedDrawn, hasLinks, unanswered, certainOnly: confidenceFiltered ? counts.events : null })
+  // The bars count every event; the marks are only what is loaded.
+  const barsHoldAll = drawnAs === 'bars' && unloadedDrawn && !!coverage
+  const eventCounts = barsHoldAll ? [coverage.total, undefined] as const : [confidenceFiltered ? counts.events : coverage?.loaded ?? counts.events, coverage?.total ?? totals?.events] as const
+  const linkCounts = barsHoldAll && !coverage.filtered && totalLinks !== undefined
+    ? [totalLinks, undefined] as const
+    : [counts.links, coverage ? totalLinks : undefined] as const
   const shownLinks = LINK_TYPES.filter(({ type }) => linkTypes.includes(type))
   return (
     <div className="mb-4 text-xs text-ink-muted" data-testid="timeline-legend">
@@ -162,8 +255,8 @@ export const TimelineLegend = memo(function TimelineLegend({
           </p>
         )}
         <p className="font-mono-code sm:ml-auto">
-          {countOf(counts.events, totals?.events, 'event', 'events')} · {countOf(counts.arcs, totals?.arcs, 'arc', 'arcs')}
-          {counts.links > 0 && ` · ${plural(counts.links, 'link', 'links')}`}
+          {countOf(eventCounts[0], eventCounts[1], 'event', 'events')} · {countOf(counts.arcs, totals?.arcs, 'arc', 'arcs')}
+          {counts.links > 0 && ` · ${countOf(linkCounts[0], linkCounts[1], 'link', 'links')}`}
         </p>
       </div>
       {/* Outside the key: with it folded, nobody learnt that the canvas can be edited. */}
@@ -196,6 +289,16 @@ export const TimelineLegend = memo(function TimelineLegend({
           ))}
           {hasLinks && <li>larger = sets more in motion</li>}
         </ul>
+        {drawnAs !== 'marks' && (
+          <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Bars">
+            <li className="inline-flex items-center gap-1.5">
+              <BarsSwatch hollow={drawnAs === 'marks-and-bars'} />
+              {drawnAs === 'bars'
+                ? 'how many events a stretch of time holds; click one, or press Enter on it, to zoom in'
+                : 'how many events of a stretch are not loaded; click one, or press Enter on it, to zoom in'}
+            </li>
+          </ul>
+        )}
         {pressureTypes.length > 0 && (
           <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Pressures on arcs">
             {pressureTypes.map((type) => (
@@ -214,17 +317,9 @@ export const TimelineLegend = memo(function TimelineLegend({
           </ul>
         )}
       </div>
-      {coverage && (coverage.window || coverage.loaded < coverage.total) && (
+      {shown && (
         <p role="status" className="mt-1.5 w-full text-ink-secondary" data-testid="timeline-coverage">
-          {coverage.window
-            ? `The stretch in view holds ${coverage.window.total.toLocaleString()} ${coverage.filtered ? 'events that match the filters' : 'events'}; ${coverage.window.loaded.toLocaleString()} of them are drawn, spread evenly across it. ${
-                coverage.window.atMaxZoom
-                  ? 'The timeline zooms in no further; the CLI and export include every event.'
-                  : 'Zoom in to see more of them.'
-              }`
-            : coverage.filtered
-              ? `${coverage.loaded.toLocaleString()} of the ${coverage.total.toLocaleString()} events that match the filters are loaded, spread across the history. Zoom in or pan, and the matches in view load.`
-              : `${coverage.loaded.toLocaleString()} of the graph’s ${coverage.total.toLocaleString()} events are loaded, spread across its history. Zoom in or pan, and the events of the stretch in view load.`}
+          {shown}
         </p>
       )}
     </div>

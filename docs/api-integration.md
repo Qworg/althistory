@@ -306,6 +306,15 @@ repeated request is the branch as it was made: if the graph has changed since,
 its `branchPoint` is older than the graph's newest version. Send a new key to
 have a branch with those changes.
 
+`GET /api/graphs/:id/divergence` says where a branch departs from the graph it
+was made from, over every event of both: `first` holds the earliest event the
+branch tells otherwise (another description, actor, target or time), as it was
+(`from`, null when the branch added it) and as the branch has it (`to`, null
+when it removed it), or is null when nothing differs. `onlyInBranch` and
+`onlyInParent` are the ids only one of the two has now, and `unreadable` names
+those that differ but cannot be read, as `GET /api/graphs/:id/data` does. The key must be allowed both graphs. A graph
+that is not a branch answers `400`; a deleted parent answers `404`.
+
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
 `500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
 the record, and nothing is made. An export goes through, so that the rest can be
@@ -802,6 +811,18 @@ were. No index serves `q`: it reads every event of the graph the other filters
 leave, so on a very large graph a search costs a pass over its events (in cloud
 mode a seek of the graph's events by time, then a test of each).
 
+To draw a history without reading all of it, ask how it lies in time.
+`GET /api/events/stats/periods?periods=200`, with the same filters, cuts the
+time from the first event that matches to the last into equal periods (1 to
+1,000; 100 when not given) and answers `total`, `first`, `last` and the
+`periods` that hold an event, each with its `start`, its `end` (an event at it
+is in the next period) and its `count`; a period with none is left out.
+`GET /api/events?spread=true&limit=500` answers a sample in place of a page:
+that many of the events that match, taken evenly from all of them, the first
+and the last included, oldest first (all of them when no more match). It takes
+no `offset`, its `total` is still all that match, and its `hasMore` is always
+false. Both read every event that matches.
+
 `GET /api/arcs` applies `level`, `startTime` and `endTime` together in the same way:
 an arc matches a range it overlaps. `GET /api/temporal/overlaps` pages the same
 arcs. `GET /api/temporal/gaps` answers the stretches of a range with no event
@@ -914,7 +935,7 @@ still gets a `requestId`.
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |

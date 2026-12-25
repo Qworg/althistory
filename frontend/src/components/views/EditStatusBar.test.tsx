@@ -7,6 +7,7 @@ import { EditStatusBar } from './EditStatusBar'
 const access = { allowed: true } as EditHistory['undoAccess']
 const history = (over: Partial<EditHistory> = {}): EditHistory => ({
   record: vi.fn(),
+  amend: vi.fn(),
   undo: vi.fn(async () => {}),
   redo: vi.fn(async () => {}),
   clear: vi.fn(),

@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react'
 import { FilterPanel } from './FilterPanel'
 import type { FilterState as PanelFilterState } from './FilterPanel'
 import { SearchInterface } from './SearchInterface'
-import type { SearchSuggestion } from './SearchInterface'
+import type { FoundEvents, SearchSuggestion } from './SearchInterface'
 import { ActiveFilters } from './ActiveFilters'
 import {
   fromPanelFilters,
@@ -11,11 +11,20 @@ import {
 } from './filterUtils'
 import { useEvents, VIEW_EVENT_LIMIT } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
+import { useDebounce } from '@/hooks/useDebounce'
+import { useActiveGraphId } from '@/hooks/useGraphs'
+import { queryKeys } from '@/hooks/useAPI'
+import { unanswered } from '@/hooks/useTimelineEvents'
+import { apiClient } from '@/services/api'
+import { matchesEventFilter } from '@/services/eventFilter'
+import { formatEventDate } from '@/utils/historicalTime'
+import { useQuery } from '@tanstack/react-query'
+import type { Event } from '@/types'
 import { useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
-import { type AxisTime, compareAxisTime, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
+import { type AxisTime, compareInstants, toInstant, compareAxisTime, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
 import { eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import { dateFieldValue } from '@/utils/dateField'
 
@@ -25,6 +34,59 @@ function unique(values: string[]): string[] {
 
 function suggestionId(type: SearchSuggestion['type'], value: string): string {
   return `${type}:${value}`
+}
+
+/** How many of the events a search finds are listed under the field. */
+const LISTED_EVENTS = 10
+
+/**
+ * The events the search finds, oldest first, and how many: among those loaded
+ * when that is the whole graph, else as the server finds them (`q`), so that a
+ * match far from what is loaded is listed too. When it does not answer, those
+ * among the events loaded, which say so. Null until there is an answer.
+ */
+function useFoundEvents(text: string, events: Event[], capped: boolean): FoundEvents | null {
+  const graphId = useActiveGraphId()
+  const calendar = useWorldCalendar()
+  const query = useDebounce(text, 300).trim()
+  const asked = useQuery({
+    queryKey: queryKeys.events.suggestions(graphId, query),
+    queryFn: ({ signal }) =>
+      apiClient.events.getPage({ limit: LISTED_EVENTS, offset: 0, q: query }, { graphId: graphId ?? undefined, signal }),
+    enabled: capped && query !== '',
+  })
+  const { data: page, error, refetch } = asked
+  const why = capped && query !== '' ? unanswered(asked) : null
+  return useMemo(() => {
+    if (query === '') return null
+    let first: Event[]
+    let total: number
+    if (capped && !why) {
+      if (!page) return null
+      first = page.events
+      total = page.total
+    } else {
+      const matching = events.filter((event) => matchesEventFilter(event, { q: query }))
+      total = matching.length
+      first = matching
+        .map((event) => ({ event, at: toInstant(event.timestamp) }))
+        .sort((a, b) => compareInstants(a.at, b.at))
+        .slice(0, LISTED_EVENTS)
+        .map(({ event }) => event)
+    }
+    return {
+      query,
+      total,
+      ...(why ? { notSearched: { why, error, retry: () => void refetch() } } : {}),
+      events: first.map((event) => ({
+        id: suggestionId('event', event.id),
+        text: event.description,
+        type: 'event' as const,
+        description: `${event.actor} → ${event.target}`,
+        date: formatEventDate(event, undefined, calendar),
+      })),
+    }
+  }, [query, capped, page, events, calendar, why, error, refetch])
 }
 
 /**
@@ -107,13 +169,18 @@ export function FilterPanelContainer() {
     [events, capped]
   )
 
+  const found = useFoundEvents(panelFilters.searchQuery, events, capped)
+  // The search stays as it is: the event is one of its matches. It need not be
+  // loaded (a view reads a selected event by its id).
+  const openEvent = useCallback((suggestion: SearchSuggestion) => {
+    const { setSelectedArcs, setSelectedEvents } = useGlobalStore.getState()
+    setSelectedArcs([])
+    setSelectedEvents([suggestion.id.slice(suggestionId('event', '').length)])
+    // Below this width the panel lies over the view.
+    if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1023px)').matches) setFilterPanelOpen?.(false)
+  }, [setFilterPanelOpen])
+
   const suggestions = useMemo((): SearchSuggestion[] => {
-    const eventSuggestions = events.map(event => ({
-      id: suggestionId('event', event.id),
-      text: event.description,
-      type: 'event' as const,
-      description: `${event.actor} -> ${event.target}`
-    }))
     const arcSuggestions = arcs.map(arc => ({
       id: suggestionId('arc', arc.id),
       text: arc.name,
@@ -130,8 +197,8 @@ export function FilterPanelContainer() {
       text: target,
       type: 'target' as const
     }))
-    return [...eventSuggestions, ...arcSuggestions, ...actorSuggestions, ...targetSuggestions]
-  }, [events, arcs, availableActors, availableTargets])
+    return [...arcSuggestions, ...actorSuggestions, ...targetSuggestions]
+  }, [arcs, availableActors, availableTargets])
 
   const handleClose = useCallback(() => setFilterPanelOpen?.(false), [setFilterPanelOpen])
 
@@ -157,6 +224,8 @@ export function FilterPanelContainer() {
             value={panelFilters.searchQuery}
             onChange={(value) => handleFiltersChange({ ...panelFilters, searchQuery: value })}
             suggestions={suggestions}
+            found={found}
+            onEventOpen={openEvent}
             placeholder="Search events, arcs, or actors..."
           />
         }

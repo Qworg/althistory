@@ -405,6 +405,18 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       404: 'The graph or the version does not exist.',
     },
   },
+  'GET /api/graphs/:id/divergence': {
+    summary:
+      'Where a branch departs from the graph it was made from: over every event of both, at the cost of what differs. ' +
+      'The key must be allowed the parent graph too.',
+    response: 'BranchDivergence',
+    auth: 'required',
+    responses: {
+      400: 'The graph is not a branch.',
+      404: 'The graph, or the one it was made from, does not exist or was deleted.',
+      500: 'The newest version of one of the two cannot be read (code `DATA_CORRUPTION`); the message names it.',
+    },
+  },
   'GET /api/graphs/:id/storage': {
     summary: 'What a graph takes on disk: its records, its version history and, in local mode, its live store.',
     response: 'GraphStorage',
@@ -465,10 +477,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [...EVENT_FILTERS, ...LIMIT_OFFSET],
+    query: [
+      ...EVENT_FILTERS,
+      ...LIMIT_OFFSET,
+      {
+        name: 'spread',
+        type: 'boolean',
+        description:
+          '`true` for a sample instead of a page: `limit` of the events that match, taken evenly from all of them, the ' +
+          'first and the last included. Takes no `offset`, and `hasMore` is always false.',
+      },
+    ],
     responses: {
       '400':
-        'A bound that is not ISO 8601, `startTime` not before `endTime`, `q` or a bound given twice, more than 100 names in one list filter, or a bad `limit`/`offset`.',
+        'A bound that is not ISO 8601, `startTime` not before `endTime`, `q` or a bound given twice, more than 100 names in one list filter, a bad `limit`/`offset`, or `spread` with an `offset`.',
     },
   },
   'POST /api/events': {
@@ -521,6 +543,23 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: EVENT_FILTERS,
+  },
+  'GET /api/events/stats/periods': {
+    summary:
+      'How many events each stretch of the history holds, with the filters applied: the time from the first event that ' +
+      'matches to the last, cut into equal periods. Reads every event that matches.',
+    response: 'EventPeriods',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      ...EVENT_FILTERS,
+      {
+        name: 'periods',
+        type: 'integer',
+        description: 'Into how many periods the time is cut (1 to 1000; 100 when not given).',
+      },
+    ],
+    responses: { '400': 'A bad filter, or `periods` that is not a whole number from 1 to 1000.' },
   },
   'GET /api/events/stats/actors': {
     summary:

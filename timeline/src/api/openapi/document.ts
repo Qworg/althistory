@@ -504,6 +504,56 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       pressures: { type: 'array', items: { type: 'object' } },
     },
   },
+  BranchDivergence: {
+    type: 'object',
+    properties: {
+      parentGraphId: { type: 'string' },
+      parentVersion: {
+        type: 'integer',
+        nullable: true,
+        description:
+          'The version of the parent the branch is measured against: its branch point, or the head when that is not ' +
+          'recorded or cannot be read.',
+      },
+      version: { type: 'integer', nullable: true, description: 'The version of the branch.' },
+      first: {
+        type: 'object',
+        nullable: true,
+        description:
+          'The earliest event that happens otherwise (its description, actor, target or time), added or removed; null ' +
+          'when the branch has made no such change. A moved event is dated where the branch has it.',
+        properties: {
+          from: {
+            type: 'object',
+            nullable: true,
+            description: 'The event where the branch began; null for one it added.',
+          },
+          to: {
+            type: 'object',
+            nullable: true,
+            description: 'The event as the branch has it; null for one it removed.',
+          },
+        },
+        required: ['from', 'to'],
+      },
+      onlyInBranch: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'The ids of the events the branch has and the parent, as it is now, does not.',
+      },
+      onlyInParent: { type: 'array', items: { type: 'string' }, description: 'The same, the other way round.' },
+      unreadable: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { type: { type: 'string', enum: ['event'] }, id: { type: 'string' } },
+          required: ['type', 'id'],
+        },
+        description: 'The changed events whose records cannot be read, and which were not compared.',
+      },
+    },
+    required: ['parentGraphId', 'parentVersion', 'version', 'first', 'onlyInBranch', 'onlyInParent', 'unreadable'],
+  },
   MergeRequest: {
     type: 'object',
     properties: {
@@ -1947,6 +1997,40 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       last: { type: 'string', format: 'date-time', description: 'The moment of its last event.' },
     },
     required: ['name', 'events', 'asActor', 'asTarget', 'first', 'last'],
+  },
+  EventPeriods: {
+    type: 'object',
+    description: 'How the events that match lie in time.',
+    properties: {
+      total: { type: 'integer', description: 'The events that match.' },
+      first: {
+        type: 'string',
+        nullable: true,
+        format: 'date-time',
+        description: 'The moment of the first; null when none matches.',
+      },
+      last: { type: 'string', nullable: true, format: 'date-time', description: 'The moment of the last.' },
+      periods: {
+        type: 'array',
+        description:
+          'The periods that hold an event, oldest first; one with none is left out. All are of one length, in whole ' +
+          'milliseconds, laid end to end from `first`.',
+        items: {
+          type: 'object',
+          properties: {
+            start: { type: 'string', format: 'date-time' },
+            end: {
+              type: 'string',
+              format: 'date-time',
+              description: 'Where the period ends; an event at it is in the next.',
+            },
+            count: { type: 'integer' },
+          },
+          required: ['start', 'end', 'count'],
+        },
+      },
+    },
+    required: ['total', 'first', 'last', 'periods'],
   },
   CausalGraphPart: {
     type: 'object',

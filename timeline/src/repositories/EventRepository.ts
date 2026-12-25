@@ -1,5 +1,5 @@
 import { rethrowCancellation } from '@/utils/requestBudget';
-import { compareInstants } from '@althistory/calendar';
+import { type AxisTime, axisOf, compareInstants, instantOfAxisTime } from '@althistory/calendar';
 import { Session, Integer } from 'neo4j-driver';
 import { Event, CreateEventRequest, UpdateEventRequest, TimeRange } from '../models/Event';
 import { readInstantValue, runTemporal } from '../utils/temporal';
@@ -193,6 +193,32 @@ export interface ActorSummary {
   asTarget: number;
   first: Date;
   last: Date;
+}
+
+/** One stretch of a history and how many events it holds: from `start` up to, not including, `end`. */
+export interface EventPeriod {
+  start: Date;
+  end: Date;
+  count: number;
+}
+
+/** How a filter's events lie in time, as {@link EventRepository.periodCounts} counts them. */
+export interface EventPeriods {
+  total: number;
+  first: Date | null;
+  last: Date | null;
+  /** The periods that hold an event, in order; all of one length. */
+  periods: EventPeriod[];
+}
+
+/** A stored event's exact place on the axis (the model refuses an event without a moment). */
+const axisTimeOf = (date: Date): AxisTime => axisOf(date) ?? 0n;
+
+/** The place of each of `count` events taken evenly from `total`, the first and the last among them. */
+export function spreadPositions(total: number, count: number): number[] {
+  if (total <= count) return Array.from({ length: total }, (_, i) => i);
+  if (count === 1) return [0];
+  return Array.from({ length: count }, (_, i) => Math.round((i * (total - 1)) / (count - 1)));
 }
 
 /**
@@ -625,6 +651,128 @@ export class EventRepository {
     } catch (error) {
       rethrowCancellation(error);
       throw new Error(`Failed to count events: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * `count` of the events {@link findMatching} would find, taken evenly from
+   * them (every nth, with the first and the last), oldest first, and how many
+   * there are: a sample that thins every part of the history alike. In Neo4j
+   * the events are ordered by the graph's index and only the sample is sent.
+   */
+  async findSpread(filter: EventFilter, count: number): Promise<{ events: Event[]; total: number }> {
+    if (this.databaseManager instanceof LocalDatabaseManager) {
+      const all = await this.findMatching(filter);
+      return { events: spreadPositions(all.length, count).map((at) => all[at]!), total: all.length };
+    }
+    const total = await this.countMatching(filter);
+    if (total === 0) return { events: [], total };
+    const parameters: Record<string, unknown> = {
+      positions: spreadPositions(total, count).map((at) => Integer.fromNumber(at)),
+    };
+    const query = `
+      ${this.matchingClause(filter, parameters)}
+      WITH e ORDER BY e.timestamp ASC, e.id ASC
+      WITH collect(e) AS matched
+      UNWIND $positions AS position
+      WITH matched[position] AS e WHERE e IS NOT NULL
+      RETURN e
+      ORDER BY e.timestamp ASC, e.id ASC
+    `;
+    const session = this.getSession();
+    try {
+      const result = await runTemporal(session, query, parameters);
+      return { events: result.records.map((record) => this.mapRecordToEvent(record)), total };
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to sample events: ${error}`);
+    } finally {
+      await session.close();
+    }
+  }
+
+  /**
+   * How many of the events `filter` matches each of `parts` equal stretches
+   * holds, from the first of them to the last; a stretch with none is left
+   * out. One read of the events' times, by exact milliseconds, so a history
+   * beyond a Date's range is counted as any other.
+   */
+  async periodCounts(filter: EventFilter, parts: number): Promise<EventPeriods> {
+    const none: EventPeriods = { total: 0, first: null, last: null, periods: [] };
+    const laidOut = (first: Date, last: Date, counts: ReadonlyMap<number, number>, width: AxisTime): EventPeriods => {
+      const from = axisTimeOf(first);
+      const at = (index: number) => instantOfAxisTime(from + width * BigInt(index));
+      const periods = [...counts]
+        .sort(([a], [b]) => a - b)
+        .map(([index, count]) => ({ start: at(index) ?? first, end: at(index + 1) ?? last, count }));
+      return { total: periods.reduce((sum, { count }) => sum + count, 0), first, last, periods };
+    };
+    // Whole milliseconds, and long enough that the last event falls in the last period.
+    const widthOf = (first: Date, last: Date): AxisTime =>
+      (axisTimeOf(last) - axisTimeOf(first)) / BigInt(Math.max(1, parts)) + 1n;
+
+    if (this.databaseManager instanceof LocalDatabaseManager) {
+      const events = await this.findMatching(filter);
+      if (events.length === 0) return none;
+      const first = events[0]!.timestamp;
+      const last = events[events.length - 1]!.timestamp;
+      const width = widthOf(first, last);
+      const from = axisTimeOf(first);
+      const counts = new Map<number, number>();
+      for (const event of events) {
+        const index = Number((axisTimeOf(event.timestamp) - from) / width);
+        counts.set(index, (counts.get(index) ?? 0) + 1);
+      }
+      return laidOut(first, last, counts, width);
+    }
+
+    const parameters: Record<string, unknown> = {};
+    const matching = this.matchingClause(filter, parameters);
+    const session = this.getSession();
+    try {
+      const ends = await runTemporal(
+        session,
+        `${matching}
+      RETURN min(e.timestamp) AS first, max(e.timestamp) AS last`,
+        parameters
+      );
+      const firstValue = readFirstField(ends, 'first');
+      if (firstValue === undefined || firstValue === null) return none;
+      const first = readDate(firstValue, 'first');
+      const last = readDate(readFirstField(ends, 'last'), 'last');
+      const width = widthOf(first, last);
+      // A 64-bit difference of times on either side of the axis would
+      // overflow, so a span that long is measured in floats: near enough for
+      // a period of millennia.
+      const exact = axisTimeOf(last) - axisTimeOf(first) < 2n ** 62n;
+      const result = await runTemporal(
+        session,
+        `${matching}
+      WITH ${
+        exact
+          ? '(e.timestamp.epochMillis - $first) / $width'
+          : 'toInteger((toFloat(e.timestamp.epochMillis) - toFloat($first)) / toFloat($width))'
+      } AS period
+      RETURN period, count(*) AS events
+      ORDER BY period`,
+        {
+          ...parameters,
+          first: Integer.fromString(axisTimeOf(first).toString()),
+          width: Integer.fromString(width.toString()),
+        }
+      );
+      const counts = new Map<number, number>();
+      for (const record of result.records) {
+        // An event written between the two reads may lie outside them: it counts at the nearer end.
+        const period = Math.min(Math.max(readNumber(readField(record, 'period'), 'period'), 0), parts - 1);
+        counts.set(period, (counts.get(period) ?? 0) + readNumber(readField(record, 'events'), 'events'));
+      }
+      return laidOut(first, last, counts, width);
+    } catch (error) {
+      rethrowCancellation(error);
+      throw new Error(`Failed to count events by period: ${error}`);
     } finally {
       await session.close();
     }

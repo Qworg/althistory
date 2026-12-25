@@ -1,8 +1,9 @@
 import { reportApiError } from '@/services/rateLimitNotice'
-import { type DatePrecision, compareInstants, toInstant } from '@althistory/calendar'
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
+import { type DatePrecision, compareInstants, datePrecisionOf, toInstant } from '@althistory/calendar'
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from 'react'
+import { onlineManager } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
-import { Timeline } from '@/components/timeline/Timeline'
+import { Timeline, type TimelineDrawnAs } from '@/components/timeline/Timeline'
 import { PressureExploration } from '@/components/timeline/PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
 import { isKept } from '@/utils/pressureVisualization'
@@ -19,6 +20,9 @@ import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import { useWithQueuedEdits } from '@/hooks/useWithQueuedEdits'
 import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
+import { toMetadataPatch } from '@/offline/metadataPatch'
+import { endMoveRuns, moveInRun, RUN_GAP_MS } from '@/hooks/moveRuns'
+import type { EditHistoryEntry } from '@/hooks/useEditHistory'
 import {
   useUpdateEvent,
   useDeleteArc,
@@ -72,6 +76,7 @@ import { useBaselineGhost } from '@/hooks/useBaselineGhost'
 import { unreadableStartNote } from '@/hooks/branchStart'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
+import { NotSearched } from '../ui/NotSearched'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
 import { computeRipple, RIPPLE_DEPTH, type TimelineLink } from '@/components/timeline/timelineLinks'
 import {
@@ -186,6 +191,12 @@ export function TimelineView() {
     [fetchedArcs, activeFilters]
   )
   const filtersActive = hasActiveFilters(activeFilters)
+  // The server's counts of what is not loaded are of the filters it knows, once
+  // it has answered for them; the confidence filter is only the view's.
+  const countsApply = !searchingServer && activeFilters.confidenceThreshold === 0
+  const [drawnAs, setDrawnAs] = useState<TimelineDrawnAs>('marks')
+  // By the queries' own account of it: offline they wait, and nothing loads.
+  const online = useSyncExternalStore((changed) => onlineManager.subscribe(changed), () => onlineManager.isOnline())
   // The filters the events drawn answer for: the canvas moves to the matches
   // when it changes, so it waits for the server's where they are its to find.
   // (The date bounds are in the server's part: a deep one is no plain Date.)
@@ -205,7 +216,9 @@ export function TimelineView() {
     ])
     return extent ? { start: extent[0], end: extent[1] } : null
   }, [events, arcs])
-  useEffect(() => {
+  // Before the canvas says what is in view (an effect of its own, which runs
+  // first): it would be asked for as a window with no span to keep to.
+  useLayoutEffect(() => {
     drawnSpanRef.current = drawnSpan
   }, [drawnSpan])
   const { onVisibleRangeChange } = timelineEvents
@@ -299,13 +312,20 @@ export function TimelineView() {
   // Timeline's `ghost`), and the point of divergence is named under the title.
   // The divergence is measured over the unfiltered events (see the hook); the
   // ghost's marks follow the same filters as the branch's own.
-  const baselineGhost = useBaselineGhost(fetchedEvents)
+  const baselineGhost = useBaselineGhost(fetchedEvents, {
+    largerThanPage: timelineEvents.largerThanPage,
+    filter: timelineEvents.filteredByServer ? serverFilter : null,
+  })
   const ghost = useMemo(
     () =>
       baselineGhost.ghost
-        ? { ...baselineGhost.ghost, events: filterEvents(baselineGhost.ghost.events, activeFilters) }
+        ? {
+            ...baselineGhost.ghost,
+            events: filterEvents(baselineGhost.ghost.events, activeFilters),
+            counts: countsApply ? baselineGhost.ghost.counts : null,
+          }
         : undefined,
-    [baselineGhost.ghost, activeFilters]
+    [baselineGhost.ghost, activeFilters, countsApply]
   )
   const [showBranchComparison, setShowBranchComparison] = useState(false)
   // Whether the filter panel is open: with it open, the empty selection rail
@@ -316,7 +336,7 @@ export function TimelineView() {
   // Where this history's own branches split off it: marked on the canvas and
   // listed (with a way in) under it. Measured over the unfiltered events, like
   // the ghost's divergence, so a filter cannot move a split.
-  const branchDivergences = useBranchDivergences(fetchedEvents)
+  const branchDivergences = useBranchDivergences(fetchedEvents, timelineEvents.largerThanPage)
   const branchMarks = useMemo(
     () =>
       branchDivergences.flatMap(({ branch, label, date }) => (date ? [{ id: branch.id, label, date }] : [])),
@@ -405,7 +425,7 @@ export function TimelineView() {
   // The graph's history of changes: undo/redo, shared by every view of it. A
   // different graph has different entities, so switching graphs discards it.
   const editHistory = useGraphEditHistory()
-  const { record: recordEdit, recorded } = editHistory
+  const { record: recordEdit, amend: amendEdit, recorded } = editHistory
 
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
@@ -420,10 +440,11 @@ export function TimelineView() {
   // empty band; the canvas grows itself when arcs are expanded.
   // The causal links as the canvas draws them: between events of this graph
   // that the filters left on screen.
+  const graphLinks = useMemo(() => relationships.filter((r) => !r.isCrossGraph), [relationships])
   const timelineLinks = useMemo<TimelineLink[]>(() => {
     const visible = new Set(events.map((e) => e.id))
-    return relationships
-      .filter((r) => !r.isCrossGraph && visible.has(r.cause_event_id) && visible.has(r.effect_event_id))
+    return graphLinks
+      .filter((r) => visible.has(r.cause_event_id) && visible.has(r.effect_event_id))
       .map((r) => ({
         id: r.id,
         causeId: r.cause_event_id,
@@ -431,7 +452,7 @@ export function TimelineView() {
         type: r.relationship_type,
         weight: r.weight,
       }))
-  }, [relationships, events])
+  }, [graphLinks, events])
 
   // The link types and confidence tiers the canvas draws: the key lists only
   // what is there.
@@ -740,23 +761,15 @@ export function TimelineView() {
     })
   }, [updateEventMutation, inGraph])
 
-  /** Validate and persist an event moved by hand; resolves to what the write came to, null when there was none. */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<{ outcome: unknown } | null> => {
-    const reason = eventMoveViolation(event, newTimestamp)
-    if (reason) {
-      addError({
-        type: 'validation',
-        message: `Cannot move "${event.description}" ${reason}. The event was left unchanged.`,
-      })
-      return null
-    }
-    try {
-      return { outcome: await writeEventTime(event, newTimestamp, period) }
-    } catch (error) {
-      reportApiError(`Failed to move "${event.description}"`, error)
-      return null
-    }
-  }, [eventMoveViolation, writeEventTime, addError])
+  /** Says why a move was refused: once for a key held against what stops it. */
+  const refusedMoveRef = useRef<{ id: string; at: number } | null>(null)
+  const refuseMove = useCallback((id: string, message: string) => {
+    const at = Date.now()
+    const said = refusedMoveRef.current
+    refusedMoveRef.current = { id, at }
+    if (said?.id === id && at - said.at <= RUN_GAP_MS) return
+    addError({ type: 'validation', message })
+  }, [addError])
 
   const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }) => {
     return updateArcMutation.mutateAsync({
@@ -765,24 +778,6 @@ export function TimelineView() {
       data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
     })
   }, [updateArcMutation, inGraph])
-
-  /** Validate and persist an arc's new bounds; resolves as {@link moveEvent} does. */
-  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<{ outcome: unknown } | null> => {
-    const violation = arcResizeViolation(arc, newBounds)
-    if (violation) {
-      addError({
-        type: 'validation',
-        message: `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`,
-      })
-      return null
-    }
-    try {
-      return { outcome: await writeArcBounds(arc, newBounds) }
-    } catch (error) {
-      reportApiError(`Failed to resize "${arc.name}"`, error)
-      return null
-    }
-  }, [arcResizeViolation, writeArcBounds, addError])
 
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
   const deleteEventUndoably = useUndoableEventDelete(recordEdit, recorded.queued)
@@ -827,55 +822,121 @@ export function TimelineView() {
   const moving = useKeptRef('timeline.moving', activeGraphId, writers)
   moving.current = writers
 
+  // The server's copies, to see a change someone else makes during a run of moves.
+  const servedEventsRef = useRef(servedEvents)
+  servedEventsRef.current = servedEvents
+  const servedArcsRef = useRef(servedArcs)
+  servedArcsRef.current = servedArcs
+  // Another graph or view: what is left of a run of moves is saved now.
+  useEffect(() => () => void endMoveRuns(activeGraphId), [activeGraphId])
+
+  /** Puts what a run of moves has saved in the history: in the place of what it had saved before, and nowhere if it ended where it began. */
+  const recordRun = useCallback((entry: EditHistoryEntry | null, previous: unknown): EditHistoryEntry | undefined => {
+    if (previous) amendEdit(previous as EditHistoryEntry, entry)
+    else if (entry) recordEdit(entry)
+    return entry ?? undefined
+  }, [amendEdit, recordEdit])
+
   const handleEventDrag = useCallback(async (event: Event, newTimestamp: Date, precision: DatePrecision = 'day') => {
-    const from = event.timestamp
-    const fromPeriod: DatePeriod = { datePrecision: event.metadata?.datePrecision, dateCalendar: event.metadata?.dateCalendar }
-    const to = newTimestamp.toISOString()
+    const reason = eventMoveViolation(event, newTimestamp)
+    if (reason) {
+      refuseMove(event.id, `Cannot move "${event.description}" ${reason}. The event was left unchanged.`)
+      return
+    }
     // In a world, a month or a year is one of the calendar the axis is in.
     const calendar = getActiveCalendar()
-    const toPeriod: DatePeriod | undefined =
-      precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
-    const moved = await moveEvent(event, newTimestamp, toPeriod)
-    if (!moved) return
-    const by: MovedBy<Event, EventMoment> = {
-      ...moved,
-      copy: () => moving.current.events.current.find((e) => e.id === event.id),
-      write: (current, moment) => moving.current.event(current, moment),
+    const from: EventMoment = { timestamp: event.timestamp, datePrecision: event.metadata?.datePrecision, dateCalendar: event.metadata?.dateCalendar }
+    const to: EventMoment = {
+      timestamp: newTimestamp.toISOString(),
+      ...(precision === 'day' ? {} : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }),
     }
-    recordEdit(
-      eventMoved(
-        { graphId: activeGraphId },
-        event,
-        { timestamp: from, ...fromPeriod },
-        { timestamp: to, ...toPeriod },
-        // Written when shown, in the calendar shown then (a world's viewer may switch).
-        () => `moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`,
-        by
-      )
+    const entityKey = `event:${event.id}`
+    const patchTo = (moment: EventMoment) => toMetadataPatch({ datePrecision: moment.datePrecision, dateCalendar: moment.dateCalendar })
+    const isDated = (moment: EventMoment) => moment.datePrecision !== undefined || moment.dateCalendar !== undefined
+    await moveInRun<EventMoment>(
+      {
+        graphId: activeGraphId,
+        entityKey,
+        same: (a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)) === 0 && a.datePrecision === b.datePrecision,
+        laid: (moment) => ({ body: { timestamp: moment.timestamp }, metadataPatch: patchTo(moment) }),
+        // From what the run has saved, not from what is drawn: a write before this one may have failed.
+        send: (saved, moment) =>
+          writeEventTime(
+            { ...event, metadata: { ...event.metadata, datePrecision: saved.datePrecision, dateCalendar: saved.dateCalendar } },
+            toInstant(moment.timestamp),
+            moment as DatePeriod
+          ),
+        request: (saved, moment) => ({
+          method: 'PUT',
+          url: `/events/${event.id}`,
+          body: { timestamp: moment.timestamp },
+          ...(isDated(saved) || isDated(moment) ? { metadataPatch: patchTo(moment) } : {}),
+          entityKey,
+          graphId: activeGraphId,
+          label: event.description,
+        }),
+        read: () => {
+          const held = servedEventsRef.current.find((e) => e.id === event.id)
+          return held && { timestamp: held.timestamp, datePrecision: held.metadata?.datePrecision, dateCalendar: held.metadata?.dateCalendar }
+        },
+        saved: (part, previous) => {
+          const by: MovedBy<Event, EventMoment> = {
+            outcome: part.outcome,
+            copy: () => moving.current.events.current.find((e) => e.id === event.id),
+            write: (current, moment) => moving.current.event(current, moment),
+          }
+          // Written when shown, in the calendar shown then (a world's viewer may switch).
+          const description = () => `moved "${event.description}" to ${formatHistoricalDateAt(part.to.timestamp, datePrecisionOf({ datePrecision: part.to.datePrecision }))}`
+          const back = compareInstants(toInstant(part.from.timestamp), toInstant(part.to.timestamp)) === 0 && part.from.datePrecision === part.to.datePrecision
+          return recordRun(back ? null : eventMoved({ graphId: activeGraphId }, event, part.from, part.to, description, by), previous)
+        },
+        failed: (error) => reportApiError(`Failed to move "${event.description}"`, error),
+      },
+      from,
+      to
     )
-  }, [moveEvent, recordEdit, moving, activeGraphId])
+  }, [eventMoveViolation, refuseMove, writeEventTime, recordRun, moving, activeGraphId])
 
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
-    const from = { start_time: arc.start_time, end_time: arc.end_time }
-    const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
-    const resized = await resizeArc(arc, newBounds)
-    if (!resized) return
-    const by: MovedBy<Arc, ArcBounds> = {
-      ...resized,
-      copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
-      write: (current, bounds) => moving.current.arc(current, bounds),
+    const violation = arcResizeViolation(arc, newBounds)
+    if (violation) {
+      refuseMove(arc.id, `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
+      return
     }
-    recordEdit(
-      arcMoved(
-        { graphId: activeGraphId },
-        arc,
-        from,
-        to,
-        () => `${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`,
-        by
-      )
+    const boundsOf = (bounds: ArcBounds) => ({ start: toInstant(bounds.start_time), end: toInstant(bounds.end_time) })
+    const same = (a: ArcBounds, b: ArcBounds) => {
+      const [one, other] = [boundsOf(a), boundsOf(b)]
+      return compareInstants(one.start, other.start) === 0 && compareInstants(one.end, other.end) === 0
+    }
+    const entityKey = `arc:${arc.id}`
+    await moveInRun<ArcBounds>(
+      {
+        graphId: activeGraphId,
+        entityKey,
+        same,
+        laid: (bounds) => ({ body: bounds }),
+        send: (_saved, bounds) => writeArcBounds(arc, boundsOf(bounds)),
+        request: (_saved, bounds) => ({ method: 'PUT', url: `/arcs/${arc.id}`, body: bounds, entityKey, graphId: activeGraphId, label: arc.name }),
+        read: () => {
+          const held = servedArcsRef.current.find((a) => a.id === arc.id)
+          return held && { start_time: held.start_time, end_time: held.end_time }
+        },
+        saved: (part, previous) => {
+          const by: MovedBy<Arc, ArcBounds> = {
+            outcome: part.outcome,
+            copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+            write: (current, bounds) => moving.current.arc(current, bounds),
+          }
+          const verb = movesWhole({ ...arc, ...part.from }, boundsOf(part.to)) ? 'moved' : 'resized'
+          const description = () => `${verb} "${arc.name}" to ${formatHistoricalTimestamp(part.to.start_time)} – ${formatHistoricalEnd(part.to.end_time)}`
+          return recordRun(same(part.from, part.to) ? null : arcMoved({ graphId: activeGraphId }, arc, part.from, part.to, description, by), previous)
+        },
+        failed: (error) => reportApiError(`Failed to resize "${arc.name}"`, error),
+      },
+      { start_time: arc.start_time, end_time: arc.end_time },
+      { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
     )
-  }, [resizeArc, recordEdit, moving, activeGraphId])
+  }, [arcResizeViolation, refuseMove, writeArcBounds, recordRun, moving, activeGraphId])
 
   // Context menu handlers
   const handleEventContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
@@ -1204,6 +1265,17 @@ export function TimelineView() {
   const deletedParent = baselineGhost.branch?.deletedParent
   const hasInspector = Boolean((inspectedEvent && inspector) || inspectedArc)
   // The sheet covers the status line under the canvas, and its Undo: it shows them then.
+  // What is drawn is only what is loaded, and the server did not say more.
+  const notSearched = timelineEvents.overviewUnanswered && (
+    <NotSearched
+      why={timelineEvents.overviewUnanswered}
+      searched={timelineEvents.filteredByServer}
+      noMatches={events.length === 0}
+      error={timelineEvents.overviewError}
+      onRetry={() => void timelineEvents.retryOverview()}
+      className="rounded-md border border-line bg-subtle px-3 py-2"
+    />
+  )
   const statusInSheet = hasInspector && inspectorIsSheet
   // With the filter panel open as well, an empty rail squeezed the canvas to a
   // third of the window: then the rail appears only for a selection.
@@ -1261,7 +1333,7 @@ export function TimelineView() {
                       </span>
                     </>
                   ) : (
-                    'no changes from it yet'
+                    { known: 'no changes from it yet', loading: 'comparing the two…', failed: 'where it departs could not be read' }[baselineGhost.divergenceState]
                   )}
                 </span>
                 <button
@@ -1288,11 +1360,14 @@ export function TimelineView() {
             <div className="mx-auto max-w-prose py-12 text-center" role="status" aria-busy="true" data-testid="timeline-searching">
               <p className="text-sm text-ink-secondary">Searching the whole graph for events that match the filters…</p>
             </div>
+          ) : notSearched ? (
+            <div className="mx-auto max-w-prose py-12">{notSearched}</div>
           ) : (
             <EmptyGraphState kind="filtered" onClearFilters={clearFilters} />
           )
         ) : (
         <>
+        {notSearched && !searchingServer && <div className="mb-3">{notSearched}</div>}
         <div className="mb-2">
           <Timeline
             events={events}
@@ -1324,6 +1399,9 @@ export function TimelineView() {
             onEventContextMenu={handleEventContextMenu}
             onArcContextMenu={handleArcContextMenu}
             links={timelineLinks}
+            periods={countsApply ? timelineEvents.periods : null}
+            searched={activeFilters.searchQuery.trim() !== ''}
+            onDrawnAsChange={setDrawnAs}
           />
         </div>
 
@@ -1337,6 +1415,11 @@ export function TimelineView() {
           isTracing={Boolean(selectedEvent)}
           undoKey={editKeys.undo}
           coverage={timelineEvents.coverage}
+          totalLinks={graphLinks.length}
+          drawnAs={drawnAs}
+          unloadedDrawn={countsApply && timelineEvents.periods !== null}
+          unanswered={online ? timelineEvents.windowUnanswered : 'offline'}
+          confidenceFiltered={activeFilters.confidenceThreshold > 0}
           pressureTypes={legendPressureTypes}
           hasSuggestedPressures={visualConfig.showIndicators && visiblePressures.some((pressure) => !isKept(pressure))}
           hasSharedPressures={pressuresShareAnArc}
@@ -1347,14 +1430,16 @@ export function TimelineView() {
           <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
             <span className="text-ink-muted">Branches from this history</span>
             <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Branches from this history">
-              {branchDivergences.map(({ branch, label, point, unreadableAtStart }) => (
+              {branchDivergences.map(({ branch, label, point, unreadableAtStart, state }) => (
                 <li key={branch.id} className="inline-flex flex-wrap items-center gap-1.5">
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
                     <path d="M6 1.5 L10.5 6 L6 10.5 L1.5 6 Z" fill="var(--surface-card)" stroke="var(--accent-divergence)" strokeWidth="1.75" />
                   </svg>
                   <span className="font-medium text-ink">{label}</span>
                   <span className="font-mono-code text-ink-muted">
-                    {point ? `diverges ${formatDivergenceDate(point)}` : 'not diverged yet'}
+                    {point
+                      ? `diverges ${formatDivergenceDate(point)}`
+                      : { known: 'not diverged yet', loading: 'comparing…', failed: 'could not be compared' }[state]}
                   </span>
                   <button
                     type="button"
