@@ -138,6 +138,22 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
     await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
   })
 
+  it('offers it in the sheet on a phone, where the sheet covers the notice', async () => {
+    const real = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: query.includes('max-width: 1023'), media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      renderView()
+      await waitFor(() => expect(drawn()).toContain('ev3001'))
+      fireEvent.click(screen.getByTestId('node-ev3001'))
+      const button = screen.getByRole('button', { name: 'Show its neighbourhood' })
+      expect(screen.getByTestId('causal-part-notice').parentElement).not.toContainElement(button)
+      fireEvent.click(button)
+      await waitFor(() => expect(drawn()).toContain('ev4200'))
+    } finally {
+      window.matchMedia = real
+    }
+  })
+
   // #181: the events of the neighbourhood kept the places and the zoom they
   // had among the overview's two hundred: a column of dots in one corner.
   it('draws a neighbourhood on a canvas of its own, and keeps the overview’s arrangement for the way back', async () => {

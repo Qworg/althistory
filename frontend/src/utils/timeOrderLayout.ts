@@ -49,8 +49,8 @@ export interface TimeOrderOptions {
   rowPitch?: number
 }
 
-/** The most room a stretch without events takes, in usual gaps (the mean of all but the widest tenth). */
-const GAP_CAP = 10
+/** The most room a stretch without events takes, in usual gaps (the median of those between two dates). */
+const GAP_CAP = 5
 /** Fewer events than this have the room to be drawn to scale. */
 const CAPPED_FROM = 12
 
@@ -58,8 +58,8 @@ const CAPPED_FROM = 12
 function alongSpan(times: readonly AxisTime[]): Map<AxisTime, number> {
   // The distances between neighbours are exact; only their ratios are doubles.
   const gaps = times.slice(1).map((time, i) => Number(time - times[i]!))
-  const usual = [...gaps].sort((a, b) => a - b).slice(0, Math.max(1, Math.floor(gaps.length * 0.9)))
-  const usualGap = usual.reduce((sum, gap) => sum + gap, 0) / usual.length
+  const usual = gaps.filter((gap) => gap > 0).sort((a, b) => a - b)
+  const usualGap = usual[Math.floor(usual.length / 2)] ?? 0
   const cap = times.length >= CAPPED_FROM && usualGap > 0 ? GAP_CAP * usualGap : Infinity
   const total = gaps.reduce((sum, gap) => sum + Math.min(gap, cap), 0)
   const along = new Map<AxisTime, number>(times.length > 0 ? [[times[0]!, total === 0 ? 0.5 : 0]] : [])

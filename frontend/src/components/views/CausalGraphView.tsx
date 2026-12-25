@@ -290,6 +290,16 @@ export function CausalGraphView() {
     !!part && !filteredByServer && !!selectedEventId && !anchors.includes(selectedEventId) &&
     (anchors.length === 0 || (part.linksOut[selectedEventId] ?? 0) > 0)
 
+  const furtherButton = selectedReachesFurther && selectedEventId && (
+    <button
+      type="button"
+      onClick={() => showNeighbourhood(selectedEventId)}
+      className="rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected max-lg:min-h-11"
+    >
+      {anchors.length === 0 ? 'Show its neighbourhood' : 'Expand around it'}
+    </button>
+  )
+
   // The selected link as the graph holds it now, by its id: a copy kept from
   // the click went stale once the link was edited, and editing it again from
   // the bar sent the old values back. None once deleted or filtered out (as
@@ -555,15 +565,7 @@ export function CausalGraphView() {
               {partQuery.isPlaceholderData && ' Loading more…'}
             </p>
             <span className="flex gap-1">
-              {selectedReachesFurther && selectedEventId && (
-                <button
-                  type="button"
-                  onClick={() => showNeighbourhood(selectedEventId)}
-                  className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-                >
-                  {anchors.length === 0 ? 'Show its neighbourhood' : 'Expand around it'}
-                </button>
-              )}
+              {!inspectorIsSheet && furtherButton}
               {anchors.length > 0 && !filteredByServer && (
                 <button
                   type="button"
@@ -678,6 +680,8 @@ export function CausalGraphView() {
         {selectedEventNow && (
           <div className="bg-card border border-line rounded-lg shadow-sm p-4 xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl">
             {statusInSheet && <EditStatusBar history={editHistory} className="mb-3" />}
+            {/* The sheet covers the notice that offers it, too. */}
+            {inspectorIsSheet && furtherButton && <div className="mb-3">{furtherButton}</div>}
             <CausalEventInspector
               event={selectedEventNow}
               events={filteredEvents}

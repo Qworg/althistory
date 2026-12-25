@@ -43,7 +43,7 @@ describe('timeOrderPositions', () => {
     // Still in order, and still further than any two neighbours.
     const inOrder = [...near, ...far].sort((a, b) => a.time - b.time).map(({ id }) => p.get(id)!.x)
     inOrder.slice(1).forEach((x, i) => expect(x).toBeGreaterThan(inOrder[i]!))
-    expect(p.get('f1')!.x - Math.max(...xs)).toBeGreaterThan(5 * (xs[1]! - xs[0]!))
+    expect(p.get('f1')!.x - Math.max(...xs)).toBeGreaterThan(4 * (xs[1]! - xs[0]!))
   })
 
   it('leaves the distances of evenly spread events as they are', () => {
