@@ -12,7 +12,7 @@
 import { useMemo, type MouseEvent } from 'react'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
-import { DEMO_MODE, NOT_IN_DEMO } from '@/demo/flag'
+import { DEMO_MODE, NOT_IN_DEMO, VERSION_NOT_IN_DEMO } from '@/demo/flag'
 import { keyHolds, lacksText, LIMITED_TO_GRAPHS } from '@/services/keyRefusals'
 import type { ApiKey, Permission } from '@/types'
 
@@ -75,6 +75,11 @@ export function useNewGraphAccess(): KeyAccess {
 export function useEmptyGraphAccess(): KeyAccess {
   const access = useNewGraphAccess()
   return DEMO_MODE ? NOT_IN_DEMO : access
+}
+
+/** `access`, for something that reads a graph as it stood at a version: the demo holds only the newest. */
+export function versionAccess(isCurrent: boolean, access: KeyAccess = ALLOWED): KeyAccess {
+  return DEMO_MODE && !isCurrent ? VERSION_NOT_IN_DEMO : access
 }
 
 /** {@link newGraphAccess} for this browser's key, importing a file as a new graph. */

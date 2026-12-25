@@ -10,7 +10,7 @@
  * "Current version v52" over a list whose newest entry was version 48.
  */
 
-import { gated, useKeyAccess, useNewGraphAccess } from '@/hooks/useKeyAccess'
+import { gated, useKeyAccess, useNewGraphAccess, versionAccess } from '@/hooks/useKeyAccess'
 import { nothingChanged, refusalMessage } from '@/services/keyRefusals'
 import { useState, useCallback, useEffect, useMemo, useRef, memo, useId, type FormEvent } from 'react'
 import {
@@ -602,6 +602,7 @@ const VersionItem = memo(function VersionItem({
           e.stopPropagation()
           onViewClick()
         }}
+        {...gated(versionAccess(isCurrent))}
         className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
       >
         View
@@ -613,7 +614,7 @@ const VersionItem = memo(function VersionItem({
           e.stopPropagation()
           onBranchClick()
         }}
-        {...gated(making)}
+        {...gated(versionAccess(isCurrent, making))}
         className="inline-flex items-center rounded-md border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
       >
         Branch…

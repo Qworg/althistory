@@ -1,11 +1,16 @@
+import { useId, useState } from 'react'
 import { DEMO_STATE_KEY, REPO_URL } from './flag'
 
 /**
  * The strip above the app in the GitHub Pages demo: what to try first, how
  * long an edit lasts, and how to start over or get the real thing. In normal flow
- * above the sticky header, so it scrolls away and never covers the app.
+ * above the sticky header, so it scrolls away and never covers the app. On a
+ * narrow screen what it cannot do is folded away, or it would push the
+ * timeline's axis below the fold.
  */
 export function DemoBanner() {
+  const [limitsOpen, setLimitsOpen] = useState(false)
+  const limitsId = useId()
   // Back to a fresh visit, as the landing page's link opens it: on the branch.
   const startOver = () => {
     try {
@@ -27,8 +32,11 @@ export function DemoBanner() {
         <span className="font-semibold text-ink">Demo.</span> Select an event to trace what it caused, open{' '}
         <span className="font-medium text-ink">Compare branches</span>, or fork the history yourself with{' '}
         <span className="font-medium text-ink">Branch or copy</span> in the Graph menu.
-        It all runs in your browser and lasts until you close the tab. Only in your own copy: bringing in history, new
-        graphs, copies, exporting, merging, simulating and restoring versions.
+        <span id={limitsId} className={limitsOpen ? undefined : 'hidden lg:inline'}>
+          {' '}
+          It all runs in your browser and lasts until you close the tab. Only in your own copy: bringing in history, new
+          graphs, copies, exporting, merging, simulating and restoring versions.
+        </span>
       </p>
       <div className="flex items-center gap-3">
         <button
@@ -44,6 +52,15 @@ export function DemoBanner() {
         >
           Run it yourself
         </a>
+        <button
+          type="button"
+          aria-expanded={limitsOpen}
+          aria-controls={limitsId}
+          onClick={() => setLimitsOpen((open) => !open)}
+          className="py-1 font-medium text-baseline underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected lg:hidden"
+        >
+          What it can’t do
+        </button>
       </div>
     </div>
   )

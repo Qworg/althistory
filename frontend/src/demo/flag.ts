@@ -18,6 +18,12 @@ export const NOT_IN_DEMO = {
   reason: `${NOT_IN_DEMO_TITLE}: it needs the althistory server.`,
 } as const
 
+/** The same for an older version of a graph: the demo has each graph's contents at its newest version alone. */
+export const VERSION_NOT_IN_DEMO = {
+  allowed: false,
+  reason: `${NOT_IN_DEMO_TITLE}: it holds only the newest version of a graph.`,
+} as const
+
 /** Where the demo sends people who want the real thing. */
 export const REPO_URL = 'https://github.com/Qworg/althistory'
 

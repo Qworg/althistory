@@ -15,10 +15,11 @@ vi.mock('@/demo/flag', async (importOriginal) => ({
 // First, as main.tsx does: the API client takes the adapter when it is made.
 import './install'
 import { DemoBanner } from './DemoBanner'
-import { DEMO_UNSUPPORTED, NOT_IN_DEMO_TITLE } from './flag'
+import { DEMO_UNSUPPORTED, NOT_IN_DEMO_TITLE, VERSION_NOT_IN_DEMO } from './flag'
 import recording from './recording.json'
 import { GraphManagerModal } from '@/components/graphs/GraphManagerModal'
 import { VersionHistoryPanel } from '@/components/graphs/VersionHistoryPanel'
+import { VersionViewDialog } from '@/components/graphs/VersionViewDialog'
 import { IngestionWizard } from '@/components/ingestion/IngestionWizard'
 import { UserProfileMenu } from '@/components/layout/UserProfileMenu'
 import { GraphCopyModal } from '@/components/modals/GraphCopyModal'
@@ -84,12 +85,47 @@ describe('what the demo cannot do', () => {
     expect(screen.getByRole('button', { name: /Branch this graph/ })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('is held back in the version history, where branching from a version still works', async () => {
+  it('is held back in the version history, on every version but the newest', async () => {
     renderWithProviders(<VersionHistoryPanel hideHeader maxVersions={100} />)
     fireEvent.click(await screen.findByRole('button', { name: /^Show \d+ earlier edit/ }))
-    const restore = await screen.findAllByRole('button', { name: /^Restore version/ })
-    restore.forEach(heldBack)
-    for (const branch of screen.getAllByRole('button', { name: /^Branch/ })) expect(branch).not.toHaveAttribute('aria-disabled')
+    const [newest, ...older] = await screen.findAllByRole('button', { name: /^View version/ })
+    const branches = screen.getAllByRole('button', { name: /^Branch from version/ })
+    expect(older.length).toBeGreaterThan(40)
+    expect(branches).toHaveLength(older.length + 1)
+    for (const button of [...older, ...branches.slice(1), ...screen.getAllByRole('button', { name: /^Restore version/ })]) {
+      heldBack(button)
+      fireEvent.click(button)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    }
+    expect(useGlobalStore.getState().errors.map((notice) => notice.message)).toContain(VERSION_NOT_IN_DEMO.reason)
+
+    // The newest is held: it can be looked at, and branched from in both places.
+    fireEvent.click(newest!)
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByText(/^19 events, /)).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: /^Branch from version/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Create branch' }))
+    expect(await screen.findByText(/is unchanged\.$/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Stay on/ }))
+    fireEvent.click(branches[0]!)
+    fireEvent.click(await screen.findByRole('button', { name: 'Create branch' }))
+    expect(await screen.findByText(/is unchanged\.$/)).toBeInTheDocument()
+  })
+
+  it('is held back in the dialog of an older version', async () => {
+    renderWithProviders(
+      <VersionViewDialog
+        graphId={GRAPH}
+        graphName="The Engine Age"
+        version={3}
+        headVersion={46}
+        onClose={vi.fn()}
+        onRestore={vi.fn()}
+        onBranch={vi.fn()}
+      />
+    )
+    heldBack(await screen.findByRole('button', { name: /^Branch from version 3/ }))
+    heldBack(screen.getByRole('button', { name: /^Restore version 3/ }))
   })
 
   it('leaves only the branch to choose among the copies', async () => {
@@ -115,10 +151,15 @@ describe('what the demo cannot do', () => {
     expect(item).toHaveTextContent(NOT_IN_DEMO_TITLE)
   })
 
-  it('is listed in the banner at every width', () => {
+  it('is listed in the banner, folded away on a narrow screen', () => {
     renderWithProviders(<DemoBanner />)
     const limits = screen.getByText(/bringing in history, new graphs, copies, exporting, merging, simulating/)
-    // jsdom has no layout: a width that hides it would be a class on it or above it.
-    for (let node: HTMLElement | null = limits; node; node = node.parentElement) expect(node.className).not.toMatch(/\bhidden\b/)
+    // jsdom has no layout: a width that hides it would be a class on it.
+    expect(limits).toHaveClass('hidden', 'lg:inline')
+    const fold = screen.getByRole('button', { name: 'What it can’t do' })
+    expect(fold).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(fold)
+    expect(fold).toHaveAttribute('aria-expanded', 'true')
+    expect(limits).not.toHaveClass('hidden')
   })
 })

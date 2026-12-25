@@ -31,12 +31,14 @@ and the selected event is shared by the three views.
 ## What it cannot do
 
 Bringing in history, importing, exporting, new empty graphs, copies other than a
-branch, merging, simulating, suggested links, a graph's calendar, restoring or
+branch, merging, simulating, suggested links, a graph's calendar, viewing, branching
+from or restoring an older version (the demo holds each graph at its newest),
 naming a version, editing or deleting a graph, and API keys. Their controls are
 held back with the tooltip "Not available in the demo", through the mechanism
 that holds back what a key may not do: `useKeyAccess` (anything that needs
 `write:graphs` or `admin`), `useEmptyGraphAccess` and `toolbarAccess`
-(`NOT_IN_DEMO_ACTIONS`). The extraction form still opens, so it can be looked at,
+(`NOT_IN_DEMO_ACTIONS`), and
+`versionAccess` for older versions. The extraction form still opens, so it can be looked at,
 and says so at the top. Anything that reaches the server's 405 anyway is a notice
 under the same heading. A new feature the demo cannot carry out goes into one of
 those lists, and into the banner if a visitor would look for it.
