@@ -48,7 +48,7 @@ import {
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import type { EntityType, VersionRef } from '../models/Graph';
+import type { EntityType, UnreadableRecord, VersionRef } from '../models/Graph';
 import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
@@ -2165,11 +2165,11 @@ export class ImportService {
    * anew. For a `replace` its id is there, so that it is taken out with the rest.
    */
   private async loadExistingGraph(graphId: string, mode?: ImportMode): Promise<ExistingGraphData> {
-    const missing: Array<{ type: EntityType; id: string }> = [];
-    const data = await this.graphRepository.checkout(graphId, undefined, { missing });
+    const unreadable: UnreadableRecord[] = [];
+    const data = await this.graphRepository.checkout(graphId, undefined, { unreadable });
     const entities = (kind: keyof ExistingGraphData, type: EntityType): StoredEntity[] => [
       ...this.toEntityList(data[kind]),
-      ...missing
+      ...unreadable
         .filter((record) => mode === 'replace' && record.type === type)
         .map(({ id }) => ({ id }) as StoredEntity),
     ];

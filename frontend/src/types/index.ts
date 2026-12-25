@@ -720,7 +720,8 @@ export type ExportAdjustmentCounts = Partial<
     | 'eventsLeftOut'
     | 'arcsLeftOut'
     | 'linksLeftOut'
-    | 'pressuresLeftOut',
+    | 'pressuresLeftOut'
+    | 'unreadable',
     number
   >
 >
@@ -729,7 +730,8 @@ export type ExportAdjustmentCounts = Partial<
 export interface ExportAdjustments {
   counts: ExportAdjustmentCounts
   changed: Array<{ type: string; id: string; reasons: string[]; original: Record<string, unknown> }>
-  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> }>
+  /** `record` is null for one the server could not read. */
+  leftOut: Array<{ type: string; id: string; reasons: string[]; record: Record<string, unknown> | null }>
 }
 
 /**

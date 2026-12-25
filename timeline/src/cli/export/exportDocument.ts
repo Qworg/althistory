@@ -23,6 +23,8 @@ export interface ParsedExportDocument {
   events: Event[];
   arcs: Arc[];
   relationships: ExportRelationship[];
+  /** The records of the graph that could not be read when the document was made, so that it does not have them. */
+  unreadable: Array<{ type: string; id: string }>;
   /** The graph's calendars; one that does not check out is left out. */
   calendar?: WorldCalendarSet;
 }
@@ -142,7 +144,15 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     });
   }
 
+  const adjustments = isRecord(metadata.adjustments) ? metadata.adjustments : {};
+  const unreadable = (Array.isArray(adjustments.leftOut) ? adjustments.leftOut : []).flatMap((entry: unknown) =>
+    isRecord(entry) && entry.record === null
+      ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }]
+      : []
+  );
+
   return {
+    unreadable,
     graphId: readString(metadata.graphId),
     graphName: readString(metadata.graphName),
     description: readOptionalString(metadata.description),

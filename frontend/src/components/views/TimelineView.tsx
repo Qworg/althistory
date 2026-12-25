@@ -68,6 +68,7 @@ import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
+import { unreadableStartNote } from '@/hooks/branchStart'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
@@ -1266,6 +1267,11 @@ export function TimelineView() {
                 </button>
               </p>
             )}
+            {baselineGhost.unreadableAtStart > 0 && (
+              <p className="mt-1 text-sm text-ink-secondary" role="status">
+                {unreadableStartNote(baselineGhost.unreadableAtStart)}
+              </p>
+            )}
           </div>}
         </div>
 
@@ -1333,8 +1339,8 @@ export function TimelineView() {
           <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
             <span className="text-ink-muted">Branches from this history</span>
             <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Branches from this history">
-              {branchDivergences.map(({ branch, label, point }) => (
-                <li key={branch.id} className="inline-flex items-center gap-1.5">
+              {branchDivergences.map(({ branch, label, point, unreadableAtStart }) => (
+                <li key={branch.id} className="inline-flex flex-wrap items-center gap-1.5">
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
                     <path d="M6 1.5 L10.5 6 L6 10.5 L1.5 6 Z" fill="var(--surface-card)" stroke="var(--accent-divergence)" strokeWidth="1.75" />
                   </svg>
@@ -1351,6 +1357,7 @@ export function TimelineView() {
                   >
                     Open
                   </button>
+                  {unreadableAtStart > 0 && <span>{unreadableStartNote(unreadableAtStart)}</span>}
                 </li>
               ))}
             </ul>
