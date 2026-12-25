@@ -92,7 +92,8 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       type="button"
                       onClick={() => setRemoving(graph)}
                       disabled={restoring}
-                      aria-label={twin ? `Delete permanently: ${called}` : `Delete ${graph.name} permanently`}
+                      // The words on it come first, for a person who speaks them.
+                      aria-label={`Delete permanently: ${called}`}
                       className="rounded border border-danger/40 px-3 py-1 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
                       {...gated({ allowed: isAdmin, reason: ADMIN_ONLY })}
                     >

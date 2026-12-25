@@ -93,6 +93,15 @@ test.describe('forced colours', () => {
   }
 })
 
+test('forced colours draw an edge around a filled button', async ({ page }) => {
+  await page.emulateMedia({ forcedColors: 'active' })
+  await open(page, views[0]!)
+  await page.getByRole('button', { name: /Main Timeline/ }).first().click()
+  await page.getByRole('button', { name: 'Manage' }).click()
+  const filled = page.getByRole('dialog', { name: 'Graph Manager' }).getByRole('button', { name: 'New Graph' })
+  expect(await filled.evaluate((button) => `${getComputedStyle(button).borderTopStyle} ${getComputedStyle(button).borderTopWidth}`)).toBe('solid 1px')
+})
+
 test('switching graph by keyboard keeps the focus and says which graph is open', async ({ page }) => {
   await open(page, views[0]!)
   const picker = page.getByRole('button', { name: /Main Timeline/ }).first()

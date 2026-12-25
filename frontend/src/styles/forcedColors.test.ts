@@ -22,6 +22,10 @@ describe('forced colours', () => {
     expect(block).toContain('background-color: SelectedItem !important')
   })
 
+  it('draws an edge around a filled button, whose fill the system drops', () => {
+    expect(block).toMatch(/:is\(button, a\)\.text-on-accent \{\s*border: 1px solid currentColor !important/)
+  })
+
   it('gives every colour the drawings use a system colour', () => {
     const svg = block.slice(block.indexOf('  svg {'))
     const mapped = new Set([...svg.matchAll(/(--[\w-]+):/g)].map(([, name]) => name))

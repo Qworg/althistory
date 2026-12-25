@@ -109,7 +109,7 @@ it.each([
     const heldBack = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled')
     await screen.findByRole('button', { name: 'Restore Vael' })
     expect(heldBack('Restore Vael')).toBe(restore && 'true')
-    expect(heldBack('Delete Vael permanently')).toBe(remove && 'true')
+    expect(heldBack('Delete permanently: Vael')).toBe(remove && 'true')
   } finally {
     act(() => setBrowserKey(null))
   }
@@ -197,12 +197,12 @@ describe('the Deleted section (#167)', () => {
   it('deletes for good only once its name is typed, and shows a refusal in the dialog', async () => {
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     let dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
     expect(dialog).toHaveTextContent('This cannot be undone.')
     expect(within(dialog).getByRole('textbox')).toHaveFocus()
     await user.keyboard('{Escape}')
-    expect(screen.getByRole('button', { name: 'Delete Vael permanently' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Delete permanently: Vael' })).toHaveFocus()
     await user.keyboard('{Enter}')
     dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
     const confirm = within(dialog).getByRole('button', { name: 'Delete permanently' })
@@ -227,7 +227,7 @@ describe('the Deleted section (#167)', () => {
     graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, name: 'Vael,  as it was' } : each))
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: /^Delete Vael.*permanently$/ }))
+    await user.click(await screen.findByRole('button', { name: /^Delete permanently: Vael/ }))
     const dialog = screen.getByRole('dialog', { name: /^Permanently delete/ })
     expect(dialog).toHaveTextContent('are removed for good, with the server’s backups and exports of it. Files you downloaded stay.')
     await user.type(within(dialog).getByRole('textbox'), 'Vael, as it was')
@@ -237,7 +237,7 @@ describe('the Deleted section (#167)', () => {
   it('does not say that what is done there applies to the open graph, when that changes elsewhere', async () => {
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     act(() => setWaitingSwitch({ id: 'clerks', name: 'Clerks Prevail' }))
     // Neither in the dialog nor over the list behind it.
     expect(screen.queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
@@ -265,7 +265,7 @@ describe('the Deleted section (#167)', () => {
     vi.mocked(apiClient.graphs.deletePermanently).mockResolvedValue(false)
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     const dialog = within(screen.getByRole('dialog', { name: /^Permanently delete/ }))
     await user.type(dialog.getByRole('textbox'), 'Vael')
     await user.click(dialog.getByRole('button', { name: 'Delete permanently' }))

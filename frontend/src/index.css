@@ -490,6 +490,11 @@ html.high-contrast.dark svg text {
     color: inherit !important;
   }
 
+  /* A filled button is only words once its fill is dropped. */
+  :is(button, a).text-on-accent {
+    border: 1px solid currentColor !important;
+  }
+
   /* The thumb of a switch says on or off by where it is. */
   [data-switch-thumb] {
     background-color: currentColor !important;
