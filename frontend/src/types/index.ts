@@ -326,8 +326,9 @@ export interface ErrorState {
    * should know about. `request` is a request the server refused as it stands
    * (a 4xx other than a malformed one: forbidden, not found, a conflict).
    * `server` is a request the server answered with an error of its own (5xx).
+   * `demo` is something the in-browser demo cannot do (`src/demo`).
    */
-  type: 'network' | 'server' | 'validation' | 'request' | 'visualization' | 'general' | 'info'
+  type: 'network' | 'server' | 'validation' | 'request' | 'demo' | 'visualization' | 'general' | 'info'
   timestamp: Date
   /**
    * Set on a rate-limit notice: what was refused (its identity: a repeat
@@ -690,6 +691,19 @@ export interface ExportFilters {
   eventIds?: string[]
 }
 
+/** The files an export is made as: the export document, or a document to read, as Markdown or as a page. */
+export type ExportFormat = 'json' | 'readable' | 'html'
+
+/** How many of each kind of record a file holds. */
+export interface ExportCounts {
+  events: number
+  arcs: number
+  relationships: number
+  pressures: number
+  /** How many records of the graph could not be read, so that the file does not have them; absent when all could. */
+  unreadable?: number
+}
+
 export interface ExportJob {
   id: string
   type: 'export'
@@ -701,8 +715,20 @@ export interface ExportJob {
   result?: {
     /** Where to fetch the file once the job has completed: `/api/export/jobs/{id}/download`. */
     downloadUrl?: string
-    /** `adjustments`: what the file changes or leaves out so that it can be imported. */
-    summary?: { adjustments?: ExportAdjustmentCounts } & Record<string, unknown>
+    /** What the file is and holds; a job from before the server recorded it has `graphId` and `scope` alone. */
+    summary?: {
+      graphId?: string
+      /** The graph's name when the file was made. */
+      graphName?: string
+      scope?: 'full' | 'filtered'
+      format?: ExportFormat
+      filters?: ExportFilters
+      counts?: ExportCounts
+      /** In bytes. */
+      size?: number
+      /** What the file changes or leaves out so that it can be imported. */
+      adjustments?: ExportAdjustmentCounts
+    }
     errors?: string[]
     warnings?: string[]
   }
@@ -711,6 +737,8 @@ export interface ExportJob {
 
 export interface CreateExportJobRequest {
   graphId: string
+  /** `json` when it is left out. */
+  format?: ExportFormat
   scope: 'full' | 'filtered'
   filters?: ExportFilters
   includeProvenance?: boolean
@@ -894,6 +922,9 @@ export interface ImportResult {
   graphId: string
   graphVersion: number
   imported: EntityCounts
+  /** `imported` as what is new and what the graph held already. */
+  created?: EntityCounts
+  updated?: EntityCounts
   skipped: EntityCounts
   deleted: EntityCounts
   errors: ImportError[]

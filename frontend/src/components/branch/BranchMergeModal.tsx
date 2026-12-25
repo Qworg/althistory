@@ -360,6 +360,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         try {
           // The merge may still be running: only a look that waits for it can say that it was not made.
           next = await readPreview(after === 'lost')
+          if (!next) throw new Error('The server’s answer was empty')
         } catch (err) {
           const seconds = after === 'lost' ? secondsUntilFree(err) : null
           if (seconds === null || run !== previewRunRef.current) throw err

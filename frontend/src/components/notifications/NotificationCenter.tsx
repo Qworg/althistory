@@ -1,6 +1,7 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorState } from '@/types'
+import { NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { DeletedGraphPrompt } from '@/offline/DeletedGraphPrompt'
 import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
@@ -35,6 +36,11 @@ const STYLES: Record<ErrorType, NotificationStyle> = {
     label: 'Request refused',
     container: 'bg-card border-line text-ink',
     icon: 'text-danger',
+  },
+  demo: {
+    label: NOT_IN_DEMO_TITLE,
+    container: 'bg-card border-line text-ink',
+    icon: 'text-baseline',
   },
   visualization: {
     label: 'Visualization error',

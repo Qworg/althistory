@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import { apiClient } from '@/services/api'
 import type { ExportJob } from '@/types'
-import { useExportJob, useExportJobs } from './useExport'
+import { useExportJob, useExportJobs, useExportStats } from './useExport'
 
 it('reads the list of exports again once the job it follows has ended (#171)', async () => {
   const at = (status: string) => ({ id: 'job-1', status, progress: 50 }) as unknown as ExportJob
@@ -23,4 +23,21 @@ it('reads the list of exports again once the job it follows has ended (#171)', a
   rerender({ id: 'job-1' })
   await waitFor(() => expect(result.current.list.data).toHaveLength(1))
   expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('counts the exports again once the job it follows has ended (#185)', async () => {
+  const counted = (completed: number) => ({ export: { total: 1, pending: 0, processing: 0, completed, failed: 0 } })
+  vi.spyOn(apiClient.export, 'getStats').mockResolvedValueOnce(counted(0)).mockResolvedValue(counted(1))
+  vi.spyOn(apiClient.export, 'getJob').mockResolvedValue({ id: 'job-2', status: 'completed' } as ExportJob)
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  const { result, rerender } = renderHook(({ id }: { id: string | null }) => ({ stats: useExportStats(), job: useExportJob(id) }), {
+    wrapper,
+    initialProps: { id: null as string | null },
+  })
+  await waitFor(() => expect(result.current.stats.data?.export.completed).toBe(0))
+  rerender({ id: 'job-2' })
+  await waitFor(() => expect(result.current.stats.data?.export.completed).toBe(1))
 })

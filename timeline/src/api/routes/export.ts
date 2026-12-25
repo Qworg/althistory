@@ -19,8 +19,18 @@ import {
   resolveGraphContext,
   asRequestHandler,
 } from '../middleware';
-import { CreateExportJobRequest, JobStatusResponse, jobStatusResponse, ExportFilters } from '../../models/AsyncJob';
-import { AlthistoryExport, ExportOptions } from '../../services/ExportService';
+import {
+  CreateExportJobRequest,
+  EXPORT_FILE_FORMATS,
+  ExportFileFormat,
+  ExportFilters,
+  JobStatusResponse,
+  jobStatusResponse,
+} from '../../models/AsyncJob';
+import { AlthistoryExport, EXPORT_FILES, ExportOptions } from '../../services/ExportService';
+import { adjustmentCounts } from '../../services/exportable';
+import { parseExportDocument } from '../../services/exportDocument';
+import { type ReadableFormat, renderReadable } from '../../services/readableDocument';
 import type { AsyncJob, ExportJobParams } from '../../models/AsyncJob';
 import { ValidationError, NotFoundError } from '../../utils/errors';
 import { requestBound } from '../worldDates';
@@ -75,8 +85,8 @@ exportRoutes.post(
 /**
  * GET /export - Export a graph
  *
- * Query: `graphId`, `version`, `scope=full|filtered`, `includeProvenance`,
- * `filters[...]`.
+ * Query: `graphId`, `version`, `scope=full|filtered`, `format`,
+ * `includeProvenance`, `filters[...]`.
  *
  * Req 5.4 makes the mode depend on size: at or below the entity threshold the
  * export is returned inline as the export document, above it the request
@@ -106,6 +116,7 @@ exportRoutes.get(
         // The job re-checks the access itself, from the recorded key.
         const job = await req.container.jobService.createExportJob({
           graphId: request.graphId,
+          format: request.format,
           scope: request.scope,
           filters: request.filters,
           includeProvenance: request.includeProvenance,
@@ -128,12 +139,14 @@ exportRoutes.get(
 
       // The design specifies the export document itself, not an envelope: the
       // body is the downloaded file.
-      res.setHeader('Content-Type', 'application/json');
+      const format = request.format ?? 'json';
+      const { extension, contentType } = EXPORT_FILES[format];
+      res.setHeader('Content-Type', contentType);
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="export_${graphId}_v${result.export.metadata.graphVersion}.json"`
+        `attachment; filename="export_${graphId}_v${result.export.metadata.graphVersion}.${extension}"`
       );
-      res.send(JSON.stringify(result.export));
+      res.send(format === 'json' ? JSON.stringify(result.export) : readable(result.export, format));
     } catch (error) {
       next(error);
     }
@@ -295,7 +308,9 @@ exportRoutes.get(
       // Get filename for download
       const filename = path.basename(filePath);
 
-      res.setHeader('Content-Type', 'application/json');
+      // By what the file is; one from before there were others is JSON.
+      const { format = 'json' } = job.parameters as ExportJobParams;
+      res.setHeader('Content-Type', EXPORT_FILES[format].contentType);
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 
       const stream = fs.createReadStream(filePath);
@@ -381,12 +396,52 @@ exportRoutes.post(
 
       const result = await service.exportGraph(exportOptions);
 
+      if (request.format && request.format !== 'json') {
+        const content = readable(result.export, request.format);
+        const adjustments = adjustmentCounts(result.export);
+        res.json({
+          success: true,
+          data: { format: request.format, content, ...(adjustments ? { adjustments } : {}) },
+          size: Buffer.byteLength(content, 'utf8'),
+          requestId: req.requestId,
+        });
+        return;
+      }
+
       res.json({
         success: true,
         data: result.export,
         size: result.size,
         requestId: req.requestId,
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * POST /export/count - How many of each kind of record an export would hold
+ *
+ * The same body as `POST /export/sync`, and the same checks: a person picking
+ * filters is told what they take before a file is made.
+ */
+exportRoutes.post(
+  '/count',
+  ...exportAuth,
+  resolveGraphContext(),
+  asRequestHandler(authorizeGraphAccess((req) => requireGraphId(req))),
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const { graphId, scope, filters, version } = await parseExportBody(req, requireGraphId(req));
+      const data = await req.container.exportService.countContents({
+        graphId,
+        scope,
+        filters,
+        version,
+        includeProvenance: false,
+      });
+      res.json({ success: true, data, requestId: req.requestId });
     } catch (error) {
       next(error);
     }
@@ -452,6 +507,23 @@ exportRoutes.get('/stats', ...exportAuth, async (req: RequestWithContainer, res:
 });
 
 // Helper functions
+
+/** An export as a document to read. */
+function readable(document: AlthistoryExport, format: ReadableFormat): string {
+  return renderReadable(parseExportDocument(document), format);
+}
+
+/** The file asked for. What only the export document can hold is refused with another, not dropped in silence. */
+function parseFormat(value: unknown, withJsonOnly: Record<string, boolean>): ExportFileFormat | undefined {
+  if (value === undefined) return undefined;
+  const format = EXPORT_FILE_FORMATS.find((known) => known === value);
+  if (!format) {
+    throw new ValidationError(`format must be one of ${EXPORT_FILE_FORMATS.join(', ')}`, 'format', value);
+  }
+  const [option] = Object.entries(withJsonOnly).find(([, asked]) => asked) ?? [];
+  if (format !== 'json' && option) throw new ValidationError(`${option} is for the json format only`, option);
+  return format;
+}
 
 /**
  * Reconcile the legacy body `graphId` with the resolved request scope.
@@ -620,6 +692,7 @@ async function parseExportBody(req: RequestWithContainer, resolvedGraphId: strin
   const filters = request.filters === undefined ? undefined : normalizeFilters(request.filters);
   const version = parseVersion(request.version);
   const embedReferences = parseBoolean(request.embedReferences, 'embedReferences') ?? false;
+  const format = parseFormat(request.format, { includeProvenance, embedReferences });
 
   if (scope === 'filtered' && !filters) {
     throw new ValidationError('Filters are required when scope is "filtered"', 'filters');
@@ -645,6 +718,7 @@ async function parseExportBody(req: RequestWithContainer, resolvedGraphId: strin
   return {
     ...withoutRequestedBy,
     graphId: resolvedGraphId,
+    format,
     scope,
     filters,
     includeProvenance,
@@ -709,6 +783,7 @@ async function parseExportQuery(req: RequestWithContainer, resolvedGraphId: stri
   const filters = query.filters === undefined ? undefined : normalizeFilters(query.filters);
   const version = parseVersion(query.version);
   const embedReferences = parseBoolean(query.embedReferences, 'embedReferences') ?? false;
+  const format = parseFormat(query.format, { includeProvenance, embedReferences });
 
   if (scope === 'filtered' && !filters) {
     throw new ValidationError('Filters are required when scope is "filtered"', 'filters');
@@ -730,6 +805,7 @@ async function parseExportQuery(req: RequestWithContainer, resolvedGraphId: stri
 
   return {
     graphId: resolvedGraphId,
+    format,
     scope,
     filters,
     includeProvenance,

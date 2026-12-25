@@ -1061,6 +1061,11 @@ reached at behind a proxy, so join it to the base URL you call the API at
 second**: the status route counts against your rate limit like any other, and
 a tight loop will be turned away before a large export finishes.
 
+A completed export's `result.summary` says what its file is: the graph's id and
+its name then (`graphName`), the `format`, the `scope` and `filters` asked for,
+the `counts` of records in it and its `size` in bytes. The file's type follows
+the format: `application/json`, `text/markdown` or `text/html`.
+
 Cancel a job you no longer want; an abandoned job keeps working and keeps its
 file.
 
@@ -1078,6 +1083,9 @@ An import of more than 100 entities (or one sent with `"async": true`) is a job:
 GET /api/import/jobs/:id            # status, progress, records { done, total }, cancellable
 POST /api/import/jobs/:id/cancel    # 200: it will stop; 409: too late
 ```
+
+The `result` counts what the import `created`, `updated` (the two together are
+`imported`), `skipped` and `deleted`, for each kind of record.
 
 A job that reads `completed` wrote what its `result` says; one that reads
 `failed` or `cancelled` wrote nothing: a merge or a replace left its target as

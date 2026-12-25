@@ -22,6 +22,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { RedisClientType } from 'redis';
 import { RateLimitConfig, RateLimitState } from '../models/ApiKey';
+import { createLogger } from '../utils/logger';
+
+const logger = createLogger('rate-limit');
 
 export interface RateLimitServiceConfig {
   dataDir: string;
@@ -463,19 +466,19 @@ export class RateLimitService {
     const warningThreshold = 0.8; // Warn at 80% usage
 
     if (state.minute.count >= config.requestsPerMinute * warningThreshold) {
-      console.warn(
+      logger.warn(
         `[RateLimit] Key ${keyId.substring(0, 8)}... approaching minute limit: ${state.minute.count}/${config.requestsPerMinute}`
       );
     }
 
     if (state.hour.count >= config.requestsPerHour * warningThreshold) {
-      console.warn(
+      logger.warn(
         `[RateLimit] Key ${keyId.substring(0, 8)}... approaching hour limit: ${state.hour.count}/${config.requestsPerHour}`
       );
     }
 
     if (state.day.count >= config.requestsPerDay * warningThreshold) {
-      console.warn(
+      logger.warn(
         `[RateLimit] Key ${keyId.substring(0, 8)}... approaching day limit: ${state.day.count}/${config.requestsPerDay}`
       );
     }

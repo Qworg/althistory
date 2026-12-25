@@ -1082,6 +1082,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       graphId: { type: 'string' },
+      format: {
+        type: 'string',
+        enum: ['json', 'readable', 'html'],
+        description:
+          'The file to make: the export document (the default, and the only one that can be imported), a document to read as Markdown, or that document as a page that prints well. `includeProvenance` and `embedReferences` are for `json` only: 400 with another.',
+      },
       scope: { type: 'string', enum: ['full', 'filtered'] },
       filters: {
         type: 'object',
@@ -1115,6 +1121,21 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     },
     required: ['scope'],
   },
+  ExportCounts: {
+    type: 'object',
+    properties: {
+      events: { type: 'integer' },
+      arcs: { type: 'integer' },
+      relationships: { type: 'integer' },
+      pressures: { type: 'integer' },
+      unreadable: {
+        type: 'integer',
+        description:
+          'How many records of the graph could not be read (a damaged or missing file), so that the export does not have them. Left out when all could be read.',
+      },
+    },
+    required: ['events', 'arcs', 'relationships', 'pressures'],
+  },
   ExportDocument: {
     type: 'object',
     properties: {
@@ -1147,6 +1168,11 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       result: {
         type: 'object',
         properties: {
+          imported: { $ref: '#/components/schemas/ImportCounts', description: '`created` and `updated` together.' },
+          created: { $ref: '#/components/schemas/ImportCounts' },
+          updated: { $ref: '#/components/schemas/ImportCounts' },
+          skipped: { $ref: '#/components/schemas/ImportCounts' },
+          deleted: { $ref: '#/components/schemas/ImportCounts' },
           warnings: { type: 'array', items: { type: 'object' } },
           warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
         },
@@ -1353,7 +1379,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
               'The path of the file, as `/api/export/jobs/{jobId}/download`: relative to the server it came from, ' +
               'in the status and in the webhook alike, so a webhook receiver joins it to the base URL it calls the API at.',
           },
-          summary: { type: 'object' },
+          summary: {
+            type: 'object',
+            description:
+              "What an export's file holds. The fields besides `graphId` and `scope` are absent on a job from before the server recorded them.",
+            properties: {
+              graphId: { type: 'string' },
+              graphName: { type: 'string', description: "The graph's name when the file was made." },
+              scope: { type: 'string', enum: ['full', 'filtered'] },
+              format: { type: 'string', enum: ['json', 'readable', 'html'] },
+              filters: { type: 'object', description: 'What a `filtered` export was asked for.' },
+              counts: { $ref: '#/components/schemas/ExportCounts' },
+              size: { type: 'integer', description: 'The size of the file, in bytes.' },
+              adjustments: {
+                type: 'object',
+                description: 'How many records of each kind were changed or left out so that the file can be imported.',
+              },
+            },
+          },
           errors: { type: 'array', items: {} },
           warnings: { type: 'array', items: {} },
         },
@@ -2740,7 +2783,11 @@ export function buildOpenApiDocument(routes: RouteEntry[]): Record<string, unkno
         ...(operation.responses as Record<string, unknown>),
         [successStatus]: {
           description: 'The exported file.',
-          content: { 'application/json': { schema: { type: 'string' } } },
+          content: {
+            'application/json': { schema: { type: 'string' } },
+            'text/markdown': { schema: { type: 'string' } },
+            'text/html': { schema: { type: 'string' } },
+          },
           headers: {
             'Content-Disposition': {
               description: 'The file name.',

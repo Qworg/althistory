@@ -123,6 +123,46 @@ describe('graph-scoped route reads', () => {
     }
   });
 
+  it('returns no more rows than MAX_QUERY_RESULTS, and says the limit it used', async () => {
+    container.config.performance.maxQueryResults = 2;
+    const { eventRepository, arcRepository } = await container.graphScopedRepositories('graph-a');
+    for (let i = 1; i <= 4; i++) {
+      await eventRepository.create({ ...eventData(`E${i}`, 'actor'), timestamp: new Date(Date.UTC(2020, i, 1)) });
+      await arcRepository.create({
+        name: `A${i}`,
+        start_time: new Date(Date.UTC(2020, i, 1)),
+        end_time: new Date(Date.UTC(2020, i, 10)),
+        level: 0,
+      } as never);
+    }
+    const get = (route: string, query: Record<string, string> = {}) =>
+      request(app)
+        .get(`/api/temporal/${route}`)
+        .set('X-Graph-Id', 'graph-a')
+        .query({ startTime: '2020-01-01', endTime: '2020-12-31', ...query });
+
+    // The route's own default limit (100) used to win, so the setting did nothing.
+    const timeline = (await get('timeline').expect(200)).body;
+    expect(timeline.data.events).toHaveLength(2);
+    expect(timeline.data.arcs).toHaveLength(2);
+    expect(timeline.pagination.limit).toBe(2);
+    // The next page steps by the limit that was used.
+    const next = (await get('timeline', { limit: '500', offset: '2' }).expect(200)).body;
+    expect(next.data.events.map((event: { description: string }) => event.description)).toEqual(['E3', 'E4']);
+
+    const overlaps = (await get('overlaps').expect(200)).body;
+    expect(overlaps.data).toHaveLength(2);
+    expect(overlaps.pagination).toMatchObject({ limit: 2, total: 4, hasMore: true });
+
+    const gaps = (await get('gaps').expect(200)).body;
+    expect(gaps.data.gaps).toHaveLength(2);
+    expect(gaps.pagination).toMatchObject({ limit: 2, total: 5, hasMore: true });
+
+    // A smaller limit still wins, and a bad one is still refused.
+    expect((await get('timeline', { limit: '1' }).expect(200)).body.data.events).toHaveLength(1);
+    await get('timeline', { limit: '1001' }).expect(400);
+  });
+
   it('serves a timeline containing only the header-scoped graph events', async () => {
     const graphA = await container.graphScopedRepositories('graph-a');
     const graphB = await container.graphScopedRepositories('graph-b');

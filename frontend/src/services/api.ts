@@ -79,6 +79,9 @@ import {
   BranchGraphRequest,
   MergeGraphRequest,
   ExportJob,
+  ExportAdjustmentCounts,
+  ExportCounts,
+  ExportFormat,
   CreateExportJobRequest,
   AlthistoryExport,
   ExportValidationResult,
@@ -1632,6 +1635,10 @@ class APIClient {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
                     await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
+                // An answer without a report says neither that the graphs merge cleanly nor that they were merged.
+                if (typeof response.data !== 'object' || response.data === null) {
+                    throw new APIError('The server’s answer was empty or could not be read', 0, 'EMPTY_ANSWER')
+                }
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,
@@ -1843,6 +1850,39 @@ class APIClient {
             }
         },
 
+        /** The same as a document to read: `format` says which. */
+        documentSync: async (
+            data: CreateExportJobRequest & { format: Exclude<ExportFormat, 'json'> }
+        ): Promise<{ content: string; adjustments?: ExportAdjustmentCounts }> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: { content: string; adjustments?: ExportAdjustmentCounts } }> =
+                    await transfer((config) => this.client.post('/export/sync', body, {
+                        ...config,
+                        headers: { 'X-Graph-Id': graphId },
+                    }))
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How many records an export would hold; makes no file. */
+        count: async (
+            data: Pick<CreateExportJobRequest, 'graphId' | 'scope' | 'filters'>,
+            signal?: AbortSignal
+        ): Promise<ExportCounts> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: ExportCounts }> =
+                    await this.client.post('/export/count', body, { headers: { 'X-Graph-Id': graphId }, signal })
+                return response.data.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         validate: async (exportData: AlthistoryExport): Promise<ExportValidationResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: ExportValidationResult }> = 
@@ -1880,10 +1920,21 @@ class APIClient {
             }
         },
 
-        preview: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportPreview> => {
+        /** With `manualResolutions`: what the import does with those choices, not with every conflict skipped. */
+        preview: async (
+            data: AlthistoryExport,
+            targetGraphId?: string,
+            mode: ImportMode = 'create-new',
+            manualResolutions?: Record<string, ConflictResolution>
+        ): Promise<ImportPreview> => {
             try {
                 const response: AxiosResponse<ImportPreview> = 
-                    await transfer((config) => this.client.post('/import/preview', { data, targetGraphId, mode }, config))
+                    await transfer((config) => this.client.post('/import/preview', {
+                        data,
+                        targetGraphId,
+                        mode,
+                        ...(manualResolutions ? { conflictResolution: 'manual', manualResolutions } : {}),
+                    }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
