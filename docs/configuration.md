@@ -21,7 +21,9 @@ here, or if this table lists one that nothing reads.
   directory they run in (`timeline/`). `.env.local` beats `.env`, but not the
   real environment, so a checked-out `.env.local` cannot force local mode in a
   container that asked for cloud mode. A boolean takes `true`/`false`,
-  `1`/`0` or `yes`/`no`; anything else stops the server.
+  `1`/`0` or `yes`/`no`; anything else stops the server, and so does a limit,
+  a time or a port that is not a number (a `FEEDBACK_*` value it cannot use is
+  logged, or takes the default).
 - **The frontend** (`frontend/`): Vite inlines the `VITE_*` variables into the
   JavaScript **at build time**, from the environment and `frontend/.env`,
   `.env.local`, `.env.[mode]` and `.env.[mode].local`. Changing one means
@@ -50,12 +52,12 @@ and cloud mode (Neo4j and Redis).
 | `API_ALLOWED_HOSTS` | blank | API, local mode | Host names, comma-separated, a local server answers besides `localhost` and IP addresses (`*` for any). A request whose `Host` names anything else is refused with `421`, so a page whose DNS name is rebound to this machine cannot use its keyless routes. Ports are ignored; names match exactly (`*.ts.net` or `.ts.net` is not a pattern, and is warned about at startup). List the names the server is reached by directly, such as a reverse proxy's site address that keeps `Host`; the Vite dev proxy, including under `start-local.sh --tailscale`, needs none. |
 | `TRUST_PROXY` | `false` | API | Express `trust proxy`: `true`, a hop count such as `1`, or a list of trusted addresses or subnets. Set it only when every request arrives through that proxy, or a client can choose its own address with `X-Forwarded-For`. Compose sets `1`; `start-local.sh --tailscale` sets `loopback`. |
 | `CORS_ORIGIN` | blank: under `NODE_ENV=development` (the default), the Vite dev server's `http://localhost:5173` and `http://127.0.0.1:5173`; otherwise none, so no CORS headers | API | Browser origins, comma-separated (`*` for any), that may call the API from another origin. A listed origin may also send requests without a key where keys are optional. See [api-integration.md](api-integration.md#authenticating). |
-| `LOG_LEVEL` | `info` | API, CLI | `debug`, `info`, `warn` or `error`. |
+| `LOG_LEVEL` | `info` | API, CLI | The least severe message logged: `debug`, `info`, `warn` or `error`, in any case; anything else counts as `info`. At `info` each request is logged as it starts and as it ends, at `warn` only the refused and failed ones, at `error` only what broke. What the server prints as it starts and stops, and its warnings about stored data it could not read or write, are printed at every level. The CLI shows its services' messages only with `--verbose`. |
 | `QUERY_TIMEOUT_MS` | `2000` | API | Time budget of a request (every route but `/api/ingest`, `/api/feedback`, and `/data`, `/branch`, `/rollback` and `/restore` of `/api/graphs/:id`, which read a whole graph and have at least 60 s) and of a database query; a request over it is answered 408. At least 100. |
 | `GRAPH_WRITE_WAIT_MS` | `5000` | API, stream | How long a write waits for another write to the same graph (an import, a merge, a long batch) before it is answered 503 `GRAPH_BUSY` with a `Retry-After`. The wait does not use up `QUERY_TIMEOUT_MS`. The app gives a request up after 10 seconds, so keep the two together below that. At least 100. |
 | `INGEST_TIMEOUT_MS` | `300000` | API | Time budget of an `/api/ingest` request. |
-| `MAX_QUERY_RESULTS` | `10000` | API | Most rows a temporal query returns. At least 1. |
-| `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. At least 1000. |
+| `MAX_QUERY_RESULTS` | `10000` | API | Most rows an answer of `/api/temporal/timeline` (events and arcs each), `/overlaps` or `/gaps` holds, whatever `limit` asks for. Those routes take no `limit` above 1000 (100 for `/gaps`), so only a smaller value has an effect; `pagination.limit` in the answer is what was used. At least 1. |
+| `CACHE_EXPIRATION_MS` | `300000` | API | Lifetime of a cached query result, in Redis or the local cache. A list of causal cycles is kept for one minute whatever this says. At least 1000. |
 | `TS_NODE_PROJECT` | `tsconfig.runtime.json`, set by `npm start` and the API image | API start (`tsconfig-paths`) | The tsconfig whose `paths` resolve the compiled backend's `@/` imports against `dist/`. Not for setting by hand. |
 | **API keys and access** | | | |
 | `API_AUTH_REQUIRED` | `true`; `false` under local execution | API | Whether `/api/events`, `/api/arcs`, `/api/causal`, `/api/temporal` and `/api/inference` require an API key. Set but empty stops the server. |
@@ -72,7 +74,7 @@ and cloud mode (Neo4j and Redis).
 | `CLOUD_SINGLE_REPLICA_STATE` | `false` | API, cloud mode | Must be `true` in cloud mode, or the server refuses to start: graph metadata, jobs, versions and keys are files and rate limits are per process, so the deployment must be one replica with a persistent volume. The flag asserts that; it cannot check it. See [production-deployment.md §4](production-deployment.md#single-replica-persistent-volume--enforced). |
 | **Files and the local store** | | | |
 | `LOCAL_DATA_DIR` | `./data` (under `timeline/`) | API, CLI, both modes; the image's `althistory` | Where the data lives: the graphs in local mode, and in both modes graph metadata, jobs, versions, exports and API keys. Compose sets `/data`. No `..`. |
-| `LOCAL_GRAPH_FILE` | `graph.json` | API, CLI, local mode | File name of the default graph under `LOCAL_DATA_DIR`. A `.json` name, no path separators. |
+| `LOCAL_GRAPH_FILE` | `graph.json` | API, CLI, local mode | File name, under `LOCAL_DATA_DIR`, of the one store that versions before separate graphs kept. If it is there and no graph has taken it over yet, the server copies it into a graph as it starts. Each graph's own data is in `graphs-live/<graphId>.json`, which this does not change. A `.json` name, no path separators. |
 | `LOCAL_CACHE_SIZE` | `1000` | API, local mode | Most entries the local query cache holds; the least recently used go first. 1 to 100,000. |
 | `LOCAL_MAX_MEMORY_MB` | `512` | API, local mode | Memory bound of the local query cache, in MB; the least recently used entries go first. 64 to 8192. |
 | `LOCAL_PERSISTENCE_INTERVAL` | `30000` | API, local mode | How often the local query cache is written to disk, in ms. 1000 to 3,600,000. |

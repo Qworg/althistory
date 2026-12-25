@@ -194,7 +194,7 @@ export function loadConfig(): AppConfig {
     const useDefaults = localExecutionEnabled || isTestEnvironment;
 
     const appConfig: AppConfig = {
-      port: parseInt(process.env.PORT || '3000', 10),
+      port: parseIntegerEnvVar('PORT', 3000),
       host: resolveListenHost(localExecutionEnabled),
       trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
       nodeEnv: process.env.NODE_ENV || 'development',
@@ -211,16 +211,16 @@ export function loadConfig(): AppConfig {
         },
         redis: {
           host: process.env.REDIS_HOST || 'localhost',
-          port: parseInt(process.env.REDIS_PORT || '6379', 10),
+          port: parseIntegerEnvVar('REDIS_PORT', 6379),
           password: process.env.REDIS_PASSWORD,
         },
       },
       performance: {
-        queryTimeoutMs: parseInt(process.env.QUERY_TIMEOUT_MS || '2000', 10),
-        graphWriteWaitMs: parseInt(process.env.GRAPH_WRITE_WAIT_MS || '5000', 10),
-        ingestTimeoutMs: parseInt(process.env.INGEST_TIMEOUT_MS || '300000', 10),
-        maxQueryResults: parseInt(process.env.MAX_QUERY_RESULTS || '10000', 10),
-        cacheExpirationMs: parseInt(process.env.CACHE_EXPIRATION_MS || '300000', 10), // 5 minutes
+        queryTimeoutMs: parseIntegerEnvVar('QUERY_TIMEOUT_MS', 2000),
+        graphWriteWaitMs: parseIntegerEnvVar('GRAPH_WRITE_WAIT_MS', 5000),
+        ingestTimeoutMs: parseIntegerEnvVar('INGEST_TIMEOUT_MS', 300000),
+        maxQueryResults: parseIntegerEnvVar('MAX_QUERY_RESULTS', 10000),
+        cacheExpirationMs: parseIntegerEnvVar('CACHE_EXPIRATION_MS', 300000), // 5 minutes
       },
       cloudState: {
         // A deliberately explicit value rather than "on": an operator should
@@ -241,11 +241,11 @@ export function loadConfig(): AppConfig {
         enabled: localExecutionEnabled,
         dataDirectory: getEnvVarWithDefault('LOCAL_DATA_DIR', './data'),
         graphFile: getEnvVarWithDefault('LOCAL_GRAPH_FILE', 'graph.json'),
-        cacheSize: parseInt(getEnvVarWithDefault('LOCAL_CACHE_SIZE', '1000'), 10),
-        persistenceInterval: parseInt(getEnvVarWithDefault('LOCAL_PERSISTENCE_INTERVAL', '30000'), 10), // 30 seconds
+        cacheSize: parseIntegerEnvVar('LOCAL_CACHE_SIZE', 1000),
+        persistenceInterval: parseIntegerEnvVar('LOCAL_PERSISTENCE_INTERVAL', 30000), // 30 seconds
         backupEnabled: parseBooleanEnvVar('LOCAL_BACKUP_ENABLED', true),
-        backupInterval: parseInt(getEnvVarWithDefault('LOCAL_BACKUP_INTERVAL', '300000'), 10), // 5 minutes
-        maxMemoryUsage: parseInt(getEnvVarWithDefault('LOCAL_MAX_MEMORY_MB', '512'), 10), // 512 MB
+        backupInterval: parseIntegerEnvVar('LOCAL_BACKUP_INTERVAL', 300000), // 5 minutes
+        maxMemoryUsage: parseIntegerEnvVar('LOCAL_MAX_MEMORY_MB', 512), // 512 MB
         exportAsyncEntityThreshold: parseOptionalIntegerEnvVar('LOCAL_EXPORT_ASYNC_ENTITY_THRESHOLD'),
         exportMaxInMemoryBytes: parseOptionalIntegerEnvVar('LOCAL_EXPORT_MAX_IN_MEMORY_BYTES'),
       },
@@ -334,6 +334,21 @@ function parseRequiredBooleanEnvVar(key: string, defaultValue: boolean): boolean
   }
 
   return parseBooleanEnvVar(key, defaultValue);
+}
+
+/**
+ * Read an integer setting; blank takes the default. A value that is not a
+ * number stops the server: as `NaN` it would pass every range check below, and
+ * then time out each request at once, or limit nothing.
+ */
+function parseIntegerEnvVar(key: string, defaultValue: number): number {
+  const value = process.env[key]?.trim();
+  if (!value) return defaultValue;
+  const parsed = parseInt(value, 10);
+  if (Number.isNaN(parsed)) {
+    throw new ConfigurationError(`Invalid integer value for ${key}: ${value}`, key);
+  }
+  return parsed;
 }
 
 /**

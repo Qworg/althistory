@@ -659,8 +659,8 @@ rm -f ./data/cache.json
 # Check file system permissions
 ls -la ./data/
 
-# Validate JSON file integrity
-node -e "console.log(JSON.parse(require('fs').readFileSync('./data/graph.json', 'utf8')))"
+# Validate JSON file integrity (each graph's own file is in graphs-live/)
+node -e "JSON.parse(require('fs').readFileSync('./data/graphs-live/<graphId>.json', 'utf8')); console.log('valid')"
 
 # Reset local storage (WARNING: This will delete all data)
 rm -rf ./data && mkdir -p ./data/backups

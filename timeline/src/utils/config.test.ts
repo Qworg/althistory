@@ -143,6 +143,29 @@ describe('Configuration System', () => {
     });
   });
 
+  describe('numbers', () => {
+    beforeEach(() => {
+      process.env.NODE_ENV = 'test';
+      process.env.LOCAL_EXECUTION_ENABLED = 'true';
+    });
+
+    it.each(['QUERY_TIMEOUT_MS', 'MAX_QUERY_RESULTS', 'CACHE_EXPIRATION_MS', 'LOCAL_CACHE_SIZE', 'PORT'])(
+      'refuses a %s that is not a number, which would pass every range check as NaN',
+      (name) => {
+        process.env[name] = 'lots';
+        expect(() => loadConfig()).toThrow(ConfigurationError);
+      }
+    );
+
+    it('takes the default for a blank one', () => {
+      process.env.MAX_QUERY_RESULTS = '';
+      process.env.LOCAL_CACHE_SIZE = ' ';
+      const config = loadConfig();
+      expect(config.performance.maxQueryResults).toBe(10000);
+      expect(config.localExecution.cacheSize).toBe(1000);
+    });
+  });
+
   describe('TRUST_PROXY', () => {
     it.each([
       [undefined, false],
