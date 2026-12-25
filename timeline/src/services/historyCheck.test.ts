@@ -94,6 +94,18 @@ describe('checkHistory', () => {
     const data = graph([{ ...event('a', year(1800)), actor: '' }, event('b', year(1801))], [], [link('a', 'b')]);
     expect(found(data, 'event_fields')?.total).toBe(1);
     expect(found(data, 'link_event_missing')).toBeUndefined();
+    // Nor that an arc in one without a name has no parent; one that names no arc of the graph has none.
+    const arcs = (parent: string) =>
+      graph(
+        [],
+        [
+          { ...arc('outer', year(1800), year(1900)), name: '' },
+          arc('inner', year(1810), year(1820), { level: 1, parent_arc_id: parent }),
+        ]
+      );
+    expect(found(arcs('outer'), 'arc_fields')?.total).toBe(1);
+    expect(found(arcs('outer'), 'arc_parent_missing')).toBeUndefined();
+    expect(found(arcs('gone'), 'arc_parent_missing')?.total).toBe(1);
   });
 
   it('says a loop of causes once, by the shortest way round, also among events at one moment', () => {

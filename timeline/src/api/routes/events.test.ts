@@ -78,6 +78,8 @@ app.use((req: RequestWithContainer, res, next) => {
     // version store. Unit tests stub that collaborator; the version-commit
     // behaviour itself is covered by the request-level integration test.
     graphWriteVersioningService: mockVersioningService,
+    // The write asks again, in its turn, whether the graph is still there.
+    graphService: { requireGraph: async () => undefined },
     // Handlers obtain repositories from the request's resolved graph scope.
     graphScopedRepositories: mockGraphScopedRepositories,
   } as unknown as Container;
@@ -579,13 +581,13 @@ describe('Event API Endpoints', () => {
       expect(mockRepository.delete).not.toHaveBeenCalled();
     });
 
-    it('should handle delete failure', async () => {
+    it('answers 404 when another request deleted the event first (#179)', async () => {
       mockRepository.findById.mockResolvedValue(mockEvent);
       mockRepository.delete.mockResolvedValue(false);
 
-      const response = await request(app).delete('/events/test-id').expect(500);
+      const response = await request(app).delete('/events/test-id').expect(404);
 
-      expect(response.body.error.message).toContain('Failed to delete event');
+      expect(response.body.error.message).toContain('Event with ID test-id not found');
     });
 
     it('should validate empty ID', async () => {

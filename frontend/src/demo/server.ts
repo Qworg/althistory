@@ -93,7 +93,10 @@ interface DemoState {
    */
   versions?: Record<string, Record<string, GraphState>>
   /** Events deleted here, by graph and id, with the links that went with each: what undo brings back. */
-  deleted?: Record<string, Record<string, { event: DemoEvent; links: DemoRelationship[] }>>
+  deleted?: Record<string, Record<string, { event: DemoEvent; links: DemoRelationship[]; outsideArc?: boolean }>>
+  /** The same for arcs, with the ids of what each held, and for links. */
+  deletedArcs?: Record<string, Record<string, { arc: DemoArc; events: Array<{ id: string; timestamp: string }>; childArcs: string[] }>>
+  deletedLinks?: Record<string, Record<string, DemoRelationship>>
   nextId: number
 }
 
@@ -197,6 +200,7 @@ function describe(method: string, path: string): string {
   if (path.startsWith('/causal/suggestions')) return 'Suggesting links'
   if (path.startsWith('/inference')) return 'Running the analysis again'
   if (path.startsWith('/keys')) return 'Managing API keys'
+  if (path.startsWith('/graphs') && method === 'DELETE') return 'Deleting a graph'
   if (path.startsWith('/graphs') && method !== 'GET') return 'Creating or changing graphs'
   return 'This'
 }
@@ -280,10 +284,12 @@ const madeChildren = (parent: string): Json[] =>
     .filter((g) => g.parentGraphId === parent)
     .map((g) => structuredClone(g))
 
-function graphs(method: string, path: string, body: Json): Reply | undefined {
+function graphs(method: string, path: string, params: URLSearchParams, body: Json): Reply | undefined {
   // The demo has no server, so no language model.
   if (path === '/health' && method === 'GET') return { status: 200, body: { status: 'ok', languageModel: { configured: false } } }
   if (path === '/graphs' && method === 'GET') {
+    // Nothing is deleted here, and none of the graphs is archived.
+    if ((params.get('status') ?? 'active') !== 'active') return ok([])
     const recorded = recordedReply('GET', '/graphs', '', recording.mainGraphId)
     const list = ((recorded?.body as { data?: Json[] } | undefined)?.data ?? []).concat(Object.values(state.madeGraphs))
     return patchCounts(ok(list))
@@ -333,10 +339,21 @@ function graphs(method: string, path: string, body: Json): Reply | undefined {
     const now = new Date().toISOString()
     const branchId = newId('graph')
     // As the server: the fork point is a version of the parent that holds what the branch copies.
-    const branchPoint = forkVersion(id)
-    state.graphs[branchId] = structuredClone(state.graphs[id] as GraphState)
+    const { version } = body
+    if (version !== undefined) {
+      const head = headVersion(id)
+      if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
+        return badRequest('Version must be a non-negative integer')
+      }
+      if (head === null || version > head) return notFound(`Version ${version} of the graph`)
+    }
+    const branchPoint = typeof version === 'number' ? version : forkVersion(id)
+    const start = contentsAt(id, branchPoint)
+    // A version the recording does not hold (one before the newest).
+    if (!start) return unsupported(method, `${path}/data`)
+    state.graphs[branchId] = start
     // Its own first version (the one its version list shows) is that copy.
-    ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(state.graphs[id] as GraphState) }
+    ;(state.versions ??= {})[branchId] = { [MADE_GRAPH_VERSION]: structuredClone(start) }
     state.madeGraphs[branchId] = {
       ...parent,
       id: branchId,
@@ -518,11 +535,18 @@ function events(method: string, path: string, params: URLSearchParams, body: Jso
     const [event] = graph.events.splice(index, 1)
     const touches = (r: DemoRelationship) => r.cause_event_id === id || r.effect_event_id === id
     // Kept, to be taken back by the restore route.
-    ;((state.deleted ??= {})[graphId] ??= {})[id] = { event: event as DemoEvent, links: graph.relationships.filter(touches) }
+    ;((state.deleted ??= {})[graphId] ??= {})[id] = { event: event as DemoEvent, links: graph.relationships.filter(touches), outsideArc: !coversEvent(graph.arcs.find((arc) => arc.id === arcOf(event as DemoEvent)), event as DemoEvent) }
     graph.relationships = graph.relationships.filter((r) => !touches(r))
     return ok({ id, deleted: true })
   }
   return undefined
+}
+
+/** Whether an event lies within an arc's dates. */
+function coversEvent(arc: DemoArc | undefined, event: DemoEvent): boolean {
+  if (!arc) return false
+  const at = toInstant(event.timestamp)
+  return compareInstants(toInstant(arc.start_time), at) <= 0 && compareInstants(at, toInstant(arc.end_time)) <= 0
 }
 
 /** `POST /events/:id/restore`: a deleted event back under its own id, with the links it still can have. */
@@ -533,10 +557,9 @@ function restoreEvent(id: string, graphId: string, graph: GraphState): Reply {
   const event = structuredClone(deleted.event)
   const metadata = (event.metadata ?? {}) as Json
   const arc = graph.arcs.find((a) => a.id === metadata.arcId)
-  const at = toInstant(event.timestamp)
-  const covered =
-    arc && compareInstants(toInstant(arc.start_time), at) <= 0 && compareInstants(at, toInstant(arc.end_time)) <= 0
-  const releasedFromArc = metadata.arcId && !covered ? String(metadata.arcId) : undefined
+  // An event may be put in an arc whose dates it lies outside of: that is no reason to take it out.
+  const stays = arc && (deleted.outsideArc || coversEvent(arc, event))
+  const releasedFromArc = metadata.arcId && !stays ? String(metadata.arcId) : undefined
   if (releasedFromArc) {
     delete metadata.arcId
     event.metadata = metadata
@@ -658,7 +681,7 @@ function normalizeArcs(graph: GraphState): void {
   }
 }
 
-function arcs(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState): Reply | undefined {
+function arcs(method: string, path: string, params: URLSearchParams, body: Json, graphId: string, graph: GraphState): Reply | undefined {
   const sorted = () => [...graph.arcs].sort((a, b) => a.level - b.level || compareInstants(toInstant(a.start_time), toInstant(b.start_time)))
   if (path === '/arcs' && method === 'GET') return list(sorted(), params, { filters: { level: null, timeRange: null } })
   if (path === '/arcs' && method === 'POST') {
@@ -673,6 +696,8 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
     graph.arcs.push(arc)
     return ok(arc, 201)
   }
+  const restore = /^\/arcs\/([^/]+)\/restore$/.exec(path)
+  if (restore && method === 'POST') return restoreArc(decodeURIComponent(restore[1] ?? ''), graphId, graph)
   const match = /^\/arcs\/([^/]+)$/.exec(path)
   if (!match) return undefined
   const id = decodeURIComponent(match[1] ?? '')
@@ -726,6 +751,12 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
     // Its child arcs are kept: they move up to its parent (or the top), each with its subtree.
     const [gone] = graph.arcs.splice(index, 1)
     const grandparent = gone ? parentOf(gone) : undefined
+    // Kept, to be taken back by the restore route.
+    ;((state.deletedArcs ??= {})[graphId] ??= {})[id] = {
+      arc: structuredClone(gone as DemoArc),
+      events: graph.events.filter((event) => arcOf(event) === id).map(({ id: eventId, timestamp }) => ({ id: eventId, timestamp })),
+      childArcs: graph.arcs.filter((arc) => parentOf(arc) === id).map((arc) => arc.id),
+    }
     const above = grandparent ? graph.arcs.find((arc) => arc.id === grandparent) : undefined
     for (const arc of graph.arcs) {
       if (parentOf(arc) !== id) continue
@@ -748,13 +779,77 @@ function arcs(method: string, path: string, params: URLSearchParams, body: Json,
   return undefined
 }
 
+/** The arc an event is assigned to. */
+function arcOf(event: DemoEvent): unknown {
+  const metadata = event.metadata as Json | undefined
+  return metadata?.arcId ?? metadata?.arc_id
+}
+
+/** `POST /arcs/:id/restore`: a deleted arc back under its own id, with what it held and nobody has moved since. */
+function restoreArc(id: string, graphId: string, graph: GraphState): Reply {
+  if (graph.arcs.some((a) => a.id === id)) return { status: 409, body: { error: `Arc ${id} is in the graph: there is nothing to restore` } }
+  const deleted = state.deletedArcs?.[graphId]?.[id]
+  if (!deleted) return notFound('Arc')
+  const arc = structuredClone(deleted.arc)
+  const covers = (outer: DemoArc, from: string, to: string) =>
+    compareInstants(toInstant(outer.start_time), toInstant(from)) <= 0 && compareInstants(toInstant(to), toInstant(outer.end_time)) <= 0
+  const wasUnder = parentOf(arc)
+  const above = graph.arcs.find((a) => a.id === wasUnder)
+  const parent = above && covers(above, arc.start_time, arc.end_time) ? above : undefined
+  setParent(arc, parent ? parent.id : null)
+  arc.level = parent ? parent.level + 1 : 0
+  graph.arcs.push(arc)
+  /** Whether the arc is, by now, under this one. */
+  const under = (other: string) => {
+    for (let up = parent, steps = 0; up && steps < graph.arcs.length; up = graph.arcs.find((a) => a.id === parentOf(up!)), steps += 1) if (up.id === other) return true
+    return false
+  }
+  const leftChildArcs: Array<{ id: string; reason: string }> = []
+  const childArcs = deleted.childArcs.filter((childId) => {
+    const child = graph.arcs.find((a) => a.id === childId)
+    const reason = !child
+      ? 'it no longer exists'
+      : parentOf(child) !== wasUnder || under(childId)
+        ? 'it was moved to another place since'
+        : covers(arc, child.start_time, child.end_time)
+          ? null
+          : 'its dates no longer lie within the arc'
+    if (reason || !child) {
+      leftChildArcs.push({ id: childId, reason: reason ?? '' })
+      return false
+    }
+    setParent(child, id)
+    return true
+  })
+  relevel(graph, id)
+  const leftEvents: Array<{ id: string; reason: string }> = []
+  const events = deleted.events.flatMap(({ id: eventId, timestamp }) => {
+    const event = graph.events.find((e) => e.id === eventId)
+    const reason = !event
+      ? 'it no longer exists'
+      : arcOf(event)
+        ? 'it is in another arc now'
+        : event.timestamp === timestamp || covers(arc, event.timestamp, event.timestamp)
+          ? null
+          : 'its date no longer lies within the arc'
+    if (reason || !event) {
+      leftEvents.push({ id: eventId, reason: reason ?? '' })
+      return []
+    }
+    event.metadata = { ...((event.metadata ?? {}) as Json), arcId: id }
+    return [eventId]
+  })
+  delete state.deletedArcs?.[graphId]?.[id]
+  return ok({ arc, events, childArcs, leftEvents, leftChildArcs, ...(wasUnder && !parent ? { releasedFromParent: wasUnder } : {}) }, 201)
+}
+
 interface LinkBody {
   causeEventId?: string
   effectEventId?: string
   relationship?: { type?: string; relationship_type?: string; strength?: number; weight?: number; confidence?: number; evidence?: string }
 }
 
-function causal(method: string, path: string, params: URLSearchParams, body: Json, graph: GraphState): Reply | undefined {
+function causal(method: string, path: string, params: URLSearchParams, body: Json, graphId: string, graph: GraphState): Reply | undefined {
   if (path === '/causal/relationships' && method === 'GET') return ok(graph.relationships)
   if (path === '/causal/link') {
     const { causeEventId, effectEventId, relationship = {} } = body as LinkBody
@@ -807,9 +902,24 @@ function causal(method: string, path: string, params: URLSearchParams, body: Jso
     }
     if (method === 'DELETE') {
       graph.relationships.splice(index, 1)
+      // Kept, to be taken back by the restore route.
+      ;((state.deletedLinks ??= {})[graphId] ??= {})[current.id] = current
       return ok({ deleted: true })
     }
     return undefined
+  }
+  const restore = /^\/causal\/link\/([^/]+)\/restore$/.exec(path)
+  if (restore && method === 'POST') {
+    const id = decodeURIComponent(restore[1] ?? '')
+    if (graph.relationships.some((r) => r.id === id)) return { status: 409, body: { error: `Causal link ${id} is in the graph: there is nothing to restore` } }
+    const link = state.deletedLinks?.[graphId]?.[id]
+    if (!link) return notFound('Link')
+    const [from, to] = [link.cause_event_id, link.effect_event_id].map((end) => graph.events.find((e) => e.id === end))
+    if (!from || !to) return { status: 404, body: { error: 'The causal link cannot be restored: one of its events is no longer in the graph' } }
+    if (compareInstants(toInstant(from.timestamp), toInstant(to.timestamp)) > 0) return badRequest('Causal paradox detected: the cause cannot occur after its effect')
+    graph.relationships.push(link)
+    delete state.deletedLinks?.[graphId]?.[id]
+    return ok({ relationship: link }, 201)
   }
   const chain = /^\/causal\/chain\/([^/]+)$/.exec(path)
   if (chain && method === 'GET') {
@@ -869,11 +979,11 @@ function route(method: string, path: string, params: URLSearchParams, body: Json
   })()
 
   const live =
-    graphs(method, path, body) ??
+    graphs(method, path, params, body) ??
     graphData(method, path, params) ??
     events(method, path, params, body, graph, graphId) ??
-    arcs(method, path, params, body, graph) ??
-    causal(method, path, params, body, graph)
+    arcs(method, path, params, body, graphId, graph) ??
+    causal(method, path, params, body, graphId, graph)
   if (live) {
     if (method !== 'GET') save()
     return live

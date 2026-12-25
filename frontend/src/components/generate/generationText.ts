@@ -38,7 +38,7 @@ export function countsText({ events, arcs, relationships }: GenerationCounts): s
   return parts.length === 0 ? 'nothing' : joinList(parts)
 }
 
-const wroteAnything = ({ events, arcs, relationships }: GenerationCounts): boolean => events + arcs + relationships > 0
+export const wroteAnything = ({ events, arcs, relationships }: GenerationCounts): boolean => events + arcs + relationships > 0
 
 /** A server message with the graph's id taken out of it. */
 export function withoutIds(message: string): string {

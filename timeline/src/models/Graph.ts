@@ -40,6 +40,8 @@ export interface IGraph {
   branchPoint?: number | null;
   /** Graph status */
   status: GraphStatus;
+  /** On a deleted graph: when it was deleted, and the status it had, which a restore gives back. */
+  deleted?: DeletedRecord;
   /** Computed metadata */
   metadata: GraphMetadata;
   /**
@@ -54,6 +56,11 @@ export interface IGraph {
  * read or written until the copy completes and makes it `active`.
  */
 export type GraphStatus = 'active' | 'archived' | 'deleted' | 'copying';
+
+export interface DeletedRecord {
+  at: string;
+  from: 'active' | 'archived';
+}
 
 export interface GraphMetadata {
   eventCount: number;
@@ -87,6 +94,7 @@ export class Graph implements IGraph {
   public readonly parentGraphId?: string;
   public readonly branchPoint?: number | null;
   public readonly status: GraphStatus;
+  public readonly deleted?: DeletedRecord;
   public readonly metadata: GraphMetadata;
   public readonly calendar?: WorldCalendarSet;
   /**
@@ -113,6 +121,7 @@ export class Graph implements IGraph {
     this.parentGraphId = data.parentGraphId;
     this.branchPoint = data.branchPoint;
     this.status = data.status || 'active';
+    this.deleted = this.status === 'deleted' ? data.deleted : undefined;
     this.metadata = data.metadata || {
       eventCount: 0,
       arcCount: 0,
@@ -160,16 +169,21 @@ export class Graph implements IGraph {
    * Creates a copy with updated properties
    */
   update(updates: UpdateGraphData): Graph {
+    const now = new Date().toISOString();
     return new Graph({
       id: this.id,
       name: updates.name ?? this.name,
       description: updates.description ?? this.description,
       createdAt: this.createdAt,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
       version: this.version + 1,
       parentGraphId: this.parentGraphId,
       branchPoint: this.branchPoint,
       status: updates.status ?? this.status,
+      deleted:
+        updates.status === 'deleted' && this.status !== 'deleted'
+          ? { at: now, from: this.status === 'archived' ? 'archived' : 'active' }
+          : this.deleted,
       metadata: updates.metadata ?? this.metadata,
       // `null` clears the calendar; `undefined` keeps it, as it was stored.
       calendar:
@@ -215,6 +229,7 @@ export class Graph implements IGraph {
       parentGraphId: this.parentGraphId,
       branchPoint: this.branchPoint,
       status: this.status,
+      ...(this.deleted ? { deleted: this.deleted } : {}),
       metadata: this.metadata,
       ...(this.calendar ? { calendar: this.calendar } : {}),
     };
@@ -245,6 +260,7 @@ export interface CreateGraphData {
   parentGraphId?: string;
   branchPoint?: number | null;
   status?: GraphStatus;
+  deleted?: DeletedRecord;
   metadata?: GraphMetadata;
   /** As stored: a set, or a calendar written in the earlier form (read as a set). */
   calendar?: CalendarInput;
@@ -284,6 +300,8 @@ export interface UpdateGraphRequest {
 export interface BranchGraphRequest {
   name: string;
   description?: string;
+  /** The version of the graph the branch starts from; its newest when left out. */
+  version?: number;
 }
 
 export type ConflictResolution = 'keep-target' | 'keep-source' | 'manual';

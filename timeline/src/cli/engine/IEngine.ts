@@ -59,14 +59,16 @@ export interface IEngine {
   flush?(): Promise<void>;
 
   // Graph CRUD & Versioning
-  listGraphs(): Promise<GraphSummaryDto[]>;
+  /** The graphs; with `deleted`, only the deleted ones, which can be restored. */
+  listGraphs(options?: { deleted?: boolean }): Promise<GraphSummaryDto[]>;
   createGraph(name: string, description?: string, calendar?: CalendarInput): Promise<GraphSummaryDto>;
   /** Give a graph its own calendars (a set, or the earlier form), or remove them with `null`. */
   setGraphCalendar(id: string, calendar: CalendarInput | null): Promise<GraphSummaryDto>;
   getGraph(id: string): Promise<GraphSummaryDto>;
   /** The graph's versions, newest first. */
   listVersions(id: string, limit?: number): Promise<{ versions: VersionDto[]; total: number }>;
-  branchGraph(id: string, name: string): Promise<GraphSummaryDto>;
+  /** `version` ("2" or "v2") is the version the branch starts from; the newest without it. */
+  branchGraph(id: string, name: string, version?: string): Promise<GraphSummaryDto>;
   /** Merge `sourceId` into `targetId`; refused (a `CLIError`) rather than choosing a side (see `mergeGraphs.ts`). */
   mergeGraph(sourceId: string, targetId: string, options?: MergeOptions): Promise<MergeOutcome>;
   diffGraph(sourceId: string, targetId: string): Promise<Record<string, unknown>>;
@@ -75,7 +77,12 @@ export interface IEngine {
     id: string,
     version: string
   ): Promise<{ success: boolean; restoredVersion: string; currentVersion: string }>;
+  /** The graph can be restored until it is permanently deleted. */
   deleteGraph(id: string): Promise<void>;
+  restoreGraph(id: string): Promise<GraphSummaryDto>;
+  /** Remove a deleted graph for good; `name` is its name, which guards against a wrong id. */
+  /** `complete` is false when some of the graph's files could not be removed; the same call again tries them. */
+  deleteGraphPermanently(id: string, name: string): Promise<{ complete: boolean }>;
 
   // Event CRUD
   createEvent(

@@ -80,6 +80,7 @@ import {
 import { applyMetadataPatch } from './metadataPatch'
 import { countOfChanges, describeChange, describeChanges } from './queuedChange'
 import {
+  GraphDeletedError,
   HttpMutationError,
   getHttpStatus,
   mayBeSameGraph,
@@ -103,11 +104,26 @@ const MUTATION_REQUEST_TIMEOUT_MS = 30000
 
 /** A server from before deleted graphs answered 404 answers 200 for one, with `status: 'deleted'`. */
 async function graphIsDeleted(response: Response): Promise<boolean> {
-  try {
-    const body = (await response.json()) as { data?: { status?: string }; status?: string }
-    return (body.data?.status ?? body.status) === 'deleted'
-  } catch {
-    return false
+  // An answer that cannot be read throws: it says nothing about the graph.
+  const body = (await response.json()) as { data?: { status?: string }; status?: string }
+  return (body.data?.status ?? body.status) === 'deleted'
+}
+
+/** The most graphs the server lists at a time. */
+const GRAPHS_PAGE = 1000
+
+/** A question about a write's graph, after the write was answered 404. Resolves only to an answer that settles it. */
+type Ask = (path: string, settles?: (response: Response) => boolean) => Promise<Response>
+
+/** The name of a graph among those the server can restore; null when it is not one of them. */
+async function deletedGraphName(ask: Ask, graphId: string): Promise<string | null> {
+  for (let offset = 0; ; offset += GRAPHS_PAGE) {
+    const response = await ask(`/graphs?status=deleted&limit=${GRAPHS_PAGE}&offset=${offset}`)
+    const { data } = (await response.json()) as { data?: Array<{ id: string; name: string }> }
+    if (!Array.isArray(data)) throw new Error('The answer holds no list of deleted graphs')
+    const found = data.find((graph) => graph.id === graphId)
+    if (found) return found.name
+    if (data.length < GRAPHS_PAGE) return null
   }
 }
 
@@ -167,10 +183,8 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
     }
     if (mutation.graphId !== null) headers['X-Graph-Id'] = mutation.graphId
 
-    const attempt = async (method: string, init: RequestInit): Promise<Response> => {
-      const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
-      if (response.ok) return response
-
+    /** Throw what a refusal of the key (401, 403) or of the pace (429) means for the write: it stays queued. */
+    const throwIfRefused = async (response: Response, method: string, url: string): Promise<void> => {
       if (response.status === 401) {
         noticeReplayUnauthorized(token ?? '')
         // Recorded as the API client records it, so that neither offers this key again.
@@ -179,27 +193,46 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       if (response.status === 403) {
         const { code, message } = await refusalOf(response)
         // The answer is about a key this browser no longer uses: ask with the new one.
-        if (token !== currentApiKey()) throw new HttpMutationError(401, `${method} ${mutation.url} was refused to an earlier key`)
+        if (token !== currentApiKey()) throw new HttpMutationError(401, `${method} ${url} was refused to an earlier key`)
         // The key may have been narrowed: ask again what it may do, as the API client does.
         if (token && code === 'PERMISSION_DENIED') announceBrowserKey('denied')
         // "This one" would be read as the open graph, which may be another.
         const reason = code === 'GRAPH_ACCESS_DENIED' ? HELD_ELSEWHERE : keyRefusalText(403, code, message)
-        throw new HttpMutationError(403, `${method} ${mutation.url} failed with status 403`, reason ?? undefined)
-      }
-      if (response.status === 404 && mutation.graphId) {
-        // A 404 can be the item or the graph. Ask which, so the notice does not
-        // blame the wrong one.
-        const probe = await fetch(`${baseURL}/graphs/${encodeURIComponent(mutation.graphId)}`, { headers }).catch(() => null)
-        if (probe?.status === 404 || (probe?.ok && (await graphIsDeleted(probe)))) {
-          throw new HttpMutationError(404, `${GRAPH_GONE_PREFIX}${mutation.graphId}`)
-        }
+        throw new HttpMutationError(403, `${method} ${url} failed with status 403`, reason ?? undefined)
       }
       if (response.status === 429) {
         // Tell the person (the same notice the API client shows), and let the
         // next retry wait at least as long as the server asked.
         const wait = retryAfterSeconds({ status: 429, headers: response.headers })
-        noticeRateLimited({ status: 429, headers: response.headers }, { method: mutation.method, url: mutation.url })
+        noticeRateLimited({ status: 429, headers: response.headers }, { method, url })
         if (wait !== null) serverRetryAfterMs = Math.max(serverRetryAfterMs, wait * 1000)
+        throw new HttpMutationError(429, `${method} ${url} failed with status 429`)
+      }
+    }
+
+    // Not knowing is no reason to give the write up: any answer but these
+    // leaves it queued, and it is asked again later.
+    const ask: Ask = async (path, settles = ({ ok }) => ok) => {
+      const response = await fetch(`${baseURL}${path}`, { headers, cache: 'no-store', signal: requestSignal() })
+      if (settles(response)) return response
+      await throwIfRefused(response, 'GET', path)
+      throw new Error(`GET ${path} failed with status ${response.status}`)
+    }
+
+    const attempt = async (method: string, init: RequestInit): Promise<Response> => {
+      const response = await fetch(`${baseURL}${mutation.url}`, { ...init, method, headers, signal: requestSignal() })
+      if (response.ok) return response
+
+      await throwIfRefused(response, method, mutation.url)
+      if (response.status === 404 && mutation.graphId) {
+        // A 404 can be the item or the graph. Ask which, so the notice does not
+        // blame the wrong one.
+        const probe = await ask(`/graphs/${encodeURIComponent(mutation.graphId)}`, ({ ok, status }) => ok || status === 404)
+        if (probe.status === 404 || (await graphIsDeleted(probe))) {
+          const name = probe.status === 404 ? await deletedGraphName(ask, mutation.graphId) : null
+          if (name !== null) throw new GraphDeletedError(mutation.graphId, name)
+          throw new HttpMutationError(404, `${GRAPH_GONE_PREFIX}${mutation.graphId}`)
+        }
       }
       throw new HttpMutationError(
         response.status,
@@ -298,6 +331,9 @@ export async function submitMutation<T>(
 
   if (!checkOnline()) return queueWrite()
 
+  // Written to, so it is not deleted any more: what waited for its restore goes first.
+  if (graphId !== null) deletedGraphs.delete(graphId)
+
   // Ordering: never send over the top of queued work, and never send while a
   // replay pass is walking the queue. Not in the demo, which never replays: a
   // queue an earlier version left there would hold every write behind it.
@@ -341,14 +377,21 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string, type: 'network' | 'request' = 'network'): void {
+function addNotification(message: string, type: 'info' | 'network' | 'request' | 'general' = 'request', passing = false): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type, message })
+  addError({ type, message, ...(passing ? { passing } : {}) })
 }
 
+/** Passing: the count of unsent changes stays on screen (`OfflineIndicator`). */
 function notifyQueuedWrite(isOffline: boolean): void {
-  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE)
+  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE, 'info', true)
+}
+
+/** "You are offline" is untrue once the connection is back. */
+function dropOfflineNotice(): void {
+  const { errors, removeError } = useGlobalStore.getState()
+  for (const error of errors) if (error.message === OFFLINE_TRANSITION_MESSAGE) removeError(error.id)
 }
 
 /** The error code and message in a refused answer's body, where it has them. */
@@ -396,6 +439,40 @@ function formatRejection(rejected: RejectedMutation): string {
 // ---------------------------------------------------------------------------
 
 /**
+ * The deleted graphs whose queued writes wait for a restore, with their names.
+ * In memory: a reload, and a connection that returns, ask the server once more.
+ */
+const deletedGraphs = new Map<string, string>()
+
+const waitsForRestore = ({ graphId }: QueuedMutation): boolean => typeof graphId === 'string' && deletedGraphs.has(graphId)
+
+/** A graph was restored, or removed for good: send what waited for it, or learn that it is lost. */
+export function releaseGraphWrites(graphId: string): void {
+  if (!deletedGraphs.delete(graphId)) return
+  retryAttempt = 0
+  cancelScheduledReplay()
+  syncQueueCounts()
+  // A pass under way took the graph for deleted when it began: another follows it.
+  if (isOnline()) void (replayInFlight ?? Promise.resolve()).then(() => replayQueuedMutations(activeSyncOptions ?? {}))
+}
+
+/** The person gave up the writes that waited for a deleted graph. Returns how many. */
+export function discardGraphWrites(graphId: string): number {
+  const name = deletedGraphs.get(graphId)
+  const waiting = getQueuedMutations().filter((mutation) => mutation.graphId === graphId)
+  for (const mutation of waiting) removeMutation(mutation.id)
+  deletedGraphs.delete(graphId)
+  syncQueueCounts()
+  if (waiting.length > 0) {
+    useGlobalStore.getState().addError({
+      type: 'info',
+      message: `Discarded ${waiting.length} saved ${waiting.length === 1 ? 'change' : 'changes'} made in ${name === undefined ? 'a deleted graph' : `“${name}”`}.`,
+    })
+  }
+  return waiting.length
+}
+
+/**
  * The graphs whose queued writes the server refused to this browser's key (403),
  * with why. For that key only: another may be allowed them. In memory, so a
  * reload asks the server once more.
@@ -414,16 +491,19 @@ function heldGraphs(): Map<string | null | undefined, string> {
 const isHeld = (mutation: QueuedMutation): boolean =>
   !isUnscoped(mutation) && [...heldGraphs().keys()].some((graphId) => mayBeSameGraph(graphId, mutation.graphId))
 
-/** Whether a write to `graphId` has to wait its turn: queued work is ahead of it that is not held for another graph's sake. */
+/** Waits for a person's decision about its graph, whatever else is queued. */
+const waits = (mutation: QueuedMutation): boolean => isHeld(mutation) || waitsForRestore(mutation)
+
+/** Whether a write to `graphId` has to wait its turn: queued work is ahead of it that does not wait for another graph's sake. */
 function waitsBehindQueue(graphId: string | null): boolean {
-  return getQueuedMutations().some((mutation) => !isHeld(mutation) || mayBeSameGraph(mutation.graphId, graphId))
+  return getQueuedMutations().some((mutation) => !waits(mutation) || mayBeSameGraph(mutation.graphId, graphId))
 }
 
-/** Whether a pass has anything to send: writes neither held nor behind one with no known graph. */
+/** Whether a pass has anything to send: writes that neither wait nor stand behind one with no known graph. */
 function hasSendable(): boolean {
   const queue = getQueuedMutations()
   const decision = queue.findIndex(isUnscoped)
-  return (decision === -1 ? queue : queue.slice(0, decision)).some((mutation) => !isHeld(mutation))
+  return (decision === -1 ? queue : queue.slice(0, decision)).some((mutation) => !waits(mutation))
 }
 
 /** Ask again for the held writes: the key changed, or the person says it may send them now. */
@@ -450,12 +530,19 @@ export function discardHeldMutations(): number {
   return held.length
 }
 
-/** Mirror the queue's size, how much of it predates graph recording and how much is held, into the store. */
+/**
+ * Mirror the queue's size, how much of it predates graph recording, how much is
+ * held and how much waits for a restore, into the store.
+ */
 function syncQueueCounts(): void {
   const queue = getQueuedMutations()
   const state = useGlobalStore.getState()
   state.setPendingMutationCount(queue.length)
   state.setUnscopedMutationCount(queue.filter(isUnscoped).length)
+  const waiting = [...deletedGraphs]
+    .map(([graphId, name]) => ({ graphId, name, count: queue.filter((mutation) => mutation.graphId === graphId).length }))
+    .filter(({ count }) => count > 0)
+  if (JSON.stringify(waiting) !== JSON.stringify(state.deletedGraphMutations)) state.setDeletedGraphMutations(waiting)
   const count = queue.filter(isHeld).length
   const reason = [...new Set(heldGraphs().values())].join(' ')
   const before = state.heldMutations
@@ -600,6 +687,8 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     // A write queued before the graph was recorded waits for the person's
     // choice (send to the open graph, or discard), not for a retry.
     holdWhen: isUnscoped,
+    deletedGraphs: [...deletedGraphs.keys()],
+    onGraphDeleted: ({ graphId, graphName }) => deletedGraphs.set(graphId, graphName),
     heldGraphs: [...heldGraphs().keys()],
     onHeld: ({ graphId }, error) => {
       const reason = error instanceof HttpMutationError ? error.reason : undefined
@@ -611,7 +700,7 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     },
     onStorageError: (error) => {
       // The write was sent but is still on disk, so it may be sent again.
-      addNotification(error.message)
+      addNotification(error.message, 'general')
     },
   })
     .catch((error: unknown) => {
@@ -674,13 +763,16 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
     state.setOnline(online)
 
     if (!online && wasOnline) {
-      addNotification(OFFLINE_TRANSITION_MESSAGE)
+      addNotification(OFFLINE_TRANSITION_MESSAGE, 'info')
       // Nothing can be sent while offline; drop any pending retry.
       cancelScheduledReplay()
     }
 
     if (online && !wasOnline) {
+      dropOfflineNotice()
       retryAttempt = 0
+      // It may have been restored meanwhile.
+      deletedGraphs.clear()
       void replayQueuedMutations(options)
     }
   })
@@ -699,6 +791,7 @@ export function startOfflineSync(options: OfflineSyncOptions = {}): () => void {
   return () => {
     activeSyncOptions = null
     cancelScheduledReplay()
+    deletedGraphs.clear()
     unsubscribeQueue()
     unsubscribeConnectivity()
     unsubscribeKey()

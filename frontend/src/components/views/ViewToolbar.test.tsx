@@ -607,7 +607,7 @@ describe('ViewToolbar', () => {
       expect(screen.getByText('Branch or copy…')).toHaveClass('whitespace-nowrap')
     })
 
-    const graphActions = ['Branch or copy…', 'Simulate forward…', 'Generate…', 'Check this history…', 'Versions', 'Export', 'Recent copies']
+    const graphActions = ['Branch or copy…', 'Calendar…', 'Simulate forward…', 'Generate…', 'Check this history…', 'Versions', 'Export', 'Recent copies']
 
     it('collapses the graph-management actions behind a closed menu button', () => {
       renderWithProviders(<ViewToolbar viewMode="timeline" />)
@@ -639,7 +639,7 @@ describe('ViewToolbar', () => {
       const menu = screen.getByRole('menu')
 
       fireEvent.keyDown(menu, { key: 'ArrowDown' })
-      expect(screen.getByRole('menuitem', { name: 'Simulate forward…' })).toHaveFocus()
+      expect(screen.getByRole('menuitem', { name: 'Calendar…' })).toHaveFocus()
       fireEvent.keyDown(menu, { key: 'End' })
       expect(screen.getByRole('menuitem', { name: 'Recent copies' })).toHaveFocus()
       fireEvent.keyDown(menu, { key: 'ArrowDown' })

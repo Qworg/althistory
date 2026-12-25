@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { apiClient } from '@/services/api'
+import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { GenerationJob } from '@/types/generation'
 import { cancelRun, dismissRun, findRuns, resetRuns, startRun, useRuns, watchRuns } from './generationJobs'
@@ -69,6 +70,34 @@ describe('generation runs', () => {
     // Opening the panel takes the notice away: the panel says the same.
     watchRuns()
     expect(notices()).toEqual([])
+  })
+
+  it('tells the undo history of events added to a graph, once and of a cancelled run too, and not of a new graph', async () => {
+    const heard = vi.fn()
+    const listen = (event: Event) => heard((event as CustomEvent).detail)
+    window.addEventListener(BULK_WRITE_EVENT, listen)
+    const written = { events: 2, arcs: 1, relationships: 0 }
+    try {
+      const expand = { kind: 'expand', graphId: 'graph_1' } as const
+      const follow = async (end: GenerationJob) => {
+        heard.mockClear()
+        get.mockReset().mockResolvedValueOnce(job({ ...expand, written })).mockResolvedValueOnce(end)
+        await startRun(request, 'More')
+        await vi.advanceTimersByTimeAsync(600)
+        expect(heard).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(5000)
+      }
+      for (const status of ['completed', 'cancelled'] as const) {
+        await follow(job({ ...expand, status, written }))
+        expect(heard).toHaveBeenCalledExactlyOnceWith({ what: 'Added the generated events', graphId: 'graph_1' })
+      }
+      await follow(job({ ...expand, status: 'cancelled' }))
+      expect(heard).not.toHaveBeenCalled()
+      await follow(done())
+      expect(heard).not.toHaveBeenCalled()
+    } finally {
+      window.removeEventListener(BULK_WRITE_EVENT, listen)
+    }
   })
 
   it('says nothing beside an open panel', async () => {

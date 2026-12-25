@@ -179,6 +179,7 @@ data/
 │       ├── versions/<n>.json         # Recent versions
 │       ├── objects/                  # Content-addressed entities and trees
 │       └── packs/pack_v<a>-<b>_*.json  # Older versions, packed
+├── graphs-removing/                  # Permanently deleted graphs whose files are still going
 ├── graphs-live/
 │   └── <graphId>.json                # A graph's live store
 └── backups/                          # Automatic backups, one series per graph

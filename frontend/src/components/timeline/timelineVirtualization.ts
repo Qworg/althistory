@@ -17,10 +17,10 @@ import { clampedAddInstantMs } from '@/utils/timeScale'
  * marks it admits is (marks per unit time) x (window span); for a uniform
  * dataset of N marks spread over the extent that is
  * `N * (1 + 2 * overscan) / k` at zoom k. That shrinks as you zoom in, but it
- * stays proportional to N. d3-zoom is clamped at 20x (Timeline's
- * `scaleExtent`), so the narrowest window is
- * `(1 + 2 * 0.5) / 20 = 1/10` of the data extent and a fully zoomed uniform
- * dataset still mounts roughly N/10 marks. Nothing is culled while the window
+ * stays proportional to N. The zoom stops where the two closest events stand
+ * apart (timelineExtent's `maxZoomFor`), at 20x or further, so for a small
+ * uniform dataset the narrowest window is `(1 + 2 * 0.5) / 20 = 1/10` of the
+ * data extent and, fully zoomed, it still mounts roughly N/10 marks. Nothing is culled while the window
  * still covers the whole extent -- nominally up to `1 + 2 * overscan` (2x with
  * the default), and a little earlier when the viewport is not centred inside the
  * extent, since the window is centred on the viewport rather than on the data.

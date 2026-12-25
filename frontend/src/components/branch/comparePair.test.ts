@@ -32,6 +32,13 @@ describe('defaultPair', () => {
     })
   })
 
+  it('puts an open branch whose original was deleted on the branch side, with nothing to compare it with (#167)', () => {
+    const orphan = graph('b', 'gone', { deletedParent: { id: 'gone', name: 'Main', restorable: true } })
+    expect(defaultPair([orphan, graph('other')], 'b')).toEqual({ baseline: '', branch: 'b' })
+    // It has a branch of its own: that one can be compared.
+    expect(defaultPair([orphan, graph('c', 'b')], 'b')).toEqual({ baseline: 'b', branch: 'c' })
+  })
+
   it('fills in what the caller left out, whichever graph is open', () => {
     expect(defaultPair(graphs, 'other', { branch: 'nested' })).toEqual({ baseline: 'old', branch: 'nested' })
     expect(defaultPair(graphs, 'other', { baseline: 'main' })).toEqual({ baseline: 'main', branch: 'new' })

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { buildGraphTree, branchLabel } from './graphTree'
+import { buildGraphTree, branchLabel, nextOpenGraph } from './graphTree'
 import type { Graph } from '@/types'
 
 function graph(id: string, name: string, parentGraphId?: string): Graph {
@@ -57,5 +57,21 @@ describe('branchLabel', () => {
 
   it('returns the whole name without a parent', () => {
     expect(branchLabel(graph('b', 'The Engine Age — Clerks Prevail'), null)).toBe('The Engine Age — Clerks Prevail')
+  })
+})
+
+describe('nextOpenGraph (#167)', () => {
+  const graph = (id: string, updatedAt: string, rest: Partial<Graph> = {}) => ({ id, updatedAt, status: 'active', ...rest }) as Graph
+
+  it('opens the graph a deleted branch came from, else the one changed last, as the server does', () => {
+    const graphs = [
+      graph('main', '2026-01-01T00:00:00Z'),
+      graph('branch', '2026-01-05T00:00:00Z', { parentGraphId: 'main' }),
+      graph('latest', '2026-01-04T00:00:00Z'),
+      graph('archived', '2026-01-06T00:00:00Z', { status: 'archived' }),
+    ]
+    expect(nextOpenGraph(graphs, graphs[1]!)?.id).toBe('main')
+    expect(nextOpenGraph(graphs, graphs[0]!)?.id).toBe('branch')
+    expect(nextOpenGraph([graphs[0]!, graphs[3]!], graphs[0]!)).toBeNull()
   })
 })

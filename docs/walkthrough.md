@@ -102,6 +102,11 @@ same dialog, is an independent duplicate with no link back.
 [`branch-merge-resolver.md`](branch-merge-resolver.md) covers combining two
 graphs again.
 
+Every change is saved as a version. *Versions*, in the **Graph** menu, shows
+what an earlier one held and what differs from now, and branches from it or
+restores it. A deleted graph stays under *Deleted* in the Graph Manager until
+you restore it or delete it permanently (with its backups and exports).
+
 Two more items of the **Graph** menu help when a history is thin:
 
 - **Generate…** drafts a new history from an idea, a branch from an event, or

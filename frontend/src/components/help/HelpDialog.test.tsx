@@ -151,7 +151,7 @@ describe('Help & reference', () => {
 
       shortcutsTab.focus()
       fireEvent.keyDown(shortcutsTab, { key: 'ArrowRight' })
-      const pointerTab = screen.getByRole('tab', { name: 'Mouse and touch' })
+      const pointerTab = screen.getByRole('tab', { name: 'Mouse' })
       expect(pointerTab).toHaveFocus()
       fireEvent.keyDown(pointerTab, { key: 'ArrowRight' })
       expect(glossaryTab).toHaveAttribute('aria-selected', 'true')
@@ -174,13 +174,13 @@ describe('Help & reference', () => {
       expect(glossaryTab).toHaveAttribute('aria-selected', 'true')
     })
 
-    it('says what the mouse and touch do, and to a key that only reads nothing it may not do', () => {
+    it('says what the mouse does, and to a key that only reads nothing it may not do', () => {
       renderWithProviders(<HelpHarness />)
       act(() => useHelpStore.getState().openHelp('pointer'))
-      const panel = screen.getByRole('tabpanel', { name: 'Mouse and touch' })
+      const panel = screen.getByRole('tabpanel', { name: 'Mouse' })
       expect(panel).toHaveTextContent('Add an eventDouble-click an empty place')
       expect(panel).toHaveTextContent('Make an arcShift+drag across a stretch')
-      expect(panel).toHaveTextContent('Hold it, then lift')
+      expect(panel).toHaveTextContent('Edit, delete, branch from it, and moreRight-click it')
 
       act(() => setBrowserKey(READS))
       expect(panel).not.toHaveTextContent('Double-click')
@@ -240,15 +240,26 @@ describe('Help & reference', () => {
       expect(within(panel).getByText(/No terms match/)).toBeInTheDocument()
     })
 
+    it('has one entry for each term', () => {
+      for (const key of ['id', 'term'] as const) {
+        const all = GLOSSARY.map((entry) => entry[key])
+        expect(all.filter((each, at) => all.indexOf(each) !== at)).toEqual([])
+      }
+    })
+
     it('covers the core domain vocabulary', () => {
       const terms = GLOSSARY.map((entry) => entry.term)
       for (const term of [
         'Graph', 'Event', 'Arc', 'Causal link', 'Direct link', 'Indirect link', 'Contributory link',
         'Weight', 'Confidence', 'Causal-order invariant', 'Inferred pressure', 'Point of divergence',
         'Branch', 'Version', 'Merge', 'Actor and target',
+        // #184
+        'World calendar', 'Live sync', 'Counterfactual', 'Simulate forward', 'Bring in history',
+        'Firm, probable and speculative',
       ]) {
         expect(terms).toContain(term)
       }
+      for (const word of ['extract', 'review', 'probable', 'speculative']) expect(filterGlossary(word)).not.toHaveLength(0)
       expect(filterGlossary('environmental').map((entry) => entry.id)).toContain('inferred-pressure')
     })
   })
@@ -259,7 +270,7 @@ describe('Help & reference', () => {
       act(() => useHelpStore.getState().openHelp())
       expect(await axe(getHelpDialog())).toHaveNoViolations()
 
-      fireEvent.click(screen.getByRole('tab', { name: 'Mouse and touch' }))
+      fireEvent.click(screen.getByRole('tab', { name: 'Mouse' }))
       expect(await axe(getHelpDialog())).toHaveNoViolations()
 
       fireEvent.click(screen.getByRole('tab', { name: 'Glossary' }))

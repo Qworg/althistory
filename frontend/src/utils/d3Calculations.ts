@@ -29,9 +29,9 @@
 import * as d3 from 'd3'
 import { Event, Arc, GraphCalendar } from '@/types'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
-import { axisOf, calendarIn, compareInstants, formatBoundAt, gregorianTicks, instantOfAxisTime, labelsDistinctPerDay, msApart, toInstant, worldTicks } from '@althistory/calendar'
+import { axisOf, calendarIn, compareInstants, formatBoundAt, gregorianTicks, instantOfAxisTime, labelsDistinctPerDay, msApart, toInstant, worldAxisDays, worldTicks } from '@althistory/calendar'
 import { type InstantScale, type PositionScale, instantScale, usesArithmeticTicks } from '@/utils/timeScale'
-import { type LabelAnchor, anchorInward, thinTickLabels } from '@/utils/axisLabelFit'
+import { type LabelAnchor, anchorInward, slideInward, thinTickLabels } from '@/utils/axisLabelFit'
 import { ArcWithUIState } from '@/components/timeline/arcHierarchyUtils'
 
 /**
@@ -408,11 +408,14 @@ function isTypedSet(dates: readonly Date[], calendar: GraphCalendar | null): boo
 }
 
 export interface FittedAxis<T> {
-  ticks: Array<T & { anchor: LabelAnchor }>
+  /** `dx`: how far a label is drawn from its tick, 0 when absent. `bare`: the tick has no room for its label. */
+  ticks: Array<T & { anchor: LabelAnchor; dx?: number; bare?: boolean }>
   /**
-   * The day the axis shows, when its labels are times of day (or it has no
-   * tick at all, as a few seconds of deep time may not): "44-03-15 BCE", or
-   * "44-03-14 BCE – 44-03-15 BCE" across midnight. Drawn under the axis, so
+   * What the labels leave unsaid of the date. The day the axis shows, when
+   * they are times of day (or it has no tick at all, as a few seconds of deep
+   * time may not): "44-03-15 BCE", "Jul 20, 1969", "Thaw 4, 312 AR", or
+   * "44-03-14 BCE – 44-03-15 BCE" across midnight; the year or the month and
+   * year under d3's "Jul 20" and "Mon 24". Drawn under the axis, so
    * the labels stay short and the day is never lost to thinning. Null when the
    * labels name their dates.
    */
@@ -436,8 +439,11 @@ export interface FittedAxis<T> {
  * past the SVG is anchored inward, ticks whose labels would overprint are
  * thinned to an even stride ({@link thinTickLabels}), keeping each label that
  * names a day among times, and a set of times of day gets a caption naming
- * the day. Any other set (a real history's, a world's) is returned centred
- * and whole, as it always was drawn.
+ * the day. Any other set (a real history's, a world's) is centred and whole,
+ * an end label that would run past the SVG slid just inside it (`dx`;
+ * left out where that would overprint the next, `bare`),
+ * but for times to the millisecond, with a caption for what its labels leave
+ * unsaid of the date.
  *
  * @param room - The x the SVG reaches on each side, in the plot's coordinates (`-margin.left`, `innerWidth + margin.right`).
  */
@@ -448,17 +454,46 @@ export function fitAxis<T extends { date: Date; x: number; label: string }>(
   domain: readonly [Date, Date],
   charPx = AXIS_LABEL_CHAR_PX
 ): FittedAxis<T> {
+  /** The caption, or its short form where the full one is too long, and where it starts. */
+  const captioned = (full: string, short: () => string) => {
+    const caption = full.length * charPx <= room.right - room.left ? full : short()
+    return { caption, captionFull: full, captionX: Math.max(room.left, Math.min(0, room.right - caption.length * charPx)) }
+  }
   if (!isTypedSet([...domain, ...ticks.map((tick) => tick.date)], calendar)) {
-    return { ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' as const })), caption: null, fitted: false }
+    const full = calendar ? worldCaption(calendar, ticks, domain) : commonEraCaption(ticks, domain)
+    // Times to the millisecond are too long to stand as closely as d3 sets its ticks.
+    const long = !calendar && ticks.some((tick) => tick.label.includes('.'))
+    return {
+      ticks: long
+        ? thinTickLabels(anchorInward(ticks, charPx, room), { charPx, gapPx: AXIS_LABEL_GAP_PX })
+        : slideInward(ticks, charPx, room),
+      ...(full === null ? { caption: null } : captioned(full, () => `${full.split(' – ')[0]} …`)),
+      fitted: long,
+    }
   }
   const times = ticks.length === 0 || ticks.some((tick) => isBareTime(tick.label)) || namesNoDay(ticks, domain)
   const kept = thinTickLabels(anchorInward(ticks, charPx, room), { charPx, gapPx: AXIS_LABEL_GAP_PX }, (tick) => times && !isBareTime(tick.label))
   if (!times) return { ticks: kept, caption: null, fitted: true }
-  const full = dayCaption(domain)
   // A two-day caption shares its era and year where it must to fit ("66000000-06-30 – 07-01 BCE").
-  const caption = full.length * charPx <= room.right - room.left ? full : shortDayCaption(domain)
-  const captionX = Math.max(room.left, Math.min(0, room.right - caption.length * charPx))
-  return { ticks: kept, caption, captionFull: full, captionX, fitted: true }
+  return { ticks: kept, ...captioned(dayCaption(domain), () => shortDayCaption(domain)), fitted: true }
+}
+
+/** What a real history's tick labels from 1 CE on leave unsaid of the date: the days, the month or the year; null when they say the year. */
+function commonEraCaption(ticks: ReadonlyArray<{ date: Date; label: string }>, [start, end]: readonly [Date, Date]): string | null {
+  const span = (write: (date: Date) => string) => (write(start) === write(end) ? write(start) : `${write(start)} – ${write(end)}`)
+  const year = (date: Date) => String(date.getUTCFullYear())
+  if (ticks.length === 0 || ticks.some(({ label }) => /\d:\d/.test(label))) return span((date) => `${d3.utcFormat('%b %-d')(date)}, ${year(date)}`)
+  if (ticks.every(({ date, label }) => label === d3.utcFormat('%b %d')(date))) return span(year)
+  if (ticks.every(({ date, label }) => label === d3.utcFormat('%a %d')(date))) return span((date) => `${d3.utcFormat('%b')(date)} ${year(date)}`)
+  return null
+}
+
+/** A world's day or days, in its notation, where its tick labels are times of day. */
+function worldCaption(calendar: GraphCalendar, ticks: ReadonlyArray<{ date: Date }>, [start, end]: readonly [Date, Date]): string | null {
+  const from = axisOf(start)
+  const to = axisOf(end)
+  if (from === null || to === null) return null
+  return worldAxisDays(calendarIn(calendar), [from, to], ticks.flatMap(({ date }) => axisOf(date) ?? []))
 }
 
 /**
@@ -492,7 +527,7 @@ function shortDayCaption([start, end]: readonly [Date, Date]): string {
 }
 
 /** The axis label formats from coarsest to finest. */
-const TIME_AXIS_FORMAT_LADDER = ['decade', '%Y', '%b %Y', '%b %d', '%a %d', '%H:%M:%S'] as const
+const TIME_AXIS_FORMAT_LADDER = ['decade', '%Y', '%b %Y', '%b %d', '%a %d', '%H:%M:%S', '%H:%M:%S.%L'] as const
 
 /**
  * Labels for a whole axis without a world calendar: the format the span
@@ -514,7 +549,11 @@ export function formatTimeAxisTicks(ticks: Date[], timeSpanMs: number, utc = fal
     const labels = label(name)
     if (typed ? labelsDistinctPerDay(labels) : new Set(labels).size === labels.length) return labels
   }
-  return typed ? typedDateTimes(ticks, utc) : label('%H:%M:%S')
+  if (typed) return typedDateTimes(ticks, utc)
+  // The same times on several days: each day's first moment by its date, the rest by their time.
+  const clock = clockFor(ticks, utc)
+  const mixed = ticks.map((tick) => (isDayStart(tick, utc) ? formatAxisLabel('%b %d', tick, utc) : typedTime(tick, utc, clock)))
+  return labelsDistinctPerDay(mixed) ? mixed : ticks.map((tick, index) => `${formatAxisLabel('%b %d', tick, utc)} ${mixed[index]}`)
 }
 
 /**

@@ -13,6 +13,7 @@ import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
+import { announceBulkWrite } from './bulkWrites'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
@@ -81,6 +82,8 @@ import {
   CreateExportJobRequest,
   AlthistoryExport,
   ExportValidationResult,
+  GraphContents,
+  UnreadableRecord,
   GraphStatus,
   ImportValidationResult,
   ImportPreview,
@@ -107,6 +110,8 @@ import {
   SimulationResult,
   GraphMergeRequest,
   GraphMergeResponse,
+  DeletedArc,
+  RestoredArc,
   RestoredEvent
 } from '@/types'
 import type { GenerationJob, GenerationRequest } from '@/types/generation'
@@ -255,6 +260,9 @@ export function arcFromServer(arc: Arc): Arc {
     const field = typeof arc.parent_arc_id === 'string' && arc.parent_arc_id !== '' ? arc.parent_arc_id : null
     return { ...arc, parent_arc_id: field ?? fromMetadata }
 }
+
+/** For the routes that read every record of a graph: a graph of thousands of events can take longer than the default. */
+const WHOLE_GRAPH_TIMEOUT_MS = 60_000
 
 /** The most items a list route sends in one page (its `limit` cap). */
 const LIST_PAGE_LIMIT = 1000
@@ -580,6 +588,7 @@ class APIClient {
         // Response interceptor
         this.client.interceptors.response.use(
             (response) => {
+                announceBulkWrite(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
                 return response
@@ -875,9 +884,25 @@ class APIClient {
             }
         },
 
-        delete: async (id: string, options?: GraphScope): Promise<void> => {
+        /** Resolves to what the arc let go of. */
+        delete: async (id: string, options?: GraphScope): Promise<DeletedArc> => {
             try {
-                await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const response: AxiosResponse<{ data?: Partial<DeletedArc> } | undefined> =
+                    await this.client.delete(`/arcs/${id}`, ...writtenTo(options))
+                const { movedChildArcs = [], unassignedEvents = [] } = response.data?.data ?? {}
+                return { movedChildArcs, unassignedEvents }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back an arc's deletion: it returns under the same id, with the events and arcs it held. */
+        restore: async (id: string, options?: GraphScope): Promise<RestoredArc> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: RestoredArc }> =
+                    await this.client.post(`/arcs/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
+                const restored = response.data.data
+                return { ...restored, arc: arcFromServer(restored.arc) }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1006,6 +1031,15 @@ class APIClient {
                     data: { causeEventId, effectEventId, ...(linkId ? { id: linkId } : {}) },
                     ...scopedTo(options)
                 })
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Take back a link's deletion: it returns under the same id. */
+        restoreLink: async (id: string, options?: GraphScope): Promise<void> => {
+            try {
+                await this.client.post(`/causal/link/${encodeURIComponent(id)}/restore`, undefined, scopedTo(options))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1415,9 +1449,30 @@ class APIClient {
             }
         },
 
+        /** Delete a graph. It can be restored until it is permanently deleted. */
         delete: async (id: string): Promise<void> => {
             try {
                 await this.client.delete(`/graphs/${id}`)
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        restore: async (id: string): Promise<Graph> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.post(`/graphs/${id}/restore`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Remove a deleted graph for good. `name` must be its name, and the key an `admin` one. */
+        deletePermanently: async (id: string, name: string): Promise<boolean> => {
+            try {
+                const response = await this.client.post<{ data?: { complete?: boolean } }>(`/graphs/${id}/delete-permanently`, { name })
+                // False when some of its files are left for the server's next start.
+                return response.data.data?.complete !== false
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1427,12 +1482,13 @@ class APIClient {
         branch: async (id: string, data: BranchGraphRequest): Promise<Graph> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: Graph }> = 
-                    // The API's BranchGraphRequest is { name, description? }; it
-                    // has no version field, so a branch always forks the head.
                     await this.client.post(`/graphs/${id}/branch`, {
                         name: data.branchName,
-                        ...(data.description ? { description: data.description } : {})
-                    })
+                        ...(data.description ? { description: data.description } : {}),
+                        ...(data.version !== undefined ? { version: data.version } : {})
+                        // Copying a graph of thousands of events can take longer than
+                        // the default, and the branch is made whether or not we wait.
+                    }, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 return response.data.data
             } catch (error) {
                 handleAPIError(error as AxiosError)
@@ -1521,6 +1577,32 @@ class APIClient {
             }
         },
 
+        /**
+         * Everything a graph holds at one of its versions, the newest
+         * included, so that two of them are read the same way to compare.
+         */
+        getContents: async (id: string, version: number): Promise<GraphContents> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: GraphContents; unreadable?: UnreadableRecord[] }> =
+                    await this.client.get(`/graphs/${id}/data`, { params: { version }, timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                const { events, arcs, relationships, pressures } = response.data.data
+                return { events, arcs, relationships, pressures, unreadable: response.data.unreadable ?? [] }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How many versions a graph has; null when the server does not say. */
+        countVersions: async (id: string): Promise<number | null> => {
+            try {
+                const response: AxiosResponse<{ success: boolean } & Partial<ListPage<unknown>>> =
+                    await this.client.get(`/graphs/${id}/versions`, { params: { limit: 1 } })
+                return response.data.pagination?.total ?? null
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         // Version history
         getVersions: async (id: string, limit?: number): Promise<GraphVersionWithEntities[]> => {
             try {
@@ -1546,7 +1628,7 @@ class APIClient {
                 // A rollback commits a NEW version whose content is `version`'s;
                 // the route returns that version record alongside the graph.
                 const response: AxiosResponse<{ success: boolean; data: Graph; version?: { version?: number } }> =
-                    await this.client.post(`/graphs/${id}/rollback/${version}`)
+                    await this.client.post(`/graphs/${id}/rollback/${version}`, undefined, { timeout: WHOLE_GRAPH_TIMEOUT_MS })
                 const restoredAsVersion = response.data.version?.version
                 return typeof restoredAsVersion === 'number'
                     ? { ...response.data.data, restoredAsVersion }

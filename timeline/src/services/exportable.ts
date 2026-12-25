@@ -310,6 +310,8 @@ class Settler {
   private readonly counts: ExportAdjustments['counts'] = {};
   /** See `timeOf`. */
   private readonly times = new Map<string, Date>();
+  /** Why a record cannot be in a document, by `kind:id`, though `everyFault` keeps it to look at the rest. */
+  private readonly unusable = new Map<string, string>();
   /** Each kind's records as the document will have them; one that is left out is not here. */
   private readonly now: Record<Kind, Map<string, Entity>>;
 
@@ -392,6 +394,7 @@ class Settler {
    * unless it cannot be read: false then, and its other rules are checked too.
    */
   private leave(kind: Kind, id: string, reasons: string[], readable = true): boolean {
+    this.unusable.set(`${kind}:${id}`, reasons.join('; '));
     if (this.options.everyFault && readable) return false;
     this.leftOut.set(`${kind}:${id}`, {
       type: TYPE_OF[kind],
@@ -403,6 +406,11 @@ class Settler {
     this.now[kind].delete(id);
     this.count(LEFT_OUT_COUNT[TYPE_OF[kind]]);
     return true;
+  }
+
+  /** Whether the document has a record another one names. */
+  private holds(kind: Kind, id: unknown): boolean {
+    return typeof id === 'string' && this.now[kind].has(id) && !this.unusable.has(`${kind}:${id}`);
   }
 
   /** An id is one record's in a document, whatever its kind: the first keeps it. */
@@ -552,8 +560,9 @@ class Settler {
       if (named === null) continue;
       const span = spans.get(id)!;
       const parent = named === named.trim() ? spans.get(named) : undefined;
-      if (!parent) {
-        const message = `Arc "${span.name}" names a parent that is not an arc of the graph`;
+      if (!parent || !this.holds('arcs', named)) {
+        const why = this.unusable.get(`arcs:${named}`);
+        const message = `Arc "${span.name}" names a parent that ${why ? `an export leaves out: ${why}` : 'is not an arc of the graph'}`;
         lifted.set(id, this.problem('arc_parent_missing', 'arcs', id, message, { parentArcId: named }));
       } else if (arc.level === 0) {
         // The app shows it at the top, whatever an older version recorded beside it.
@@ -721,11 +730,16 @@ class Settler {
               graphId: other,
             });
           else if (!isText(eventId)) wrong('link_event_missing', `Link ${id} names no ${end} event`);
-        } else if (typeof eventId !== 'string' || !this.now.events.has(eventId)) {
-          here = false;
-          wrong('link_event_missing', `Link ${id} names the event ${String(eventId)}, which is not in the graph`, {
-            eventId,
-          });
+        } else if (!this.holds('events', eventId)) {
+          if (!this.now.events.has(eventId as string)) here = false;
+          const why = this.unusable.get(`events:${String(eventId)}`);
+          wrong(
+            'link_event_missing',
+            why
+              ? `Link ${id} joins an event that an export leaves out: ${why}`
+              : `Link ${id} names the event ${String(eventId)}, which is not in the graph`,
+            { eventId }
+          );
         }
       }
       if (typeof link.relationship_type !== 'string' || !LINK_TYPES.includes(link.relationship_type))
@@ -812,13 +826,12 @@ class Settler {
         if (this.leave('pressures', id, [this.problem('pressure_type', 'pressures', id, message)])) continue;
       }
       let trimmed = false;
-      for (const [field, there] of [
-        ['evidence_event_ids', this.now.events],
-        ['affected_arc_ids', this.now.arcs],
+      for (const [field, kinds] of [
+        ['evidence_event_ids', 'events'],
+        ['affected_arc_ids', 'arcs'],
       ] as const) {
         const named = pressure[field];
         if (named === undefined || named === null) continue;
-        const kinds = field === 'affected_arc_ids' ? 'arcs' : 'events';
         if (!Array.isArray(named)) {
           const message = `The ${kinds} the pressure ${id} names are not a list: ${JSON.stringify(named)}`;
           this.change(
@@ -830,7 +843,7 @@ class Settler {
           trimmed = true;
           continue;
         }
-        const kept = named.filter((other) => typeof other === 'string' && there.has(other));
+        const kept = named.filter((other) => this.holds(kinds, other));
         if (kept.length === named.length) continue;
         const gone = named.filter((other) => !kept.includes(other));
         const message = `The pressure ${id} names ${kinds} the graph does not hold: ${gone.join(', ')}`;

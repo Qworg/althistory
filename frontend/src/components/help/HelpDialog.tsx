@@ -16,7 +16,7 @@ import { REPO_URL } from '@/demo/flag'
 
 const TABS: ReadonlyArray<{ id: HelpTab; label: string }> = [
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
-  { id: 'pointer', label: 'Mouse and touch' },
+  { id: 'pointer', label: 'Mouse' },
   { id: 'glossary', label: 'Glossary' },
 ]
 
@@ -143,7 +143,7 @@ function GlossaryPanel() {
 
 /**
  * The "Help & reference" dialog: every keyboard shortcut, grouped by where it
- * works, what the mouse and touch do, and the domain glossary. Mounted once in MainLayout; opened through
+ * works, what the mouse does, and the domain glossary. Mounted once in MainLayout; opened through
  * `useHelpStore` (header button, user menu, or `?`).
  */
 export function HelpDialog() {

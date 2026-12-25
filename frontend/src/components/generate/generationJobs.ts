@@ -9,13 +9,14 @@
 
 import { create } from 'zustand'
 import { apiClient } from '@/services/api'
+import { tellBulkWrite } from '@/services/bulkWrites'
 import { getTabGraphId } from '@/services/activeGraph'
 import { queryClient } from '@/components/providers/queryClient'
 import { refreshGraphContent, graphKeys } from '@/hooks/useGraphs'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useLiveChangesStore } from '@/stores/liveChangesStore'
 import type { GenerationJob, GenerationRequest } from '@/types/generation'
-import { runEndNotice, runName } from './generationText'
+import { runEndNotice, runName, wroteAnything } from './generationText'
 
 /**
  * What is known of the server's side of a run: `ok`, `unreachable` for now,
@@ -67,6 +68,8 @@ function remember(run: Run): void {
 function refreshWhatItWrote(job: GenerationJob): void {
   void queryClient.invalidateQueries({ queryKey: graphKeys.all })
   if (job.graphId && job.graphId === getTabGraphId()) refreshGraphContent(queryClient)
+  // A cancelled or failed one keeps what it had written; undo knows nothing of it.
+  if (job.kind === 'expand' && job.graphId && wroteAnything(job.written)) tellBulkWrite({ what: 'Added the generated events', graphId: job.graphId })
 }
 
 /** The notices of runs that ended while no panel was open: the panel says the same. */

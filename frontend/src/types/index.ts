@@ -334,6 +334,11 @@ export interface ErrorState {
    * away a little after it.
    */
   retryAt?: number
+  /**
+   * Set on a notice that only confirms something the page also shows ("Created
+   * the graph"): it goes away by itself, so it does not stay over the page.
+   */
+  passing?: boolean
 }
 
 // User preferences that should be persisted
@@ -451,9 +456,37 @@ export interface Graph {
    * from, so the branch's own changes are measured against it.
    */
   branchPoint?: number | null
+  /** On a branch whose parent is deleted: no compare or merge with it until it is restored. */
+  deletedParent?: DeletedParent
+  /** On a deleted graph: when it was deleted, and the status a restore gives it back. */
+  deleted?: { at: string; from: 'active' | 'archived' }
   branchName?: string
   /** Present when the graph is an invented world with its own calendar. */
   calendar?: GraphCalendar
+}
+
+/** A graph's events, arcs and causal links, all of them. */
+export interface GraphContents {
+  events: Event[]
+  arcs: Arc[]
+  relationships: CausalRelationship[]
+  /** Left out where only the events, arcs and links are read (Compare branches). */
+  pressures?: InferredPressure[]
+  /** Records the version names whose files are missing or damaged: they are in none of the lists. */
+  unreadable?: UnreadableRecord[]
+}
+
+export interface UnreadableRecord {
+  type: 'event' | 'arc' | 'relationship' | 'pressure'
+  id: string
+}
+
+export interface DeletedParent {
+  id: string
+  /** Left out when it is gone for good, or the key may not read it. */
+  name?: string
+  /** False when it was permanently deleted. */
+  restorable: boolean
 }
 
 export interface GraphVersion {
@@ -498,6 +531,7 @@ export interface BranchGraphRequest {
   branchName: string
   /** Sent to the API as the new graph's description. */
   description?: string
+  /** The version the branch starts from; the newest when left out. */
   version?: number
 }
 
@@ -614,6 +648,27 @@ export interface RestoredEvent {
   lostLinks: Array<{ id: string; causeEventId: string; effectEventId: string; reason: string }>
   /** The arc it was in, when it could not go back into it. */
   releasedFromArc?: string
+}
+
+/** What an arc's deletion let go of (`DELETE /api/arcs/:id`), by id. */
+export interface DeletedArc {
+  /** Its child arcs, now where it was. */
+  movedChildArcs: string[]
+  /** Its events, now in no arc. */
+  unassignedEvents: string[]
+}
+
+/** An arc whose deletion was taken back (`POST /api/arcs/:id/restore`). */
+export interface RestoredArc {
+  arc: Arc
+  /** The ids of the events back in it, and of the arcs back under it. */
+  events: string[]
+  childArcs: string[]
+  /** What it held and does not now: moved, changed or deleted since. */
+  leftEvents: Array<{ id: string; reason: string }>
+  leftChildArcs: Array<{ id: string; reason: string }>
+  /** The arc it was under, when it could not go back there: it is top level. */
+  releasedFromParent?: string
 }
 
 // Export Types

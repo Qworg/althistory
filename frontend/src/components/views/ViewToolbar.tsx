@@ -18,6 +18,7 @@ import { useBrowserKeyStore } from '@/stores/browserKeyStore'
 import { KeyStatusBadge } from '@/components/api-keys/KeyStatusBadge'
 import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { useCreateArc } from '@/hooks/useAPI'
+import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useArcs } from '@/hooks/useArcs'
 import { useCreateEventWithCause } from '@/hooks/useCreateEventWithCause'
 import { useActiveGraphId, useActiveGraph, useGraphHeadVersion, useSwitchGraph, useDeleteGraph } from '@/hooks/useGraphs'
@@ -38,6 +39,7 @@ import { ChunkLoadBoundary } from '@/components/notifications/ChunkLoadBoundary'
 // ChunkLoadBoundary, so one that cannot be fetched says so where it opened.
 const ImportWizard = lazyChunk(() => import('@/components/import/ImportWizard'), (m) => m.ImportWizard)
 const IngestionWizard = lazyChunk(() => import('@/components/ingestion/IngestionWizard'), (m) => m.IngestionWizard)
+const GraphCalendarDialog = lazyChunk(() => import('@/components/graphs/GraphCalendarDialog'), (m) => m.GraphCalendarDialog)
 const ExportPanel = lazyChunk(() => import('@/components/graphs/ExportPanel'), (m) => m.ExportPanel)
 const VersionHistoryPanel = lazyChunk(() => import('@/components/graphs/VersionHistoryPanel'), (m) => m.VersionHistoryPanel)
 const SimulationLauncherPanel = lazyChunk(
@@ -102,11 +104,13 @@ const NEEDS_GRAPH_ACTION_IDS = new Set([
   'export-data',
   'version-history',
   'simulate-forward',
+  'graph-calendar',
   'check-history'
 ])
 
 const GRAPH_MENU_ACTION_IDS = new Set([
   'copy-graph',
+  'graph-calendar',
   'simulate-forward',
   'generate-history',
   'check-history',
@@ -120,7 +124,7 @@ const GRAPH_MENU_ACTION_IDS = new Set([
  * Copies is one item: its panel shows running and recent copies and opens the
  * full Copy history, which used to be a second menu item of its own.
  */
-const GRAPH_MENU_ORDER = ['copy-graph', 'simulate-forward', 'generate-history', 'check-history', 'version-history', 'export-data', 'copy-progress']
+const GRAPH_MENU_ORDER = ['copy-graph', 'graph-calendar', 'simulate-forward', 'generate-history', 'check-history', 'version-history', 'export-data', 'copy-progress']
 
 /** Left out of the in-browser demo: the server does the work, and there is none. */
 const NEEDS_SERVER_ACTION_IDS = new Set(['generate-history', 'check-history'])
@@ -168,6 +172,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   const [showImportWizard, setShowImportWizard] = useState(false)
   const [showIngestionWizard, setShowIngestionWizard] = useState(false)
   const [showExportPanel, setShowExportPanel] = useState(false)
+  const [showCalendar, setShowCalendar] = useState(false)
   const [showVersionHistory, setShowVersionHistory] = useState(false)
   const [showSimulation, setShowSimulation] = useState(false)
   const [showGenerate, setShowGenerate] = useState(false)
@@ -197,6 +202,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   // Mutations
   const createEventWithCause = useCreateEventWithCause()
   const createArcMutation = useCreateArc()
+  const { recordedIn } = useGraphEditHistory()
 
   // Graph-level operations (copy switching/deletion and the import/export tools)
   // all act on the active graph, so they share the same hooks as GraphSelector.
@@ -454,6 +460,17 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         ),
         onClick: () => setShowExportPanel(true),
         tooltip: 'Export active graph archive'
+      },
+      {
+        id: 'graph-calendar',
+        label: 'Calendar…',
+        icon: (
+          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M8 3v4m8-4v4M4 10h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z" />
+          </svg>
+        ),
+        onClick: () => setShowCalendar(true),
+        tooltip: 'Give this graph an invented world’s calendars, or change them'
       },
       {
         // Writes (it extends the graph), so it is here with the graph, not
@@ -915,11 +932,19 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
         </ChunkLoadBoundary>
       )}
 
+      {showCalendar && activeGraph && (
+        <ChunkLoadBoundary what="the calendar form">
+          <Suspense fallback={null}>
+            <GraphCalendarDialog graph={activeGraph} onClose={() => setShowCalendar(false)} />
+          </Suspense>
+        </ChunkLoadBoundary>
+      )}
+
       {/* Export Panel (Req 5) */}
       <PanelBase
         isOpen={showExportPanel}
         onClose={() => setShowExportPanel(false)}
-        title="Export graph"
+        title={activeGraph ? `Export “${activeGraph.name}”` : 'Export graph'}
         width="28rem"
       >
         <ChunkLoadBoundary what="the export panel">
@@ -1004,7 +1029,12 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           }
           // An offline create that had to drop its cause link says so itself; a
           // failure is the form's to say, which stays open.
-          await createEventWithCause(createData, extras, createEventGraphId)
+          const outcome = await createEventWithCause(createData, extras, createEventGraphId)
+          // Select the new event: each view brings what is selected into view.
+          if (outcome.status === 'created') {
+            setSelectedArcs([])
+            setSelectedEvents([outcome.event.id])
+          }
         }}
       />
 
@@ -1014,6 +1044,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           graphId={createArcGraphId}
           onClose={() => setShowCreateArcPanel(false)}
           onCreate={async (arcData: CreateArcRequest) => {
+            const recorded = recordedIn(createArcGraphId)
             const outcome = await createArcMutation.mutateAsync(
               createArcGraphId ? { ...arcData, graphId: createArcGraphId } : arcData
             )
@@ -1022,7 +1053,8 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
             if (outcome.delivery === 'sent') {
               setSelectedEvents([])
               setSelectedArcs([outcome.value.id])
-            }
+              recorded.arcCreated(outcome.value)
+            } else recorded.queued(`create the arc "${arcData.name}"`, outcome)
           }}
         />
       )}

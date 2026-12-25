@@ -31,6 +31,7 @@ import type { StoredCausalRelationship } from './CausalService';
 import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { asRecord } from './LiveStoreSyncService';
+import { entry } from './deletionHistory';
 import { type ArcSpan, arcSpan, arcsOf, assertIdNotALinks, distanceOutside, withoutArcs } from './entityRules';
 import { arcOfEvent } from './threeWayMerge';
 
@@ -86,11 +87,11 @@ export async function restoreDeletedEvent(
   }
   const from = deletion.version - 1;
   const then = await graphRepository.getTreeAt(graphId, from);
-  if (!then?.events[eventId]) throw unreadable(graphId, eventId, from);
+  if (!then || !entry(then.events, eventId)) throw unreadable(graphId, eventId, from);
 
   // Links the graph has lost since, and the pressures as they were and as they are.
   const now = await graphRepository.getTreeAt(graphId, versions[0].version);
-  const lost = Object.keys(then.relationships).filter((id) => !now?.relationships[id]);
+  const lost = Object.keys(then.relationships).filter((id) => !entry(now?.relationships, id));
   const taken = new Set(deletion.changes.deleted.filter((it) => it.type === 'relationship').map((it) => it.id));
   const before = await graphRepository
     .checkoutSelected(
@@ -103,7 +104,7 @@ export async function restoreDeletedEvent(
       throw unreadable(graphId, eventId, from, error);
     });
   const { pressures: currentPressures } = await graphRepository.checkoutSelected(graphId, { pressures: 'all' });
-  const stored = before.events[eventId];
+  const stored = entry(before.events, eventId);
   const timestamp = stored ? toInstant(stored.timestamp as string) : undefined;
   if (!stored || !timestamp || Number.isNaN(timestamp.getTime())) {
     throw unreadable(graphId, eventId, from);
@@ -185,7 +186,7 @@ export async function restoreDeletedEvent(
 
     const pressures = new Map<string, Entity>();
     for (const [id, pressure] of Object.entries(currentPressures)) {
-      const rested = before.pressures[id]?.evidence_event_ids;
+      const rested = entry(before.pressures, id)?.evidence_event_ids;
       const rests = Array.isArray(pressure.evidence_event_ids) ? (pressure.evidence_event_ids as unknown[]) : [];
       if (!Array.isArray(rested) || !rested.includes(eventId) || rests.includes(eventId)) continue;
       const again = rested.filter((each) => each === eventId || rests.includes(each));

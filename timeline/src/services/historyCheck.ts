@@ -284,12 +284,11 @@ class Checker {
 
   private *rules(): Generator<undefined, void> {
     const { head, live, graphId, calendar, missingGraphs } = this.input;
-    // `everyFault`: an event without an actor is one problem, not also a
-    // missing event for each of its links, which is how an export sees it.
+    // `everyFault`: a record's first fault does not hide its others.
     const options = { graphId, calendar, everyFault: true };
-    const inHead = (yield* settleGraphInSteps(head, { ...options, missingGraphs })).problems;
+    const inHead = (yield* settleGraphInSteps(head, { ...options, missingGraphs })).problems.filter(ofItsOwn(head));
     yield;
-    const inLive = (yield* settleGraphInSteps(live, options)).problems;
+    const inLive = (yield* settleGraphInSteps(live, options)).problems.filter(ofItsOwn(live));
     yield;
     const problems: Array<Omit<GraphProblem, 'rule'> & { rule: GraphRule | 'event_arc_missing' }> = [
       ...eachOnce(inHead, inLive),
@@ -694,6 +693,22 @@ class Checker {
     }
     return parts;
   }
+}
+
+/**
+ * Whether a problem is more than what follows from another record's. An export
+ * leaves out an event without an actor, and so each of its links and what its
+ * arc holds; here the event is one problem, said of the event.
+ */
+function ofItsOwn(data: ResolvedGraphData): (problem: GraphProblem) => boolean {
+  const there = (kind: 'events' | 'arcs', id: unknown): boolean => own(data[kind], String(id)) !== undefined;
+  return ({ rule, details = {} }) => {
+    if (rule === 'link_event_missing') return !there('events', details.eventId);
+    if (rule === 'arc_parent_missing') return !there('arcs', details.parentArcId);
+    if (rule !== 'pressure_reference' || !Array.isArray(details.missing)) return true;
+    const kind = details.field === 'affected_arc_ids' ? 'arcs' : 'events';
+    return !details.missing.every((id) => there(kind, id));
+  };
 }
 
 /** Check a stored graph, both as its newest version and as the live store hold it. */

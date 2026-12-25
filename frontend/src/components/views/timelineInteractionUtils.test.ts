@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   isWithinBounds,
   findContainingArcs,
+  findCauseOrderViolations,
   findExcludedContainingArcs,
   findExcludedContainedEvents,
   findExcludedChildArcs,
@@ -10,7 +11,7 @@ import {
   possibleParentArcs,
   parentArcRefusal,
 } from './timelineInteractionUtils'
-import type { Arc, Event } from '@/types'
+import type { Arc, CausalRelationship, Event } from '@/types'
 import { toInstant } from '@althistory/calendar'
 
 const arc = (overrides: Partial<Arc> = {}): Arc => ({
@@ -83,6 +84,27 @@ describe('findExcludedContainingArcs', () => {
     expect(
       findExcludedContainingArcs(outside, new Date('1200-01-01T00:00:00.000Z'), [arc()])
     ).toEqual([])
+  })
+})
+
+describe('findCauseOrderViolations', () => {
+  const cause = event({ id: 'c', description: 'Landing', timestamp: '1066-09-28T00:00:00.000Z' })
+  const effect = event({ id: 'f', description: 'Crowning', timestamp: '1066-12-25T00:00:00.000Z' })
+  const link = (cause_event_id: string, effect_event_id: string) =>
+    ({ id: `${cause_event_id}-${effect_event_id}`, cause_event_id, effect_event_id }) as CausalRelationship
+  const links = [link('c', 'e1'), link('e1', 'f')]
+  const to = (iso: string) => findCauseOrderViolations(event(), toInstant(iso), links, [cause, event(), effect]).map(({ role, other }) => [role, other.id])
+
+  it('names the cause a move would go before, or the effect it would go after', () => {
+    expect(to('1066-09-01T00:00:00.000Z')).toEqual([['cause', 'c']])
+    expect(to('1067-01-01T00:00:00.000Z')).toEqual([['effect', 'f']])
+  })
+
+  it('allows the same moment, a move between them, and a link already out of order', () => {
+    expect(to(cause.timestamp)).toEqual([])
+    expect(to('1066-11-01T00:00:00.000Z')).toEqual([])
+    const late = { ...cause, timestamp: '1068-01-01T00:00:00.000Z' }
+    expect(findCauseOrderViolations(event(), toInstant('1066-09-01T00:00:00.000Z'), [link('c', 'e1')], [late])).toEqual([])
   })
 })
 

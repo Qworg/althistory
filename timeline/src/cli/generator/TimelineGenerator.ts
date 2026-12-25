@@ -16,6 +16,7 @@ import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
 import { newGraphId } from '@/models/Graph';
 import { detachedUntil } from '@/utils/requestBudget';
+import { withGraphRead } from '@/utils/graphReaders';
 import { discardCopy } from '@/services/graphCopyJobs';
 import { CausalRelationship } from '@/models/relationships';
 import {
@@ -977,7 +978,10 @@ export class TimelineGenerator {
       graphId: branchedGraphId,
       pivot: branchPivotEvent,
       droppedLaterEvents,
-    } = await this.makeBranch(options, container, run, pivotEvent);
+    } = await withGraphRead(options.sourceGraphId, 'branch', () =>
+      // Its original cannot be removed for good while it is read.
+      this.makeBranch(options, container, run, pivotEvent)
+    );
     run.target(branchedGraphId, source);
     run.report('graph', `Branched the graph as "${options.branchName}"`);
     const targetScoped = await container.graphScopedRepositories(branchedGraphId);
@@ -1453,7 +1457,15 @@ export class TimelineGenerator {
       if (graphWriteWaits(options.graphId)) {
         run.report(run.written.arcs > 0 ? 'events' : 'arcs', 'Waiting for another change to this graph to finish');
       }
-      return withGraphWrite(options.graphId, write, { signal: hooks.signal }).catch((error: unknown) => {
+      return withGraphWrite(
+        options.graphId,
+        async () => {
+          // Deleted while the run waited, or since its last write.
+          await container.graphService.requireGraph(options.graphId);
+          return write();
+        },
+        { signal: hooks.signal }
+      ).catch((error: unknown) => {
         run.checkpoint();
         throw error;
       });

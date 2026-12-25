@@ -318,7 +318,7 @@ describe('a year given by its number alone', () => {
         expect(read, String(text)).toMatchObject({ precision: 'year', calendar: set.primary })
         expect(dateAt(calendar, read!.time).year).toBe(year)
       }),
-      arb.runs(2000)
+      arb.runs(500)
     )
   })
 

@@ -12,7 +12,7 @@ interface Gesture {
 
 const GROUPS: ReadonlyArray<{ title: string; gestures: readonly Gesture[] }> = [
   {
-    title: 'Timeline, with a mouse',
+    title: 'Timeline',
     gestures: [
       { does: 'See an event or an arc, and trace what an event caused', how: 'Click it' },
       { does: 'Edit, delete, branch from it, and more', how: 'Right-click it', writes: true },
@@ -25,26 +25,16 @@ const GROUPS: ReadonlyArray<{ title: string; gestures: readonly Gesture[] }> = [
     ],
   },
   {
-    title: 'Timeline, on a touch screen',
-    gestures: [
-      { does: 'See an event or an arc', how: 'Tap it' },
-      { does: 'Edit, delete, branch from it, and more', how: 'Hold it, then lift', writes: true },
-      { does: 'Open its menu', how: 'Hold it, then lift', readsOnly: true },
-      { does: 'Move an event, or an arc’s edge', how: 'Hold it, then drag', writes: true },
-      { does: 'Zoom', how: 'Two fingers' },
-    ],
-  },
-  {
     title: 'Causal graph',
     gestures: [
-      { does: 'See an event and its links', how: 'Click or tap it' },
+      { does: 'See an event and its links', how: 'Click it' },
       { does: 'Edit an event or a link', how: 'Right-click it', writes: true },
       { does: 'See how strong a link is', how: 'Rest the pointer on it' },
     ],
   },
 ]
 
-/** What a mouse or a finger does in each view: the keys are in the tab beside it. */
+/** What a mouse does in each view: the keys are in the tab beside it. */
 export function PointerPanel() {
   const readOnly = useReadOnlyKey()
   const prefix = useId()

@@ -5,6 +5,8 @@
  * check a connection that is fine.
  */
 
+import { refusalStem } from './rateLimitNotice'
+
 /** The server's (or axios's) words for a 5xx that say nothing. */
 const BARE_FAILURE = /^(internal server error|request failed with status code \d+|network error)\.?$/i
 
@@ -14,6 +16,10 @@ export function serverErrorText(status: number, message: string | undefined): st
   if (said && !BARE_FAILURE.test(said)) return said
   return `The server reported an error (${status}). Try again; if it keeps failing, check the server log.`
 }
+
+/** Whether what the server refused for load was a read, by what the API client says of it. */
+const isRefusedRead = (error: unknown): boolean =>
+  (error as { refusal?: unknown }).refusal === refusalStem({ method: 'GET' })
 
 export type FailureKind = 'refused' | 'answered' | 'unanswered'
 
@@ -32,11 +38,13 @@ export function failureKind(error: unknown): FailureKind {
 /**
  * Why a write failed, in whole sentences, for the form that made it. Empty for
  * a 429: the API client's own notice is in the form already, counting the wait
- * down, and saying it here too would say it twice.
+ * down, and saying it here too would say it twice. Except when what was refused
+ * is the reading before the write: that notice speaks of loading data, and not
+ * of what was not saved.
  */
 export function describeWriteFailure(error: unknown): string {
   const kind = failureKind(error)
-  if (kind === 'refused') return ''
+  if (kind === 'refused') return isRefusedRead(error) ? 'Too many requests were sent in a short time.' : ''
   const message = error instanceof Error ? error.message.trim() : ''
   const status = statusOf(error)
   const said =
