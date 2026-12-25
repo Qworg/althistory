@@ -1991,10 +1991,19 @@ const Timeline = memo(function Timeline({
     focusPendingMark()
   }, [navModel, originalExtent, focusPendingMark])
 
-  // The step a keyboard retime/resize moves by, from what is on screen.
-  const keyboardStep = useCallback(() => {
+  // The step a keyboard retime/resize moves by, from what is on screen. Kept
+  // while the keys stay on one mark and the view is not zoomed: moving the
+  // first or last event changes the extent, and with it the years on screen,
+  // and "right, left" is to end where it began.
+  const heldStepRef = useRef<{ key: MarkKey; zoom: number; step: TimeStep } | null>(null)
+  const keyboardStep = useCallback((key: MarkKey) => {
+    const zoom = zoomScaleRef.current
+    const held = heldStepRef.current
+    if (held && held.key === key && held.zoom === zoom) return held.step
     const [d0, d1] = xScaleRef.current.domain() as [Date, Date]
-    return keyboardTimeStep(msApart(d0, d1))
+    const step = keyboardTimeStep(msApart(d0, d1))
+    heldStepRef.current = { key, zoom, step }
+    return step
   }, [])
 
   // Open a mark's context menu from the keyboard, anchored under the mark.
@@ -2027,7 +2036,7 @@ const Timeline = memo(function Timeline({
   const moveMarkInTime = useCallback((key: MarkKey, direction: -1 | 1) => {
     const parsed = parseMarkKey(key)
     if (!parsed) return
-    const step = keyboardStep()
+    const step = keyboardStep(key)
     if (parsed.kind === 'event') {
       const ev = eventsById.get(parsed.id)
       if (!ev) return
@@ -2046,7 +2055,7 @@ const Timeline = memo(function Timeline({
   const resizeArcEdge = useCallback((arcId: string, edge: ArcResizeEdge, direction: -1 | 1) => {
     const arc = arcsById.get(arcId)
     if (!arc) return
-    const moved = offsetByStep(toInstant(edge === 'start' ? arc.start_time : arc.end_time), keyboardStep(), direction)
+    const moved = offsetByStep(toInstant(edge === 'start' ? arc.start_time : arc.end_time), keyboardStep(arcMarkKey(arcId)), direction)
     onArcResizeRef.current?.(arc, resizedBounds(arc, edge, moved))
   }, [arcsById, keyboardStep])
 

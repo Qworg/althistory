@@ -19,6 +19,8 @@ import { formatHistoricalEnd, formatHistoricalTimestamp } from '@/utils/historic
 import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
 import { toMetadataPatch } from '@/offline/metadataPatch'
 import { apiClient } from '@/services/api'
+import { toInstant } from '@althistory/calendar'
+import { resetEditsOnTheWayForTests } from '@/offline/onTheWay'
 import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 /**
@@ -164,6 +166,7 @@ function currentTimelineProps(): TimelineProps {
 // The requests the app makes in the background are answered here, not by
 // whatever server happens to be running (see src/test/apiStubs.ts).
 beforeEach(() => {
+  resetEditsOnTheWayForTests()
   answerGraphReads()
   answerEmptyGraphContent()
   // What an undo reads before it writes: what was given, as last written.
@@ -883,6 +886,137 @@ describe('TimelineView direct-manipulation handlers', () => {
         expect(form.getByTestId('queued-edit-notice')).toHaveTextContent(/not sent yet/)
         act(() => clearMutationQueue())
         expect(form.getByTestId('queued-edit-notice')).toHaveTextContent(/were not saved/)
+      })
+    })
+
+    describe('moves made faster than they are saved', () => {
+      const drawn = (id: string) => currentTimelineProps().events.find((e) => e.id === id)!
+      const drawnArc = (id: string) => currentTimelineProps().arcs.find((a) => a.id === id)!
+      const day = (n: number) => `1066-11-${String(n).padStart(2, '0')}T00:00:00.000Z`
+      /** A press as the canvas makes it: from where the mark is drawn, without waiting for the last. */
+      const press = (days: number) =>
+        act(async () => {
+          const event = drawn('e1')
+          void currentTimelineProps().onEventDrag?.(event, new Date(toInstant(event.timestamp).getTime() + days * 86_400_000))
+        })
+      const slow = (ms: number) => async (update: { id: string; data: object }) => {
+        await new Promise((resolve) => setTimeout(resolve, ms))
+        return keep(update)
+      }
+      const written = () => mocks.updateEvent.mock.calls.map(([{ data }]) => (data as { timestamp: string }).timestamp)
+      const start = { ...events[0]!, timestamp: day(1) }
+      beforeEach(() => {
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [start, ...events.slice(1)], isLoading: false, error: null }))
+        // The answer is not in what was read until it is read again.
+        mocks.updateEvent.mockImplementation(slow(60))
+      })
+
+      it('starts each where the last put the mark, and undoes them as one', async () => {
+        renderView()
+        for (let i = 0; i < 3; i++) await press(1)
+        expect(drawn('e1').timestamp).toBe(day(4))
+        expect(written()).toEqual([day(2)])
+        expect(await screen.findByText(/^Moved "Battle of Hastings" to .*4/)).toBeInTheDocument()
+        expect(written()).toEqual([day(2), day(4)])
+        mocks.updateEvent.mockClear()
+        await ctrlZ()
+        await waitFor(() => expect(written()).toEqual([day(1)]))
+        await waitFor(() => expect(screen.getByRole('button', { name: /^Undo/ })).toBeDisabled())
+        expect(useGlobalStore.getState().errors).toEqual([])
+      })
+
+      it('takes an undo pressed before the save for one of these moves', async () => {
+        renderView()
+        await act(async () => void (await currentTimelineProps().onEventDrag?.(events[1]!, new Date('1066-12-20T00:00:00.000Z'))))
+        mocks.updateEvent.mockClear()
+        await press(1)
+        await press(1)
+        await ctrlZ()
+        await waitFor(() => expect(written()).toEqual([day(2), day(3), day(1)]))
+        expect(await screen.findByText(/^Undone: moved "Battle of Hastings"/)).toBeInTheDocument()
+        // The move before it is still there to undo.
+        expect(screen.getByRole('button', { name: /^Undo/ })).toBeEnabled()
+      })
+
+      it('does not take back the change before when the moves were not saved', async () => {
+        renderView()
+        await act(async () => void (await currentTimelineProps().onEventDrag?.(events[1]!, new Date('1066-12-20T00:00:00.000Z'))))
+        mocks.updateEvent.mockClear()
+        mocks.updateEvent.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          throw new Error('server exploded')
+        })
+        await press(1)
+        await ctrlZ()
+        expect(await screen.findByText(/Failed to move "Battle of Hastings": server exploded/)).toBeInTheDocument()
+        await waitFor(() => expect(drawn('e1').timestamp).toBe(day(1)))
+        expect(mocks.updateEvent).toHaveBeenCalledTimes(1)
+      })
+
+      it('leaves nothing to undo when the mark is back where it was', async () => {
+        renderView()
+        await press(1)
+        await press(-1)
+        expect(drawn('e1').timestamp).toBe(day(1))
+        await waitFor(() => expect(written()).toEqual([day(2), day(1)]))
+        await waitFor(() => expect(screen.queryByRole('button', { name: /^Undo/ })).not.toBeInTheDocument())
+      })
+
+      it('drops a year precision with the first move and brings it back with the undo', async () => {
+        const dated = { ...start, metadata: { datePrecision: 'year', arcId: 'a1' } }
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [dated, ...events.slice(1)], isLoading: false, error: null }))
+        // The first write fails: the one after it must still say that only a year is no longer known.
+        mocks.updateEvent.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 60))
+          throw new Error('no')
+        })
+        renderView()
+        await press(1)
+        await press(1)
+        expect(drawn('e1').metadata).toEqual({ arcId: 'a1' })
+        await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalledTimes(2))
+        expect(mocks.updateEvent.mock.calls[1]![0]).toMatchObject({ data: { timestamp: day(3) }, metadataPatch: { datePrecision: undefined } })
+        await screen.findByText(/^Moved/)
+        await ctrlZ()
+        await waitFor(() => expect(mocks.updateEvent).toHaveBeenCalledTimes(3))
+        expect(mocks.updateEvent.mock.calls[2]![0]).toMatchObject({ data: { timestamp: day(1) }, metadataPatch: { datePrecision: 'year' } })
+        expect(useGlobalStore.getState().errors).toEqual([])
+      })
+
+      it('says once that a key held against the edge of the arc moves it no further, and saves where it stopped', async () => {
+        vi.mocked(useEvents).mockReturnValue(eventsResult({ data: [{ ...start, timestamp: '1066-12-30T00:00:00.000Z' }], isLoading: false, error: null }))
+        renderView()
+        for (let i = 0; i < 8; i++) await press(1)
+        await waitFor(() => expect(written()).toEqual(['1066-12-31T00:00:00.000Z', '1067-01-01T00:00:00.000Z']))
+        expect(useGlobalStore.getState().errors).toHaveLength(1)
+        expect(drawn('e1').timestamp).toBe('1067-01-01T00:00:00.000Z')
+      })
+
+      it('does the same for an arc', async () => {
+        mocks.updateArc.mockImplementation(slow(60))
+        renderView()
+        const grow = (days: number) =>
+          act(async () => {
+            const arc = drawnArc('a1')
+            void currentTimelineProps().onArcResize?.(arc, { start: toInstant(arc.start_time), end: new Date(toInstant(arc.end_time).getTime() + days * 86_400_000) })
+          })
+        for (let i = 0; i < 3; i++) await grow(1)
+        expect(drawnArc('a1').end_time).toBe('1067-01-04T00:00:00.000Z')
+        await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(2))
+        await screen.findByText(/^Resized/)
+        await ctrlZ()
+        await waitFor(() => expect(mocks.updateArc).toHaveBeenCalledTimes(3))
+        expect(mocks.updateArc.mock.calls.map(([{ data }]) => data.end_time.slice(0, 10))).toEqual(['1067-01-02', '1067-01-04', '1067-01-01'])
+      })
+
+      it('saves what is left at once when another graph is opened, to the graph it was made in', async () => {
+        setTabGraphId('g1')
+        renderView()
+        await press(1)
+        await press(1)
+        act(() => setTabGraphId('g2'))
+        await waitFor(() => expect(written()).toEqual([day(2), day(3)]))
+        expect(mocks.updateEvent.mock.calls.map(([{ graphId }]) => graphId)).toEqual(['g1', 'g1'])
       })
     })
 

@@ -216,6 +216,22 @@ describe('Timeline keyboard composite', () => {
     expect(timestamp.toISOString()).toBe('2024-06-08T00:00:00.000Z')
   })
 
+  it('moves by the step it began with though the extent, and the years in view, change with the event', () => {
+    const at = (year: number) => [makeEvent('a', `${year}-01-01T00:00:00Z`), makeEvent('b', '1950-01-01T00:00:00Z')]
+    const onEventDrag = vi.fn()
+    const { rerender } = render(<Timeline events={at(1910)} arcs={[]} width={800} onEventDrag={onEventDrag} />)
+    const press = (key: string) => {
+      fireEvent.keyDown(mark('event:a'), { key, shiftKey: true })
+      const year = (onEventDrag.mock.lastCall as [Event, Date])[1].toISOString()
+      rerender(<Timeline events={at(Number(year.slice(0, 4)))} arcs={[]} width={800} onEventDrag={onEventDrag} />)
+      return year.slice(0, 10)
+    }
+    // From 1912 on, less than forty years are in view: a fresh step would be three months.
+    expect(['ArrowRight', 'ArrowRight', 'ArrowRight', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft'].map(press)).toEqual([
+      '1911-01-01', '1912-01-01', '1913-01-01', '1912-01-01', '1911-01-01', '1910-01-01',
+    ])
+  })
+
   it('opens the context menu from the keyboard (Shift+F10 and the menu key) without a duplicate native one', () => {
     const onEventContextMenu = vi.fn()
     const onArcContextMenu = vi.fn()

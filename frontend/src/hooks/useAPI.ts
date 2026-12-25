@@ -15,6 +15,7 @@ import type { TimelineSample, TimelineWindow } from './useTimelineEvents'
 import { useActiveGraphId, graphKeys } from './useGraphs'
 import { applyMetadataPatch, toMetadataPatch } from '@/offline/metadataPatch'
 import { submitMutation, type OfflineWriteOutcome } from '@/offline/offlineSync'
+import { sendInTurn } from '@/offline/onTheWay'
 import { useGlobalStore } from '@/stores/globalStore'
 import { 
   Event, 
@@ -482,7 +483,8 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       const patch = metadataPatch && toMetadataPatch(metadataPatch)
       const data = { ...given }
       if (patch) delete data.metadata
-      return sentTo(graphId, () =>
+      const edit = { entityKey: `event:${id}`, graphId: graphId ?? getTabGraphId(), body: data, ...(patch ? { metadataPatch: patch } : {}) }
+      return sentTo(graphId, () => sendInTurn(edit, (goesOut) =>
         submitMutation<Event>(
           {
             method: 'PUT',
@@ -495,14 +497,18 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
           },
           {
             send: async () => {
-              if (!patch) return apiClient.events.update(id, data, ...scopeOf(graphId))
+              if (!patch) {
+                goesOut()
+                return apiClient.events.update(id, data, ...scopeOf(graphId))
+              }
               const stored = await apiClient.events.getById(id, ...scopeOf(graphId))
               const metadata = applyMetadataPatch(stored.metadata, patch)
+              goesOut()
               return apiClient.events.update(id, { ...data, metadata }, ...scopeOf(graphId))
             },
           },
         ),
-      )
+      ))
     },
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return
@@ -632,9 +638,16 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
 
   return useMutation({
     mutationFn: ({ id, data, graphId }: { id: string; data: UpdateArcRequest } & WriteScope) =>
-      submitMutation<Arc>(
-        { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
-        { send: () => apiClient.arcs.update(id, data, ...scopeOf(graphId)) },
+      sendInTurn({ entityKey: `arc:${id}`, graphId: graphId ?? getTabGraphId(), body: data }, (goesOut) =>
+        submitMutation<Arc>(
+          { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
+          {
+            send: () => {
+              goesOut()
+              return apiClient.arcs.update(id, data, ...scopeOf(graphId))
+            },
+          },
+        ),
       ),
     onSuccess: (outcome) => {
       if (outcome.delivery === 'queued') return

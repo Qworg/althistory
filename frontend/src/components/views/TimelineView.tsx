@@ -1,5 +1,5 @@
 import { reportApiError } from '@/services/rateLimitNotice'
-import { type DatePrecision, compareInstants, toInstant } from '@althistory/calendar'
+import { type DatePrecision, compareInstants, datePrecisionOf, toInstant } from '@althistory/calendar'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router'
 import { Timeline } from '@/components/timeline/Timeline'
@@ -18,6 +18,9 @@ import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
 import { useWithQueuedEdits } from '@/hooks/useWithQueuedEdits'
 import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
+import { toMetadataPatch } from '@/offline/metadataPatch'
+import { endMoveRuns, moveInRun, RUN_GAP_MS } from '@/hooks/moveRuns'
+import type { EditHistoryEntry } from '@/hooks/useEditHistory'
 import {
   useUpdateEvent,
   useDeleteArc,
@@ -399,7 +402,7 @@ export function TimelineView() {
   // The graph's history of changes: undo/redo, shared by every view of it. A
   // different graph has different entities, so switching graphs discards it.
   const editHistory = useGraphEditHistory()
-  const { record: recordEdit, recorded } = editHistory
+  const { record: recordEdit, amend: amendEdit, recorded } = editHistory
 
   // Container ref for measuring available space
   const containerRef = useRef<HTMLDivElement>(null)
@@ -734,23 +737,15 @@ export function TimelineView() {
     })
   }, [updateEventMutation, inGraph])
 
-  /** Validate and persist an event moved by hand; resolves to what the write came to, null when there was none. */
-  const moveEvent = useCallback(async (event: Event, newTimestamp: Date, period?: DatePeriod): Promise<{ outcome: unknown } | null> => {
-    const reason = eventMoveViolation(event, newTimestamp)
-    if (reason) {
-      addError({
-        type: 'validation',
-        message: `Cannot move "${event.description}" ${reason}. The event was left unchanged.`,
-      })
-      return null
-    }
-    try {
-      return { outcome: await writeEventTime(event, newTimestamp, period) }
-    } catch (error) {
-      reportApiError(`Failed to move "${event.description}"`, error)
-      return null
-    }
-  }, [eventMoveViolation, writeEventTime, addError])
+  /** Says why a move was refused: once for a key held against what stops it. */
+  const refusedMoveRef = useRef<{ id: string; at: number } | null>(null)
+  const refuseMove = useCallback((id: string, message: string) => {
+    const at = Date.now()
+    const said = refusedMoveRef.current
+    refusedMoveRef.current = { id, at }
+    if (said?.id === id && at - said.at <= RUN_GAP_MS) return
+    addError({ type: 'validation', message })
+  }, [addError])
 
   const writeArcBounds = useCallback(async (arc: Arc, bounds: { start: Date; end: Date }) => {
     return updateArcMutation.mutateAsync({
@@ -759,24 +754,6 @@ export function TimelineView() {
       data: { start_time: bounds.start.toISOString(), end_time: bounds.end.toISOString() },
     })
   }, [updateArcMutation, inGraph])
-
-  /** Validate and persist an arc's new bounds; resolves as {@link moveEvent} does. */
-  const resizeArc = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }): Promise<{ outcome: unknown } | null> => {
-    const violation = arcResizeViolation(arc, newBounds)
-    if (violation) {
-      addError({
-        type: 'validation',
-        message: `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`,
-      })
-      return null
-    }
-    try {
-      return { outcome: await writeArcBounds(arc, newBounds) }
-    } catch (error) {
-      reportApiError(`Failed to resize "${arc.name}"`, error)
-      return null
-    }
-  }, [arcResizeViolation, writeArcBounds, addError])
 
   // Deleting an event ends with "Deleted … · Undo" in the status line below.
   const deleteEventUndoably = useUndoableEventDelete(recordEdit, recorded.queued)
@@ -821,55 +798,121 @@ export function TimelineView() {
   const moving = useKeptRef('timeline.moving', activeGraphId, writers)
   moving.current = writers
 
+  // The server's copies, to see a change someone else makes during a run of moves.
+  const servedEventsRef = useRef(servedEvents)
+  servedEventsRef.current = servedEvents
+  const servedArcsRef = useRef(servedArcs)
+  servedArcsRef.current = servedArcs
+  // Another graph or view: what is left of a run of moves is saved now.
+  useEffect(() => () => void endMoveRuns(activeGraphId), [activeGraphId])
+
+  /** Puts what a run of moves has saved in the history: in the place of what it had saved before, and nowhere if it ended where it began. */
+  const recordRun = useCallback((entry: EditHistoryEntry | null, previous: unknown): EditHistoryEntry | undefined => {
+    if (previous) amendEdit(previous as EditHistoryEntry, entry)
+    else if (entry) recordEdit(entry)
+    return entry ?? undefined
+  }, [amendEdit, recordEdit])
+
   const handleEventDrag = useCallback(async (event: Event, newTimestamp: Date, precision: DatePrecision = 'day') => {
-    const from = event.timestamp
-    const fromPeriod: DatePeriod = { datePrecision: event.metadata?.datePrecision, dateCalendar: event.metadata?.dateCalendar }
-    const to = newTimestamp.toISOString()
+    const reason = eventMoveViolation(event, newTimestamp)
+    if (reason) {
+      refuseMove(event.id, `Cannot move "${event.description}" ${reason}. The event was left unchanged.`)
+      return
+    }
     // In a world, a month or a year is one of the calendar the axis is in.
     const calendar = getActiveCalendar()
-    const toPeriod: DatePeriod | undefined =
-      precision === 'day' ? undefined : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }
-    const moved = await moveEvent(event, newTimestamp, toPeriod)
-    if (!moved) return
-    const by: MovedBy<Event, EventMoment> = {
-      ...moved,
-      copy: () => moving.current.events.current.find((e) => e.id === event.id),
-      write: (current, moment) => moving.current.event(current, moment),
+    const from: EventMoment = { timestamp: event.timestamp, datePrecision: event.metadata?.datePrecision, dateCalendar: event.metadata?.dateCalendar }
+    const to: EventMoment = {
+      timestamp: newTimestamp.toISOString(),
+      ...(precision === 'day' ? {} : { datePrecision: precision, ...(calendar ? { dateCalendar: calendar.primary } : {}) }),
     }
-    recordEdit(
-      eventMoved(
-        { graphId: activeGraphId },
-        event,
-        { timestamp: from, ...fromPeriod },
-        { timestamp: to, ...toPeriod },
-        // Written when shown, in the calendar shown then (a world's viewer may switch).
-        () => `moved "${event.description}" to ${formatHistoricalDateAt(to, precision)}`,
-        by
-      )
+    const entityKey = `event:${event.id}`
+    const patchTo = (moment: EventMoment) => toMetadataPatch({ datePrecision: moment.datePrecision, dateCalendar: moment.dateCalendar })
+    const isDated = (moment: EventMoment) => moment.datePrecision !== undefined || moment.dateCalendar !== undefined
+    await moveInRun<EventMoment>(
+      {
+        graphId: activeGraphId,
+        entityKey,
+        same: (a, b) => compareInstants(toInstant(a.timestamp), toInstant(b.timestamp)) === 0 && a.datePrecision === b.datePrecision,
+        laid: (moment) => ({ body: { timestamp: moment.timestamp }, metadataPatch: patchTo(moment) }),
+        // From what the run has saved, not from what is drawn: a write before this one may have failed.
+        send: (saved, moment) =>
+          writeEventTime(
+            { ...event, metadata: { ...event.metadata, datePrecision: saved.datePrecision, dateCalendar: saved.dateCalendar } },
+            toInstant(moment.timestamp),
+            moment as DatePeriod
+          ),
+        request: (saved, moment) => ({
+          method: 'PUT',
+          url: `/events/${event.id}`,
+          body: { timestamp: moment.timestamp },
+          ...(isDated(saved) || isDated(moment) ? { metadataPatch: patchTo(moment) } : {}),
+          entityKey,
+          graphId: activeGraphId,
+          label: event.description,
+        }),
+        read: () => {
+          const held = servedEventsRef.current.find((e) => e.id === event.id)
+          return held && { timestamp: held.timestamp, datePrecision: held.metadata?.datePrecision, dateCalendar: held.metadata?.dateCalendar }
+        },
+        saved: (part, previous) => {
+          const by: MovedBy<Event, EventMoment> = {
+            outcome: part.outcome,
+            copy: () => moving.current.events.current.find((e) => e.id === event.id),
+            write: (current, moment) => moving.current.event(current, moment),
+          }
+          // Written when shown, in the calendar shown then (a world's viewer may switch).
+          const description = () => `moved "${event.description}" to ${formatHistoricalDateAt(part.to.timestamp, datePrecisionOf({ datePrecision: part.to.datePrecision }))}`
+          const back = compareInstants(toInstant(part.from.timestamp), toInstant(part.to.timestamp)) === 0 && part.from.datePrecision === part.to.datePrecision
+          return recordRun(back ? null : eventMoved({ graphId: activeGraphId }, event, part.from, part.to, description, by), previous)
+        },
+        failed: (error) => reportApiError(`Failed to move "${event.description}"`, error),
+      },
+      from,
+      to
     )
-  }, [moveEvent, recordEdit, moving, activeGraphId])
+  }, [eventMoveViolation, refuseMove, writeEventTime, recordRun, moving, activeGraphId])
 
   const handleArcResize = useCallback(async (arc: Arc, newBounds: { start: Date; end: Date }) => {
-    const from = { start_time: arc.start_time, end_time: arc.end_time }
-    const to = { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
-    const resized = await resizeArc(arc, newBounds)
-    if (!resized) return
-    const by: MovedBy<Arc, ArcBounds> = {
-      ...resized,
-      copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
-      write: (current, bounds) => moving.current.arc(current, bounds),
+    const violation = arcResizeViolation(arc, newBounds)
+    if (violation) {
+      refuseMove(arc.id, `Cannot ${violation.verb} "${arc.name}": ${violation.reason}. The arc was left unchanged.`)
+      return
     }
-    recordEdit(
-      arcMoved(
-        { graphId: activeGraphId },
-        arc,
-        from,
-        to,
-        () => `${movesWhole(arc, newBounds) ? 'moved' : 'resized'} "${arc.name}" to ${formatHistoricalTimestamp(to.start_time)} – ${formatHistoricalEnd(to.end_time)}`,
-        by
-      )
+    const boundsOf = (bounds: ArcBounds) => ({ start: toInstant(bounds.start_time), end: toInstant(bounds.end_time) })
+    const same = (a: ArcBounds, b: ArcBounds) => {
+      const [one, other] = [boundsOf(a), boundsOf(b)]
+      return compareInstants(one.start, other.start) === 0 && compareInstants(one.end, other.end) === 0
+    }
+    const entityKey = `arc:${arc.id}`
+    await moveInRun<ArcBounds>(
+      {
+        graphId: activeGraphId,
+        entityKey,
+        same,
+        laid: (bounds) => ({ body: bounds }),
+        send: (_saved, bounds) => writeArcBounds(arc, boundsOf(bounds)),
+        request: (_saved, bounds) => ({ method: 'PUT', url: `/arcs/${arc.id}`, body: bounds, entityKey, graphId: activeGraphId, label: arc.name }),
+        read: () => {
+          const held = servedArcsRef.current.find((a) => a.id === arc.id)
+          return held && { start_time: held.start_time, end_time: held.end_time }
+        },
+        saved: (part, previous) => {
+          const by: MovedBy<Arc, ArcBounds> = {
+            outcome: part.outcome,
+            copy: () => moving.current.arcs.current.find((a) => a.id === arc.id),
+            write: (current, bounds) => moving.current.arc(current, bounds),
+          }
+          const verb = movesWhole({ ...arc, ...part.from }, boundsOf(part.to)) ? 'moved' : 'resized'
+          const description = () => `${verb} "${arc.name}" to ${formatHistoricalTimestamp(part.to.start_time)} – ${formatHistoricalEnd(part.to.end_time)}`
+          return recordRun(same(part.from, part.to) ? null : arcMoved({ graphId: activeGraphId }, arc, part.from, part.to, description, by), previous)
+        },
+        failed: (error) => reportApiError(`Failed to resize "${arc.name}"`, error),
+      },
+      { start_time: arc.start_time, end_time: arc.end_time },
+      { start_time: newBounds.start.toISOString(), end_time: newBounds.end.toISOString() }
     )
-  }, [resizeArc, recordEdit, moving, activeGraphId])
+  }, [arcResizeViolation, refuseMove, writeArcBounds, recordRun, moving, activeGraphId])
 
   // Context menu handlers
   const handleEventContextMenu = useCallback((event: Event, position: { x: number; y: number }) => {
