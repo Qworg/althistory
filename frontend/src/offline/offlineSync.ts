@@ -77,6 +77,7 @@ import {
   type MutationRequest,
   type QueuedMutation,
 } from './mutationQueue'
+import { noticeEditWarnings } from '@/services/editWarnings'
 import { applyMetadataPatch } from './metadataPatch'
 import { countOfChanges, describeChange, describeChanges } from './queuedChange'
 import {
@@ -250,7 +251,10 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       if (!data) throw new Error(`GET ${mutation.url} returned nothing to change`)
       body = { ...(body as object | undefined), metadata: applyMetadataPatch(data.metadata, mutation.metadataPatch) }
     }
-    await attempt(mutation.method, { body: body === undefined ? undefined : JSON.stringify(body) })
+    const { method, url } = mutation
+    const response = await attempt(method, { body: body === undefined ? undefined : JSON.stringify(body) })
+    // The write is made: an answer that cannot be read takes nothing back.
+    noticeEditWarnings({ config: { method, url }, data: await response.json().catch(() => undefined) })
   }
 }
 

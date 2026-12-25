@@ -10,8 +10,9 @@ const EDITED = /^\/(events\/[^/?]+|arcs\/[^/?]+|causal\/link)$/
 
 /**
  * Shows what the server says of an edit it made: that the record's stored
- * copy was damaged, and what may have been lost with it. An edit sent later
- * from the offline queue comes through here too.
+ * copy was damaged, and what may have been lost with it. The API client calls
+ * it for what it sends, and `offline/offlineSync.ts` for an edit that waited in
+ * the offline queue, which it sends with `fetch`.
  */
 export function noticeEditWarnings({ config, data }: Response): void {
   if (config?.method?.toLowerCase() !== 'put' || !EDITED.test(config.url ?? '')) return
