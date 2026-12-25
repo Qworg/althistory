@@ -99,6 +99,29 @@ describe('the graph’s one history', () => {
     view.unmount()
   })
 
+  it('offers an undo that was not saved again, when that is known while another one runs', async () => {
+    const view = renderHook(() => useGraphEditHistory())
+    const waiting = enqueueMutation({ method: 'PUT', url: '/events/a', graphId: null })
+    let stands = false
+    let finish = () => {}
+    const slow = () => new Promise<boolean>((resolve) => (finish = () => resolve(true)))
+    act(() => view.result.current.record({ ...entry('moved "A"'), undo: slow }))
+    act(() => view.result.current.record({ ...entry('moved "B"'), stands: () => stands }))
+    await act(() => view.result.current.undo())
+    let running = Promise.resolve()
+    act(() => void (running = view.result.current.undo()))
+    act(() => {
+      stands = true
+      removeMutation(waiting.id)
+    })
+    await act(async () => {
+      finish()
+      await running
+    })
+    expect(view.result.current.canUndo).toBe(true)
+    view.unmount()
+  })
+
   it('drops an entry that stood aside, says why, and leaves the one before it for the next Undo', async () => {
     const view = renderHook(() => useGraphEditHistory())
     const older = entry('moved "A"')

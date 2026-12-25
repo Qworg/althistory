@@ -290,7 +290,7 @@ List the graphs, with their calendars.
 #### `althistory_export_context`
 Read a whole graph back.
 - `graphId` *(required)*
-- `format`: `"markdown"` (default: arcs, events with their arc and what they lead to, causal links with reasoning; dated in the world's calendar when there is one, otherwise year first as typed, at the precision recorded: `1871`, `44-03-15 BCE`) | `"json"` (the [export document](export-format.md)) | `"dot"`.
+- `format`: `"markdown"` (default: arcs, events with their arc and what they lead to, causal links with reasoning; dated in the world's calendar when there is one, otherwise year first as typed, at the precision recorded: `1871`, `44-03-15 BCE`; records of the graph that could not be read, because a file is damaged, are named at the top) | `"json"` (the [export document](export-format.md)) | `"dot"`.
 
 #### `althistory_list_events`
 A graph's events with their ids.

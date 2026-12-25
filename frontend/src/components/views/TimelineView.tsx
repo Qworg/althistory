@@ -11,11 +11,12 @@ import { useShownLoadFailure } from '@/hooks/useShownLoadFailure'
 import { ViewLoadError, SlowLoadNotice } from './ViewLoadState'
 import { useSlowLoading } from '@/hooks/useSlowLoading'
 import { EmptyGraphState } from './EmptyGraphState'
-import { useTimelineEvents } from '@/hooks/useTimelineEvents'
+import { byTime, useTimelineEvents } from '@/hooks/useTimelineEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 import { eventFilterKey, eventFilterOfKey, serverEventFilter } from '@/services/eventFilter'
 import { instantExtent } from '@/utils/timeScale'
 import { useArcs } from '@/hooks/useArcs'
+import { useWithQueuedEdits } from '@/hooks/useWithQueuedEdits'
 import { queuedEditsOf, withQueuedEdits } from '@/offline/queuedEdits'
 import {
   useUpdateEvent,
@@ -67,6 +68,7 @@ import { timelineContentHeight } from '@/components/timeline/timelineLayout'
 import { BranchComparisonModal } from '@/components/branch/LazyBranchComparisonModal'
 import { deletedParentText } from '@/components/graphs/graphTree'
 import { useBaselineGhost } from '@/hooks/useBaselineGhost'
+import { unreadableStartNote } from '@/hooks/branchStart'
 import { EventCausesEffects } from '@/components/timeline/EventCausesEffects'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { TimelineLegend } from '@/components/timeline/TimelineLegend'
@@ -115,6 +117,7 @@ const NO_LINKS: CausalRelationship[] = []
 
 /** No events yet: one array, so the memos that read it stay put. */
 const NO_EVENTS: Event[] = []
+const NO_ARCS: Arc[] = []
 /** How many of the events a resize would leave behind its refusal names, as the server's does. */
 const MAX_NAMED_EVENTS = 5
 
@@ -137,6 +140,7 @@ export function TimelineView() {
   const liveFilterKey = eventFilterKey(serverEventFilter(storeFilters))
   const serverFilterKey = useDebounce(liveFilterKey, SERVER_FILTER_SETTLE_MS)
   const serverFilter = useMemo(() => eventFilterOfKey(serverFilterKey), [serverFilterKey])
+  const activeGraphId = useActiveGraphId()
   const timelineEvents = useTimelineEvents(linkedEventId ?? selectedEventId, serverFilter)
   // The server has yet to answer for the filters as they stand: typing has not
   // paused, or the request is out. Nothing matching then is not an answer.
@@ -144,9 +148,17 @@ export function TimelineView() {
     timelineEvents.largerThanPage && (liveFilterKey !== serverFilterKey || timelineEvents.filtering)
   const eventsQuery = timelineEvents.query
   const arcsQuery = useArcs()
-  const fetchedEvents = timelineEvents.events ?? NO_EVENTS
+  // What the server gave, and the same with the edits that wait on this device
+  // laid over it. The view draws and edits the latter: a mark is where it was
+  // put, and the next move starts there. The edit forms take the former, as
+  // they lay the edits over it themselves, and say so.
+  const servedEvents = timelineEvents.events ?? NO_EVENTS
+  const editedEvents = useWithQueuedEdits('event', activeGraphId, servedEvents, eventsQuery.dataUpdatedAt)
+  // A queued move changes the order, which is by date.
+  const fetchedEvents = useMemo(() => (editedEvents === servedEvents ? servedEvents : byTime(editedEvents)), [editedEvents, servedEvents])
   const eventsLoading = eventsQuery.isLoading
-  const { data: fetchedArcs = [], isLoading: arcsLoading } = arcsQuery
+  const { data: servedArcs = NO_ARCS, isLoading: arcsLoading } = arcsQuery
+  const fetchedArcs = useWithQueuedEdits('arc', activeGraphId, servedArcs, arcsQuery.dataUpdatedAt)
   // A failed request must not render as an empty history (see ViewLoadError).
   const loadFailure = eventsQuery.isError
     ? { what: 'this graph’s events', error: eventsQuery.error }
@@ -375,7 +387,6 @@ export function TimelineView() {
 
   // The graph this view shows, and so the one every write made in it names,
   // whatever the tab opens meanwhile (the view is mounted anew per graph).
-  const activeGraphId = useActiveGraphId()
   const inGraph = useMemo(() => (activeGraphId ? { graphId: activeGraphId } : {}), [activeGraphId])
 
   // Mutation hooks
@@ -908,13 +919,19 @@ export function TimelineView() {
     setAssignmentTarget(null)
   }, [assignmentTarget, fetchedEvents, fetchedArcs, updateEventMutation, recorded, inGraph])
 
+  /** Opens the edit form on the server's copy: the form lays the edits that wait over it. */
+  const openEditor = useCallback((type: 'event' | 'arc', id: string, shown: Event | Arc) => {
+    const served: Array<Event | Arc> = type === 'event' ? servedEvents : servedArcs
+    setEditModal({ type, item: served.find((item) => item.id === id) ?? shown } as EditModalState)
+  }, [servedEvents, servedArcs])
+
   // Edit action from context menu
   const handleEdit = useCallback(() => {
     if (contextMenu) {
-      setEditModal({ type: contextMenu.type, item: contextMenu.item })
+      openEditor(contextMenu.type, contextMenu.item.id, contextMenu.item)
       setContextMenu(null)
     }
-  }, [contextMenu])
+  }, [contextMenu, openEditor])
 
   const closeAssignment = useCallback(() => setAssignmentTarget(null), [])
 
@@ -1009,7 +1026,8 @@ export function TimelineView() {
   // Delete event from modal
   const handleEventDelete = useCallback(async () => {
     if (editModal?.type === 'event') {
-      await deleteEventUndoably(editModal.item as Event, relationships, fetchedEvents, activeGraphId)
+      const now = fetchedEvents.find((event) => event.id === editModal.item.id) ?? (editModal.item as Event)
+      await deleteEventUndoably(now, relationships, fetchedEvents, activeGraphId)
       setEditModal(null)
       if (selectedEvent?.id === editModal.item.id) {
         setSelectedEvent(null)
@@ -1098,6 +1116,13 @@ export function TimelineView() {
   const handleEditModalClose = useCallback(() => {
     setEditModal(null)
   }, [])
+
+  const editedArcId = editModal?.type === 'arc' ? editModal.item.id : null
+  // The panel follows the server's copy of the arc it edits (see openEditor) and judges it among the others as drawn.
+  const panelArcs = useMemo(
+    () => (editedArcId === null ? fetchedArcs : fetchedArcs.map((arc) => (arc.id === editedArcId ? servedArcs.find((a) => a.id === arc.id) ?? arc : arc))),
+    [editedArcId, fetchedArcs, servedArcs]
+  )
 
   /**
    * The events and child arcs of the arc being edited.
@@ -1242,6 +1267,11 @@ export function TimelineView() {
                 </button>
               </p>
             )}
+            {baselineGhost.unreadableAtStart > 0 && (
+              <p className="mt-1 text-sm text-ink-secondary" role="status">
+                {unreadableStartNote(baselineGhost.unreadableAtStart)}
+              </p>
+            )}
           </div>}
         </div>
 
@@ -1309,8 +1339,8 @@ export function TimelineView() {
           <div className="-mt-2 mb-4 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-ink-secondary">
             <span className="text-ink-muted">Branches from this history</span>
             <ul className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Branches from this history">
-              {branchDivergences.map(({ branch, label, point }) => (
-                <li key={branch.id} className="inline-flex items-center gap-1.5">
+              {branchDivergences.map(({ branch, label, point, unreadableAtStart }) => (
+                <li key={branch.id} className="inline-flex flex-wrap items-center gap-1.5">
                   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" className="shrink-0">
                     <path d="M6 1.5 L10.5 6 L6 10.5 L1.5 6 Z" fill="var(--surface-card)" stroke="var(--accent-divergence)" strokeWidth="1.75" />
                   </svg>
@@ -1327,6 +1357,7 @@ export function TimelineView() {
                   >
                     Open
                   </button>
+                  {unreadableAtStart > 0 && <span>{unreadableStartNote(unreadableAtStart)}</span>}
                 </li>
               ))}
             </ul>
@@ -1382,7 +1413,7 @@ export function TimelineView() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditModal({ type: 'event', item: inspectedEvent })}
+                  onClick={() => openEditor('event', inspectedEvent.id, inspectedEvent)}
                   {...gated(editEvents)}
                   className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
                 >
@@ -1537,7 +1568,7 @@ export function TimelineView() {
               <h3 className="font-display text-xl font-semibold text-ink">Selected arc</h3>
               <button
                 type="button"
-                onClick={() => setEditModal({ type: 'arc', item: inspectedArc })}
+                onClick={() => openEditor('arc', inspectedArc.id, inspectedArc)}
                 {...gated(editArcs)}
                 className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
               >
@@ -1698,7 +1729,7 @@ export function TimelineView() {
           onDelete={handleArcDelete}
           containedEvents={editModalArcContents.containedEvents}
           childArcs={editModalArcContents.childArcs}
-          arcs={fetchedArcs}
+          arcs={panelArcs}
           arcsAreLoaded={arcsQuery.isSuccess}
           validateTimeRange={editedArcBoundsViolation}
         />
