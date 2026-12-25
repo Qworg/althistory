@@ -23,10 +23,15 @@ describe('Configuration System', () => {
       expect(loadConfig().performance.mergeTimeoutMs).toBe(60000);
       process.env.MERGE_TIMEOUT_MS = '180000';
       expect(loadConfig().performance.mergeTimeoutMs).toBe(180000);
-      for (const wrong of ['5', 'soon']) {
-        process.env.MERGE_TIMEOUT_MS = wrong;
-        expect(() => loadConfig()).toThrow(ConfigurationError);
-      }
+      process.env.MERGE_TIMEOUT_MS = '5';
+      expect(() => loadConfig()).toThrow(ConfigurationError);
+
+      // Read as every other time is (see "numbers" below).
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      process.env.MERGE_TIMEOUT_MS = 'soon';
+      expect(loadConfig().performance.mergeTimeoutMs).toBe(60000);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('MERGE_TIMEOUT_MS=soon is not a whole number'));
+      warn.mockRestore();
     });
   });
 
