@@ -1,7 +1,7 @@
 /** What an export is, in words: its kind of file, what was asked for, what it holds and its size. */
 
-import { formatHistoricalDate, formatHistoricalEnd } from '@althistory/calendar'
-import { countNoun, joinList } from '@/components/branch/branchUi'
+import { formatHistoricalDate, formatHistoricalEnd, rangeBound } from '@althistory/calendar'
+import { countNoun, joinList, quoted } from '@/components/branch/branchUi'
 import type { ExportCounts, ExportFilters, ExportFormat, GraphCalendar } from '@/types'
 
 /** The files, in the order they are offered. The JSON is the only one that can be imported again. */
@@ -38,8 +38,10 @@ export function describeExportFilters(filters: ExportFilters, calendar: GraphCal
   const { start, end } = timeRange ?? {}
   if (!start && !end) return said
   if (calendar === undefined) return `${said}, between dates`
-  const from = start && `from ${formatHistoricalDate(start, undefined, calendar)}`
-  const to = end && `${start ? 'to' : 'until'} ${formatHistoricalEnd(end, undefined, calendar)}`
+  // Read as the export read them: a program sends "1834", or a date in the world's notation, as often as an instant.
+  const [first, last] = [rangeBound(start, 'start', calendar), rangeBound(end, 'end', calendar)]
+  const from = start && `from ${isNaN(first.getTime()) ? quoted(start) : formatHistoricalDate(first, undefined, calendar)}`
+  const to = end && `${start ? 'to' : 'until'} ${isNaN(last.getTime()) ? quoted(end) : formatHistoricalEnd(last, undefined, calendar)}`
   return `${said}, ${[from, to].filter(Boolean).join(' ')}`
 }
 

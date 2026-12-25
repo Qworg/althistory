@@ -184,6 +184,49 @@ Jan 1, 1835 to Dec 31, 1835
     expect(text).toContain('1 event, on Dec 15, 1834.');
   });
 
+  it.each([
+    ['month', '1834-03-01T00:00:00.000Z', 'in Mar 1834'],
+    ['year', '1834-01-01T00:00:00.000Z', 'in 1834'],
+  ])('dates its one event "in" a %s', (datePrecision, timestamp, said) => {
+    expect(markdown(file({ events: [event('e', 'One', timestamp, { metadata: { datePrecision } })] }))).toContain(
+      `1 event, ${said}.`
+    );
+  });
+
+  it('names an event of several arcs in each, and tells it in the first', () => {
+    const arcIds = (...ids: string[]) => ({ metadata: { arc_ids: ids } });
+    const text = markdown(
+      file({
+        events: [
+          event('one', 'The engine runs', '1834-03-01T00:00:00.000Z', arcIds('a', 'b', 'gone', 'b')),
+          event('two', 'It is sold', '1834-05-01T00:00:00.000Z', arcIds('b')),
+          // Inside the arc it is told in: that arc has it already.
+          event('three', 'It is moved', '1834-06-01T00:00:00.000Z', arcIds('c', 'b')),
+        ],
+        arcs: [arc('a', 'Machines', ...YEAR), arc('b', 'Trade', ...YEAR), arc('c', 'Transport', ...YEAR, 1, 'b')],
+      })
+    );
+    expect(text).toContain(`## Machines
+
+Jan 1, 1834 to Dec 31, 1834
+
+- **Mar 1, 1834:** The engine runs (Babbage → The Engine)
+
+## Trade
+
+Jan 1, 1834 to Dec 31, 1834
+
+- **Mar 1, 1834:** The engine runs (told under “Machines”)
+- **May 1, 1834:** It is sold (Babbage → The Engine)
+
+### Transport
+
+Jan 1, 1834 to Dec 31, 1834
+
+- **Jun 1, 1834:** It is moved (Babbage → The Engine)
+`);
+  });
+
   it('says what an export changed, and what could not be read', () => {
     const adjusted = (counts: Raw) => markdown(file({}, { adjustments: { counts } }));
     expect(adjusted({ linksLeftOut: 2, unreadable: 1 })).toContain(
@@ -191,6 +234,10 @@ Jan 1, 1835 to Dec 31, 1835
     );
     expect(adjusted({ unreadable: 3 })).toContain('3 records of the graph could not be read');
     expect(adjusted({ unreadable: 3 })).not.toContain('differs from the graph');
+    // The JSON export cannot have what nobody can read.
+    expect(adjusted({ linksLeftOut: 2, unreadable: 1 })).toContain('but not what could not be read.');
+    expect(adjusted({ linksLeftOut: 2, unreadable: 1 })).not.toContain('each original');
+    expect(adjusted({ linksLeftOut: 2 })).toContain('Its JSON export has each original');
     expect(markdown(file({}))).not.toMatch(/not complete|differs/);
   });
 

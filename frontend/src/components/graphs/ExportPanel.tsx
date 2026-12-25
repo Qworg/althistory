@@ -148,8 +148,11 @@ export const ExportPanel = memo(function ExportPanel({
   // What the file last downloaded here changed, by the graph it is of.
   const [adjusted, setAdjusted] = useState<{ graphId: string; counts: ExportAdjustmentCounts; records?: ExportAdjustments; jobId?: string; format: ExportFormat } | null>(null)
 
+  /** A download was asked for and is not yet under way; the second click of a double one is let go. */
+  const starting = useRef(false)
   const handleWholeGraph = useCallback(async (format: ExportFormat) => {
-    if (!activeGraphId) return
+    if (!activeGraphId || starting.current) return
+    starting.current = true
     setFailure(null)
     setAdjusted(null)
     const whole = { scope: 'full', includeProvenance: false } as const
@@ -178,6 +181,8 @@ export const ExportPanel = memo(function ExportPanel({
       setAwaited({ jobId, graphId: activeGraphId, graphName: activeGraph?.name, name, format })
     } catch (error) {
       report('The graph was not downloaded', error)
+    } finally {
+      starting.current = false
     }
   }, [syncExport, syncDocument, createExport, activeGraph, activeGraphId, records, report])
 
@@ -259,7 +264,8 @@ export const ExportPanel = memo(function ExportPanel({
     scope === 'filtered' &&
     ((rangeText.start.trim() !== '' && !filters.timeRange?.start) || (rangeText.end.trim() !== '' && !filters.timeRange?.end))
 
-  const busy = isSyncExporting || awaited !== null
+  // `isCreating` too: a large graph's file is asked for before there is a job to wait for.
+  const busy = isSyncExporting || isCreating || awaited !== null
 
   // With nothing chosen, "only some events" would be all of them.
   const filtersEmpty = scope === 'filtered' && !rangeUnread && !filters.timeRange && !filters.actors?.length
@@ -597,7 +603,7 @@ export const ExportPanel = memo(function ExportPanel({
           {/* Stats */}
           {stats && stats.total > 0 && (
             <div className="text-xs text-ink-muted pt-2 border-t border-line">
-              {countNoun(stats.total, 'export')} so far, {stats.completed === stats.total ? 'all ready' : `${stats.completed} ready`}
+              {countNoun(stats.total, 'export')} so far, {stats.completed === stats.total ? 'all ready' : `${stats.completed.toLocaleString('en-US')} ready`}
             </div>
           )}
         </div>

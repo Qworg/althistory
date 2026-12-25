@@ -30,7 +30,7 @@ const WORDS: ReadonlyArray<[keyof ExportAdjustmentCounts, one: string, many: str
 function describeAdjustments(counts: ExportAdjustmentCounts): string[] {
   return WORDS.flatMap(([name, one, many]) => {
     const count = counts[name] ?? 0
-    return count > 0 ? [`${count.toLocaleString()} ${count === 1 ? one : many}`] : []
+    return count > 0 ? [`${count.toLocaleString('en-US')} ${count === 1 ? one : many}`] : []
   })
 }
 
@@ -75,7 +75,7 @@ export const ExportAdjustmentsNotice = memo(function ExportAdjustmentsNotice({
               <li key={index}>{reason}</li>
             ))}
             {reasons.length > MAX_LISTED && (
-              <li>And {(reasons.length - MAX_LISTED).toLocaleString()} more, under metadata.adjustments in the file</li>
+              <li>And {(reasons.length - MAX_LISTED).toLocaleString('en-US')} more, under metadata.adjustments in the file</li>
             )}
           </ul>
         </details>

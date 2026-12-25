@@ -67,7 +67,7 @@ function filterWords(
   arcOf: GraphOutline['arcOf']
 ): string {
   const names = (list: unknown): string[] =>
-    Array.isArray(list) ? list.filter((name): name is string => typeof name === 'string') : [];
+    Array.isArray(list) ? list.flatMap((name) => (typeof name === 'string' && name.trim() ? [name.trim()] : [])) : [];
   const range = (['start', 'end'] as const).flatMap((edge) => {
     const bound = timeRange?.[edge];
     if (!bound) return [];
@@ -96,7 +96,7 @@ function filterWords(
 
 /** That the document differs from the graph, and how (see `exportable.ts`). */
 function* noticeBlocks(counts: ExportAdjustments['counts']): Generator<Block> {
-  const { unreadable = 0 } = counts as { unreadable?: number };
+  const unreadable = 'unreadable' in counts && typeof counts.unreadable === 'number' ? counts.unreadable : 0;
   const changes = describeCounts(counts);
   if (unreadable > 0) {
     yield {
@@ -118,7 +118,12 @@ function* noticeBlocks(counts: ExportAdjustments['counts']): Generator<Block> {
     for (const line of changes) yield { kind: 'item', depth: 0, spans: [line] };
     yield {
       kind: 'paragraph',
-      spans: ['The graph was not changed. Its JSON export has each original, and what is wrong with it.'],
+      spans: [
+        'The graph was not changed. ' +
+          (unreadable > 0
+            ? 'Its JSON export has the originals of these, and what is wrong with each, but not what could not be read.'
+            : 'Its JSON export has each original, and what is wrong with it.'),
+      ],
     };
   }
 }
@@ -148,7 +153,11 @@ function* readableBlocks(graph: ParsedExportDocument): Generator<Block> {
   ]);
   const [first, last] = [events[0], events[events.length - 1]];
   const when =
-    !first || !last ? '' : first === last ? `, on ${dateOf(first)}` : `, from ${dateOf(first)} to ${dateOf(last)}`;
+    !first || !last
+      ? ''
+      : first === last
+        ? `, ${datePrecisionOf(first.metadata) === 'day' ? 'on' : 'in'} ${dateOf(first)}`
+        : `, from ${dateOf(first)} to ${dateOf(last)}`;
   yield { kind: 'paragraph', spans: [`${holds}${when}.`] };
   if (graph.filters) {
     yield {
@@ -199,19 +208,35 @@ function* readableBlocks(graph: ParsedExportDocument): Generator<Block> {
     for (const link of inOrder(effectsOf.get(event.id), 'effect_event_id')) yield linkItem(link, 'effect');
   }
 
-  // Each event once, in the first arc it names that is here.
-  const eventsIn = new Map<string | null, Event[]>();
+  /** Of an event told in another of its arcs, that it is in this one too. */
+  const elsewhere = (event: Event, home: Arc): Block => ({
+    kind: 'item',
+    depth: 0,
+    spans: [{ strong: `${dateOf(event)}:` }, ` ${event.description} (told under “${home.name}”)`],
+  });
+
+  // Each event is told once, in the first arc it names that is here; its
+  // other arcs name it, but not those the first is inside.
+  const eventsIn = new Map<string | null, Array<{ event: Event; home?: Arc }>>();
   const arcsIn = new Map<string | null, Arc[]>();
   const put = <T>(map: Map<string | null, T[]>, key: string | null, value: T): void => {
     const list = map.get(key);
     if (list) list.push(value);
     else map.set(key, [value]);
   };
-  for (const event of events) put(eventsIn, arcsOfEvent(event.metadata).find((id) => arcOf.has(id)) ?? null, event);
-  for (const arc of arcs) {
+  const parentOf = (arc: Arc): Arc | undefined => {
     const parent = arc.metadata?.parent_arc_id;
-    put(arcsIn, typeof parent === 'string' && parent !== arc.id && arcOf.has(parent) ? parent : null, arc);
+    return typeof parent === 'string' && parent !== arc.id ? arcOf.get(parent) : undefined;
+  };
+  for (const event of events) {
+    const [home, ...others] = [...new Set(arcsOfEvent(event.metadata))].flatMap((id) => arcOf.get(id) ?? []);
+    put(eventsIn, home?.id ?? null, { event });
+    if (!home || others.length === 0) continue;
+    const around = new Set<string>();
+    for (let arc: Arc | undefined = home; arc && !around.has(arc.id); arc = parentOf(arc)) around.add(arc.id);
+    for (const { id } of others) if (!around.has(id)) put(eventsIn, id, { event, home });
   }
+  for (const arc of arcs) put(arcsIn, parentOf(arc)?.id ?? null, arc);
 
   // Without recursion, so no depth of arcs is too deep; and an arc that is under itself (a file of
   // someone's making) is still written, once, after the rest.
@@ -227,7 +252,10 @@ function* readableBlocks(graph: ParsedExportDocument): Generator<Block> {
       const within = depth > 4 && parent ? `, in “${parent.name}”` : '';
       yield { kind: 'paragraph', spans: [`${spanOf(arc)}${within}`] };
       for (const line of lines(arc.description ?? '')) yield { kind: 'paragraph', spans: [line] };
-      for (const event of eventsIn.get(arc.id) ?? []) yield* eventBlocks(event);
+      for (const { event, home } of eventsIn.get(arc.id) ?? []) {
+        if (home) yield elsewhere(event, home);
+        else yield* eventBlocks(event);
+      }
       for (const child of [...(arcsIn.get(arc.id) ?? [])].reverse()) {
         waiting.push({ arc: child, depth: depth + 1, parent: arc });
       }
@@ -237,7 +265,7 @@ function* readableBlocks(graph: ParsedExportDocument): Generator<Block> {
   const loose = eventsIn.get(null) ?? [];
   if (loose.length > 0) {
     yield { kind: 'heading', level: 2, text: arcs.length > 0 ? 'Events outside any arc' : 'Events' };
-    for (const event of loose) yield* eventBlocks(event);
+    for (const { event } of loose) yield* eventBlocks(event);
   }
   if (graph.pressures.length > 0) {
     yield { kind: 'heading', level: 2, text: 'Pressures' };

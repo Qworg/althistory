@@ -518,6 +518,16 @@ describe('ExportPanel', () => {
       expect(screen.getByText(/^Readable document \(\.md\) · /)).toBeInTheDocument()
     })
 
+    it('say a range sent as text as the export read it', () => {
+      listed({ ...made, scope: 'filtered', filters: { timeRange: { start: '1834', end: '1834' } } })
+      expect(screen.getByText('Events, from Jan 1, 1834 to Dec 31, 1834')).toBeInTheDocument()
+    })
+
+    it('say large numbers one way', () => {
+      listed({ ...made, counts: { events: 6000, arcs: 1, relationships: 12_500, pressures: 0 } })
+      expect(screen.getByText(/6,000 events, 1 arc and 12,500 links/)).toBeInTheDocument()
+    })
+
     it('say that the graph was renamed, or deleted', () => {
       listed({ ...made, graphName: 'First draft' })
       expect(screen.getByText('“First draft”')).toBeInTheDocument()
@@ -724,8 +734,11 @@ describe('ExportPanel', () => {
       
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
-      const startButton = screen.getByRole('button', { name: /Preparing/i })
+      const startButton = screen.getByRole('button', { name: 'Preparing…' })
       expect(startButton).toBeDisabled()
+      // Nor can another be asked for before there is a job to wait for (#185).
+      expect(screen.getByRole('button', { name: 'Preparing the file…' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Readable document (.md)' })).toBeDisabled()
     })
 
     it('should handle export creation error gracefully', async () => {
@@ -892,6 +905,13 @@ describe('ExportPanel', () => {
       await waitFor(() => expect(downloadExport).toHaveBeenCalledTimes(1))
       expect(downloadExport).toHaveBeenCalledWith('whole', expect.stringMatching(/^Main Timeline_\d+\.json$/))
       expect(download()).toBeEnabled()
+    })
+
+    it('makes one job of a double click (#185)', async () => {
+      const slow = vi.fn(() => new Promise<{ jobId: string }>(() => {}))
+      render(show({ createExport: slow as unknown as ExportManagement['createExport'] }))
+      await user.dblClick(download())
+      expect(slow).toHaveBeenCalledTimes(1)
     })
 
     it('says what the file its job made changed, once, and how much of it has come', async () => {

@@ -321,6 +321,17 @@ function parentArcIdOf(field: unknown, metadata: unknown): string | null {
   return typeof recorded === 'string' && recorded ? recorded : null;
 }
 
+/**
+ * Whether a name is one of those asked for (any, when none is). Without the
+ * spaces around either, as the app and its list of actors show both.
+ */
+function isAmong(wanted: readonly unknown[] | undefined, name: unknown): boolean {
+  if (!wanted || wanted.length === 0) return true;
+  const plain = (text: unknown): unknown => (typeof text === 'string' ? text.trim() : text);
+  const own = plain(name);
+  return wanted.some((other) => plain(other) === own);
+}
+
 /** Whether a range that begins at `start` (open when absent) has begun by `moment`. */
 function startsBy(start: AxisTime | null | undefined, moment: AxisTime): boolean {
   return start === undefined || (start !== null && start <= moment);
@@ -1050,21 +1061,7 @@ export class ExportService {
       }
     }
 
-    // Check actors
-    if (filters.actors && filters.actors.length > 0) {
-      if (!filters.actors.includes(event.actor as string)) {
-        return false;
-      }
-    }
-
-    // Check targets
-    if (filters.targets && filters.targets.length > 0) {
-      if (!filters.targets.includes(event.target as string)) {
-        return false;
-      }
-    }
-
-    return true;
+    return isAmong(filters.actors, event.actor) && isAmong(filters.targets, event.target);
   }
 
   /** Whether an arc and the range asked for have a moment in common; an end left out is open. */

@@ -96,6 +96,25 @@ describe('moving a graph out and in', () => {
     expect(jobs.body.data).toEqual([]);
   });
 
+  it('knows an actor by their name without the spaces stored around it', async () => {
+    // As a file of someone's making has it: the list of actors shows it trimmed.
+    const events = [event('e1', ' Ada ', 1, 'a'), event('e2', 'Ada', 2, 'a'), event('e3', 'Ada B', 3, 'a')];
+    const { graphId: spaced } = await api.importNew({
+      ...DOCUMENT,
+      data: { events, arcs: [arc('a', 'A', 0, null)], causalRelationships: [], inferredPressures: [] },
+    } as unknown as AlthistoryExport);
+    for (const actor of ['Ada', ' Ada']) {
+      const body = { scope: 'filtered', filters: { actors: [actor] } };
+      const count = await api.send('post', '/api/export/count', spaced, body).expect(200);
+      expect(count.body.data).toMatchObject({ events: 2 });
+      const made = await api.send('post', '/api/export/sync', spaced, body).expect(200);
+      expect(made.body.data.data.events).toHaveLength(2);
+      const read = await api.send('post', '/api/export/sync', spaced, { ...body, format: 'readable' }).expect(200);
+      expect(read.body.data.content).toContain('2 events');
+      expect(read.body.data.content).toContain('the events by Ada.');
+    }
+  });
+
   it('counts for no one who may not export', async () => {
     const { key } = await api.container.authService.createApiKey({ name: 'Reader', permissions: ['read:events'] });
     await api.send('post', '/api/export/count', graphId, ADA).set('X-API-Key', key).expect(403);

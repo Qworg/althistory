@@ -391,8 +391,9 @@ in either mode.
 write the graph for people: its arcs as sections, one inside another, each
 event with its date (in the graph's own calendar, if it has one) and what
 caused it and what it led to, then its pressures and its sources. It has no
-ids, and text that Markdown or HTML would read as markup is escaped. It is not
-a backup: it says less than the JSON, and cannot be imported.
+ids, and text that Markdown or HTML would read as markup is escaped. An event
+in several arcs is told under the first, and the others name it and say where.
+It is not a backup: it says less than the JSON, and cannot be imported.
 
 A filtered document says which part of the graph it is. One of a graph whose
 records an export has to settle says how many it changed or left out, and one
