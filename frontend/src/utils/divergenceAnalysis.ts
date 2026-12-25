@@ -167,7 +167,7 @@ const DATES: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'end_time
  * Every field two copies of a record differ on, in the order they are shown.
  * A date that each graph's calendar writes the same is no difference.
  */
-function changesBetween(base: object, cf: object, calendars?: ComparisonCalendars): FieldChange[] {
+export function changesBetween(base: object, cf: object, calendars?: ComparisonCalendars): FieldChange[] {
   const [a, b] = [base as MergeRecord, cf as MergeRecord]
   const differ = ({ id }: { id: string }): boolean =>
     !DATES.has(id) || !isSameDate(id as 'timestamp' | 'start_time' | 'end_time', base as Event | Arc, cf as Event | Arc, datedIn(calendars))

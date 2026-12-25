@@ -9,6 +9,7 @@ import { graphKeys } from '@/hooks/useGraphs'
 import { useWorldCalendarSync } from '@/hooks/useWorldCalendar'
 import { setTabGraphId } from '@/services/activeGraph'
 import { APIError, apiClient } from '@/services/api'
+import { clearMutationQueue, enqueueMutation } from '@/offline/mutationQueue'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { formatHistoricalDate } from '@/utils/historicalTime'
 import type { Arc, Event, Graph } from '@/types'
@@ -46,6 +47,7 @@ describe('a graph given another calendar while a form is open', () => {
   })
   afterEach(() => {
     cleanup()
+    clearMutationQueue()
     vi.restoreAllMocks()
     useWorldCalendarStore.getState().setCalendar(null, null)
     setTabGraphId(null)
@@ -138,6 +140,34 @@ describe('a graph given another calendar while a form is open', () => {
     expect(await screen.findByText(/The calendars of this graph have changed/)).toBeInTheDocument()
     await changeCalendar()
     expect(screen.getByLabelText(/^date/i)).toHaveValue('Thaw 5, 312 AR')
+  })
+
+  // The queue holds the moment the edit had in the old calendar, another date in the new one.
+  it('keeps the date of an edit not sent yet as it was written', async () => {
+    enqueueMutation({ method: 'PUT', url: '/events/e1', entityKey: 'event:e1', graphId: 'vael', calendar: OLD, body: { timestamp: iso(OLD, 'Thaw 6, 312 AR') } })
+    await openEvent(vi.fn())
+    expect(screen.getByLabelText(/^date/i)).toHaveValue('Thaw 6, 312 AR')
+    await changeCalendar()
+    expect(screen.getByLabelText(/^date/i)).toHaveValue('Thaw 6, 312 AR')
+  })
+
+  it('keeps the date of an arc’s edit not sent yet as it was written', async () => {
+    enqueueMutation({ method: 'PUT', url: '/arcs/a1', entityKey: 'arc:a1', graphId: 'vael', calendar: OLD, body: { end_time: iso(OLD, 'Thaw 12, 312 AR', 'end') } })
+    const before = salt(OLD)
+    let readAgain!: () => void
+    function Panel({ close }: { close: () => void }) {
+      const [arcs, setArcs] = useState([before])
+      readAgain = () => setArcs([salt(NEW)])
+      return <ArcDetailPanel arc={before} arcs={arcs} isOpen graphId="vael" onClose={close} onSave={vi.fn()} />
+    }
+    await open((close) => <Panel close={close} />)
+    const texts = () => [/start/i, /end/i].map((label) => (screen.getByLabelText(label) as HTMLInputElement).value)
+    const written = texts()
+    expect(written[1]).toContain('Thaw 12')
+    // The arcs are read again before the calendar is taken.
+    act(() => readAgain())
+    await changeCalendar()
+    expect(texts()).toEqual(written)
   })
 
   it('does the same in the arc panel, each end by itself', async () => {

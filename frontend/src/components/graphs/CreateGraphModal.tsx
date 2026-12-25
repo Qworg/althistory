@@ -22,6 +22,8 @@ interface CreateGraphModalProps {
   onCreate: (request: CreateGraphRequest) => void | Promise<void>
   /** What the name starts as. */
   initialName?: string
+  /** Open with a world calendar to fill in. */
+  withCalendar?: boolean
   /** Whether a create operation is in progress */
   isCreating?: boolean
 }
@@ -36,13 +38,14 @@ export const CreateGraphModal = memo(function CreateGraphModal({
   onCreate,
   initialName = '',
   isCreating = false,
+  withCalendar = false,
 }: CreateGraphModalProps) {
   const [name, setName] = useState(initialName)
   const [description, setDescription] = useState('')
   const [errors, setErrors] = useState<FormErrors>({})
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   const calendarDraft = useCalendarDraft()
-  const resetCalendar = calendarDraft.reset
+  const { reset: resetCalendar, setEnabled: setCalendarEnabled } = calendarDraft
 
   // Reset form when modal opens
   useEffect(() => {
@@ -53,8 +56,9 @@ export const CreateGraphModal = memo(function CreateGraphModal({
       setTouched({})
       typedName.current = false
       resetCalendar(null)
+      if (withCalendar) setCalendarEnabled(true)
     }
-  }, [isOpen, initialName, resetCalendar])
+  }, [isOpen, initialName, withCalendar, resetCalendar, setCalendarEnabled])
 
   // Validation
   const validate = useCallback((): boolean => {

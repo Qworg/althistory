@@ -17,6 +17,9 @@ vi.mock('@/hooks/useAPI', () => ({
   useDeleteCausalLink: vi.fn(),
   useUpdateCausalLink: vi.fn(),
   useDeleteEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useRestoreEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
+  useCreateCausalLink: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
   useUpdateEvent: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }))
 vi.mock('@/services/api')
@@ -150,8 +153,8 @@ describe('Causal graph view acts on the link the user picked', () => {
       fireEvent.click(screen.getByText('Edit'))
       await screen.findByText('Save Changes')
       expect(screen.queryByText('Unknown Event')).not.toBeInTheDocument()
-      expect(screen.getByText(/A → B/)).toBeInTheDocument()
-      expect(screen.getByText(/C → D/)).toBeInTheDocument()
+      expect(screen.getByText(/ · A → B$/)).toBeInTheDocument()
+      expect(screen.getByText(/ · C → D$/)).toBeInTheDocument()
     } finally {
       events[1] = { ...events[1]!, actor: 'A', target: 'B' }
     }

@@ -83,6 +83,9 @@ const SCALE = () =>
 
 const expectedDateAtClientX = (clientX: number): Date => SCALE().invert(clientX - MARGIN_LEFT)
 
+/** The hour nearest to a moment: what a pixel of this four-day view can tell apart. */
+const toHour = (date: Date): Date => new Date(Math.round(date.getTime() / 3_600_000) * 3_600_000)
+
 const makeEvent = (id: string, timestamp: string): Event => ({
   id,
   description: `Event ${id}`,
@@ -244,8 +247,8 @@ describe('Timeline: Shift+drag on empty space creates an arc', () => {
     expect(screen.queryByTestId('timeline-range-preview')).not.toBeInTheDocument()
     expect(onArcCreate).toHaveBeenCalledTimes(1)
     const range = onArcCreate.mock.calls[0]![0] as { start: Date; end: Date }
-    expect(range.start.toISOString()).toBe(expectedDateAtClientX(200).toISOString())
-    expect(range.end.toISOString()).toBe(expectedDateAtClientX(420).toISOString())
+    expect(range.start.toISOString()).toBe(toHour(expectedDateAtClientX(200)).toISOString())
+    expect(range.end.toISOString()).toBe(toHour(expectedDateAtClientX(420)).toISOString())
   })
 
   it('does nothing without Shift, on a mark, for a click, or once Escape cancels', () => {
@@ -461,7 +464,7 @@ describe('Timeline: touch drags a mark after a hold, and pans or pinches otherwi
 
     expect(onArcResize).toHaveBeenCalledTimes(1)
     const [, bounds] = onArcResize.mock.calls[0] as [Arc, { start: Date; end: Date }]
-    expect(bounds.end.toISOString()).toBe(expectedDateAtClientX(500).toISOString())
+    expect(bounds.end.toISOString()).toBe(toHour(expectedDateAtClientX(500)).toISOString())
   })
 
   it('moves a pen\'s mark once: by its mouse events, with no hold of its own', () => {

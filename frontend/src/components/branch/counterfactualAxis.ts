@@ -43,11 +43,11 @@ export function formatTicks(dates: readonly Date[]): string[] {
   const labels = dates.map(d =>
     allYearStarts ? historicalYear(d, null) : beforeCommonEra ? formatBoundAt(d, 'day') : formatHistoricalDate(d, undefined, null)
   )
-  // Ticks within a day would read the same: each names its UTC time too ("44-03-15 BCE 12:00").
-  if (beforeCommonEra && new Set(labels).size !== labels.length) {
-    return dates.map(d => `${formatBoundAt(d, 'day')} ${d.toISOString().slice(-13, -8)}`)
-  }
-  return labels
+  // Ticks within a day would read the same: each names its UTC time too ("44-03-15 BCE 12:00", "Jul 20, 1969 20:17").
+  if (new Set(labels).size === labels.length) return labels
+  // As finely as tells them apart: to the minute, the second or the millisecond.
+  const timed = (end: number) => labels.map((label, i) => `${label} ${dates[i]!.toISOString().slice(-13, end)}`)
+  return [-8, -5].map(timed).find(texts => new Set(texts).size === texts.length) ?? timed(-1)
 }
 
 /**

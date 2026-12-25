@@ -101,6 +101,11 @@ same dialog, is an independent duplicate with no link back.
 [`branch-merge-resolver.md`](branch-merge-resolver.md) covers combining two
 graphs again.
 
+Every change is saved as a version. *Versions*, in the **Graph** menu, shows
+what an earlier one held and what differs from now, and branches from it or
+restores it. A deleted graph stays under *Deleted* in the Graph Manager until
+you restore it or delete it permanently (with its backups and exports).
+
 ## 8. The same, from a script
 
 Everything in the interface is also a CLI command and an MCP tool, so agents

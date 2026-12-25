@@ -1,6 +1,6 @@
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NotificationCenter } from './NotificationCenter'
+import { NotificationCenter, PASSING_NOTICE_MS } from './NotificationCenter'
 import { useGlobalStore } from '@/stores/globalStore'
 
 describe('NotificationCenter', () => {
@@ -34,6 +34,27 @@ describe('NotificationCenter', () => {
     act(() => reportApiError('Failed to save the API key', new APIError('This change would leave no lasting admin key', 409, 'LAST_ADMIN_KEY')))
     expect(screen.getByText('Request refused')).toBeInTheDocument()
     expect(screen.queryByText('Network error')).not.toBeInTheDocument()
+  })
+
+  it('takes a passing notice away by itself, not while it is pointed at, and keeps the rest (#179)', () => {
+    vi.useFakeTimers()
+    try {
+      render(<NotificationCenter />)
+      act(() => {
+        useGlobalStore.getState().addError({ message: 'Created the graph “A”.', type: 'info', passing: true })
+        useGlobalStore.getState().addError({ message: 'The tab switched graphs.', type: 'info' })
+      })
+      const notice = screen.getByText('Created the graph “A”.').closest('[role="status"]')!
+      fireEvent.mouseEnter(notice)
+      act(() => { vi.advanceTimersByTime(PASSING_NOTICE_MS * 2) })
+      expect(screen.getByText('Created the graph “A”.')).toBeInTheDocument()
+      fireEvent.mouseLeave(notice)
+      act(() => { vi.advanceTimersByTime(PASSING_NOTICE_MS) })
+      expect(screen.queryByText('Created the graph “A”.')).not.toBeInTheDocument()
+      expect(screen.getByText('The tab switched graphs.')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('dismisses a single error entry', () => {

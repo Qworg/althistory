@@ -73,6 +73,9 @@ const SCALE = () =>
 
 const expectedDateAtClientX = (clientX: number): Date => SCALE().invert(clientX - MARGIN_LEFT)
 
+/** The hour nearest to a moment: what a pixel of this four-day view can tell apart. */
+const toHour = (date: Date): Date => new Date(Math.round(date.getTime() / 3_600_000) * 3_600_000)
+
 const makeEvent = (id: string, timestamp: string): Event => ({
   id,
   description: `Event ${id}`,
@@ -152,7 +155,7 @@ beforeEach(() => {
 
 describe('Timeline mark interaction behaviour', () => {
   describe('event drag to retime (Req 3.3)', () => {
-    it('invokes onEventDrag with the retimed Date derived from the shared scale', () => {
+    it('invokes onEventDrag with the retimed Date derived from the shared scale, on a round hour', () => {
       const onEventDrag = vi.fn()
       render(<Timeline events={events} arcs={[]} onEventDrag={onEventDrag} width={800} height={400} />)
 
@@ -167,7 +170,7 @@ describe('Timeline mark interaction behaviour', () => {
       const [draggedEvent, newTimestamp] = onEventDrag.mock.calls[0] as [Event, Date]
       expect(draggedEvent.id).toBe('e1')
       expect(newTimestamp).toBeInstanceOf(Date)
-      expect(newTimestamp.getTime()).toBe(expectedDateAtClientX(420).getTime())
+      expect(newTimestamp.getTime()).toBe(toHour(expectedDateAtClientX(420)).getTime())
     })
 
     it('preserves the grab offset instead of snapping the timestamp to the pointer', () => {
@@ -183,8 +186,8 @@ describe('Timeline mark interaction behaviour', () => {
 
       expect(onEventDrag).toHaveBeenCalledTimes(1)
       const [, newTimestamp] = onEventDrag.mock.calls[0] as [Event, Date]
-      expect(newTimestamp.getTime()).toBe(SCALE().invert(200).getTime())
-      expect(newTimestamp.getTime()).not.toBe(expectedDateAtClientX(300).getTime())
+      expect(newTimestamp.getTime()).toBe(toHour(SCALE().invert(200)).getTime())
+      expect(newTimestamp.getTime()).not.toBe(toHour(expectedDateAtClientX(300)).getTime())
     })
 
     it('highlights the dragged mark during the gesture and clears it on release', () => {
@@ -263,7 +266,10 @@ describe('Timeline mark interaction behaviour', () => {
 
       fireEvent.mouseDown(mark!, { button: 0, clientX: 200 })
       fireEvent.mouseMove(window, { buttons: 1, clientX: 203 })
-      fireEvent.mouseUp(window, { clientX: 203 })
+      expect((mark as SVGElement).style.filter).toContain('drop-shadow')
+      // Not half an hour yet, the unit this view moves dates by; at 6px it is.
+      fireEvent.mouseMove(window, { buttons: 1, clientX: 206 })
+      fireEvent.mouseUp(window, { clientX: 206 })
       expect(onEventDrag).toHaveBeenCalledTimes(1)
     })
 

@@ -168,6 +168,13 @@ describe('filterCausalRelationships', () => {
     ).toEqual(['r1'])
   })
 
+  // #179: "Minimum event confidence" left every event on screen.
+  it('keeps out events rated below the confidence asked for, and lets unrated ones through', () => {
+    const rated = (id: string, confidence?: number) => ({ ...events[0]!, id, metadata: confidence === undefined ? {} : { confidence } })
+    const shown = filterEvents([rated('low', 0.4), rated('high', 0.9), rated('unrated')], { ...baseFilters, confidenceThreshold: 0.5 })
+    expect(shown.map((e) => e.id)).toEqual(['high', 'unrated'])
+  })
+
   it('narrows by confidence threshold', () => {
     expect(
       filterCausalRelationships(relationships, { ...baseFilters, confidenceThreshold: 0.5 }).map(r => r.id)

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render } from '@testing-library/react'
+import { render, waitFor } from '@testing-library/react'
 import { Timeline } from './Timeline'
+import { forgetTimelineViews } from './timelineViewMemory'
 import { DEFAULT_TIMELINE_MARGIN } from './timelineLayout'
 import recordingText from '@/demo/recording.json?raw'
 import type { Arc, Event } from '@/types'
@@ -46,6 +47,7 @@ function device(width: number, coarse = false): void {
 }
 
 afterEach(() => {
+  forgetTimelineViews()
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
   vi.unstubAllGlobals()
 })
@@ -96,5 +98,20 @@ describe('the timeline\'s opening zoom', () => {
     device(1280, true)
     render(<Timeline events={events} arcs={arcs} width={568} />)
     expect(zoomK()).toBeCloseTo(1.685, 2)
+  })
+
+  // #165: it was applied again whenever an edit changed the extent, over a Fit to View.
+  it('zooms once per history: not again when an edit changes the extent after Fit to View', async () => {
+    device(390, true)
+    const { rerender } = render(<Timeline events={events} arcs={arcs} width={310} viewKey="g" fitToViewTrigger={0} />)
+    expect(zoomK()).toBeGreaterThan(1.2)
+    rerender(<Timeline events={events} arcs={arcs} width={310} viewKey="g" fitToViewTrigger={1} />)
+    await waitFor(() => expect(zoomK()).toBe(1), { timeout: 3000 })
+    const later = [...events, { ...events[0]!, id: 'later', timestamp: '1990-01-01T00:00:00.000Z' }]
+    rerender(<Timeline events={later} arcs={arcs} width={310} viewKey="g" fitToViewTrigger={1} />)
+    expect(zoomK()).toBe(1)
+    // Another history opens as a first one does.
+    rerender(<Timeline events={events} arcs={arcs} width={310} viewKey="h" fitToViewTrigger={1} />)
+    expect(zoomK()).toBeGreaterThan(1.2)
   })
 })

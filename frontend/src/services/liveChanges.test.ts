@@ -162,6 +162,8 @@ describe('describeChanges', () => {
     expect(describeChanges([replaced], names)).toEqual(['The command line rolled back “The Tide War”'])
     expect(describeChanges([made], names)).toEqual(['An agent created the graph “Vael”'])
     expect(describeChanges([calendar], names)).toEqual(['An agent changed the calendar of “The Tide War”'])
+    const restored = { ...calendar, fields: ['status', 'deleted'], name: 'Vael' } as LiveChange
+    expect(describeChanges([restored], names)).toEqual(['An agent restored the graph “Vael”'])
   })
 
   it('says when a rebuilt graph is not whole, naming how many arcs break the rule', () => {

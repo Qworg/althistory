@@ -438,7 +438,10 @@ describe('CausalGraphComponent', () => {
       expect(tooltip).toHaveTextContent('Actor 1 → Target 1')
       expect(tooltip).toHaveTextContent('Jan 1, 2023')
       // The canvas points assistive technology at the tooltip while it is open.
-      expect(screen.getByRole('application')).toHaveAttribute('aria-describedby', tooltip.id)
+      const canvas = screen.getByRole('application')
+      expect(canvas.getAttribute('aria-describedby')!.split(' ')).toContain(tooltip.id)
+      // And how to use it by keyboard, whatever is under the pointer.
+      expect(canvas).toHaveAccessibleDescription(/Arrow keys step through the events\. .*Add cause and Add effect/)
     })
 
     it('announces the event keyboard navigation moves to, in full', async () => {

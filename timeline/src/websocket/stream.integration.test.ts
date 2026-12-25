@@ -100,6 +100,7 @@ import {
   streamGraphExists,
 } from '@/websocket';
 import type { StreamWriteDeps } from '@/websocket';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 
 function rawToString(data: RawData): string {
   if (typeof data === 'string') {
@@ -964,6 +965,33 @@ describe('WebSocket streaming (requirement 16)', () => {
         expect(persisted).not.toBeNull();
         expect(persisted?.description).toBe('The printing press is invented');
       } finally {
+        await harness.close();
+      }
+    });
+
+    it('waits for another change of its graph, and writes and answers after it', async () => {
+      const harness = await connectAccepted(await requestToken(writerKey));
+      const { eventRepository } = await container.graphScopedRepositories(graphId);
+      const held = async () => (await eventRepository.findAll()).some((event) => event.description === 'in its turn');
+      let release!: () => void;
+      const other = withGraphWrite(graphId, () => new Promise<void>((resolve) => (release = resolve)));
+      try {
+        let answered = false;
+        sendJson(harness, {
+          type: 'event',
+          requestId: 'req-turn',
+          data: { description: 'in its turn', actor: 'a', target: 'b', timestamp: '1440-01-01T00:00:00.000Z' },
+        });
+        const ack = harness.next().finally(() => (answered = true));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        const during = [answered, await held()];
+        release();
+        expect(await ack).toMatchObject({ type: 'ack', requestId: 'req-turn', success: true });
+        expect(during).toEqual([false, false]);
+        expect(await held()).toBe(true);
+      } finally {
+        release();
+        await other;
         await harness.close();
       }
     });

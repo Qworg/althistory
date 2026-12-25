@@ -29,11 +29,12 @@ const mockedSubscribe = vi.mocked(connectivity.subscribeConnectivity)
 let connectivityListener: ((online: boolean) => void) | null = null
 
 describe('a queued edit of some metadata keys (#158)', () => {
-  /** One event on a server that answers `GET` and `PUT`, starting from `metadata`. */
+  /** One event, in a graph that is there, on a server that answers `GET` and `PUT`, starting from `metadata`. */
   function serve(metadata: Record<string, unknown>, readStatus = 200) {
     const event = { id: 'e1', description: 'server', metadata }
     const writes: unknown[] = []
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/graphs/')) return new Response('{}', { status: 200 })
       if (init?.method !== 'PUT') return new Response(JSON.stringify({ success: true, data: event }), { status: readStatus })
       const body = JSON.parse(String(init.body)) as Partial<typeof event>
       writes.push(body)
@@ -398,13 +399,18 @@ describe('offline sync', () => {
     expect(useGlobalStore.getState().isOnline).toBe(false)
     const errors = useGlobalStore.getState().errors
     const offlineNotice = errors.find(
-      (error) => error.type === 'network' && error.message.includes('offline'),
+      (error) => error.type === 'info' && error.message.includes('offline'),
     )
     expect(offlineNotice).toBeDefined()
     // The claim names the writes the queue actually receives, and says plainly
     // that the rest are not saved.
     expect(offlineNotice?.message).toContain('Event and arc edits are saved on this device')
     expect(offlineNotice?.message).toContain('NOT saved')
+
+    // Back online it is no longer true, so it goes (#179).
+    mockedIsOnline.mockReturnValue(true)
+    connectivityListener?.(true)
+    expect(useGlobalStore.getState().errors).toEqual([])
 
     stop()
   })

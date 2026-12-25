@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ExportPanel } from './ExportPanel'
 import { useExportManagement } from '@/hooks/useExport'
@@ -165,6 +165,18 @@ describe('ExportPanel', () => {
       
       expect(screen.getByText('Choose a graph from the header to export it.')).toBeInTheDocument()
     })
+  })
+
+  // #165: a filtered view exported whole, and nothing said so.
+  it('says that the filters on screen are not applied, when there are any', () => {
+    const note = /Your on-screen filters are not applied/
+    const before = useGlobalStore.getState().activeFilters
+    const { rerender } = render(<ExportPanel collapsible={false} />)
+    expect(screen.queryByText(note)).not.toBeInTheDocument()
+    act(() => useGlobalStore.setState({ activeFilters: { ...before, searchQuery: 'engine' } }))
+    rerender(<ExportPanel collapsible={false} />)
+    expect(screen.getByText(note)).toBeInTheDocument()
+    act(() => useGlobalStore.setState({ activeFilters: before }))
   })
 
   describe('Panel Header', () => {

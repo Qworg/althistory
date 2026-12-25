@@ -268,7 +268,7 @@ sentence undated (nothing is created without a review), so use a model.
 
 ## 4. Available MCP Tools Reference
 
-The server exposes 29 tools. `althistory schema --mcp` prints their JSON
+The server exposes 30 tools. `althistory schema --mcp` prints their JSON
 schemas. A required argument that is missing is refused by name. Every
 `timestamp` a tool returns is an ISO 8601 stored date (see the calendar
 above; a year beyond 0000-9999 is signed with six digits or more), and the same
@@ -284,7 +284,8 @@ argument. A boolean or a number sent as text is read by what it says (`"false"`
 is false).
 
 #### `althistory_list_graphs`
-List the graphs, with their calendars. No parameters.
+List the graphs, with their calendars.
+- `deleted`: `true` lists the deleted graphs instead, those `althistory_restore_graph` can bring back. No other tool finds a deleted graph.
 
 #### `althistory_export_context`
 Read a whole graph back.
@@ -338,8 +339,12 @@ Its events stay, in no arc; child arcs move up. Destructive.
 - `graphId`, `arcId` *(required)*.
 
 #### `althistory_delete_graph`
-Removes a whole graph for good, such as a rejected draft. Destructive; a rollback does not bring it back.
+Deletes a whole graph, such as a rejected draft: its events, arcs, links and versions go with it, and its branches can no longer be compared or merged with it. Destructive; a rollback does not bring it back, `althistory_restore_graph` does. Removing it for good is the author's to do, in the app or with `althistory graph purge`: no tool does it.
 - `graphId` *(required)*.
+
+#### `althistory_restore_graph`
+Brings a deleted graph back as it was, with its versions.
+- `graphId` *(required)*: one `althistory_list_graphs` lists with `deleted: true`.
 
 #### `althistory_rollback_graph`
 Puts the graph back as it was at an earlier version, as a new version. Destructive.

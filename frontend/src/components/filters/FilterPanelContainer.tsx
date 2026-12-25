@@ -16,6 +16,7 @@ import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { type AxisTime, compareAxisTime, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
+import { eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import { dateFieldValue } from '@/utils/dateField'
 
 function unique(values: string[]): string[] {
@@ -101,6 +102,11 @@ export function FilterPanelContainer() {
     }
   }, [events, actorSummary])
 
+  const unratedEvents = useMemo(
+    () => ({ none: events.filter((event) => eventConfidence(event) === null).length, of: events.length, partial: capped }),
+    [events, capped]
+  )
+
   const suggestions = useMemo((): SearchSuggestion[] => {
     const eventSuggestions = events.map(event => ({
       id: suggestionId('event', event.id),
@@ -144,6 +150,7 @@ export function FilterPanelContainer() {
         availableActors={availableActors}
         availableTargets={availableTargets}
         timeRange={timeRange}
+        unratedEvents={events.length > 0 ? unratedEvents : undefined}
         onClose={handleClose}
         search={
           <SearchInterface

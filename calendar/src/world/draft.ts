@@ -19,6 +19,7 @@ import {
   type WorldCalendarSet,
 } from './definition'
 import { calendarSetIssues, normalizeCalendarSet } from './check'
+import { axisTimeOf, isoOfAxisTime } from '../time'
 import { gregorianDefinition } from './legacy'
 
 export interface PartDraft {
@@ -79,8 +80,16 @@ const EMPTY_NOTATION: NotationDraft = { date: '', month: '', year: '', festival:
 
 const text = (value: number | undefined) => (value === undefined ? '' : String(value))
 
-/** A calendar as the editor holds it. */
-export function draftFromDefinition(definition: CalendarDefinition): CalendarDraftV2 {
+/** Year 1's day as a date, where it is one people read (from year 1 to 9999, at midnight); its number otherwise. */
+function epochText(epoch: number, dayLength: number): string {
+  const time = axisTimeOf(epoch * dayLength * 1000)
+  const iso = time === null ? '' : isoOfAxisTime(time)
+  const date = /^(\d{4}-\d\d-\d\d)T00:00:00\.000Z$/.exec(iso)?.[1]
+  return date !== undefined && epochOf(date, dayLength) === epoch ? date : String(epoch)
+}
+
+/** A calendar as the editor holds it, in a world whose day lasts `dayLength` seconds. */
+export function draftFromDefinition(definition: CalendarDefinition, dayLength = 86_400): CalendarDraftV2 {
   return {
     id: definition.id,
     name: definition.name,
@@ -91,7 +100,7 @@ export function draftFromDefinition(definition: CalendarDefinition): CalendarDra
       part: String(rule.part),
       days: String(rule.days),
     })),
-    epoch: String(definition.epoch),
+    epoch: epochText(definition.epoch, dayLength),
     eras: (definition.eras ?? []).map((era) => ({ label: era.label, from: String(era.from) })),
     beforeEra: definition.beforeEra ?? '',
     weekDays: definition.week ? definition.week.days.join('\n') : '',
@@ -109,7 +118,7 @@ export function draftFromSet(set: WorldCalendarSet): WorldDraft {
   return {
     dayHours: hoursText(set.dayLength),
     primary: set.primary,
-    calendars: set.calendars.map(draftFromDefinition),
+    calendars: set.calendars.map((definition) => draftFromDefinition(definition, set.dayLength)),
   }
 }
 
@@ -146,6 +155,35 @@ export function newCalendarDraft(world: WorldDraft | null, name = 'Calendar'): C
     minutesPerHour: first.minutesPerHour,
     secondsPerMinute: first.secondsPerMinute,
   }
+}
+
+/** The shapes a new calendar can start from: Earth's months and leap years, or twelve months of thirty days. */
+export type CalendarShape = 'gregorian' | 'even'
+
+/** Months to rename: a name may not hold a digit, which would read as a day. */
+const ORDINALS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth', 'Eleventh', 'Twelfth']
+
+const partsOf = (shape: CalendarShape): Pick<CalendarDraftV2, 'parts' | 'leapRules'> => {
+  if (shape === 'even') {
+    return { parts: ORDINALS.map((ordinal) => ({ name: `${ordinal} Month`, days: '30', festival: false })), leapRules: [] }
+  }
+  const { parts, leapRules } = draftFromDefinition(gregorianDefinition({}))
+  return { parts, leapRules }
+}
+
+/** The calendar with the months and leap years of a shape; the rest of it as it was. */
+export function withShape(calendar: CalendarDraftV2, shape: CalendarShape): CalendarDraftV2 {
+  return { ...calendar, ...partsOf(shape) }
+}
+
+/** The shape a calendar still has the months and leap years of; null once they were changed. */
+export function shapeOf(calendar: CalendarDraftV2): CalendarShape | null {
+  const own = JSON.stringify([calendar.parts, calendar.leapRules])
+  const same = (shape: CalendarShape) => {
+    const { parts, leapRules } = partsOf(shape)
+    return JSON.stringify([parts, leapRules]) === own
+  }
+  return same('gregorian') ? 'gregorian' : same('even') ? 'even' : null
 }
 
 /** A new world: one calendar, Earth's day. */

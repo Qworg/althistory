@@ -4,6 +4,8 @@ import { Header } from './Header'
 import { Sidebar } from './Sidebar'
 import { MobileBottomBar } from './MobileBottomBar'
 import { useViewStateManager } from '@/hooks/useViewStateManager'
+import { useFilterAddress } from '@/hooks/useFilterAddress'
+import { useKeepGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { useViewShortcuts } from '@/hooks/useViewShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useShallow } from 'zustand/react/shallow'
@@ -39,6 +41,8 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   // Initialize view state management
   useViewStateManager()
+  // What can be undone outlives a switch between the views.
+  useKeepGraphEditHistory()
 
   // Register global keyboard shortcuts for view switching (Shift+1/2/3, or Alt+1/2/3)
   useViewShortcuts()
@@ -69,6 +73,9 @@ export function MainLayout({ children }: MainLayoutProps) {
 
   // Dates are shown in the open graph's world calendar, when it has one
   useWorldCalendarSync()
+
+  // The filters are in the address, and a link's filters apply as it opens.
+  useFilterAddress()
 
   // Changes other writers make to the open graph (an agent working through MCP,
   // the command line, a generation job) appear as they are made

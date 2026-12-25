@@ -6,6 +6,7 @@
 
 // React import not needed with new JSX transform
 import { ImportResult, EntityCounts } from '@/types'
+import { NoCausesHint } from './NoCausesHint'
 import { RestoreReplaced } from './RestoreReplaced'
 
 export interface ImportExecuteStepProps {
@@ -228,6 +229,7 @@ export function ImportExecuteStep({
               <CountSummary title="Skipped" counts={result.skipped} />
               {result.deleted && <CountSummary title="Deleted" counts={result.deleted} />}
             </div>
+            <NoCausesHint imported={result.imported} skipped={result.skipped} />
           </div>
 
           {/* A replace can be taken back: the graph as it was is the version before. */}

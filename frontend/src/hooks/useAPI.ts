@@ -31,6 +31,7 @@ import {
   CausalPath,
   CausalSuggestion,
   CopyResult,
+  DeletedArc,
   RestoredEvent,
   EntityFilter,
   TimeRange
@@ -648,14 +649,14 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
   })
 }
 
-export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<void>, Error, DeleteTarget>) {
+export function useDeleteArc(options?: UseMutationOptions<OfflineWriteOutcome<DeletedArc>, Error, DeleteTarget>) {
   const queryClient = useQueryClient()
   const deselectArc = useGlobalStore(state => state.deselectArc)
 
   return useMutation({
     mutationFn: (target: DeleteTarget) => {
       const { id, graphId } = targetOf(target)
-      return submitMutation<void>(
+      return submitMutation<DeletedArc>(
         { method: 'DELETE', url: `/arcs/${id}`, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
         { send: () => apiClient.arcs.delete(id, ...scopeOf(graphId)) },
       )

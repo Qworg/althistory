@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { type WorldCalendarSet, calendarStamp, readWorldTimestamp } from '@althistory/calendar'
-import { apiClient } from '@/services/api'
+import { apiClient, APIError } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { Graph } from '@/types'
 import { CalendarHeldPrompt } from './CalendarHeldPrompt'
+import { DeletedGraphPrompt } from './DeletedGraphPrompt'
 import * as connectivity from './connectivity'
 import { clearMutationQueue, readMutationQueue } from './mutationQueue'
+import { queuedEditsOf, withQueuedEdits } from './queuedEdits'
 import { OfflineIndicator } from './OfflineIndicator'
 import { startOfflineSync, submitMutation } from './offlineSync'
 
@@ -29,6 +31,7 @@ const iso = (set: WorldCalendarSet, text: string, edge?: 'end') => readWorldTime
 
 /** The graph's calendars at the server, which refuses a date read with others. */
 let atServer: WorldCalendarSet | null
+let deleted: boolean
 let saved: Array<Record<string, unknown>>
 
 /** Queued edits used to be sent with instants of the old calendar and land on other dates (#177, M3). */
@@ -40,9 +43,12 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     clearMutationQueue()
     saved = []
     atServer = NEW
+    deleted = false
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (_url: string, init: RequestInit) => {
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.includes('/graphs?status=deleted')) return new Response(JSON.stringify({ data: deleted ? [{ id: 'vael', name: 'Vael' }] : [] }))
+        if (deleted) return new Response('{}', { status: 404 })
         const stamp = (init.headers as Record<string, string>)['X-Graph-Calendar']
         if (stamp !== undefined && stamp !== calendarStamp(atServer)) {
           return new Response(JSON.stringify({ error: { code: 'CALENDAR_CHANGED', message: 'It has changed.' } }), { status: 409 })
@@ -51,8 +57,15 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
         return new Response('{}', { status: 200 })
       })
     )
-    vi.spyOn(apiClient.graphs, 'getById').mockImplementation(async () => ({ id: 'vael', name: 'Vael', calendar: atServer }) as unknown as Graph)
-    useGlobalStore.setState({ errors: [], isOnline: true, pendingMutationCount: 0, heldMutations: null, datedMutations: [] })
+    vi.spyOn(apiClient.graphs, 'getById').mockImplementation(async () => {
+      if (deleted) throw new APIError('Graph not found', 404)
+      return { id: 'vael', name: 'Vael', calendar: atServer } as unknown as Graph
+    })
+    vi.spyOn(apiClient.graphs, 'restore').mockImplementation(async () => {
+      deleted = false
+      return { id: 'vael' } as Graph
+    })
+    useGlobalStore.setState({ errors: [], isOnline: true, pendingMutationCount: 0, heldMutations: null, datedMutations: [], deletedGraphMutations: [] })
     useWorldCalendarStore.getState().setCalendar(OLD, 'vael')
   })
   afterEach(() => {
@@ -69,6 +82,12 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
 
   /** Made offline in the old calendar; then the connection returns. */
   async function heldEdits(because = 'has been given a new calendar') {
+    await openedWithEdits()
+    const prompt = await screen.findByTestId('calendar-held-prompt')
+    await waitFor(() => expect(prompt).toHaveTextContent(`3 changes saved on this device were not sent. “Vael” ${because}`))
+    return prompt
+  }
+  async function openedWithEdits() {
     vi.mocked(connectivity.isOnline).mockReturnValue(false)
     await write('/events/e1', { timestamp: iso(OLD, 'Thaw 4, 312 AR'), description: 'The flood' })
     await write('/arcs/a1', { name: 'The Age of Salt', start_time: iso(OLD, '300 AR'), end_time: iso(OLD, 'Thaw 10, 312 AR', 'end') })
@@ -79,12 +98,10 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     render(
       <QueryClientProvider client={client}>
         <CalendarHeldPrompt />
+        <DeletedGraphPrompt />
         <OfflineIndicator />
       </QueryClientProvider>
     )
-    const prompt = await screen.findByTestId('calendar-held-prompt')
-    await waitFor(() => expect(prompt).toHaveTextContent(`3 changes saved on this device were not sent. “Vael” ${because}`))
-    return prompt
   }
 
   it('wait, in order, for a decision', async () => {
@@ -160,6 +177,47 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.getByRole('button', { name: 'Discard' })).toHaveFocus()
+  })
+
+  it('wait first for a graph deleted too, then for the decision about its dates', async () => {
+    deleted = true
+    await openedWithEdits()
+    fireEvent.click(await screen.findByRole('button', { name: 'Restore the graph' }))
+    // One question at a time: the dates are asked about once there is a graph to put them in.
+    await screen.findByTestId('calendar-held-prompt')
+    expect(screen.queryByTestId('deleted-graph-prompt')).not.toBeInTheDocument()
+    expect(readMutationQueue()).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: 'The dates as written' }))
+    await waitFor(() => expect(saved).toHaveLength(3))
+    expect(saved[0]).toMatchObject({ timestamp: iso(NEW, 'Thaw 4, 312 AR') })
+  })
+
+  it('wait for its restore when the graph is deleted while they wait for a decision', async () => {
+    await heldEdits()
+    deleted = true
+    fireEvent.click(screen.getByRole('button', { name: 'The dates as written' }))
+    expect(await screen.findByTestId('deleted-graph-prompt')).toHaveTextContent('3 changes saved on this device were made in “Vael”')
+    expect(screen.queryByTestId('calendar-held-prompt')).not.toBeInTheDocument()
+    expect(readMutationQueue().map(({ body }) => (body as { timestamp?: string }).timestamp)[0]).toBe(iso(OLD, 'Thaw 4, 312 AR'))
+    fireEvent.click(screen.getByRole('button', { name: 'Restore the graph' }))
+    await screen.findByTestId('calendar-held-prompt')
+    expect(saved).toEqual([])
+  })
+
+  it('read in a form as they were written, until it is decided what they keep', async () => {
+    vi.mocked(connectivity.isOnline).mockReturnValue(false)
+    await submitMutation(
+      { method: 'PUT', url: '/events/e1', entityKey: 'event:e1', graphId: 'vael', body: { timestamp: iso(OLD, 'Thaw 4, 312 AR') } },
+      { send: vi.fn(), notify: false }
+    )
+    const event: { id: string; timestamp: string; metadata?: unknown } = { id: 'e1', timestamp: iso(NEW, 'Lowtide 1, 300 AR') }
+    const shown = () => withQueuedEdits(event, queuedEditsOf('event:e1', 'vael')).timestamp
+    expect(shown()).toBe(iso(OLD, 'Thaw 4, 312 AR'))
+    useWorldCalendarStore.getState().setCalendar(NEW, 'vael')
+    expect(shown()).toBe(iso(NEW, 'Thaw 4, 312 AR'))
+    // A date the new calendar lacks stays where it was.
+    useWorldCalendarStore.getState().setCalendar(world(86_400, ['Lowtide', 'Greywater', 'Melt']), 'vael')
+    expect(shown()).toBe(iso(OLD, 'Thaw 4, 312 AR'))
   })
 
   it('go at once when the calendar is the one they were made with', async () => {

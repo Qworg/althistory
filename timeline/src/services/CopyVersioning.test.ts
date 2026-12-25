@@ -54,7 +54,7 @@ describe('versionCopyFromHead (#35)', () => {
 
     await versionCopyFromHead(container, 'source', 'target', 'Source', null);
 
-    expect(checkout).toHaveBeenCalledWith('source');
+    expect(checkout).toHaveBeenCalledWith('source', undefined, { strict: true });
     expect(commitChanges).toHaveBeenCalledTimes(1);
     expect(commitChanges.mock.calls[0]?.[0]).toBe('target');
     expect(commitChanges.mock.calls[0]?.[2]).toBe('branch');

@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { CausalRelationship, Event, CausalRelationshipData } from '@/types'
-import { useGlobalStore } from '@/stores/globalStore'
 import { apiClient } from '@/services/api'
-import { reportApiError } from '@/services/rateLimitNotice'
+import { describeWriteFailure } from '@/services/failureText'
 import { formatEventDate } from '@/utils/historicalTime'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ModalBase } from './ModalBase'
@@ -108,7 +107,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   }, [formData])
   const [elsewhere, setElsewhere] = useState<ElsewhereChange>(NO_CHANGE_ELSEWHERE)
 
-  const addError = useGlobalStore((state) => state.addError)
+  // Why the last save or removal failed. The form says it itself: a notice as
+  // well would say it twice, in the form and beneath it.
+  const [failure, setFailure] = useState<string | null>(null)
+  const failed = (what: string, error: unknown) => {
+    const reason = describeWriteFailure(error)
+    // For a 429 the API client's own notice, in the form already, says it.
+    setFailure(reason ? `The link could not be ${what}: ${reason}` : null)
+  }
 
   const findEvent = React.useCallback(
     (id: string) => eventPool.find(e => e.id === id),
@@ -178,6 +184,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   useEffect(() => {
     if (!isOpen) {
       setEvidenceError(null)
+      setFailure(null)
       filledWith.current = NEW_LINK
       setFormData(NEW_LINK)
       setCauseEvent(null)
@@ -195,24 +202,19 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       return
     }
     setEvidenceError(null)
+    setFailure(null)
 
     try {
       setIsLoading(true)
 
       // Validate form data
       if (formData.weight < 0 || formData.weight > 1) {
-        addError({
-          message: 'Weight must be between 0 and 1',
-          type: 'validation'
-        })
+        setFailure('Weight must be between 0 and 1.')
         return
       }
 
       if (formData.confidence < 0 || formData.confidence > 1) {
-        addError({
-          message: 'Confidence must be between 0 and 1',
-          type: 'validation'
-        })
+        setFailure('Confidence must be between 0 and 1.')
         return
       }
 
@@ -251,18 +253,13 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         onClose()
       }
     } catch (error) {
-      // A failure its thrower already reported (say, why the pair cannot be
-      // linked) is not reported a second time as a generic one.
-      if ((error as { reported?: boolean } | null)?.reported) return
       if (relationship && (error as { status?: unknown } | null)?.status === 404) {
         // Its notice in the form says so.
         setElsewhere((before) => ({ ...before, deleted: true }))
         return
       }
       console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
-      // The server's reason (a 409 or a 400 says why), under the heading its
-      // status calls for: not every refusal is a network error.
-      reportApiError(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship`, error, 'network', addError)
+      failed(isCreateMode ? 'made' : 'saved', error)
     } finally {
       setIsLoading(false)
     }
@@ -277,6 +274,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
   const deleteRelationship = async () => {
     if (!relationship) return
 
+    setFailure(null)
     try {
       setIsLoading(true)
 
@@ -291,7 +289,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
     } catch (error) {
       console.error('Failed to delete causal relationship:', error)
       setConfirmingDelete(false)
-      reportApiError('Failed to delete causal relationship', error, 'network', addError)
+      failed('removed', error)
     } finally {
       setIsLoading(false)
     }
@@ -365,6 +363,12 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           </div>
         }
       >
+          {/* The reason beside the disabled button says it alone. */}
+          {failure && !(isCreateMode && cannotCreateReason) && (
+            <p role="alert" className="mb-4 break-words rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-ink">
+              {failure}
+            </p>
+          )}
           <ChangedElsewhereNotice what="link" change={change} />
           {/* Content */}
           <div className="space-y-6">

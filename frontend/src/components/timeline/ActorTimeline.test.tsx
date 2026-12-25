@@ -676,4 +676,13 @@ describe('ActorTimeline', () => {
       expect(marker().getAttribute('fill')).toBe('var(--role-actor)')
     })
   })
+
+  it('gives an actor with one event an axis of months, not of hours (#164)', () => {
+    const { container } = render(
+      <ActorTimeline actor="U.S." events={[actorEvent('one', 'actor', 'Britain')]} arcs={[]} layoutMode="chronological" width={800} height={300} />
+    )
+    const text = Array.from(container.querySelectorAll('svg text')).map((t) => t.textContent ?? '')
+    expect(text.some((t) => /\d\d:\d\d/.test(t))).toBe(false)
+    expect(text.some((t) => /(Apr|Oct|Jan).*17/.test(t))).toBe(true)
+  })
 })

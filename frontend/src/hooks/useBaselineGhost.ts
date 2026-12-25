@@ -71,7 +71,8 @@ export interface BaselineGhostState {
 export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostState {
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useGraph(activeGraphId)
-  const parentId = activeGraph?.parentGraphId ?? null
+  // A deleted baseline answers no request: there is nothing to draw against.
+  const parentId = (!activeGraph?.deletedParent && activeGraph?.parentGraphId) || null
 
   const { data: baseline } = useGraph(parentId)
   const { data: baselineEvents } = useQuery({
@@ -116,7 +117,7 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
   }, [parentId, baseline, placedEvents, pointOfDivergence])
 
   return {
-    branch: parentId && activeGraph ? activeGraph : null,
+    branch: activeGraph?.parentGraphId ? activeGraph : null,
     baseline: parentId ? baseline ?? null : null,
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,

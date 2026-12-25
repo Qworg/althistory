@@ -1,4 +1,4 @@
-import type { Graph } from '@/types'
+import type { DeletedParent, Graph } from '@/types'
 
 /** A graph and the branches forked from it, for a nested list. */
 export interface GraphTreeNode {
@@ -42,6 +42,25 @@ export function buildGraphTree(graphs: readonly Graph[]): GraphTreeNode[] {
   // A parent cycle has no root; list what is left rather than drop it.
   graphs.forEach((graph) => visit(graph, null, 0))
   return ordered
+}
+
+/**
+ * The graph that opens when `deleted` is deleted while it is open: the one it
+ * was branched from, or the one changed last. The server makes the same one
+ * active (`GraphRepository.promoteActiveGraph`). Null when there is no other.
+ */
+export function nextOpenGraph(graphs: readonly Graph[], deleted: Pick<Graph, 'id' | 'parentGraphId'>): Graph | null {
+  const others = graphs.filter((graph) => graph.status === 'active' && graph.id !== deleted.id)
+  return (
+    others.find((graph) => graph.id === deleted.parentGraphId) ??
+    others.reduce<Graph | null>((latest, graph) => (latest && latest.updatedAt >= graph.updatedAt ? latest : graph), null)
+  )
+}
+
+/** What a branch says of the graph it was made from, once that graph is deleted. */
+export function deletedParentText(parent: DeletedParent): string {
+  if (!parent.restorable) return 'The graph this was branched from was permanently deleted'
+  return `Branch of ${parent.name ? `“${parent.name}”` : 'a graph'}, which was deleted`
 }
 
 const SEPARATOR = /^\s*[—–\-:/·|]\s*/

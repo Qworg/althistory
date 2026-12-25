@@ -4,7 +4,8 @@ import { apiClient } from '@/services/api'
 import { describeWriteFailure } from '@/services/failureText'
 import { useGraph } from '@/hooks/useGraphs'
 import { useGlobalStore } from '@/stores/globalStore'
-import { discardHeldDates, settleHeldDates, whyNotAsWritten } from './offlineSync'
+import { askAgainForDates, discardHeldDates, settleHeldDates, whyNotAsWritten } from './offlineSync'
+import { getHttpStatus } from './mutationReplay'
 import { countOfChanges } from './queuedChange'
 
 /**
@@ -20,7 +21,12 @@ export function CalendarHeldPrompt() {
 }
 
 function PromptBody({ graphId, count, dated }: { graphId: string; count: number; dated: number }) {
-  const { data: graph } = useGraph(graphId)
+  const { data: graph, error: unread, isFetching } = useGraph(graphId)
+  // Deleted since: what its changes wait for is its restore (`DeletedGraphPrompt`).
+  const gone = !isFetching && getHttpStatus(unread) === 404
+  useEffect(() => {
+    if (gone) askAgainForDates(graphId)
+  }, [gone, graphId])
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -57,6 +63,11 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
       if (reason) setProblem(`The dates can’t be kept as they were written: ${reason}. Nothing was sent.`)
       else leave()
     } catch (error) {
+      if (getHttpStatus(error) === 404) {
+        askAgainForDates(graphId)
+        leave()
+        return
+      }
       setProblem(`Nothing was sent. ${describeWriteFailure(error)}`.trim())
     } finally {
       setBusy(false)

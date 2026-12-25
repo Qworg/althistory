@@ -19,6 +19,7 @@ import {
   MergeWarning,
   VersionRef,
   VersionOperation,
+  EntityType,
   ManualResolution,
   findInvalidManualResolutions,
   isManualResolution,
@@ -27,21 +28,26 @@ import { GraphRepository, GraphListOptions, GraphListResult } from '../repositor
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
 import {
+  AppError,
   ValidationError,
   NotFoundError,
   GraphBeingCopiedError,
+  GraphNotDeletedError,
   DataCorruptionError,
+  UnreadableRecordsError,
   CalendarChangeError,
   MergeCalendarError,
 } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
 import { describeChanges, mergeThreeWay, parentOfArc, recordKey } from './threeWayMerge';
-import { problemsMade } from './mergeExportCheck';
+import { stronglyConnected, successors } from './importPlan';
+import { gapOf, problemsMade } from './mergeExportCheck';
 import type { GraphProblem, GraphRule } from './exportable';
 import { createLogger, ILogger } from '../utils/logger';
 import { isTemporalInversion } from '@/utils/causalOrder';
 import {
+  type AxisTime,
   type WorldCalendarSet,
   calendarSetFromInput,
   calendarsAgree,
@@ -51,6 +57,7 @@ import {
 } from '@althistory/calendar';
 import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
 import { type DateMove, movedRecord, movesBetween } from './dateMoves';
+import { withGraphRead } from '@/utils/graphReaders';
 import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
 import { checkpoint } from '@/utils/requestBudget';
 import { shortName } from '@/utils/shortName';
@@ -94,11 +101,81 @@ export interface GraphServiceConfig {
    */
   onGraphChanged?: (graphId: string, change: Extract<ChangeBody, { kind: 'graph' }>) => void;
   /**
+   * Called before a deleted graph is restored: checks its live store against
+   * its head, as a start does for every graph that is not deleted. A failure
+   * leaves the graph deleted.
+   */
+  beforeRestore?: (graphId: string) => Promise<void>;
+  /**
+   * Removes what is kept of a graph that is being permanently deleted outside
+   * its version store: live data, backups, finished exports. Called again for
+   * a removal a stopped process did not finish, so what is gone already is no
+   * error. It tries everything before it throws.
+   */
+  removeGraphData?: (graphId: string) => Promise<void>;
+  /**
    * The rules an import checks that these contents of a graph break (see
    * `mergeExportCheck.ts`). A merge that would break one is refused; without
    * the check, only the merge's own checks are made.
    */
-  exportProblems?: (graph: IGraph, data: ResolvedGraphData) => Promise<GraphProblem[]>;
+  exportProblems?: (graph: IGraph, data: ResolvedGraphData, everyFault?: boolean) => Promise<GraphProblem[]>;
+}
+
+/** The events a link joins, under any name an older version gave them. */
+const linkEnds = (link: Record<string, unknown>): [cause: string | undefined, effect: string | undefined] => [
+  (link.cause_event_id || link.causeEventId || link.causeId) as string | undefined,
+  (link.effect_event_id || link.effectEventId || link.effectId) as string | undefined,
+];
+
+/** The links between two events at one moment, which alone can close a loop of causes. */
+function simultaneousLinks({ events, relationships }: ResolvedGraphData): Array<{ from: string; to: string }> {
+  const timeOf = (id: string): AxisTime | null =>
+    hasOwn(events, id) ? toAxisTime(events[id].timestamp || events[id].time) : null;
+  return Object.values(relationships).flatMap((link) => {
+    const [from, to] = linkEnds(link);
+    if (!from || !to || from === to) return [];
+    const time = timeOf(from);
+    return time !== null && time === timeOf(to) ? [{ from, to }] : [];
+  });
+}
+
+/**
+ * The loops of causes in `merged` that go through a link `before` does not have
+ * between the two events at one moment: one for each group of events that lead
+ * to each other. A link inside such a group is always on a loop.
+ */
+function causalCycles(merged: ResolvedGraphData, before: ResolvedGraphData): string[][] {
+  const links = simultaneousLinks(merged);
+  const next = successors(links);
+  const component = stronglyConnected(next);
+  const inLoop = links.filter(({ from, to }) => component.get(from) === component.get(to));
+  if (inLoop.length === 0) return [];
+  const edge = ({ from, to }: { from: string; to: string }): string => JSON.stringify([from, to]);
+  const had = new Set(simultaneousLinks(before).map(edge));
+  const said = new Set<number>();
+  return inLoop.flatMap((link) => {
+    const group = component.get(link.from)!;
+    if (said.has(group) || had.has(edge(link))) return [];
+    said.add(group);
+    // The shortest way back from the effect to the cause.
+    const cameFrom = new Map<string, string>([[link.to, link.from]]);
+    for (const id of cameFrom.keys()) {
+      if (id === link.from) break;
+      for (const effect of next.get(id) ?? []) if (!cameFrom.has(effect)) cameFrom.set(effect, id);
+    }
+    const back = [link.from];
+    for (let id = cameFrom.get(link.from)!; id !== link.from; id = cameFrom.get(id)!) back.unshift(id);
+    return [[link.from, ...back]];
+  });
+}
+
+/** The graph a branch was made from, when it is deleted. */
+export interface DeletedParent {
+  id: string;
+  /** Left out when it is gone for good, or the key may not read it. */
+  name?: string;
+  /** False when it was permanently deleted. */
+  restorable: boolean;
 }
 
 /** The merge's own anomalies that say the same as a broken rule. */
@@ -206,6 +283,9 @@ function linksDeletedAlone(
   }
   return alone;
 }
+
+/** A graph's name as a person types it: a screen shows two spaces as one, and says nothing of how an accent is composed. */
+const typedName = (name: string): string => name.normalize('NFC').replace(/\s+/g, ' ').trim();
 
 function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, source: string): MergeWarning {
   const why =
@@ -347,6 +427,10 @@ export class GraphService {
   private readonly onVersionOnly?: GraphServiceConfig['onVersionOnly'];
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
+  private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
+  private readonly removeGraphData?: GraphServiceConfig['removeGraphData'];
+  /** The graphs a call is removing for good now. */
+  private readonly removing = new Set<string>();
   private readonly logger: ILogger;
 
   constructor(config: GraphServiceConfig) {
@@ -356,6 +440,8 @@ export class GraphService {
     this.onVersionOnly = config.onVersionOnly;
     this.onGraphChanged = config.onGraphChanged;
     this.exportProblems = config.exportProblems;
+    this.beforeRestore = config.beforeRestore;
+    this.removeGraphData = config.removeGraphData;
     // Allow 10 expensive operations per minute
     this.logger = createLogger('GraphService');
   }
@@ -464,9 +550,7 @@ export class GraphService {
    * than when it was made. False when the graph is no longer a copy filling.
    */
   async finishCopy(id: string): Promise<boolean> {
-    const graph = await this.graphRepository.findById(id);
-    if (!graph || graph.status !== 'copying') return false;
-    const updated = await this.graphRepository.update(id, { status: 'active' });
+    const updated = await this.graphRepository.update(id, { status: 'active' }, (graph) => graph.status === 'copying');
     if (!updated) return false;
     this.announce(id, {
       kind: 'graph',
@@ -484,8 +568,19 @@ export class GraphService {
     return (await this.usableGraph(id)).toJSON();
   }
 
+  /** Whether the graph a branch was made from is deleted, and can be restored; null when it is there. */
+  async deletedParentOf(graph: Pick<IGraph, 'parentGraphId'>): Promise<DeletedParent | null> {
+    const id = graph.parentGraphId;
+    if (!id) return null;
+    const parent = await this.graphRepository.findById(id);
+    if (parent) return parent.status === 'deleted' ? { id, name: parent.name, restorable: true } : null;
+    // Listed but not readable is damaged, not deleted; one whose removal was begun is gone.
+    return (await this.graphRepository.exists(id)) ? null : { id, restorable: false };
+  }
+
   /**
-   * List all graphs
+   * List the graphs, without the deleted ones unless they are asked for
+   * (`status: 'deleted'`).
    */
   async listGraphs(options?: GraphListOptions): Promise<GraphListResult> {
     return this.graphRepository.findAll(options);
@@ -517,19 +612,32 @@ export class GraphService {
       throw new ValidationError('Graph description must be a string', 'description', description);
     }
     checkCalendarOptions(request);
-    await this.usableGraph(id);
+    try {
+      await this.usableGraph(id);
+    } catch (error) {
+      // Setting the status used to undelete a graph; a restore does more, and has its own route.
+      const restorable = status === 'active' && error instanceof NotFoundError;
+      if (restorable && (await this.graphRepository.findById(id))?.status === 'deleted') {
+        throw new NotFoundError(
+          'Graph not found: it was deleted. Restore it with POST /api/graphs/:id/restore',
+          'Graph',
+          id
+        );
+      }
+      throw error;
+    }
     const calendar =
       request.calendar === undefined || request.calendar === null
         ? request.calendar
         : checkedCalendar(request.calendar);
     const update = (rest: { calendar?: WorldCalendarSet | null } = {}) =>
       asValidationError(() =>
-        this.graphRepository.update(id, {
-          name: request.name?.trim(),
-          description: request.description?.trim(),
-          status: request.status,
-          ...rest,
-        })
+        this.graphRepository.update(
+          id,
+          { name: request.name?.trim(), description: request.description?.trim(), status: request.status, ...rest },
+          // Deleted since it was looked at: the change must not bring it back.
+          (now) => now.status !== 'deleted' && now.status !== 'copying'
+        )
       );
     let graph: Graph | null;
     if (calendar === undefined) graph = await update();
@@ -665,11 +773,20 @@ export class GraphService {
   }
 
   /**
-   * Delete a graph (soft delete)
+   * Delete a graph. It keeps its data and can be restored (`restoreGraph`);
+   * until then it is not found by anything but the list of deleted graphs.
+   *
+   * Deleting, restoring and removing for good are writes: each has the graph
+   * to itself (`withGraphWrite`) and reads its status in its turn, so of two
+   * at once the second finds what the first did.
    */
   async deleteGraph(id: string): Promise<void> {
     // An id is a directory name; "../x" is refused before it is looked for.
     assertSafeGraphId(id);
+    return withGraphWrite(id, () => this.deleteGraphNow(id));
+  }
+
+  private async deleteGraphNow(id: string): Promise<void> {
     // Its name, for the announcement; a graph that cannot be read is still deleted.
     let before: { name: string; status: string } | null | undefined;
     try {
@@ -680,6 +797,9 @@ export class GraphService {
     // A copy still filling is stopped by cancelling it, which removes it (#47).
     if (before?.status === 'copying') {
       throw new GraphBeingCopiedError(id);
+    }
+    if (before?.status === 'deleted') {
+      throw new NotFoundError('Graph not found', 'Graph', id);
     }
     const success = await this.graphRepository.delete(id);
     if (!success) {
@@ -693,9 +813,114 @@ export class GraphService {
     });
   }
 
+  /** The deleted graph `id` names: 404 when there is no such graph, 409 when it is not deleted. */
+  private async requireDeleted(id: string, asked: 'restored' | 'permanently deleted'): Promise<Graph> {
+    assertSafeGraphId(id);
+    const graph = await this.graphRepository.findById(id);
+    if (!graph) throw new NotFoundError('Graph not found', 'Graph', id);
+    if (graph.status === 'copying') throw new GraphBeingCopiedError(id);
+    if (graph.status !== 'deleted') throw new GraphNotDeletedError(id, asked);
+    return graph;
+  }
+
   /**
-   * Remove a graph for good (a copy that failed), and tell the graph list it
-   * is gone. A graph that is not there already is no error.
+   * Bring a deleted graph back as it was: its events, arcs, links and
+   * versions, its id (so its branches and the keys limited to it find it
+   * again) and the status it had.
+   */
+  async restoreGraph(id: string): Promise<IGraph> {
+    assertSafeGraphId(id);
+    return withGraphWrite(id, () => this.restoreGraphNow(id));
+  }
+
+  private async restoreGraphNow(id: string): Promise<IGraph> {
+    await this.requireDeleted(id, 'restored');
+    await this.beforeRestore?.(id);
+    const graph = await this.graphRepository.restore(id);
+    if (!graph) throw new NotFoundError('Graph not found', 'Graph', id);
+    this.announce(id, {
+      kind: 'graph',
+      operation: 'update',
+      // `deleted` only here: what tells a restore from any other change of status.
+      fields: ['status', 'deleted'],
+      name: graph.name,
+      summary: `Restored the graph “${graph.name}”`,
+    });
+    return graph.toJSON();
+  }
+
+  /**
+   * Remove a deleted graph and everything it holds for good. Only a graph
+   * deleted before can be, and only by a caller who gives its `name`, so that
+   * a wrong id removes nothing. Refused (`GraphInUseError`) while a copy, an
+   * export, a branch, a merge or a read of the whole graph is under way, which
+   * would end with part of it.
+   *
+   * `complete: false` when the graph is gone but some of its files could not
+   * be removed: the same call again tries them, and so does the next start
+   * (`finishRemovals`).
+   */
+  async deleteGraphPermanently(id: string, name: unknown): Promise<{ complete: boolean }> {
+    assertSafeGraphId(id);
+    const checkName = (of: string): void => {
+      if (typeof name === 'string' && typedName(name) === typedName(of)) return;
+      throw new ValidationError('name must be the name of the graph, exactly as it is written', 'name', name);
+    };
+    // Asked again for one whose files would not all go the last time.
+    const left = this.removing.has(id)
+      ? undefined
+      : (await this.graphRepository.unfinishedRemovals()).find((each) => each.id === id);
+    if (left && !this.removing.has(id)) {
+      if (left.name !== undefined) checkName(left.name);
+      return { complete: await this.finishRemoval(id) };
+    }
+    return withGraphWrite(id, async () => {
+      const graph = await this.requireDeleted(id, 'permanently deleted');
+      checkName(graph.name);
+      this.removing.add(id);
+      try {
+        if (!(await this.graphRepository.beginRemoval(id))) throw new NotFoundError('Graph not found', 'Graph', id);
+        const complete = await this.finishRemoval(id);
+        this.announceRemoved(id, graph.name);
+        return { complete };
+      } finally {
+        this.removing.delete(id);
+      }
+    });
+  }
+
+  /** Remove what is left of a graph whose removal was begun; false when some of it would not go. */
+  private async finishRemoval(id: string): Promise<boolean> {
+    try {
+      await this.removeGraphData?.(id);
+      await this.graphRepository.finishRemoval(id);
+      return true;
+    } catch (error) {
+      this.logger.error(
+        'Could not remove everything of a permanently deleted graph; the next start tries again',
+        error,
+        {
+          graphId: id,
+        }
+      );
+      return false;
+    }
+  }
+
+  /** Finish the removals a stopped process began. Run at start; the ids of the graphs that are now gone. */
+  async finishRemovals(): Promise<string[]> {
+    const done: string[] = [];
+    for (const { id, name } of await this.graphRepository.unfinishedRemovals()) {
+      this.logger.warn('Finishing the removal of a permanently deleted graph', { graphId: id, name });
+      if (await this.finishRemoval(id)) done.push(id);
+    }
+    return done;
+  }
+
+  /**
+   * Remove a graph for good that nobody could open yet (a copy that failed),
+   * and tell the graph list it is gone. A graph that is not there already is
+   * no error.
    */
   async removeGraph(id: string): Promise<void> {
     let before: { name: string } | null = null;
@@ -705,11 +930,15 @@ export class GraphService {
       before = null;
     }
     if (!(await this.graphRepository.hardDelete(id))) return;
+    this.announceRemoved(id, before?.name);
+  }
+
+  private announceRemoved(id: string, name: string | undefined): void {
     this.announce(id, {
       kind: 'graph',
       operation: 'delete',
-      ...(before ? { name: before.name } : {}),
-      summary: before ? `Removed the graph “${before.name}”` : 'Removed a graph',
+      ...(name !== undefined ? { name } : {}),
+      summary: name !== undefined ? `Removed the graph “${name}”` : 'Removed a graph',
     });
   }
 
@@ -725,12 +954,15 @@ export class GraphService {
    * Set the active graph
    */
   async setActiveGraph(id: string): Promise<void> {
-    if ((await this.graphRepository.findById(id))?.status === 'copying') {
-      throw new GraphBeingCopiedError(id);
-    }
+    const graph = await this.usableGraph(id);
     const success = await this.graphRepository.setActiveGraph(id);
     if (!success) {
-      throw new ValidationError('Cannot activate graph - not found or not active status', 'id');
+      throw new ValidationError(
+        graph.status === 'archived'
+          ? `“${graph.name}” is archived. Change its status to active to open it`
+          : 'Cannot activate graph - not found or not active status',
+        'id'
+      );
     }
   }
 
@@ -777,7 +1009,17 @@ export class GraphService {
       throw new NotFoundError('Version not found', 'Version', version.toString());
     }
 
-    const versionRef = await this.graphRepository.rollback(graphId, version, userId);
+    const versionRef = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
+      if (!(error instanceof UnreadableRecordsError)) throw error;
+      throw new DataCorruptionError(
+        `Version ${version} was not restored. ${error.message} Nothing was changed.`,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        error
+      );
+    });
     try {
       await this.onHeadReplaced?.(graphId, 'rollback');
     } finally {
@@ -798,7 +1040,7 @@ export class GraphService {
   }
 
   /**
-   * Branch a graph
+   * Branch a graph, from its newest version or from `request.version`.
    */
   async branchGraph(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
     // Validate request, by type first (a number is a 400, not a crash in trim()).
@@ -811,13 +1053,38 @@ export class GraphService {
       throw new ValidationError('Branch description must be a string', 'description', description);
     }
 
+    const version: unknown = request.version;
+    if (version !== undefined && !(Number.isSafeInteger(version) && (version as number) >= 0)) {
+      throw new ValidationError('version must be a non-negative integer', 'version', version);
+    }
+
+    assertSafeGraphId(sourceGraphId);
+    // Its original cannot be removed for good until the branch is made of it.
+    return withGraphRead(sourceGraphId, 'branch', () => this.branchGraphNow(sourceGraphId, request));
+  }
+
+  private async branchGraphNow(sourceGraphId: string, request: BranchGraphRequest): Promise<IGraph> {
+    const { version } = request;
     const sourceGraph = await this.usableGraph(sourceGraphId, 'Source graph not found');
 
-    const branchGraph = await this.graphRepository.branch(
-      sourceGraphId,
-      request.name.trim(),
-      request.description?.trim()
-    );
+    const branchGraph = await this.graphRepository
+      .branch(
+        sourceGraphId,
+        request.name.trim(),
+        request.description?.trim(),
+        ...(version === undefined ? [] : [request.version])
+      )
+      .catch((error: unknown) => {
+        if (error instanceof AppError && !(error instanceof UnreadableRecordsError)) throw error;
+        throw new DataCorruptionError(
+          `No branch was made. ${error instanceof Error ? error.message : String(error)}`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          error instanceof Error ? error : undefined
+        );
+      });
     // The events keep their ids, so the suggestions rejected in the source
     // stay rejected in the branch. Best effort: the branch is made, and losing
     // its feedback is not a reason to say it was not.
@@ -834,7 +1101,10 @@ export class GraphService {
       kind: 'graph',
       operation: 'create',
       name: branchGraph.name,
-      summary: `Branched “${sourceGraph.name}” as “${branchGraph.name}”`,
+      summary:
+        version === undefined
+          ? `Branched “${sourceGraph.name}” as “${branchGraph.name}”`
+          : `Branched version ${String(version)} of “${sourceGraph.name}” as “${branchGraph.name}”`,
     });
     await this.onHeadReplaced?.(branchGraph.id, 'branch');
 
@@ -867,10 +1137,14 @@ export class GraphService {
       throw new ValidationError('A graph cannot be merged into itself', 'sourceGraphId', request.sourceGraphId);
     }
     // A preview writes nothing, so it waits for no one.
-    if (request.dryRun) return this.mergeGraphNow(targetGraphId, request);
+    assertSafeGraphId(targetGraphId);
+    const { sourceGraphId } = request;
+    if (typeof sourceGraphId === 'string') assertSafeGraphId(sourceGraphId);
+    const merge = () => withGraphRead(sourceGraphId, 'merge', () => this.mergeGraphNow(targetGraphId, request));
+    if (request.dryRun) return withGraphRead(targetGraphId, 'merge', merge);
     // The only write on the target, from the head it is computed against (and
     // held to the versions expected) to the live store it leaves.
-    return withGraphWrite(targetGraphId, () => this.mergeGraphNow(targetGraphId, request));
+    return withGraphWrite(targetGraphId, merge);
   }
 
   private async mergeGraphNow(targetGraphId: string, request: MergeGraphRequest): Promise<MergeResult> {
@@ -1118,10 +1392,20 @@ export class GraphService {
       const now = await this.exportProblems(targetGraph, result.merged);
       // A problem the target has already is not this merge's doing, and refusing
       // every merge for it would make the graph unmergeable rather than repair it.
-      const { made, kept } = problemsMade(
-        now,
-        now.length > 0 ? await this.exportProblems(targetGraph, targetData) : []
-      );
+      // Both with the faults that a record's first one, or its arc's, hides:
+      // a graph with nothing to settle has none.
+      const [hidden, had] =
+        now.length > 0
+          ? [
+              await this.exportProblems(targetGraph, result.merged, true),
+              [
+                ...(await this.exportProblems(targetGraph, targetData)),
+                ...(await this.exportProblems(targetGraph, targetData, true)),
+              ],
+            ]
+          : [[], []];
+      const { made } = problemsMade([...now, ...hidden], had);
+      const { kept } = problemsMade(now, had);
       const said = new Set(anomalies.map((anomaly) => anomaly.type));
       for (const { rule, entityType, entityId, message } of made) {
         // Named above already, in the terms of the merge.
@@ -1154,12 +1438,20 @@ export class GraphService {
   }
 
   /**
-   * Get the full data for a graph
+   * Get the full data for a graph at its head, or at `version`. For showing:
+   * a record that cannot be read is left out, and named in `unreadable`.
    */
-  async getGraphData(graphId: string, version?: number): Promise<ResolvedGraphData> {
-    await this.usableGraph(graphId);
-
-    return this.graphRepository.checkout(graphId, version);
+  async getGraphData(
+    graphId: string,
+    version?: number
+  ): Promise<ResolvedGraphData & { unreadable: Array<{ type: EntityType; id: string }> }> {
+    assertSafeGraphId(graphId);
+    return withGraphRead(graphId, 'read', async () => {
+      await this.usableGraph(graphId);
+      const unreadable: Array<{ type: EntityType; id: string }> = [];
+      const data = await this.graphRepository.checkout(graphId, version, { missing: unreadable });
+      return { ...data, unreadable };
+    });
   }
 
   /**
@@ -1170,13 +1462,20 @@ export class GraphService {
   async getDatedGraphData(
     graphId: string,
     version?: number
-  ): Promise<{ data: ResolvedGraphData; calendar: WorldCalendarSet | null }> {
-    const graph = await this.usableGraph(graphId);
-    const at = version ?? (await this.graphRepository.getLatestVersion(graphId))?.version;
-    if (at === undefined)
-      return { data: await this.graphRepository.checkout(graphId), calendar: graph.calendar ?? null };
-    const data = await this.graphRepository.checkout(graphId, at);
-    return { data, calendar: await this.graphRepository.calendarAt(graphId, at) };
+  ): Promise<{
+    data: Awaited<ReturnType<GraphService['getGraphData']>>;
+    calendar: WorldCalendarSet | null;
+  }> {
+    assertSafeGraphId(graphId);
+    return withGraphRead(graphId, 'read', async () => {
+      const graph = await this.usableGraph(graphId);
+      const at = version ?? (await this.graphRepository.getLatestVersion(graphId))?.version;
+      const data = await this.getGraphData(graphId, at);
+      return {
+        data,
+        calendar: at === undefined ? (graph.calendar ?? null) : await this.graphRepository.calendarAt(graphId, at),
+      };
+    });
   }
 
   /**
@@ -1224,11 +1523,20 @@ export class GraphService {
       Object.entries(target[`${type}s`]).map(([id, data]) => ({ type, id, data }))
     );
     const nothing: ResolvedGraphData = { events: {}, arcs: {}, relationships: {}, pressures: {} };
-    const identity = ({ type, details }: MergeAnomaly): string => JSON.stringify([type, details]);
-    const held = new Set(
-      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => identity(each))
+    // An inversion is one link's, and the merge's only when the cause now follows its effect by more.
+    const identity = ({ type, details }: MergeAnomaly): string =>
+      JSON.stringify([type, type === 'temporal_inversion' ? details?.relationshipId : details]);
+    const gap = ({ details }: MergeAnomaly): bigint => gapOf(details?.causeTimestamp, details?.effectTimestamp);
+    const held = new Map(
+      this.findAnomalies(target, { added: all, modified: [], deleted: [] }, nothing).map((each) => [
+        identity(each),
+        each,
+      ])
     );
-    return found.filter((each) => !held.has(identity(each)));
+    return found.filter((each) => {
+      const was = held.get(identity(each));
+      return !was || (each.type === 'temporal_inversion' && gap(each) > gap(was));
+    });
   }
 
   /** The anomalies that rest on what `changes` names; a loop `before` holds as it is, is not among them. */
@@ -1255,94 +1563,9 @@ export class GraphService {
       ...changes.deleted.filter((c) => c.type === 'event').map((c) => c.id),
     ]);
 
-    // 1. Causal cycle detection on candidate relationships
-    const adj = new Map<string, string[]>();
-    // The relationship each edge came from, so a cycle can be traced back to
-    // the relationships involved.
-    const edgeSource = new Map<string, string[]>();
-    for (const [relId, rel] of Object.entries(candidateRels)) {
-      const causeId = (rel.cause_event_id || rel.causeEventId || rel.causeId) as string | undefined;
-      const effectId = (rel.effect_event_id || rel.effectEventId || rel.effectId) as string | undefined;
-      if (causeId && effectId) {
-        if (causeId === effectId && changedRelIds.has(relId)) {
-          anomalies.push({
-            type: 'causal_cycle',
-            message: `Self-causation detected: event ${causeId} cannot cause itself`,
-            details: { relationshipId: relId, cycle: [causeId, effectId] },
-          });
-        }
-        const list = adj.get(causeId) || [];
-        list.push(effectId);
-        adj.set(causeId, list);
-        const sources = edgeSource.get(causeId) || [];
-        sources.push(relId);
-        edgeSource.set(causeId, sources);
-      }
-    }
-
-    // DFS for unique directed cycle detection
-    const cycles: string[][] = [];
-    const foundCycles = new Set<string>();
-    const globalVisited = new Set<string>();
-
-    for (const startNode of adj.keys()) {
-      if (globalVisited.has(startNode)) continue;
-
-      const visited = new Set<string>();
-      const recursionStack = new Set<string>();
-      const path: string[] = [];
-
-      const dfs = (node: string): void => {
-        visited.add(node);
-        recursionStack.add(node);
-        path.push(node);
-
-        const neighbors = adj.get(node) || [];
-        for (const neighbor of neighbors) {
-          if (!visited.has(neighbor)) {
-            dfs(neighbor);
-          } else if (recursionStack.has(neighbor)) {
-            const cycleStart = path.indexOf(neighbor);
-            const cycle = [...path.slice(cycleStart), neighbor];
-            const nodesWithoutEnd = cycle.slice(0, -1);
-            if (nodesWithoutEnd.length > 0) {
-              const minNode = nodesWithoutEnd.reduce((m, n) => (n < m ? n : m), nodesWithoutEnd[0]);
-              const minIdx = nodesWithoutEnd.indexOf(minNode);
-              const normalized = [...nodesWithoutEnd.slice(minIdx), ...nodesWithoutEnd.slice(0, minIdx), minNode];
-              const cycleKey = normalized.join('->');
-              if (!foundCycles.has(cycleKey)) {
-                foundCycles.add(cycleKey);
-                cycles.push(cycle);
-              }
-            }
-          }
-        }
-
-        path.pop();
-        recursionStack.delete(node);
-      };
-
-      dfs(startNode);
-      for (const v of visited) {
-        globalVisited.add(v);
-      }
-    }
-
-    const edge = (causeId: unknown, effectId: unknown): string => JSON.stringify([causeId, effectId]);
-    const edgesBefore = new Set(
-      cycles.length > 0
-        ? Object.values(before.relationships).map((rel) => edge(rel.cause_event_id, rel.effect_event_id))
-        : []
-    );
-    for (const cycle of cycles) {
-      // A cycle that the merge did not touch is not this merge's doing.
-      const involvesChange = cycle.some(
-        (eventId) =>
-          changedEventIds.has(eventId) || (edgeSource.get(eventId) ?? []).some((relId) => changedRelIds.has(relId))
-      );
-      if (!involvesChange) continue;
-      if (cycle.slice(1).every((effectId, at) => edgesBefore.has(edge(cycle[at], effectId)))) continue;
-
+    // 1. Causal cycles, which only links between events at one moment can close:
+    // any other link moves forward in time, or is an inversion and said below.
+    for (const cycle of causalCycles(merged, before)) {
       anomalies.push({
         type: 'causal_cycle',
         message: `Causal cycle detected: ${cycle.join(' -> ')}`,
@@ -1350,10 +1573,20 @@ export class GraphService {
       });
     }
 
+    for (const [relId, rel] of Object.entries(candidateRels)) {
+      const [causeId, effectId] = linkEnds(rel);
+      if (causeId && causeId === effectId && changedRelIds.has(relId)) {
+        anomalies.push({
+          type: 'causal_cycle',
+          message: `Self-causation detected: event ${causeId} cannot cause itself`,
+          details: { relationshipId: relId, cycle: [causeId, effectId] },
+        });
+      }
+    }
+
     // 2. Temporal inversions & orphan checks
     for (const [relId, rel] of Object.entries(candidateRels)) {
-      const causeId = (rel.cause_event_id || rel.causeEventId || rel.causeId) as string | undefined;
-      const effectId = (rel.effect_event_id || rel.effectEventId || rel.effectId) as string | undefined;
+      const [causeId, effectId] = linkEnds(rel);
       if (!causeId || !effectId) continue;
 
       // The relationship itself changed, or one of its endpoints did: a

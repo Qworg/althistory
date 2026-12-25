@@ -1,5 +1,5 @@
-import type { Arc, Event } from '@/types'
-import { type AxisTime, toAxisTime } from '@althistory/calendar'
+import type { Arc, CausalRelationship, Event } from '@/types'
+import { type AxisTime, compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 
 /**
  * Temporal-constraint helpers for direct-manipulation on the timeline.
@@ -200,4 +200,31 @@ export function parentArcRefusal(
   }
   if (!arcSpanContains(parent, span)) return `it would extend outside its parent arc "${parent.name}"`
   return null
+}
+
+/**
+ * The links a move would newly put out of order: a cause after its effect,
+ * which the server refuses. A link already out of order is not the move's doing.
+ */
+export function findCauseOrderViolations(
+  event: Event,
+  newTimestamp: Date,
+  relationships: readonly CausalRelationship[],
+  events: readonly Event[]
+): Array<{ role: 'cause' | 'effect'; other: Event }> {
+  const touching = relationships.filter((link) => link.cause_event_id === event.id || link.effect_event_id === event.id)
+  if (touching.length === 0) return []
+  const byId = new Map(events.map((other) => [other.id, other]))
+  const before = toInstant(event.timestamp)
+  const found = new Map<string, { role: 'cause' | 'effect'; other: Event }>()
+  for (const link of touching) {
+    // `role` is what the other event is to the one moved.
+    const role = link.effect_event_id === event.id ? 'cause' : 'effect'
+    const other = byId.get(role === 'cause' ? link.cause_event_id : link.effect_event_id)
+    if (!other || other.id === event.id) continue
+    const at = toInstant(other.timestamp)
+    const inverted = (moment: Date) => (role === 'cause' ? compareInstants(at, moment) > 0 : compareInstants(moment, at) > 0)
+    if (inverted(newTimestamp) && !inverted(before)) found.set(`${role}:${other.id}`, { role, other })
+  }
+  return [...found.values()]
 }

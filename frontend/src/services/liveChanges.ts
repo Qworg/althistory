@@ -177,6 +177,8 @@ export function describeChanges(
             ? `deleted the graph ${graph}`
             : change.fields?.includes('calendar') && change.fields.length === 1
               ? `changed the calendar of ${graph}`
+              : change.fields?.includes('deleted')
+              ? `restored the graph ${graph}`
               : `changed the graph ${graph}`
       )
     }

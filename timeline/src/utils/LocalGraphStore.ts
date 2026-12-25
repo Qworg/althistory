@@ -1485,6 +1485,11 @@ export class LocalGraphStore {
     this.writesRefused = error;
   }
 
+  /** Take writes again (see `refuseWrites`). */
+  allowWrites(): void {
+    this.writesRefused = undefined;
+  }
+
   private assertWritable(): void {
     if (this.writesRefused) throw this.writesRefused;
   }

@@ -492,8 +492,9 @@ eventRoutes.delete(
 
       const deleted = await repository.delete(id);
 
+      // Another request deleted it since it was read above.
       if (!deleted) {
-        throw new DatabaseError('Failed to delete event', 'delete');
+        throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 
       await req.container.graphWriteVersioningService.recordDeletion(requireGraphId(req), 'event', id);

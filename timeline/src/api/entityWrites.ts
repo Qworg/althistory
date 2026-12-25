@@ -8,40 +8,39 @@ import { ValidationError } from '@/utils/errors';
 import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { PlacementReaders } from '@/services/entityRules';
-import { requireGraphId } from './middleware';
+import { type RequestWithContainer, requireGraphId } from './middleware';
 import { assertCalendarAsRead, givesInstants, requestCalendar } from './worldDates';
 
 type Handler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 
 /**
- * A request's write as the only one on its graph (`withGraphWrite`). Where its
- * body gives instants, it is refused if the graph's calendars are not those
- * they were read with: changed while it waited its turn, or since the client
- * read the graph (`X-Graph-Calendar`).
+ * Run a write as the only one on the request's graph, from its first read
+ * to its answer (`withGraphWrite`): what it checks is still so when it writes.
+ * Where the body gives instants, it is refused if the graph's calendars are
+ * not those they were read with: changed while it waited its turn, or since
+ * the client read the graph (`X-Graph-Calendar`).
  */
-export async function dateSafeWrite<T>(req: Request, write: () => Promise<T>): Promise<T> {
+export async function inTurnOnGraph<T>(req: Request, write: () => Promise<T>): Promise<T> {
   const graphId = requireGraphId(req);
-  if (!givesInstants(req.body)) return withGraphWrite(graphId, write);
-  const datesReadAt = calendarMark(graphId);
+  const dated = givesInstants(req.body);
   return withGraphWrite(
     graphId,
     async () => {
-      await assertCalendarAsRead(req);
+      // The graph may have been deleted while the request waited for its turn.
+      await (req as RequestWithContainer).container.graphService.requireGraph(graphId);
+      if (dated) await assertCalendarAsRead(req);
       return write();
     },
-    { datesReadAt }
+    dated ? { datesReadAt: calendarMark(graphId) } : {}
   );
 }
 
-/**
- * A handler run as the only write on the request's graph, from its first read
- * to its answer (`withGraphWrite`): what it checks is still so when it writes.
- */
+/** A route's handler, run as `inTurnOnGraph` runs a write. */
 export function graphWrite(handler: Handler): RequestHandler {
   return (req, res, next) => {
     void (async () => {
       try {
-        await dateSafeWrite(req, () => handler(req, res, next));
+        await inTurnOnGraph(req, () => handler(req, res, next));
       } catch (error) {
         next(error);
       }

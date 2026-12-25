@@ -135,9 +135,9 @@ describe.each(Object.keys(HISTORIES))('%s at 1300 px', (name) => {
     for (const box of boxes) {
       if (box.y < 0) continue
       for (const { points } of curves) {
-        for (const point of points) {
-          expect(point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom, `"${box.text}" is crossed by a link at ${point.x.toFixed(1)},${point.y.toFixed(1)} (track ${eventY})`).toBe(false)
-        }
+        // One expect a link, not one a point: some 200,000 of those took as long as the drawing.
+        const crossing = points.find((point) => point.x >= box.left && point.x <= box.right && point.y >= box.top && point.y <= box.bottom)
+        expect(crossing, `"${box.text}" is crossed by a link (track ${eventY})`).toBeUndefined()
       }
     }
   })
@@ -163,9 +163,8 @@ describe.each(Object.keys(HISTORIES))('%s at 1300 px', (name) => {
       }
       for (const { link, points } of curves) {
         if (link.causeId === box.id || link.effectId === box.id) continue
-        for (const point of points) {
-          expect(point.x >= a - 0.5 && point.x <= b + 0.5 && Math.abs(point.y - y) <= 1.5, `the dash of "${box.text}" crosses link ${link.id}`).toBe(false)
-        }
+        const crossing = points.find((point) => point.x >= a - 0.5 && point.x <= b + 0.5 && Math.abs(point.y - y) <= 1.5)
+        expect(crossing, `the dash of "${box.text}" crosses link ${link.id}`).toBeUndefined()
       }
     }
     // The checks above are not vacuous: the Engine Age sets titles beside their marks.
@@ -176,36 +175,34 @@ describe.each(Object.keys(HISTORIES))('%s at 1300 px', (name) => {
 describe.each(Object.keys(HISTORIES))('selecting each event of %s', (name) => {
   const { events, links, arcs } = HISTORIES[name]!
 
-  it('keeps every other label where it was, names the selection in its own place or on a clean plate, and never covers a traced label', () => {
-    // Narrower widths crowd the rows, so plates are drawn; at 1300 px most events are named in place.
+  // A test per width: each draws the timeline once per event, and the three together could pass a busy machine's 5 s.
+  // Narrower widths crowd the rows, so plates are drawn; at 1300 px most events are named in place.
+  it.each([600, 800, 1300])('at %i px keeps every other label where it was, names the selection in its own place or on a clean plate, and never covers a traced label', (width) => {
     let plates = 0
     let totalPlates = 0
     let coveringPlates = 0
     const unnamed: string[] = []
-    for (const width of [600, 800, 1300]) {
-      const base = render(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} />)
-      const before = labelBoxes(base.container)
-      // Each selection is made on this timeline, as a click would make it: a
-      // fresh mount per selection draws the same, at several times the cost,
-      // and ran past vitest's 5 s on a loaded runner.
-      const { container } = base
-      for (const event of events) {
-        base.rerender(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} selectedEventId={event.id} />)
-        const ripple = computeRipple(event.id, links)
-        // The plate never covers a link of the selection's own trace.
-        const covered = expectPlateClean(container, event.id, before, [...ripple.causes, ...ripple.effects.keys()], width, [...ripple.links.keys()])
-        if (container.querySelector('[data-pinned-label-for]')) { totalPlates++; if (covered.length > 0) coveringPlates++ }
-        if (container.querySelector('[data-pinned-label-for]')) plates++
-        // Every selection is named: in its own place, or on its plate (the exceptions are listed, none today).
-        const named = container.querySelector(`[data-event-id="${event.id}"] text.event-label`) !== null || container.querySelector(`[data-pinned-label-for="${event.id}"]`) !== null
-        // (An event beyond the plot's right edge, which jsdom's unfitted view leaves off screen, has no mark to name.)
-        const markX = Number(/translate\(\s*([-\d.e]+)/.exec(container.querySelector(`[data-event-id="${event.id}"]`)?.getAttribute('transform') ?? '')?.[1])
-        if (!named && markX >= 0 && markX <= width - 72) unnamed.push(`${event.id} at ${width}px`)
-      }
-      cleanup()
+    const base = render(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} />)
+    const before = labelBoxes(base.container)
+    // Each selection is made on this timeline, as a click would make it: a
+    // fresh mount per selection draws the same, at several times the cost,
+    // and ran past vitest's 5 s on a loaded runner.
+    const { container } = base
+    for (const event of events) {
+      base.rerender(<Timeline events={events} arcs={arcs} links={links} width={width} height={600} selectedEventId={event.id} />)
+      const ripple = computeRipple(event.id, links)
+      // The plate never covers a link of the selection's own trace.
+      const covered = expectPlateClean(container, event.id, before, [...ripple.causes, ...ripple.effects.keys()], width, [...ripple.links.keys()])
+      if (container.querySelector('[data-pinned-label-for]')) { totalPlates++; if (covered.length > 0) coveringPlates++ }
+      if (container.querySelector('[data-pinned-label-for]')) plates++
+      // Every selection is named: in its own place, or on its plate (the exceptions are listed, none today).
+      const named = container.querySelector(`[data-event-id="${event.id}"] text.event-label`) !== null || container.querySelector(`[data-pinned-label-for="${event.id}"]`) !== null
+      // (An event beyond the plot's right edge, which jsdom's unfitted view leaves off screen, has no mark to name.)
+      const markX = Number(/translate\(\s*([-\d.e]+)/.exec(container.querySelector(`[data-event-id="${event.id}"]`)?.getAttribute('transform') ?? '')?.[1])
+      if (!named && markX >= 0 && markX <= width - 72) unnamed.push(`${event.id} at ${width}px`)
     }
     // (Vael's labels fit in place at these widths: no selection there needs a plate.)
-    if (name !== 'Vael') expect(plates, 'a plate is drawn for some selection').toBeGreaterThan(0)
+    if (name !== 'Vael' && width === 600) expect(plates, 'a plate is drawn for some selection').toBeGreaterThan(0)
     // In these histories the first pass always finds room: no plate covers any link, not just the traced ones.
     expect(coveringPlates, `${coveringPlates} of ${totalPlates} plates cover a link`).toBe(0)
     expect(unnamed, 'selections named neither in place nor on a plate').toEqual(EXCEPTIONS[name] ?? [])

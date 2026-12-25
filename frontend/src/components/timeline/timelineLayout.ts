@@ -46,6 +46,28 @@ export function actorAxisMaxTicks(plotWidth: number): number {
 
 /** Height of an arc bar. */
 export const ARC_BAR_HEIGHT = 16
+
+/**
+ * Where the primary pointer is a finger the resize handles are this wide (px),
+ * with at least half of each outside the bar (see `arcHandles`).
+ */
+const COARSE_HANDLE_PX = 22
+const COARSE_POINTER =
+  typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+
+/**
+ * An arc's two resize handles: how wide each is, and how much of it lies
+ * inside the bar. Two handles must never sit on top of each other: each takes
+ * at most a third of the bar, so the middle of the bar stays clickable. When
+ * the bar is narrower than the minimum usable handle the handles overhang its
+ * ends rather than piling up over it (each edge keeps a real hit area). Where
+ * the pointer is a finger each handle is wider, at least half of it outside the
+ * bar, so the edge can be caught without covering the bar.
+ */
+export function arcHandles(width: number): { width: number; inside: number } {
+  const handle = COARSE_POINTER ? COARSE_HANDLE_PX : Math.max(3, Math.min(8, width / 3))
+  return { width: handle, inside: Math.min(COARSE_POINTER ? COARSE_HANDLE_PX / 2 : handle, width / 3) }
+}
 /** Pitch of the arc rows: a 12px label above a 16px bar, with clear space between rows. */
 export const ARC_LEVEL_HEIGHT = 34
 /** Space above the first arc bar, which holds that row's label. */

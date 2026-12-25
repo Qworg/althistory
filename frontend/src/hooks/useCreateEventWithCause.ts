@@ -1,8 +1,9 @@
 import { useCallback } from 'react'
 import { useCreateCausalLink, useCreateEvent } from './useAPI'
-import type { CreateEventRequest, Event } from '@/types'
+import type { CausalRelationship, CreateEventRequest, Event } from '@/types'
 import type { CausalLinkType, EventSaveExtras } from '@/components/modals/EventDetailModal'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useGraphEditHistory } from './useGraphEditHistory'
 import { describeWriteFailure, failureKind } from '@/services/failureText'
 import { refusalMessage } from '@/services/keyRefusals'
 
@@ -16,16 +17,15 @@ const DEFAULT_LINK_WEIGHT: Record<CausalLinkType, number> = {
 export type CreateEventOutcome =
   /** Created, and linked to its cause when one was named and the link was made. */
   | { status: 'created'; event: Event; linked: boolean }
-  /** Offline: the create is queued and its cause link could not be made yet. */
+  /** The create is queued and its cause link could not be made yet. */
   | { status: 'queued'; linkSkipped: boolean }
 
 /**
- * What is said when, offline, the event is queued and the link is not made.
+ * What is said when the event is queued and the link is not made.
  * The hook says it itself, so every door that creates an event says it (the
  * toolbar's New event used to drop the link without a word).
  */
-export const SKIPPED_CAUSE_LINK_NOTICE =
-  'You are offline: the event is queued, but its cause link was not made. Link it once you are back online.'
+export const SKIPPED_CAUSE_LINK_NOTICE = 'The event is queued, but its cause link was not made. Link it once the event is sent.'
 
 /** What is said when the event is saved and the link to its cause is not. */
 export function linkFailedNotice(description: string, error: unknown): string {
@@ -40,7 +40,8 @@ export function linkFailedNotice(description: string, error: unknown): string {
 /**
  * Creates an event from the event form, then the link to the cause the form
  * named. The link needs the new event's id, so it follows the create; an
- * offline create is queued, and the link with it cannot be.
+ * offline create is queued, and the link with it cannot be. Either way the
+ * graph's edit history knows: one Undo takes back both.
  *
  * It fails only when the event was not made. Once the event exists, a link that
  * fails, for whatever reason, is told in a notice of its own: the form that
@@ -50,6 +51,7 @@ export function linkFailedNotice(description: string, error: unknown): string {
 export function useCreateEventWithCause() {
   const createEvent = useCreateEvent()
   const createLink = useCreateCausalLink()
+  const { recordedIn } = useGraphEditHistory()
 
   return useCallback(
     async (
@@ -63,18 +65,24 @@ export function useCreateEventWithCause() {
       if (extras?.cause && !extras.cause.evidence.trim()) {
         throw new Error('Evidence is required: say why that event caused this one.')
       }
+      const recorded = recordedIn(graphId)
       const outcome = await createEvent.mutateAsync({ ...data, ...(graphId ? { graphId } : {}) })
       if (outcome.delivery === 'queued') {
         const linkSkipped = Boolean(extras?.cause)
-        if (linkSkipped) useGlobalStore.getState().addError({ type: 'network', message: SKIPPED_CAUSE_LINK_NOTICE })
+        recorded.queued(`create "${data.description}"`, outcome)
+        if (linkSkipped) useGlobalStore.getState().addError({ type: 'info', message: SKIPPED_CAUSE_LINK_NOTICE })
         return { status: 'queued', linkSkipped }
       }
       const event = outcome.value
       const cause = extras?.cause
-      if (!cause) return { status: 'created', event, linked: false }
+      if (!cause) {
+        recorded.eventCreated(event)
+        return { status: 'created', event, linked: false }
+      }
       const confidence = typeof data.metadata?.confidence === 'number' ? data.metadata.confidence : 0.7
+      let link: CausalRelationship
       try {
-        await createLink.mutateAsync({
+        link = await createLink.mutateAsync({
           causeId: cause.eventId,
           effectId: event.id,
           relationship: {
@@ -88,10 +96,13 @@ export function useCreateEventWithCause() {
       } catch (error) {
         console.error('Failed to link the new event to its cause:', error)
         useGlobalStore.getState().addError({ type: 'request', message: linkFailedNotice(data.description, error) })
+        // The event is there without its link.
+        recorded.eventCreated(event)
         return { status: 'created', event, linked: false }
       }
+      recorded.eventCreated(event, link)
       return { status: 'created', event, linked: true }
     },
-    [createEvent, createLink]
+    [createEvent, createLink, recordedIn]
   )
 }

@@ -13,7 +13,7 @@ import { RequestBudget, RequestCancelledError, checkpoint } from '@/utils/reques
 
 function slowApp(delayMs: number, fail: boolean): express.Application {
   const app = express();
-  app.use(requestTimeout(50, { '/api/ingest': 1000 }));
+  app.use(requestTimeout(50, { '/api/ingest': 1000, '/api/graphs/*/data': 1000 }));
   const slow = (_req: Request, res: Response, next: NextFunction): void => {
     // A late failure goes to next(), as asyncHandler routes it; a late success
     // checks headersSent itself, as only the error path is under test here.
@@ -24,6 +24,8 @@ function slowApp(delayMs: number, fail: boolean): express.Application {
   };
   app.post('/api/ingest/url', slow);
   app.post('/api/events', slow);
+  app.get('/api/graphs/:id/data', slow);
+  app.get('/api/graphs/:id/versions', slow);
   app.use(errorHandler);
   return app;
 }
@@ -32,6 +34,13 @@ describe('requestTimeout', () => {
   it('gives an overridden prefix its own budget', async () => {
     const response = await request(slowApp(150, false)).post('/api/ingest/url');
     expect(response.status).toBe(200);
+  });
+
+  it('takes a * in a prefix for any one segment', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await request(slowApp(150, false)).get('/api/graphs/g1/data?version=3')).status).toBe(200);
+    expect((await request(slowApp(150, false)).get('/api/graphs/g1/versions')).status).toBe(408);
+    warn.mockRestore();
   });
 
   it('keeps the default budget everywhere else', async () => {

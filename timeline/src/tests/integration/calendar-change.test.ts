@@ -613,9 +613,56 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     await put(day).expect(409);
   });
 
+  it('gives a branch of an old version the calendar and the dates of that version, and merges it', async () => {
+    const { graphId } = await history();
+    const before = await state(graphId);
+    const { version } = (await container.graphRepository.getLatestVersion(graphId))!;
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    const branched = async (body: object) =>
+      (await call('post', `/api/graphs/${graphId}/branch`, graphId, body).expect(201)).body.data.id as string;
+    const old = await branched({ name: 'From before', version });
+    expect(await state(old)).toEqual(before);
+    expect(await state(await branched({ name: 'From after' }))).toEqual(await state(graphId));
+
+    // The trunk's dates have moved since the branch point, and the branch's have not.
+    await call('post', '/api/events', old, {
+      description: 'In the branch',
+      actor: 'A',
+      target: 'B',
+      timestamp: 'Thaw 12, 312 AR',
+    }).expect(201);
+    const merge = () =>
+      call('post', `/api/graphs/${graphId}/merge`, graphId, { sourceGraphId: old, conflictResolution: 'keep-source' });
+    expect((await merge().expect(409)).body.error.details).toMatchObject({
+      moved: ['target'],
+      calendarFrom: graphId,
+      giveCalendarTo: old,
+    });
+    await change(old, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    await merge().expect(200);
+    expect((await state(graphId)).dates).toEqual({ ...before.dates, 'In the branch': 'Thaw 12, 312 AR' });
+  });
+
+  it('comes back from a deletion with the calendar it had, and refuses dates read with another', async () => {
+    const { graphId, rise } = await history();
+    const timestamp = (await state(graphId)).moments['The waters rise'];
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    const before = await state(graphId);
+    await request(app).delete(`/api/graphs/${graphId}`).set('X-API-Key', key).expect(200);
+    const late = () =>
+      call('put', `/api/events/${rise}`, graphId, { timestamp }).set('X-Graph-Calendar', calendarStamp(VAEL));
+    // That it is deleted is said first: what waits offline then waits for its restore.
+    await late().expect(404);
+    await change(graphId, { calendar: VAEL, keepDates: 'written' }).expect(404);
+    await call('post', `/api/graphs/${graphId}/restore`, graphId, {}).expect(200);
+    expect(await state(graphId)).toEqual(before);
+    expect((await late().expect(409)).body.error.code).toBe('CALENDAR_CHANGED');
+    expect(await state(graphId)).toEqual(before);
+  });
+
   describe('undoing a deletion from before the change (M1)', () => {
-    const remove = (graphId: string, id: string) =>
-      request(app).delete(`/api/events/${id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
+    const remove = (graphId: string, id: string, kind = 'events') =>
+      request(app).delete(`/api/${kind}/${id}`).set('X-API-Key', key).set('X-Graph-Id', graphId).expect(200);
     const restore = (graphId: string, id: string) => call('post', `/api/events/${id}/restore`, graphId, {});
 
     it('puts the event back at the date it had, in its arc, when the dates were kept as written', async () => {
@@ -632,6 +679,17 @@ describe("a graph's calendar changed under its dates (#177)", () => {
         datePrecision: 'year',
         dateCalendar: 'vael',
       });
+    });
+
+    it('puts an arc back at the dates it had, with its events', async () => {
+      const { graphId, age, rise, flood } = await history();
+      const before = await state(graphId);
+      await remove(graphId, age, 'arcs');
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      const { body } = await call('post', `/api/arcs/${age}/restore`, graphId, {}).expect(201);
+      expect([...body.data.events].sort()).toEqual([rise, flood].sort());
+      const after = await state(graphId);
+      expect([after.dates, after.ageEnds]).toEqual([before.dates, before.ageEnds]);
     });
 
     it('leaves the moment where the moments were kept, or the change was taken back', async () => {

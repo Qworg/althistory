@@ -104,10 +104,14 @@ export function useStackedDialogKeys(
         first.focus()
         return
       }
-      if (event.shiftKey && active === first) {
+      // By place, not only at the first and last control: focus may be on a
+      // message (tabindex -1) with no control after it, and Tab went to the page.
+      const ahead = event.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING
+      if (focusables.some((element) => element !== active && active.compareDocumentPosition(element) & ahead)) return
+      if (event.shiftKey) {
         event.preventDefault()
         last.focus()
-      } else if (!event.shiftKey && active === last) {
+      } else {
         event.preventDefault()
         first.focus()
       }

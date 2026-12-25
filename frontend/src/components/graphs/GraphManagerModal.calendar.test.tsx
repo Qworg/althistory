@@ -169,7 +169,8 @@ describe('a calendar that changes dates', () => {
     vi.mocked(apiClient.graphs.getById).mockResolvedValue(changed)
     await save(user)
     await waitFor(() => expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument())
-    expect(useGlobalStore.getState().errors).toEqual([])
+    // Said as done, and nothing as failed.
+    expect(useGlobalStore.getState().errors.map(({ message }) => message)).toEqual(['Removed the calendar of “Vael”.'])
   })
 
   it('says that it is not known when the graph does not have it yet', async () => {

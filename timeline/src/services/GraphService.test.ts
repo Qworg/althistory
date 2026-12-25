@@ -245,11 +245,15 @@ describe('GraphService', () => {
         description: '  Updated description  ',
       });
 
-      expect(mockGraphRepository.update).toHaveBeenCalledWith('graph_123', {
-        name: 'Updated Name',
-        description: 'Updated description',
-        status: undefined,
-      });
+      expect(mockGraphRepository.update).toHaveBeenCalledWith(
+        'graph_123',
+        {
+          name: 'Updated Name',
+          description: 'Updated description',
+          status: undefined,
+        },
+        expect.any(Function)
+      );
     });
 
     it('should throw NotFoundError when graph does not exist', async () => {
@@ -305,6 +309,7 @@ describe('GraphService', () => {
 
   describe('setActiveGraph', () => {
     it('should set the active graph successfully', async () => {
+      mockGraphRepository.findById.mockResolvedValue(new Graph({ id: 'graph_123', name: 'Graph' }));
       mockGraphRepository.setActiveGraph.mockResolvedValue(true);
 
       await expect(graphService.setActiveGraph('graph_123')).resolves.not.toThrow();
@@ -312,10 +317,21 @@ describe('GraphService', () => {
     });
 
     it('should throw ValidationError when graph cannot be activated', async () => {
+      mockGraphRepository.findById.mockResolvedValue(new Graph({ id: 'graph_123', name: 'Old', status: 'archived' }));
       mockGraphRepository.setActiveGraph.mockResolvedValue(false);
 
-      await expect(graphService.setActiveGraph('invalid')).rejects.toThrow(ValidationError);
+      await expect(graphService.setActiveGraph('graph_123')).rejects.toThrow(ValidationError);
     });
+
+    it.each([null, new Graph({ id: 'graph_123', name: 'Gone', status: 'deleted' })])(
+      'should answer a graph that is missing or deleted with not found',
+      async (graph) => {
+        mockGraphRepository.findById.mockResolvedValue(graph);
+
+        await expect(graphService.setActiveGraph('graph_123')).rejects.toThrow(NotFoundError);
+        expect(mockGraphRepository.setActiveGraph).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('getVersionHistory', () => {
@@ -1488,7 +1504,7 @@ describe('GraphService', () => {
       const targetData: ResolvedGraphData = {
         events: {
           e1: { id: 'e1', description: 'E1', timestamp: '2024-01-01T00:00:00Z' },
-          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-02T00:00:00Z' },
+          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-01T00:00:00Z' },
         },
         arcs: {},
         relationships: {
@@ -1499,7 +1515,7 @@ describe('GraphService', () => {
       const sourceData: ResolvedGraphData = {
         events: {
           e1: { id: 'e1', description: 'E1', timestamp: '2024-01-01T00:00:00Z' },
-          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-02T00:00:00Z' },
+          e2: { id: 'e2', description: 'E2', timestamp: '2024-01-01T00:00:00Z' },
         },
         arcs: {},
         relationships: {
@@ -1753,7 +1769,7 @@ describe('GraphService', () => {
 
       await graphService.getGraphData('graph_123', 1);
 
-      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1);
+      expect(mockGraphRepository.checkout).toHaveBeenCalledWith('graph_123', 1, { missing: [] });
     });
 
     it('should throw NotFoundError when graph does not exist', async () => {

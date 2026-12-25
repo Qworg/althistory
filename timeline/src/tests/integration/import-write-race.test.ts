@@ -1,5 +1,6 @@
 /**
- * Writes to a graph -- events made, edited, deleted and restored -- while an
+ * Writes to a graph -- events made, edited, deleted and restored, arcs and links
+ * deleted and restored -- while an
  * import into it, or a merge, replaces its head and rebuilds its live store. A
  * write that was answered as saved is in both
  * stores afterwards, or (one a replace import then removed) in neither: it
@@ -76,7 +77,8 @@ async function ended(id: string): Promise<Job> {
   for (;;) {
     const job = await jobOf(id);
     if (!['pending', 'processing'].includes(job.status)) return job;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    // Not closer: the import routes take 600 requests a minute, which a slow machine used up.
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
 const startImport = async (graphId: string, mode: 'merge' | 'replace', count = EVENTS): Promise<string> => {
@@ -132,6 +134,7 @@ describe('writes while a graph is replaced', () => {
     const graphId = await target();
     const made: string[] = [];
     const edited = new Map<string, string>();
+    const arcs: string[] = [];
     let over = false;
     const writer = async (worker: number): Promise<void> => {
       for (let i = 0; !over; i++) {
@@ -153,6 +156,19 @@ describe('writes while a graph is replaced', () => {
         const deleted = await api.send('delete', `/api/events/${taken}`, graphId);
         if (deleted.status !== 200) expect([name, deleted.status]).toEqual(['a replace import', 404]);
         else expect((await api.send('post', `/api/events/${taken}/restore`, graphId)).status).toBe(201);
+        const arc = await api.send('post', '/api/arcs', graphId, {
+          name: description,
+          start_time: '1940-01-01T00:00:00Z',
+          end_time: '1960-01-01T00:00:00Z',
+        });
+        expect(arc.status).toBe(201);
+        const arcId = arc.body.data.id as string;
+        const gone = await api.send('delete', `/api/arcs/${arcId}`, graphId);
+        if (gone.status !== 200) expect([name, gone.status]).toEqual(['a replace import', 404]);
+        else {
+          expect((await api.send('post', `/api/arcs/${arcId}/restore`, graphId)).status).toBe(201);
+          arcs.push(arcId);
+        }
       }
     };
     const writers = [0, 1, 2].map(writer);
@@ -172,6 +188,10 @@ describe('writes while a graph is replaced', () => {
     // Answered once the import was over, or beside a merge at any time: still there.
     for (const id of name === 'a replace import' ? made.slice(before) : made) expect(live.has(id)).toBe(true);
     for (const [id, description] of edited) if (live.has(id)) expect(live.get(id)).toBe(description);
+    const { arcRepository } = await api.container.graphScopedRepositories(graphId);
+    const liveArcs = (await arcRepository.findAll()).map(({ id }) => id).sort();
+    expect(liveArcs).toEqual((await api.exportOf(graphId)).data.arcs.map(({ id }) => id).sort());
+    if (name !== 'a replace import') expect(liveArcs).toEqual(expect.arrayContaining(arcs));
   });
 });
 
@@ -249,6 +269,46 @@ describe('a merge and a restore, with a write before them', () => {
     const { live, head } = await links(graphId);
     expect(live).toEqual(head);
     expect(live).toContain('old-link-3');
+  });
+
+  // Two at once each found it gone: the second was refused by its id, or made another version.
+  it('restores an arc and a link once, however many ask, and by what the graph holds by then', async () => {
+    const graphId = await target();
+    const span = { start_time: '1899-01-01T00:00:00Z', end_time: '1901-01-01T00:00:00Z' };
+    await api.send('post', '/api/arcs', graphId, { id: 'era', name: 'Era', ...span }).expect(201);
+    for (const id of ['old-0', 'old-1'])
+      await api.send('put', `/api/events/${id}`, graphId, { metadata: { arcId: 'era' } }).expect(200);
+    await api.send('delete', '/api/arcs/era', graphId).expect(200);
+    const [causeEventId, effectEventId] = ['old-5', 'old-6'];
+    await api
+      .send('delete', '/api/causal/link', graphId, { causeEventId, effectEventId, id: 'old-link-5' })
+      .expect(200);
+    const versions = async () => (await api.container.graphRepository.getLatestVersion(graphId))!.version;
+    const { eventRepository } = await api.container.graphScopedRepositories(graphId);
+    const removeOther = async (): Promise<void> => {
+      await eventRepository.delete('old-1');
+      await api.container.graphWriteVersioningService.recordDeletion(graphId, 'event', 'old-1');
+    };
+    const before = await versions();
+    const answers = await behind(graphId, removeOther, () =>
+      Promise.all(
+        ['/api/arcs/era/restore', '/api/causal/link/old-link-5/restore'].flatMap((url) =>
+          [1, 2, 3].map(async () => api.send('post', url, graphId))
+        )
+      )
+    );
+    const statuses = answers.map(({ status }) => status);
+    expect([statuses.slice(0, 3).sort(), statuses.slice(3).sort()]).toEqual([
+      [201, 409, 409],
+      [201, 409, 409],
+    ]);
+    // One for the event removed, one for each restored.
+    expect(await versions()).toBe(before + 3);
+    const { data } = answers.slice(0, 3).find(({ status }) => status === 201)!.body;
+    expect(data).toMatchObject({ events: ['old-0'], leftEvents: [{ id: 'old-1' }] });
+    const { live, head } = await links(graphId);
+    expect(live).toEqual(head);
+    expect(live).toContain('old-link-5');
   });
 });
 

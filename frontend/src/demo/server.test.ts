@@ -201,6 +201,29 @@ describe('demo server', () => {
     expect(world.branchPoint).toBe(20)
   })
 
+  it('restores a deleted arc with what it held, and a deleted link, under their own ids', async () => {
+    const { respond } = await load()
+    type Row = { id: string; metadata?: Record<string, unknown> }
+    const read = async (path: string) => (await respond(request('get', path))).data.data as Row[]
+    const byId = (rows: Row[]) => [...rows].sort((a, b) => (a.id < b.id ? -1 : 1))
+    const before = { arcs: byId(await read('/arcs')), events: byId(await read('/events')) }
+    const id = before.events.find((e) => e.metadata?.arcId)!.metadata!.arcId as string
+    await expect(respond(request('post', `/arcs/${id}/restore`, {}))).rejects.toMatchObject({ response: { status: 409 } })
+    await respond(request('delete', `/arcs/${id}`))
+    const restored = await respond(request('post', `/arcs/${id}/restore`, {}))
+    expect(restored.status).toBe(201)
+    expect(restored.data.data).toMatchObject({ arc: { id }, leftEvents: [], leftChildArcs: [] })
+    expect({ arcs: byId(await read('/arcs')), events: byId(await read('/events')) }).toEqual(before)
+    await expect(respond(request('post', '/arcs/never_there/restore', {}))).rejects.toMatchObject({ response: { status: 404 } })
+
+    const links = (await read('/causal/relationships')) as Array<Row & { cause_event_id: string; effect_event_id: string }>
+    const link = links[0]!
+    await respond(request('delete', '/causal/link', { causeEventId: link.cause_event_id, effectEventId: link.effect_event_id, id: link.id }))
+    expect((await respond(request('post', `/causal/link/${link.id}/restore`, {}))).status).toBe(201)
+    expect(byId(await read('/causal/relationships'))).toEqual(byId(links))
+    await expect(respond(request('post', `/causal/link/${link.id}/restore`, {}))).rejects.toMatchObject({ response: { status: 409 } })
+  })
+
   it('restores a deleted event under its own id, with the links it can still have', async () => {
     const { respond } = await load()
     const links = async () => (await respond(request('get', '/causal/relationships'))).data.data as Array<{ id: string; cause_event_id: string; effect_event_id: string }>
@@ -240,6 +263,30 @@ describe('demo server', () => {
     await respond(request('post', '/events', { description: 'A late addition', actor: 'x', target: 'y', timestamp: '1845-01-01T00:00:00.000Z' }, { 'X-Graph-Id': 'graph_engine_age' }))
     expect(((await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'New' }))).data.data as { branchPoint: number }).branchPoint).toBe(47)
     expect((await respond(request('get', `/graphs/${old.id}`))).data.data.branchPoint).toBeNull()
+  })
+
+  it('branches from a version it holds, and refuses one that is not there or that it does not hold (#184)', async () => {
+    const { respond } = await load()
+    const at = { 'X-Graph-Id': 'graph_engine_age' }
+    await respond(request('post', '/events', { description: 'A late addition', actor: 'x', target: 'y', timestamp: '1845-01-01T00:00:00.000Z' }, at))
+    const branch = (await respond(request('post', '/graphs/graph_engine_age/branch', { name: 'Then', version: 46 }))).data.data as { id: string; branchPoint: number }
+    expect(branch.branchPoint).toBe(46)
+    const held = (await respond(request('get', `/graphs/${branch.id}/data`))).data.data.events as Array<{ description: string }>
+    expect(held.map((e) => e.description)).not.toContain('A late addition')
+
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 900 }))).rejects.toMatchObject({ response: { status: 404 } })
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 'latest' }))).rejects.toMatchObject({ response: { status: 400 } })
+    await expect(respond(request('post', '/graphs/graph_engine_age/branch', { name: 'X', version: 2 }))).rejects.toMatchObject({
+      response: { status: 405, data: { message: expect.stringContaining('Reading a graph as it stood at an earlier version needs the althistory server') } },
+    })
+  })
+
+  it('has no deleted graphs, and says that deleting one needs the server (#167)', async () => {
+    const { respond } = await load()
+    expect((await respond({ ...request('get', '/graphs'), params: { status: 'deleted' } })).data.data).toEqual([])
+    await expect(respond(request('delete', '/graphs/graph_vael'))).rejects.toMatchObject({
+      response: { data: { message: expect.stringContaining('Deleting a graph needs the althistory server') } },
+    })
   })
 
   it('starts on the graph the app last showed', async () => {

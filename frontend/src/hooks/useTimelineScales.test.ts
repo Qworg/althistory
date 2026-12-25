@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import { useTimelineScales } from './useTimelineScales'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { Event, Arc } from '@/types'
 
 // Don't mock D3 - we want to test actual scale behavior
@@ -42,6 +43,51 @@ describe('useTimelineScales', () => {
   ]
 
   const defaultMargin = { top: 16, right: 16, bottom: 40, left: 56 }
+
+  // #164: one event was drawn on an axis of twenty seconds.
+  describe('one moment alone', () => {
+    const YEAR = 365.2425 * 86_400_000
+    const spanOf = (events: Event[], arcs: Arc[] = []) => {
+      const { result } = renderHook(() => useTimelineScales(events, arcs, 1000, 400, defaultMargin))
+      const [start, end] = result.current.xDomain
+      return { years: (end.getTime() - start.getTime()) / YEAR, middle: (end.getTime() + start.getTime()) / 2 }
+    }
+    const lone = mockEvents[0]!
+    afterEach(() => useWorldCalendarStore.getState().setCalendar(null))
+
+    it('gets the ten years around it when only its year is known', () => {
+      const { years, middle } = spanOf([{ ...lone, metadata: { datePrecision: 'year' } }])
+      expect(years).toBeCloseTo(10)
+      expect(middle).toBe(new Date(lone.timestamp).getTime())
+    })
+
+    it('gets the year around it when its month or day is known, and for two events at one moment', () => {
+      expect(spanOf([lone]).years).toBeCloseTo(1)
+      expect(spanOf([{ ...lone, metadata: { datePrecision: 'month' } }]).years).toBeCloseTo(1)
+      expect(spanOf([lone, { ...lone, id: 'twin' }]).years).toBeCloseTo(1)
+    })
+
+    it("measures those years in the open world's own", () => {
+      // Ten months of ten days: a year of 100 days.
+      useWorldCalendarStore.getState().setCalendar({
+        version: 2,
+        dayLength: 86_400,
+        calendars: [
+          {
+            id: 'short',
+            name: 'Short',
+            parts: Array.from({ length: 10 }, (_, i) => ({ name: `Month${i}`, days: 10 })),
+            leapRules: [],
+            epoch: 0,
+            notation: {},
+          },
+        ],
+        primary: 'short',
+      })
+      expect(spanOf([lone]).years * 365.2425).toBeCloseTo(100)
+      expect(spanOf([{ ...lone, metadata: { datePrecision: 'year' } }]).years * 365.2425).toBeCloseTo(1000)
+    })
+  })
 
   describe('innerWidth calculation', () => {
     it('calculates innerWidth from width and horizontal margins', () => {

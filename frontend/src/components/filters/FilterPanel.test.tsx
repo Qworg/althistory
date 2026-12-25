@@ -4,8 +4,6 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { BrowserRouter } from 'react-router'
 import { FilterPanel, FilterState } from './FilterPanel'
-import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
-import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 
 const mockFilters: FilterState = {
   dateRange: null,
@@ -91,31 +89,7 @@ describe('FilterPanel', () => {
     })
   })
 
-  describe('the address', () => {
-    beforeEach(() => window.history.replaceState(null, '', '/'))
-
-    it('writes only its own keys, keeping the view\'s (?actor=, ?event=)', () => {
-      window.history.replaceState(null, '', '/actor-perspective?actor=Ada%20Lovelace&event=e1')
-      renderWithRouter(<FilterPanel {...mockProps} filters={{ ...mockFilters, searchQuery: 'engine', actors: ['Actor 1'] }} />)
-      const params = new URLSearchParams(window.location.search)
-      expect(params.get('actor')).toBe('Ada Lovelace')
-      expect(params.get('event')).toBe('e1')
-      expect(params.get('search')).toBe('engine')
-      expect(params.get('actors')).toBe('Actor 1')
-    })
-
-    it('leaves the address alone when it already says the same', () => {
-      window.history.replaceState(null, '', '/actor-perspective?actor=Ada')
-      renderWithRouter(<FilterPanel {...mockProps} />)
-      expect(window.location.search).toBe('?actor=Ada')
-    })
-  })
-
   describe('historical date bounds', () => {
-    // The panel mirrors its filters into the URL, and jsdom keeps the URL
-    // between tests.
-    beforeEach(() => window.history.replaceState(null, '', '/'))
-
     /** A panel that keeps its own filters, as the container does. */
     function Stateful({ initial = mockFilters, onChange = vi.fn() }: { initial?: FilterState; onChange?: (f: FilterState) => void }) {
       const [filters, setFilters] = useState(initial)
@@ -177,30 +151,6 @@ describe('FilterPanel', () => {
       fireEvent.blur(start)
       expect(start).toHaveAttribute('aria-invalid', 'true')
       expect(screen.getByText(/Write the year first/)).toBeInTheDocument()
-    })
-
-    it("in a world, reads a hand-typed link's bounds by the world's rule, and the app's own ISO links as before", () => {
-      useWorldCalendarStore.getState().setCalendar(VAEL)
-      try {
-        const onChange = vi.fn()
-        window.history.replaceState(null, '', '/?startDate=400%20AR&endDate=400')
-        const { unmount } = renderWithRouter(<Stateful onChange={onChange} />)
-        // "400 AR" is the world's year; "400" is no date of the world's, kept as typed
-        // (not the world's date for 400 CE), and says so when the field is left.
-        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: { start: '400 AR', end: '400' } }))
-        const end = screen.getByLabelText('End date')
-        expect(end).toHaveValue('400')
-        fireEvent.blur(end)
-        expect(end).toHaveAttribute('aria-invalid', 'true')
-        unmount()
-
-        onChange.mockClear()
-        window.history.replaceState(null, '', '/?startDate=' + encodeURIComponent(vael(312, 2, 1).toISOString()))
-        renderWithRouter(<Stateful onChange={onChange} />)
-        expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: { start: 'Thaw 312 AR', end: '' } }))
-      } finally {
-        useWorldCalendarStore.getState().setCalendar(null)
-      }
     })
 
     it('names the impossible dates', () => {
@@ -303,6 +253,14 @@ describe('FilterPanel', () => {
     })
   })
 
+  // #179: 0.90 left every event on screen, and nothing said why.
+  it('says that events with no confidence always show, and how many there are', () => {
+    renderWithRouter(<FilterPanel {...mockProps} unratedEvents={{ none: 19, of: 20 }} />)
+    expect(screen.getByLabelText(/Minimum event confidence/)).toHaveAccessibleDescription(
+      'Events that state no confidence always show: 19 of the 20 events.'
+    )
+  })
+
   it('handles causal weight range changes', () => {
     renderWithRouter(<FilterPanel {...mockProps} />)
     
@@ -403,7 +361,7 @@ describe('FilterPanel', () => {
     const startDateInput = screen.getByLabelText('Start date')
     expect(startDateInput).toHaveAttribute('type', 'text')
     const hint = document.getElementById(startDateInput.getAttribute('aria-describedby')!)
-    expect(hint).toHaveTextContent(/1843, 1843-11, 1843-11-20/)
+    expect(hint).toHaveTextContent(/1843, 1843-11 or 1843-11-20/)
     expect(hint).toHaveTextContent(/BCE/)
     
     const confidenceSlider = screen.getByLabelText(/Minimum event confidence/)

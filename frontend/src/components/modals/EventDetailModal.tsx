@@ -11,6 +11,8 @@ import { ModalBase } from './ModalBase'
 import { useBoundGraphId } from './useBoundGraphId'
 import { useDiscardGuard } from './useDiscardGuard'
 import { ChangedElsewhereNotice } from './ChangedElsewhereNotice'
+import { QueuedEditNotice } from './QueuedEditNotice'
+import { useQueuedEdits } from './useQueuedEdits'
 import { EventLiveValues } from './EventLiveValues'
 import { changedFields, followChange, newCalendarNote, NO_CHANGE_ELSEWHERE, withChange, withoutFields, type ElsewhereChange } from './changedElsewhere'
 import { causalOrderRefusal, outsideArcRefusal } from './eventDetailModalUtils'
@@ -244,6 +246,8 @@ interface EventDetailModalProps {
    * point the user chose rather than at an empty field.
    */
   initialTimestamp?: string
+  /** How precisely that point was picked: a year picked on a view of centuries reads as a year. */
+  initialPrecision?: DatePrecision
   /** The graph the form writes to; left out, the one the tab had open as the form opened. */
   graphId?: string | null
   /** How many causal links go with the event if it is deleted, when the caller knows. */
@@ -315,6 +319,7 @@ export function EventDetailModal({
   relatedArcs = [],
   causalRelationships = [],
   initialTimestamp,
+  initialPrecision = 'day',
   graphId,
   linkCount,
   className = ''
@@ -348,6 +353,17 @@ export function EventDetailModal({
   // the whole day, month or year (in the calendar shown), not the instant.
   const baseForm = useRef<EventFormData>(EMPTY_FORM)
   const baseEvent = useRef<Event | null>(event)
+  // The copy `baseEvent` was made from: that one has the edits queued offline laid over it.
+  const readEvent = useRef<Event | null>(event)
+  // An edit held was refused or discarded: the form keeps its text, as a change not saved.
+  const [editsLost, setEditsLost] = useState(false)
+  const { opened, reread, now: withEdits, waiting: editsWaiting } = useQueuedEdits('event', boundGraphId, () => {
+    if (!readEvent.current) return
+    const base = baseForm.current
+    baseEvent.current = withEdits(readEvent.current)
+    baseForm.current = formOf(baseEvent.current, fieldCalendar.current)
+    if (changedFields(base, baseForm.current).length > 0) setEditsLost(true)
+  })
   const fieldCalendar = useRef(worldCalendar)
   const takeSwitch = useCalendarSwitch()
   /** The graph was given another calendar while the form was open. */
@@ -378,7 +394,8 @@ export function EventDetailModal({
     const base = baseForm.current
     // The event as it is now: it is read again, and followed below, before the
     // graph's new calendar is taken (useWorldCalendarSync).
-    const known = baseEvent.current
+    const known = readEvent.current && withEdits(readEvent.current)
+    baseEvent.current = known
     const untouched = current === base.timestamp
     if (redated) {
       setElsewhere((before) => withoutFields(before, [FIELD_NAMES.timestamp!]))
@@ -398,7 +415,7 @@ export function EventDetailModal({
     dateText.current = rewritten
     formNow.current = { ...formNow.current, timestamp: rewritten }
     setFormData((form) => ({ ...form, timestamp: rewritten }))
-  }, [worldCalendar, takeSwitch])
+  }, [worldCalendar, takeSwitch, withEdits])
 
   const formNow = useRef(formData)
   useEffect(() => {
@@ -411,26 +428,30 @@ export function EventDetailModal({
   givenEvent.current = event
   useEffect(() => {
     const calendar = fieldCalendar.current
-    const filledFrom = givenEvent.current
+    const filledFrom = opened(givenEvent.current)
+    readEvent.current = givenEvent.current
     const filled = filledFrom
       ? formOf(filledFrom, calendar)
-      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, 'day', calendar) : '' }
+      : { ...EMPTY_FORM, timestamp: initialTimestamp ? toDateField(initialTimestamp, initialPrecision, calendar) : '' }
     baseEvent.current = filledFrom
     baseForm.current = filled
     formNow.current = filled
     setFormData(filled)
     setElsewhere(NO_CHANGE_ELSEWHERE)
     setCalendarNote(null)
+    setEditsLost(false)
     setErrors({})
     setShowDeleteConfirm(false)
-  }, [eventId, isOpen, initialTimestamp])
+  }, [eventId, isOpen, initialTimestamp, initialPrecision, opened])
 
   // The event as it is now, while the form is open: the caller's copy, or one
   // read again. An untouched field follows it; an edited one is kept, and the
   // notice says what a save would replace.
-  const followEvent = useCallback((now: Event) => {
-    const known = baseEvent.current
-    if (!known || known === now || known.id !== now.id) return
+  const followEvent = useCallback((read: Event) => {
+    const known = readEvent.current
+    if (!known || known === read || known.id !== read.id) return
+    readEvent.current = read
+    const now = reread(read)
     const next = formOf(now, fieldCalendar.current)
     const { form, followed, kept } = followChange(formNow.current, baseForm.current, next)
     baseEvent.current = now
@@ -449,7 +470,7 @@ export function EventDetailModal({
         kept.map((field) => ({ field: FIELD_NAMES[field] ?? field, now: shorten(next[field]) }))
       )
     )
-  }, [])
+  }, [reread])
   useEffect(() => {
     if (event) followEvent(event)
   }, [event, followEvent])
@@ -651,6 +672,7 @@ export function EventDetailModal({
       {event && hasQueryClient && boundGraphId && (
         <EventLiveValues eventId={event.id} graphId={boundGraphId} onRead={followEvent} onDeleted={markDeleted} />
       )}
+      <QueuedEditNotice what="event" waiting={editsWaiting} lost={editsLost && dirtyFields.length > 0} />
       <ChangedElsewhereNotice what="event" change={elsewhere} />
       {/* noValidate: the browser's own "Please fill out this field."
           bubbles are replaced by the messages under each field. */}

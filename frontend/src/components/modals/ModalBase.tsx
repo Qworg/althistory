@@ -52,6 +52,8 @@ export interface ModalBaseProps {
   busy?: boolean
   /** The graph the dialog writes to, taken as it opened (`useBoundGraphId`). */
   graphId?: string | null
+  /** False for a dialog that is not about the open graph: it says nothing when that changes. */
+  graphNotice?: boolean
   /** The title's id, when something else names it. */
   titleId?: string
 }
@@ -78,6 +80,7 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
   closeLabel = 'Close modal',
   busy = false,
   graphId,
+  graphNotice = true,
   titleId: givenTitleId
 }) => {
   const ownTitleId = useId()
@@ -138,7 +141,7 @@ export const ModalBase: React.FC<ModalBaseProps> = ({
             )}
           </div>
 
-          <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />
+          {graphNotice && <GraphChangedNotice graphId={graphId} className="mx-4 mt-3 shrink-0" />}
           <DialogNotices className="mx-4 mt-3 shrink-0" />
 
           {/* Body */}

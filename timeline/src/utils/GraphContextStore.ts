@@ -418,6 +418,14 @@ export class GraphContextStore {
     store?.refuseWrites(error);
   }
 
+  /** Lift the refusal of `refuseWrites`: the graph was repaired, or its repair starts over. */
+  async allowWrites(graphId: string): Promise<void> {
+    if (!this.refusedWrites.delete(graphId)) return;
+    const entry = this.stores.get(graphId);
+    const store = entry ? await entry.promise.catch(() => undefined) : this.retired.get(graphId)?.ref.deref();
+    store?.allowWrites();
+  }
+
   /**
    * Read and parse the persisted file before the store loads it, so a corrupt
    * file raises `DataCorruptionError` rather than being swallowed by
