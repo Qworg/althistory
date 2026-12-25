@@ -10,7 +10,8 @@ import { VAEL } from '@/test/fixtures/worldCalendars'
 vi.mock('@/hooks/useGraphs')
 
 // These type whole calendars into the editor: slow under a full parallel run.
-vi.setConfig({ testTimeout: 20_000 })
+// Types a whole calendar, key by key: past 20 s on a busy machine.
+vi.setConfig({ testTimeout: 60_000 })
 
 const vael: Graph = {
   id: 'vael',
