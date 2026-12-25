@@ -677,8 +677,9 @@ const GraphsTab = memo(function GraphsTab({
                           e.stopPropagation()
                           onSelect(graph)
                         }}
-                        className="rounded text-left hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                        className="inline-flex items-start gap-1.5 rounded text-left hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
                       >
+                        <RowChevron open={selectedGraph?.id === graph.id} />
                         {(() => {
                           const parent = graph.parentGraphId ? graphs.find(g => g.id === graph.parentGraphId) ?? null : null
                           return branchLabel(graph, parent)
@@ -854,6 +855,15 @@ const BranchesTab = memo(function BranchesTab({
 })
 
 export default GraphManagerModal
+
+/** Says that a row opens, and whether it is. */
+function RowChevron({ open }: { open: boolean }) {
+  return (
+    <svg className={`mt-1 h-4 w-4 shrink-0 text-ink-muted transition-transform ${open ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+    </svg>
+  )
+}
 
 /**
  * A graph's number in Version history (its head commit): the same number the

@@ -34,8 +34,8 @@ export function DemoBanner() {
         <span className="font-medium text-ink">Branch or copy</span> in the Graph menu.
         <span id={limitsId} className={limitsOpen ? undefined : 'hidden lg:inline'}>
           {' '}
-          It all runs in your browser and lasts until you close the tab. Only in your own copy: bringing in history, new
-          graphs, copies, exporting, merging, simulating and restoring versions.
+          It all runs in your browser and lasts until you close the tab. Only in your own copy: bringing in history,
+          generating, new graphs, copies, exporting, merging, simulating, checking and restoring versions.
         </span>
       </p>
       <div className="flex items-center gap-3">

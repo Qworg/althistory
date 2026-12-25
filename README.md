@@ -172,8 +172,9 @@ a world that
 keeps Earth's calendar and only counts its own years can give just the year
 that is its year 1 (`epochYear`) and a label (`eraLabel`).
 
-`generate timeline` (and the `generate_timeline` tool) drafts a graph
-whole-cloth from a premise or a world description. It uses a model only when
+`generate timeline` (and the `generate_timeline` tool, and **Graph ›
+Generate…** in the web app) drafts a graph whole-cloth from a premise or a
+world description. It uses a model only when
 `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set where the drafting runs; put it
 in `timeline/.env.local`, which the app, the CLI and the MCP server all read
 (before or after the first `./start-local.sh`; restart the app to pick it up).

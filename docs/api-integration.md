@@ -1222,9 +1222,9 @@ Every start also takes `provider` (`openai` | `anthropic`), `model` and
 key.
 
 **A job** reports `status` (`running`, `completed`, `failed`, `cancelled`),
-`progress` (0 to 100), `phase` (`planning`, `drafting`, `graph`, `arcs`,
-`events`, `links`, `done`), a `message`, the `graphId` once the graph exists, what
-it has `written`, and, once completed, its `result`: the graph, arcs, events and
+`progress` (0 to 100), `phase` (`planning`, `drafting`, `copying` for a
+branch, `graph`, `arcs`, `events`, `links`, `done`), a `message`, the `graphId` once
+the graph can be opened, what it has `written`, and, once completed, its `result`: the graph, arcs, events and
 links, as the CLI prints them. The result's `source` says who wrote the events:
 `"model"`, or `"template"` when the app has no model key or the model's answer
 could not be used, which is a skeleton to rewrite, not a history. A
@@ -1238,7 +1238,12 @@ feed](#watching-a-graph-live), so a person with the graph open sees it fill in.
 A job is not a transaction. **Cancelling** stops it before its next write (a
 model call already in flight finishes first, and its answer is not written), and
 what it had written **stays**: the job's `written` and message say how much, and
-the half-written graph is an ordinary graph to finish, edit or delete.
+the half-written graph is an ordinary graph to finish, edit or delete. The one
+exception is a branch that is still copying its source: it is not listed until it
+is whole, and a cancel or a failure then removes it. A cancelled job carries
+`"unwinding": true` until its run has stopped. Read on until it is gone: only then
+are `written`, `graphId` and `message` final, and until then the job counts as
+running toward the limits below.
 
 **Who may.** `generate`, or every write permission the run uses: `write:graphs`,
 `write:events`, `write:arcs` and `write:relationships` for a timeline or branch;
@@ -1247,7 +1252,8 @@ access to its graph (`allowedGraphs`). A timeline or branch makes a new graph, a
 `POST /api/graphs` does, so a key limited to certain graphs may only try one out
 (`dryRun`).
 
-**Cost.** A job spends the app's model key, so on top of the key's request rate
+**Cost.** A job spends the app's model key: one request, and up to two more when
+it fails with an error that may pass. So on top of the key's request rate
 limit a start is refused with `429` and `Retry-After` when the key already has 2
 jobs running, has started 30 in the last hour, or the app is running 4 jobs
 (`GENERATION_MAX_RUNNING_PER_KEY`, `GENERATION_MAX_PER_KEY_PER_HOUR` and
@@ -1259,7 +1265,60 @@ limit, so polling once a second is fine.
 
 **A job belongs to the key that started it**: another key's job is a `404`. Jobs
 are kept in memory for 24 hours (200 at most); a restart forgets them, and
-whatever a running job had written stays.
+whatever a running job had written stays, except a branch not yet whole, which is
+removed.
+
+In the web app this is **Graph › Generate…**. It starts, follows and cancels the
+same jobs, and finds a run again after a reload of the page.
+
+## Checking a history
+
+`GET /api/validate/graph` checks the graph named in `X-Graph-Id` and changes
+nothing. It needs `read:events`, `read:arcs` and `read:relationships`. In the web
+app it is **Graph › Check this history…**.
+
+```bash
+curl -s -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH" http://localhost:3000/api/validate/graph
+# { "graphId": "…", "checked": { "events": 19, "arcs": 4, "relationships": 24 },
+#   "totals": { "problem": 0, "thin": 2, "idea": 0 },
+#   "findings": [ { "kind": "long_gap", "level": "thin", "total": 2, "items": [ … ] } ],
+#   "notJudged": [] }
+```
+
+| `level` | Kinds |
+| --- | --- |
+| `problem` | The rules an import holds a document to (`causal_order`, `event_within_arc`, `arc_within_parent`, `link_event_missing` and the rest), `event_arc_missing`, and `causal_loop`: one for each group of events that cause each other, with the shortest way round. |
+| `thin` | `long_gap` (at least five times the usual time between one date with an event and the next, and a twentieth of the history), `no_links` or `event_unlinked`, `no_arcs` or `event_without_arc`, `arc_empty`, and `arc_uneven` (half of an arc or more without an event, and more than events placed by chance would leave). |
+| `idea` | `new_arc` (events close together and in no arc) and `arc_same_span`. |
+
+`total` counts everything found; `items` holds the first 50 of a kind, and an item
+names at most 12 events or arcs, each with its description or name and its dates.
+`notJudged` names the checks there was too little for (`long_gap` under 6 events,
+`arc_uneven` with the number of arcs under 6 events): that they found nothing says
+nothing. An event dated to a day, a month or a year fills it.
+Gaps and groups are measured against the graph's own events, so the same rules
+serve a history of a week and one of 250 million years. `POST /api/validate/graph`
+is another thing: it judges the document in its body.
+
+## Only through the API
+
+These have no place in the web app, for the reason given:
+
+| Route | Why |
+| --- | --- |
+| `POST /api/validate/graph`, `POST /api/validate/incremental` | They judge data in the request before it is stored. The app's own forms and import do so as they go. |
+| `POST /api/suggest/arcs` | It groups events that lie within 30 days of each other and does not look at the arcs there are. The check above suggests arcs at the history's own scale. |
+| `POST /api/suggest/completeness` | Its gaps are 90 and 180 days, and its score follows from them, so a history of centuries is always "incomplete". The check above says what is missing instead. |
+| `POST /api/suggest/relationships`, `POST /api/suggest/pressures` | They judge events in the request. The causal graph has suggestions for the stored ones. |
+| `GET /api/temporal/overlaps`, `GET /api/temporal/density` | Arcs overlap in most histories, and density is a count per period: input for a program, not a finding. |
+| `GET /api/temporal/gaps`, `GET /api/temporal/constraints` | The check above says the same by name and date. |
+| `POST /api/inference/analyze-clusters`, `/detect-patterns`, `/similarity`, `GET /api/inference/actor-relationships` | Scores from counting words, dates and actors, for a program to weigh. |
+| `GET /api/inference/anomalies`, `POST /api/inference/predict` | Not built: they answer `501`. |
+| References to another graph | They come only with an imported document that has them, and an export keeps them ([export-format.md](export-format.md)). The causal graph draws a link into another graph; nothing makes one. |
+
+A page that is not on Wikipedia is read by no route: the server does not open
+arbitrary addresses for a caller. Send its text to `POST /api/ingest/text`, or
+stop the app and run `althistory --direct ingest url`.
 
 ## Writing over a WebSocket
 

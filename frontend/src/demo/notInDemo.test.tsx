@@ -61,10 +61,17 @@ describe('what the demo cannot do', () => {
   })
 
   it('is held back on the toolbar, and nothing else is', () => {
-    const held = [...Object.keys(TOOLBAR_NEEDS), 'graph-calendar', 'version-history'].filter(
+    const held = [...Object.keys(TOOLBAR_NEEDS), 'generate-history', 'graph-calendar', 'version-history'].filter(
       (id) => !toolbarAccess(null, id, true).allowed
     )
-    expect(held.sort()).toEqual(['export-data', 'graph-calendar', 'import-data', 'simulate-forward'])
+    expect(held.sort()).toEqual([
+      'check-history',
+      'export-data',
+      'generate-history',
+      'graph-calendar',
+      'import-data',
+      'simulate-forward',
+    ])
   })
 
   it('says why in the menu, and when pressed', () => {
@@ -153,7 +160,7 @@ describe('what the demo cannot do', () => {
 
   it('is listed in the banner, folded away on a narrow screen', () => {
     renderWithProviders(<DemoBanner />)
-    const limits = screen.getByText(/bringing in history, new graphs, copies, exporting, merging, simulating/)
+    const limits = screen.getByText(/bringing in history, generating, new graphs, copies, exporting, merging, simulating/)
     // jsdom has no layout: a width that hides it would be a class on it.
     expect(limits).toHaveClass('hidden', 'lg:inline')
     const fold = screen.getByRole('button', { name: 'What it can’t do' })
