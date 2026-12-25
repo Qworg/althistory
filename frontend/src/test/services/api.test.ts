@@ -142,6 +142,70 @@ describe('APIClient', () => {
         expect((error as InstanceType<typeof APIError>).code).toBe('NETWORK_ERROR')
       }
     })
+
+    it('says that the server stopped a request at its limit, and tells that from one the client gave up on (#171)', async () => {
+      mockAxiosInstance.get.mockRejectedValue({
+        response: { status: 408, data: { error: { code: 'REQUEST_TIMEOUT', message: 'Request timeout', timeout: 2000 } } }
+      })
+      await expect(apiClient.events.getAll()).rejects.toMatchObject({
+        status: 408,
+        message: 'The server stopped this because it took longer than its limit of 2 seconds. Nothing was changed.'
+      })
+
+      mockAxiosInstance.get.mockRejectedValue({ request: {}, code: 'ECONNABORTED', message: 'timeout of 10000ms exceeded' })
+      await expect(apiClient.events.getAll()).rejects.toMatchObject({ status: 0, code: 'TIMEOUT', message: 'The server did not answer in time.' })
+    })
+  })
+
+  describe('whole graphs on a slow connection (#171)', () => {
+    type Sent = { timeout: number; signal: AbortSignal; onDownloadProgress: (at: { loaded: number; total?: number }) => void; onUploadProgress: () => void }
+    beforeEach(() => vi.useFakeTimers())
+    afterEach(() => vi.useRealTimers())
+
+    /** A server whose answer comes only when the test says so, or never once the request is called off. */
+    const held = (mock: typeof mockAxiosInstance.get) => {
+      const sent: { config?: Sent; answer?: (data: unknown) => void } = {}
+      mock.mockImplementation((...args: unknown[]) => {
+        const config = args[args.length - 1] as Sent
+        sent.config = config
+        return new Promise((resolve, reject) => {
+          sent.answer = (data) => resolve({ data })
+          config.signal.addEventListener('abort', () => reject(new Error('canceled')))
+        })
+      })
+      return sent
+    }
+
+    it('lets a download take as long as it takes while something comes, and says how far it is', async () => {
+      const sent = held(mockAxiosInstance.get)
+      const progress = vi.fn()
+      const file = apiClient.export.downloadJob('job-1', progress)
+      for (let minute = 1; minute <= 10; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000)
+        sent.config!.onDownloadProgress({ loaded: minute * 1000, total: 10_000 })
+      }
+      expect(sent.config).toMatchObject({ timeout: 0, responseType: 'blob' })
+      expect(progress).toHaveBeenLastCalledWith({ loaded: 10_000, total: 10_000 })
+      sent.answer!('the file')
+      await expect(file).resolves.toBe('the file')
+    })
+
+    it.each([
+      ['a download', () => apiClient.export.downloadJob('job-1'), 'get'],
+      ['a file sent to be checked', () => apiClient.import.validate({} as never), 'post'],
+      ['its preview', () => apiClient.import.preview({} as never), 'post'],
+      ['its import', () => apiClient.import.execute({} as never, { mode: 'create-new', conflictResolution: 'overwrite' }), 'post'],
+    ] as const)('gives up on %s only when nothing moves for two minutes', async (_what, ask, method) => {
+      const sent = held(mockAxiosInstance[method])
+      const failed = vi.fn()
+      void ask().catch(failed)
+      await vi.advanceTimersByTimeAsync(110_000)
+      sent.config!.onUploadProgress()
+      await vi.advanceTimersByTimeAsync(110_000)
+      expect(failed).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ status: 0, code: 'TIMEOUT' }))
+    })
   })
 
   describe('the span of a graph\'s events', () => {

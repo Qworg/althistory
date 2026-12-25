@@ -1,5 +1,5 @@
 import { READS, setBrowserKey } from '@/test/browserKey'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -267,6 +267,9 @@ const noChanges: GraphVersion['changes'] = {
 /** The rows' "Restore version N…" buttons. */
 const restoreButtons = () => screen.queryAllByRole('button', { name: /^Restore version \d+…$/ })
 
+// A plain query result is enough here: these lists have no older pages.
+const versionsHook = vi.mocked(useGraphVersions) as unknown as Mock<() => unknown>
+
 describe('VersionHistoryPanel', () => {
   const user = userEvent.setup()
   const mockOnVersionSelect = vi.fn()
@@ -277,7 +280,7 @@ describe('VersionHistoryPanel', () => {
 
     vi.mocked(useActiveGraphId).mockReturnValue('graph1')
     vi.mocked(useActiveGraph).mockReturnValue(createMockQueryResult({ data: mockActiveGraph }))
-    vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ data: mockVersions }))
+    versionsHook.mockReturnValue(createMockQueryResult({ data: mockVersions }))
     vi.mocked(useGraphHeadVersion).mockReturnValue(3)
     vi.mocked(useGraphContents).mockReturnValue(createMockQueryResult({ data: { events: [], arcs: [], relationships: [] } }))
     vi.mocked(useRollbackGraph).mockReturnValue(mockRollbackMutation)
@@ -374,7 +377,7 @@ describe('VersionHistoryPanel', () => {
 
   describe('Loading, error and empty states', () => {
     it('should display loading spinner when loading', () => {
-      vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ loading: true }))
+      versionsHook.mockReturnValue(createMockQueryResult({ loading: true }))
 
       render(<VersionHistoryPanel />)
 
@@ -383,7 +386,7 @@ describe('VersionHistoryPanel', () => {
     })
 
     it('should display error message when loading fails', () => {
-      vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({
+      versionsHook.mockReturnValue(createMockQueryResult({
         error: new Error('Network error'),
       }))
 
@@ -395,7 +398,7 @@ describe('VersionHistoryPanel', () => {
     })
 
     it('should display empty message when no versions exist', () => {
-      vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ data: [] }))
+      versionsHook.mockReturnValue(createMockQueryResult({ data: [] }))
 
       render(<VersionHistoryPanel />)
 
@@ -403,7 +406,7 @@ describe('VersionHistoryPanel', () => {
     })
 
     it('should display empty message when versions is null', () => {
-      vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ loading: false }))
+      versionsHook.mockReturnValue(createMockQueryResult({ loading: false }))
 
       render(<VersionHistoryPanel />)
 
@@ -462,7 +465,7 @@ describe('VersionHistoryPanel', () => {
 
     const renderVersions = (list: GraphVersionWithEntities[]) => {
       vi.mocked(useGraphHeadVersion).mockReturnValue(9)
-      vi.mocked(useGraphVersions).mockReturnValue(createMockQueryResult({ data: list }))
+      versionsHook.mockReturnValue(createMockQueryResult({ data: list }))
       return render(<VersionHistoryPanel />)
     }
 

@@ -26,6 +26,7 @@
 import type { Container } from '../container';
 import type { IGraph } from '../models/Graph';
 import type { AsyncJob, CopyJobParams } from '../models/AsyncJob';
+import { DataCorruptionError } from '../utils/errors';
 import { beginGraphRead } from '../utils/graphReaders';
 import { detachedFromRequest } from '../utils/requestBudget';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
@@ -65,6 +66,8 @@ interface CopyRun {
   cancelRequested: boolean;
   /** Set once the copy has finished copying and is recording its end: too late to cancel. */
   finishing: boolean;
+  /** What of the source cannot be read, when that is why the copy failed. */
+  damage?: string;
 }
 
 /** Each running copy's state, by job id. */
@@ -221,7 +224,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
     if (!result.success) {
       // The store's own words stay in the server log; the job says it plainly.
       console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, result.errors);
-      await failCopy(container, job, target.id);
+      await failCopy(container, job, target.id, state.damage);
       return;
     }
     if (stopping) return;
@@ -249,7 +252,7 @@ async function runCopy(container: CopyContainer, plan: CopyRequestPlan, job: Asy
     // Failing now: a cancel that comes while the copy is removed is refused, not answered 202.
     state.finishing = true;
     console.error(`Graph copy ${sourceGraphId} -> ${target.id} failed:`, error);
-    await failCopy(container, job, target.id);
+    await failCopy(container, job, target.id, state.damage);
   }
 }
 
@@ -266,20 +269,25 @@ async function cancelCopy(container: CopyContainer, job: AsyncJob, targetGraphId
   });
 }
 
-const FAILED = 'The copy failed and was removed; nothing of it was kept. The reason is in the server log.';
+const FAILED = 'The copy failed and was removed; nothing of it was kept.';
 
 /**
  * Remove a failed copy and record it failed. A removal that did not finish
  * (the store it writes to is down) is recorded too, so the next start tries
  * it again rather than leaving the copy's nodes behind with no record.
  */
-async function failCopy(container: CopyContainer, job: AsyncJob, targetGraphId: string): Promise<void> {
+async function failCopy(
+  container: CopyContainer,
+  job: AsyncJob,
+  targetGraphId: string,
+  reason = 'The reason is in the server log.'
+): Promise<void> {
   if (stopping) return;
   const removed = await discardCopy(container, targetGraphId);
   if (stopping) return;
   const outcome: CopyOutcome = { removed };
   await settle(container, job, (j) => {
-    j.fail(FAILED);
+    j.fail(`${FAILED} ${reason}`);
     j.result = { summary: { ...outcome } };
   });
 }
@@ -312,7 +320,10 @@ async function copyInto(
       selected,
       { onProgress: during(0, VERSIONED_AT) },
       copyType === 'filtered' ? filter?.minConfidence : undefined
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof DataCorruptionError) state.damage = error.message;
+      throw error;
+    });
     versionedNodes = recorded.versionedNodes ?? 0;
     versioned = recorded.versioned;
     return recorded;

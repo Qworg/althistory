@@ -1,16 +1,18 @@
-import { nothingChanged } from '@/services/keyRefusals'
 import React, { useState, useCallback, useId } from 'react'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { useGraphCopy } from '@/hooks/useGraphCopy'
-import { useActiveGraph, useBranchGraph, useSwitchGraph } from '@/hooks/useGraphs'
+import { useActiveGraph, useBranchGraph, useSwitchGraph, type BranchMade } from '@/hooks/useGraphs'
+import { StillWorking } from '@/components/ui/Waiting'
+import { BranchCreated, OpenMadeBranch } from '@/components/branch/BranchOutcome'
+import { branchFailureText, branchToOpen, type BranchMadeBefore } from '@/services/failureText'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useEvents, useArcs, useEventSpan } from '@/hooks/useAPI'
 import { TimeRangeSelector } from '@/components/filters/TimeRangeSelector'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { useBoundGraphId } from '@/components/modals/useBoundGraphId'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
-import { EntityFilter, Graph } from '@/types'
+import { EntityFilter } from '@/types'
 
 interface GraphCopyModalProps {
   isOpen: boolean
@@ -79,7 +81,8 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [selectedCopyType, setSelectedCopyType] = useState<CopyType>('branch')
   const [filterConfig, setFilterConfig] = useState<EntityFilter>(EMPTY_FILTER)
   const [branchDescription, setBranchDescription] = useState('')
-  const [createdBranch, setCreatedBranch] = useState<Graph | null>(null)
+  const [createdBranch, setCreatedBranch] = useState<BranchMade | null>(null)
+  const [madeBefore, setMadeBefore] = useState<BranchMadeBefore | null>(null)
   const [branchError, setBranchError] = useState<string | null>(null)
 
   // Get unique actors and targets for filter options
@@ -116,6 +119,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const handleCreateBranch = useCallback(async () => {
     if (!activeGraph) return
     setBranchError(null)
+    setMadeBefore(null)
     try {
       const branch = await branchGraph.mutateAsync({
         id: boundGraphId ?? activeGraph.id,
@@ -127,8 +131,8 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       setCreatedBranch(branch)
       setCopyName('')
     } catch (error) {
-      const message = error instanceof Error ? error.message.trim() : ''
-      setBranchError(`${message ? (/[.!?]$/.test(message) ? message : `${message}.`) : 'The server did not say why.'} ${nothingChanged(error)}`)
+      setBranchError(branchFailureText(error, copyState.copyName))
+      setMadeBefore(branchToOpen(error))
     }
   }, [activeGraph, boundGraphId, branchGraph, copyState.copyName, branchDescription, setCopyName])
 
@@ -177,10 +181,10 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setSelectedFilter(currentFilter)
   }, [activeFilters, setSelectedFilter])
 
-  const handleSwitchToBranch = useCallback(() => {
-    if (createdBranch) switchGraph.mutate(createdBranch.id)
+  const openBranch = useCallback((id: string) => {
+    switchGraph.mutate(id)
     onClose()
-  }, [createdBranch, switchGraph, onClose])
+  }, [switchGraph, onClose])
 
   const buttonBase =
     'inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50'
@@ -224,7 +228,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       <button type="button" onClick={onClose} className={secondaryButton}>
         Stay on {graphName}
       </button>
-      <button type="button" onClick={handleSwitchToBranch} className={primaryButton}>
+      <button type="button" onClick={() => openBranch(createdBranch.id)} className={primaryButton}>
         Switch to branch
       </button>
     </div>
@@ -264,9 +268,9 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       {createdBranch ? (
         <div role="status" className="space-y-2 text-sm text-ink-secondary">
           <p className="text-ink">
-            Branch <span className="font-medium">{createdBranch.name}</span> created.
+            <BranchCreated branch={createdBranch} source={graphName} />
           </p>
-          <p>{graphName} is unchanged. Switch to the branch to start changing its history.</p>
+          <p>{createdBranch.madeFrom === undefined && `${graphName} is unchanged. `}Switch to the branch to start changing its history.</p>
         </div>
       ) : (
         <div className="space-y-6">
@@ -335,12 +339,14 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
             </div>
           )}
 
+          {isBranch && branchGraph.isPending && <StillWorking late="A large graph can take a minute." />}
           {isBranch && branchError && (
             <div
               role="alert"
               className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-400/40 dark:bg-red-500/10 dark:text-red-200"
             >
-              Couldn't create the branch: {branchError}
+              {branchError}
+              <OpenMadeBranch branch={madeBefore} onOpen={openBranch} />
             </div>
           )}
 

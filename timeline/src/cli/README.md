@@ -116,6 +116,9 @@ between stops it (`MERGE_STALE`). To merge exactly what an earlier `--dry-run`
 showed, give the `targetVersion` and `sourceVersion` it reported as
 `--expected-target-version` and `--expected-source-version`.
 
+A running app gives a merge a minute (`MERGE_TIMEOUT_MS` on the server); past
+it the command fails with the code `REQUEST_TIMEOUT`, and nothing was merged.
+
 Two graphs with no version in common are refused (`MERGE_UNRELATED`) unless
 `--allow-unrelated` is given: everything in the source is then added, and every
 record that differs is a conflict. A history with versions missing is refused

@@ -1,9 +1,10 @@
-import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, cleanup, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BranchMergeModal } from './BranchMergeModal'
 import { renderWithProviders } from '@/test/utils'
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { apiClient } from '@/services/api'
+import { BULK_WRITE_EVENT } from '@/services/bulkWrites'
 import type { Graph, MergeConflict } from '@/types'
 import { storedCalendarSet } from '@althistory/calendar'
 
@@ -695,6 +696,95 @@ describe('BranchMergeModal', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('graph not found')
     expect(screen.getByRole('button', { name: 'Preview merge' })).toBeInTheDocument()
+  })
+
+  describe('on a large graph (#171)', () => {
+    const clean = { success: true, dryRun: true, conflicts: [], changes: [], targetVersion: 4, sourceVersion: 1, upToDate: false }
+    const noAnswer = Object.assign(new Error('The server did not answer in time.'), { status: 0, code: 'TIMEOUT' })
+
+    it('says that it is still working when the preview takes long', async () => {
+      vi.useFakeTimers()
+      try {
+        mergeDetailedMock.mockReturnValueOnce(new Promise(() => undefined))
+        renderWithProviders(<BranchMergeModal {...defaultProps} />)
+        fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+        expect(screen.getByRole('status')).toHaveTextContent('Checking what the merge would change…')
+        expect(screen.queryByText(/Still working/)).not.toBeInTheDocument()
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(5000)
+        })
+        expect(screen.getByRole('status')).toHaveTextContent(/Still working\. Large graphs can take a minute/)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    const mergeUnheard = async (then: object | Error) => {
+      const onMerged = vi.fn()
+      mergeDetailedMock.mockResolvedValueOnce(clean).mockRejectedValueOnce(noAnswer)
+      if (then instanceof Error) mergeDetailedMock.mockRejectedValueOnce(then)
+      else mergeDetailedMock.mockResolvedValueOnce(then as never)
+      renderWithProviders(<BranchMergeModal {...defaultProps} onMerged={onMerged} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Merge branch' }))
+      await waitFor(() => expect(mergeDetailedMock).toHaveBeenCalledTimes(3))
+      expect(mergeDetailedMock.mock.calls[2]![1]).toMatchObject({ dryRun: true })
+      return onMerged
+    }
+
+    it('finds out whether a merge it had no answer to was made: it was', async () => {
+      const heard = vi.fn()
+      window.addEventListener(BULK_WRITE_EVENT, heard, { once: true })
+      const onMerged = await mergeUnheard({ ...clean, upToDate: true, targetVersion: 5 })
+      expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
+      // The edit history is told, as by the answer that was lost.
+      expect((heard.mock.calls[0]![0] as CustomEvent).detail).toEqual({ what: 'Merged a graph into this one', graphId: defaultProps.targetGraphId })
+      expect(screen.getByTestId('merge-summary')).toHaveTextContent('The merge was made')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Merge branch' })).not.toBeInTheDocument()
+      expect(onMerged).toHaveBeenCalledTimes(1)
+    })
+
+    it('finds out whether a merge it had no answer to was made: it was not', async () => {
+      const onMerged = await mergeUnheard(clean)
+      expect(await screen.findByRole('alert')).toHaveTextContent('the merge has not been made')
+      expect(screen.getByRole('button', { name: 'Merge branch' })).toBeEnabled()
+      expect(onMerged).not.toHaveBeenCalled()
+    })
+
+    it('does not say that the merge was not made while a change to the graph still runs (#193)', async () => {
+      const busy = Object.assign(new Error('busy'), { status: 503, code: 'GRAPH_BUSY', details: { retryAfterSeconds: 0.2 } })
+      const onMerged = await mergeUnheard(busy)
+      expect(mergeDetailedMock.mock.calls[2]![1]).toMatchObject({ dryRun: true, afterWrites: true })
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(/a change to .* is still running: it may be the merge/)
+      expect(alert).not.toHaveTextContent('has not been made')
+      expect(screen.getByRole('status')).toHaveTextContent('Finding out whether the merge was made…')
+      mergeDetailedMock.mockResolvedValueOnce({ ...clean, upToDate: true, targetVersion: 5 })
+      expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(onMerged).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops asking what became of a merge once it is closed', async () => {
+      const busy = Object.assign(new Error('busy'), { status: 503, code: 'GRAPH_BUSY', details: { retryAfterSeconds: 0.05 } })
+      await mergeUnheard(busy)
+      cleanup()
+      // On a slow machine it may have asked again before it was closed.
+      const asked = mergeDetailedMock.mock.calls.length
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(mergeDetailedMock).toHaveBeenCalledTimes(asked)
+    })
+
+    it('does not say that nothing was merged while it cannot know', async () => {
+      await mergeUnheard(noAnswer)
+      const alert = await screen.findByRole('alert')
+      await waitFor(() => expect(alert).toHaveTextContent('it is not known yet whether the merge was made'))
+      expect(alert).not.toHaveTextContent(/nothing was/i)
+      mergeDetailedMock.mockResolvedValueOnce({ ...clean, upToDate: true, targetVersion: 5 })
+      fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+      expect(await screen.findByRole('heading', { name: 'Merged' })).toBeInTheDocument()
+    })
   })
 
   it('supports harmonized compromise with field-level overrides', async () => {

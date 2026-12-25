@@ -112,6 +112,11 @@ export interface AppConfig {
      * query budget.
      */
     ingestTimeoutMs?: number;
+    /**
+     * Request budget for a merge and its preview (`POST /api/graphs/:id/merge`),
+     * which read two whole graphs and the version they last shared.
+     */
+    mergeTimeoutMs?: number;
     maxQueryResults: number;
     cacheExpirationMs: number;
   };
@@ -222,6 +227,7 @@ export function loadConfig({ listens = false }: { listens?: boolean } = {}): App
         queryTimeoutMs: parseIntegerEnvVar('QUERY_TIMEOUT_MS', 2000),
         graphWriteWaitMs: parseIntegerEnvVar('GRAPH_WRITE_WAIT_MS', 5000),
         ingestTimeoutMs: parseIntegerEnvVar('INGEST_TIMEOUT_MS', 300000),
+        mergeTimeoutMs: parseIntegerEnvVar('MERGE_TIMEOUT_MS', 60000),
         maxQueryResults: parseIntegerEnvVar('MAX_QUERY_RESULTS', 10000, 'default'),
         cacheExpirationMs: parseIntegerEnvVar('CACHE_EXPIRATION_MS', 300000), // 5 minutes
       },
@@ -366,6 +372,7 @@ function warnOnce(warning: string): void {
 const RANGES: Record<string, { min: number; max?: number }> = {
   QUERY_TIMEOUT_MS: { min: 100 },
   GRAPH_WRITE_WAIT_MS: { min: 100 },
+  MERGE_TIMEOUT_MS: { min: 100 },
   MAX_QUERY_RESULTS: { min: 1 },
   CACHE_EXPIRATION_MS: { min: 1000 },
   LOCAL_CACHE_SIZE: { min: 1, max: 100000 },
@@ -528,6 +535,11 @@ function validateConfig(config: AppConfig, listens: boolean): void {
   // Validate performance settings
   if (!inRange('QUERY_TIMEOUT_MS', config.performance.queryTimeoutMs)) {
     throw new ConfigurationError('Query timeout must be at least 100ms', 'QUERY_TIMEOUT_MS');
+  }
+
+  const mergeMs = config.performance.mergeTimeoutMs;
+  if (mergeMs !== undefined && !inRange('MERGE_TIMEOUT_MS', mergeMs)) {
+    throw new ConfigurationError('Merge timeout must be at least 100ms', 'MERGE_TIMEOUT_MS');
   }
 
   const waitMs = config.performance.graphWriteWaitMs;

@@ -65,7 +65,7 @@ const GRAPH_HEADER_PARAMETER = {
 const ERROR_RESPONSES: Record<string, string> = {
   400: 'The request was malformed or failed validation.',
   404: 'The graph, entity or job does not exist.',
-  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
+  408: 'The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 seconds by default; longer for ingestion, and for a merge `MERGE_TIMEOUT_MS`, 60 seconds). Nothing was saved, so a write is safe to retry. A write that had already begun to commit is not cut off: it finishes and answers with its own result.',
   409: 'The operation conflicts with the current state.',
   500: 'The server failed to complete the request.',
 };
@@ -524,6 +524,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'that is not in conflict takes or declines that change.',
       },
       dryRun: { type: 'boolean', description: 'Report what the merge would do, and write nothing.' },
+      afterWrites: {
+        type: 'boolean',
+        description:
+          'With `dryRun`: answer only once the changes to the target that are under way are done (503 `GRAPH_BUSY` while ' +
+          'they are not). For a merge whose answer was lost: `upToDate` then says whether it was made.',
+      },
       expectedTargetVersion: {
         type: 'integer',
         nullable: true,
@@ -1080,13 +1086,24 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       status: { type: 'string' },
       progress: { type: 'number' },
       progressMessage: { type: 'string' },
+      records: {
+        type: 'object',
+        description: 'While its records are being written: how many of them are.',
+        properties: { done: { type: 'integer' }, total: { type: 'integer' } },
+      },
       cancellable: {
         type: 'boolean',
         description:
           'Whether a cancel would still stop it: false once it is saving its result, once a cancel was asked for, and once it has ended.',
       },
       cancelling: { type: 'boolean', description: 'A cancel was asked for, and it has not stopped yet.' },
-      result: { type: 'object' },
+      result: {
+        type: 'object',
+        properties: {
+          warnings: { type: 'array', items: { type: 'object' } },
+          warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+        },
+      },
       error: { type: 'string' },
     },
   },
@@ -1310,6 +1327,7 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
       valid: { type: 'boolean' },
       errors: { type: 'array', items: { type: 'object' } },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
     },
     required: ['valid'],
   },
@@ -1963,6 +1981,20 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         items: { type: 'object' },
       },
       warnings: { type: 'array', items: { type: 'object' } },
+      warningGroups: { $ref: '#/components/schemas/ImportWarningGroups' },
+    },
+  },
+  ImportWarningGroups: {
+    type: 'array',
+    description: 'The same warnings by their code: how many of each there are, and the first five of them.',
+    items: {
+      type: 'object',
+      properties: {
+        code: { type: 'string' },
+        count: { type: 'integer' },
+        first: { type: 'array', items: { type: 'object' } },
+      },
+      required: ['code', 'count', 'first'],
     },
   },
   ImportCounts: {

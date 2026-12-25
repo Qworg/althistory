@@ -6,6 +6,8 @@ import { ExportService } from './ExportService';
 import { AsyncJob, IAsyncJob } from '../models/AsyncJob';
 import { Graph, IGraph } from '../models/Graph';
 import { ValidationError } from '../utils/errors';
+import { checkpoint, RequestBudget, runWithBudget } from '../utils/requestBudget';
+import { TaskSlots } from '../utils/taskSlots';
 
 // Mock repositories and services
 vi.mock('../repositories/JobRepository');
@@ -645,6 +647,46 @@ describe('JobService', () => {
   });
 
   describe('processNextJobs', () => {
+    it.each(['its client left', 'its time ran out'])(
+      'finishes an export whose request ended before it: %s',
+      async (how) => {
+        const job = createMockJob();
+        mockGraphRepository.findById.mockResolvedValue(createMockGraph());
+        mockJobRepository.create.mockResolvedValue(job);
+        mockJobRepository.update.mockResolvedValue(job);
+        mockExportService.estimateExportSize.mockResolvedValue(1024);
+        await jobService.initialize();
+        jobService.start();
+        // Begun by the request itself, not by the poll.
+        mockJobRepository.getNextPending.mockResolvedValueOnce(job).mockResolvedValue(null);
+        const slots = new TaskSlots(1);
+        let release!: () => void;
+        const reading = slots.run(() => new Promise<void>((resolve) => (release = resolve)));
+        // An export waits for its place among the whole reads, as a request's own read does.
+        mockExportService.exportToFile.mockImplementation(() =>
+          slots.run(async () => {
+            checkpoint();
+            return '/path/to/export.json';
+          })
+        );
+        const ended = new Promise<string>((resolve) => {
+          jobService.once('jobCompleted', () => resolve('completed'));
+          jobService.once('jobFailed', () => resolve('failed'));
+        });
+
+        const budget = new RequestBudget(60_000, () => undefined);
+        await runWithBudget(budget, () => jobService.createExportJob({ graphId: 'graph_123', scope: 'full' }));
+        await vi.waitFor(() => expect(mockExportService.exportToFile).toHaveBeenCalled());
+        if (how === 'its client left') budget.abandon();
+        else budget.expireNow();
+        release();
+        await reading;
+
+        expect(await ended).toBe('completed');
+        jobService.stop();
+      }
+    );
+
     it('should process pending jobs when started', async () => {
       const mockJob = createMockJob({ status: 'pending' });
       mockJobRepository.getNextPending.mockResolvedValueOnce(mockJob).mockResolvedValue(null);
@@ -1166,10 +1208,7 @@ describe('JobService', () => {
       }
 
       expect(unhandled).toEqual([]);
-      // Cancelling a `processing` job has always ended it as `failed` (the
-      // terminal write cannot move a cancelled job to completed); what matters
-      // here is that no progress write escaped as an unhandled rejection.
-      expect(['cancelled', 'failed']).toContain(mockJob.status);
+      expect(mockJob.status).toBe('cancelled');
     });
   });
 
@@ -1797,6 +1836,27 @@ describe('JobService', () => {
   });
 
   describe('configuration', () => {
+    it('begins a new export at once, not at the next poll (#171)', async () => {
+      vi.useFakeTimers();
+      const job = createMockJob({ id: 'job_now', status: 'pending' });
+      mockGraphRepository.findById.mockResolvedValue({ id: 'graph_1', status: 'active' });
+      mockJobRepository.create.mockResolvedValue(job);
+      mockJobRepository.update.mockResolvedValue(job);
+      mockJobRepository.getNextPending.mockResolvedValue(null);
+      mockExportService.exportToFile.mockResolvedValue('/path/to/export.json');
+      jobService = new JobService({ dataDir: './test-data', pollIntervalMs: 60000 });
+      await jobService.initialize();
+      jobService.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      mockJobRepository.getNextPending.mockResolvedValueOnce(job).mockResolvedValue(null);
+      await jobService.createExportJob({ graphId: 'graph_1', scope: 'full' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(job.status).toBe('completed');
+      jobService.stop();
+      vi.useRealTimers();
+    });
+
     it('should use default configuration values', () => {
       const service = new JobService({ dataDir: './test' });
       // Service created with defaults
