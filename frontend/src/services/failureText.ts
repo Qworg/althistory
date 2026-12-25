@@ -65,6 +65,8 @@ export function describeLoadFailure(error: unknown): string {
   const kind = failureKind(error)
   if (kind === 'refused') return 'Too many requests were sent in a short time. Wait a moment, then try again.'
   if (kind === 'unanswered') return 'The server didn’t answer.'
+  // "Request timeout": the server gave up, as it does with any read that takes too long.
+  if (statusOf(error) === 408) return 'It took longer than the server allows, so the server stopped. Try again in a moment, when it may have less to do.'
   const message = error instanceof Error ? error.message.trim() : ''
   return serverErrorText(statusOf(error)!, message)
 }

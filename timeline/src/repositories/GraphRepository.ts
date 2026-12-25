@@ -52,6 +52,12 @@ export interface GraphListOptions {
   offset?: number;
 }
 
+/** For a branch that is made in steps: it is `copying` (not listed, not opened) until `finishCopy` shows it. */
+export interface BranchFill {
+  /** Called as each record is copied. Throwing stops the copy; the caller then discards the graph. */
+  onProgress(done: number, total: number): void;
+}
+
 /** A graph whose removal for good was begun and not finished. */
 export interface UnfinishedRemoval {
   id: string;
@@ -871,9 +877,18 @@ export class GraphRepository {
   /**
    * Branch a graph, from its newest version or from `version`. That version is
    * the branch's branch point, and its content the branch's first version, so
-   * a later merge starts from it (`services/mergeHistory.ts`).
+   * a later merge starts from it (`services/mergeHistory.ts`). The branch gets
+   * a new id unless one is given. With `fill` it is made hidden, for a caller
+   * that fills it, and may give up, before anyone sees it.
    */
-  async branch(sourceGraphId: string, name: string, description?: string, version?: number): Promise<Graph> {
+  async branch(
+    sourceGraphId: string,
+    name: string,
+    description?: string,
+    version?: number,
+    id?: string,
+    fill?: BranchFill
+  ): Promise<Graph> {
     await this.requireIndex();
     const source = await this.findById(sourceGraphId);
     if (!source) {
@@ -896,7 +911,15 @@ export class GraphRepository {
 
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
-    const branchGraph = source.branch(name, description, forkVersion ? forkVersion.version : null);
+    const branched = source.branch(name, description, forkVersion ? forkVersion.version : null, id);
+    const branchGraph = fill ? branched.update({ status: 'copying' }) : branched;
+    // Recorded before anything is copied, so that a stopped server's next start finds it and removes it.
+    if (fill) {
+      await this.saveGraphMetadata(branchGraph);
+      await this.mutateIndex((index) => {
+        index.graphs.push(branchGraph.id);
+      });
+    }
 
     // Copy the state at the recorded fork point, read before anything is
     // written. Strictly: a record left out because it cannot be read would be
@@ -929,16 +952,31 @@ export class GraphRepository {
 
     // Commit the initial state
     if (changes.added.length > 0) {
-      await this.versionRepository.commit(branchGraph.id, changes, 'branch', `Branched from ${source.name}`);
+      const from = `Branched from ${source.name}`;
+      if (fill) {
+        const control = { onProgress: fill.onProgress };
+        await this.versionRepository.commit(
+          branchGraph.id,
+          changes,
+          'branch',
+          from,
+          undefined,
+          undefined,
+          undefined,
+          control
+        );
+      } else await this.versionRepository.commit(branchGraph.id, changes, 'branch', from);
     }
 
-    // Save graph metadata
-    await this.saveGraphMetadata(branchGraph);
+    if (!fill) {
+      // Save graph metadata
+      await this.saveGraphMetadata(branchGraph);
 
-    // Add to index
-    await this.mutateIndex((index) => {
-      index.graphs.push(branchGraph.id);
-    });
+      // Add to index
+      await this.mutateIndex((index) => {
+        index.graphs.push(branchGraph.id);
+      });
+    }
 
     // Update metadata
     await this.refreshMetadata(branchGraph.id);

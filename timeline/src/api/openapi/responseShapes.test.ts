@@ -153,6 +153,7 @@ describe('what a route answers', () => {
     ['POST', '/api/temporal/validate-event', undefined, { eventId: 'a', arcIds: ['arc'] }],
     ['POST', '/api/temporal/validate-arc-nesting', undefined, { parentArcId: 'arc', childArcId: 'arc' }],
     ['POST', '/api/causal/validate', undefined, { ...link, relationship: { type: 'direct' } }],
+    ['GET', '/api/validate/graph'],
     ['POST', '/api/validate/graph', undefined, { events: [outside], arcs: [], relationships: [{}] }],
     ['POST', '/api/validate/incremental', undefined, { additions: { events: [outside], relationships: [{}] } }],
     ['POST', '/api/suggest/completeness', undefined, { graphId: '{id}' }],

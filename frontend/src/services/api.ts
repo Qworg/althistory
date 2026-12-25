@@ -114,6 +114,8 @@ import {
   RestoredArc,
   RestoredEvent
 } from '@/types'
+import type { GenerationJob, GenerationRequest } from '@/types/generation'
+import type { HistoryCheck } from '@/types/historyCheck'
 
 // Shape of the error bodies the API returns alongside a non-2xx status.
 // `data` is `any` on an AxiosResponse, so it is narrowed to this shape here.
@@ -469,6 +471,8 @@ function sentKey(config: { headers?: unknown } | undefined): string | null {
 // Custom error class for API errors
 /** Client-side budget for a synchronous extraction; see `ingest` below. */
 const INGEST_REQUEST_TIMEOUT_MS = 310_000
+/** Client-side budget for the check of a whole graph; see `checks` below. */
+const CHECK_REQUEST_TIMEOUT_MS = 60_000
 
 export class APIError extends Error {
   constructor(
@@ -501,7 +505,8 @@ function handleAPIError(error: AxiosError): never {
       payload?.error?.message || payload?.message || error.message
     // A refused request says what was refused and when to retry, not the
     // server's bare "Rate limit exceeded: 60/minute".
-    if (status === 429) message = rateLimitedMessage(error.config ?? {})
+    // (A generation refused at its own limit says which limit, and is shown so.)
+    if (status === 429 && payload?.error?.code !== 'GENERATION_LIMITED') message = rateLimitedMessage(error.config ?? {})
     // "Internal server error" says neither what happened nor what to do.
     if (status >= 500) message = serverErrorText(status, message)
     const code = payload?.error?.code || payload?.code
@@ -1313,6 +1318,70 @@ class APIClient {
         health: async (): Promise<{ languageModel?: { configured: boolean } }> => {
             const response = await this.client.get('/health')
             return response.data
+        },
+    }
+
+    /** The server's check of a stored graph, for "Check this history" (#186). */
+    checks = {
+        ofGraph: async (graphId: string, signal?: AbortSignal): Promise<HistoryCheck> => {
+            try {
+                const response: AxiosResponse<HistoryCheck> = await this.client.get('/validate/graph', {
+                    ...scopedTo({ graphId }),
+                    signal,
+                    // It reads the whole graph: longer than a page of it takes.
+                    timeout: CHECK_REQUEST_TIMEOUT_MS,
+                })
+                return response.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+    }
+
+    /** Generation jobs: each start answers with the job, already running (#186). */
+    generation = {
+        /** A refusal is thrown for the form to show, not told as a notice too. */
+        start: async (request: GenerationRequest): Promise<GenerationJob> => {
+            try {
+                const response: AxiosResponse<GenerationJob> = await this.client.post(
+                    `/generate/${request.kind}`,
+                    request.body,
+                    { ...(request.kind === 'timeline' ? {} : scopedTo({ graphId: request.graphId })), toldByCaller: true } as object
+                )
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** This key's jobs, newest first, without their results. */
+        list: async (): Promise<GenerationJob[]> => {
+            try {
+                const response: AxiosResponse<{ jobs: GenerationJob[] }> = await this.client.get('/generate/jobs')
+                return response.data.jobs
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        get: async (id: string): Promise<GenerationJob> => {
+            try {
+                const response: AxiosResponse<GenerationJob> = await this.client.get(`/generate/jobs/${encodeURIComponent(id)}`)
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Stops before its next write; a job that had ended is answered as it is. */
+        cancel: async (id: string): Promise<GenerationJob> => {
+            try {
+                const response: AxiosResponse<GenerationJob> = await this.client.post(`/generate/jobs/${encodeURIComponent(id)}/cancel`)
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
         },
     }
 
