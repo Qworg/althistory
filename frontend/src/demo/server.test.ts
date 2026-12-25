@@ -28,6 +28,16 @@ async function load() {
 }
 
 describe('demo server', () => {
+  it.each([
+    ['post', '/generate/timeline', 'Generating history'],
+    ['get', '/validate/graph', 'Checking a history'],
+  ])('says that %s %s needs the server', async (method, url, what) => {
+    const { respond } = await load()
+    await expect(respond(request(method, url, method === 'post' ? {} : undefined))).rejects.toMatchObject({
+      response: { status: 405, data: { error: { code: 'DEMO_UNSUPPORTED', message: expect.stringContaining(`${what} needs the althistory server`) } } },
+    })
+  })
+
   beforeEach(() => sessionStorage.clear())
 
   it('serves the seeded history', async () => {

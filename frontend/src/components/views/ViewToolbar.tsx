@@ -126,9 +126,6 @@ const GRAPH_MENU_ACTION_IDS = new Set([
  */
 const GRAPH_MENU_ORDER = ['copy-graph', 'graph-calendar', 'simulate-forward', 'generate-history', 'check-history', 'version-history', 'export-data', 'copy-progress']
 
-/** Left out of the in-browser demo: the server does the work, and there is none. */
-const NEEDS_SERVER_ACTION_IDS = new Set(['generate-history', 'check-history'])
-
 /** Graph-level actions shown beside the Graph menu on desktop. */
 const GRAPH_TOOL_ACTION_IDS = new Set(['branch-divergence'])
 
@@ -593,7 +590,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
   )
 
   const viewSpecificActions = requireGraph(getViewSpecificActions()).filter(action => !action.hidden)
-  const commonActions = requireGraph(getCommonActions()).filter(action => !DEMO_MODE || !NEEDS_SERVER_ACTION_IDS.has(action.id))
+  const commonActions = requireGraph(getCommonActions())
   const graphMenuActions = commonActions
     .filter(action => GRAPH_MENU_ACTION_IDS.has(action.id))
     .sort((a, b) => GRAPH_MENU_ORDER.indexOf(a.id) - GRAPH_MENU_ORDER.indexOf(b.id))

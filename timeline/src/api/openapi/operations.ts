@@ -99,6 +99,18 @@ const LIMIT_OFFSET = [
   { name: 'offset', type: 'integer', description: 'How many entries to skip.' },
 ];
 
+/** The temporal routes' page: the server's `MAX_QUERY_RESULTS` bounds it too. */
+const temporalPage = (fallback: number, most: number) => [
+  {
+    name: 'limit',
+    type: 'integer',
+    description:
+      `How many to return, from 1 to ${most} (${fallback} by default), and never more than the server's ` +
+      '`MAX_QUERY_RESULTS`: `pagination.limit` says what was used.',
+  },
+  { name: 'offset', type: 'integer', description: 'How many to skip.' },
+];
+
 /** How every route that takes a time range reads a bound (`requestBound`). */
 const BOUND =
   'ISO 8601: a day, a month or a year alone is the whole of it (its first moment as the start, its last as the end). ' +
@@ -823,7 +835,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       ...TIME_RANGE,
       { name: 'includeArcs', type: 'boolean', description: 'Include the arcs.' },
       { name: 'includeEvents', type: 'boolean', description: 'Include the events.' },
-      ...LIMIT_OFFSET,
+      ...temporalPage(100, 1000),
     ],
   },
   'GET /api/temporal/overlaps': {
@@ -835,7 +847,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     query: [
       ...TIME_RANGE,
       { name: 'level', type: 'integer', description: 'Only the arcs at this level.' },
-      ...LIMIT_OFFSET,
+      ...temporalPage(50, 1000),
     ],
   },
   'GET /api/temporal/gaps': {
@@ -854,8 +866,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
         type: 'integer',
         description: 'Only the gaps at least this many milliseconds long (3600000, an hour, by default).',
       },
-      { name: 'limit', type: 'integer', description: 'How many to return, from 1 to 100 (20 by default).' },
-      { name: 'offset', type: 'integer', description: 'How many to skip.' },
+      ...temporalPage(20, 100),
     ],
   },
   'GET /api/temporal/density': {

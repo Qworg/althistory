@@ -26,7 +26,7 @@
  */
 import { AxiosError, AxiosHeaders, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import recordingText from './recording.json?raw'
-import { DEMO_STATE_KEY, REPO_URL } from './flag'
+import { DEMO_STATE_KEY, DEMO_UNSUPPORTED, REPO_URL } from './flag'
 import { compareInstants, toInstant } from '@althistory/calendar'
 import { formatHistoricalDate } from '@/utils/historicalTime'
 
@@ -203,6 +203,8 @@ function describe(method: string, path: string): string {
   if (path.includes('simulat')) return 'Simulating forward'
   if (path.startsWith('/causal/suggestions')) return 'Suggesting links'
   if (path.startsWith('/inference')) return 'Running the analysis again'
+  if (path.startsWith('/generate')) return 'Generating history'
+  if (path.startsWith('/validate')) return 'Checking a history'
   if (path.startsWith('/keys')) return 'Managing API keys'
   if (path.startsWith('/graphs') && method === 'DELETE') return 'Deleting a graph'
   if (path.startsWith('/graphs') && method !== 'GET') return 'Creating or changing graphs'
@@ -217,7 +219,7 @@ function unsupported(method: string, path: string): Reply {
   // server"), while a 5xx reads as "failed on the server, try again", which
   // would send the visitor round in circles. 401/403/404/429 each mean
   // something specific to the app, so they are out too.
-  return { status: 405, body: { success: false, message, error: { code: 'DEMO_UNSUPPORTED', message } } }
+  return { status: 405, body: { success: false, message, error: { code: DEMO_UNSUPPORTED, message } } }
 }
 
 /* ------------------------------------------------------------- recording --- */

@@ -326,8 +326,9 @@ export interface ErrorState {
    * should know about. `request` is a request the server refused as it stands
    * (a 4xx other than a malformed one: forbidden, not found, a conflict).
    * `server` is a request the server answered with an error of its own (5xx).
+   * `demo` is something the in-browser demo cannot do (`src/demo`).
    */
-  type: 'network' | 'server' | 'validation' | 'request' | 'visualization' | 'general' | 'info'
+  type: 'network' | 'server' | 'validation' | 'request' | 'demo' | 'visualization' | 'general' | 'info'
   timestamp: Date
   /**
    * Set on a rate-limit notice: what was refused (its identity: a repeat

@@ -49,6 +49,36 @@ describe('Logger', () => {
     vi.restoreAllMocks();
   });
 
+  describe('LOG_LEVEL', () => {
+    const before = process.env.LOG_LEVEL;
+    afterEach(() => {
+      if (before === undefined) delete process.env.LOG_LEVEL;
+      else process.env.LOG_LEVEL = before;
+    });
+
+    it('is read when an entry is logged, not when the logger was made', () => {
+      // Modules make their loggers as they load, before `.env.local` is read.
+      delete process.env.LOG_LEVEL;
+      const logger = new Logger().child({ component: 'early' });
+      process.env.LOG_LEVEL = 'error';
+      logger.info('hidden');
+      logger.warn('hidden');
+      logger.error('shown');
+      expect(consoleLogSpy).not.toHaveBeenCalled();
+      expect(consoleWarnSpy).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).toHaveBeenCalled();
+    });
+
+    it.each(['', 'verbose', 'INFO'])('takes %j as info', (value) => {
+      process.env.LOG_LEVEL = value;
+      const logger = new Logger();
+      logger.debug('hidden');
+      expect(consoleLogSpy).not.toHaveBeenCalled();
+      logger.info('shown');
+      expect(consoleLogSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('basic logging', () => {
     it('should log debug messages', () => {
       const logger = new Logger({ minLevel: 'debug', jsonFormat: false });
