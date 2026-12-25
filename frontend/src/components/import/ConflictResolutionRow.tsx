@@ -8,12 +8,14 @@
 import { useContext, useId } from 'react'
 import { quoted } from '@/components/branch/branchUi'
 import { ImportConflict, ConflictResolution } from '@/types'
-import { differingFields, ImportRecordNames, withNames } from './importProblems'
+import { differingFields, ImportRecordNames, withNames } from './problemWords'
 
 export interface ConflictResolutionRowProps {
   conflict: ImportConflict
   resolution: ConflictResolution | undefined
   onResolve: (resolution: ConflictResolution) => void
+  /** While what was chosen is being worked out. */
+  disabled?: boolean
 }
 
 const KINDS: Record<ImportConflict['entityType'], string> = {
@@ -33,6 +35,7 @@ export function ConflictResolutionRow({
   conflict,
   resolution,
   onResolve,
+  disabled = false,
 }: ConflictResolutionRowProps) {
   const names = useContext(ImportRecordNames)
   const nameId = useId()
@@ -79,9 +82,10 @@ export function ConflictResolutionRow({
             key={value}
             type="button"
             onClick={() => onResolve(value)}
+            disabled={disabled}
             aria-pressed={resolution === value}
             title={hint}
-            className={`px-3 py-1 text-sm rounded-md transition-colors ${
+            className={`px-3 py-1 text-sm rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
               resolution === value ? 'bg-baseline text-on-accent' : 'bg-subtle text-ink-secondary hover:bg-line'
             }`}
           >

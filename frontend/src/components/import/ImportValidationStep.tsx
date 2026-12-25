@@ -8,10 +8,10 @@
 import { useImportAsNewAccess } from '@/hooks/useKeyAccess'
 import { ImportValidationResult, GraphCalendar, ImportMode } from '@/types'
 import { formatHistoricalDate } from '@/utils/historicalTime'
-import { counted } from './importCounts'
+import { countNoun } from '@/components/branch/branchUi'
 import { ImportErrors } from './ImportProblems'
 import { ImportWarnings } from './ImportWarnings'
-import { NO_NAMES, problemKinds } from './importProblems'
+import { NO_NAMES, problemKinds } from './problemWords'
 
 export interface ImportValidationStepProps {
   validation: ImportValidationResult
@@ -58,8 +58,8 @@ export function ImportValidationStep({
   const problems = problemKinds(errors, NO_NAMES).length
   const notes = problemKinds(warnings, NO_NAMES).length
   const found = [
-    ...(problems > 0 ? [counted(problems, 'problem')] : []),
-    ...(notes > 0 ? [counted(notes, 'warning')] : []),
+    ...(problems > 0 ? [countNoun(problems, 'problem')] : []),
+    ...(notes > 0 ? [countNoun(notes, 'warning')] : []),
   ].join(' and ')
 
   return (
@@ -153,19 +153,19 @@ export function ImportValidationStep({
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
           <div>
             <dt className="text-sm text-ink-muted">Events</dt>
-            <dd className="text-2xl font-semibold text-ink">{summary.eventCount}</dd>
+            <dd className="text-2xl font-semibold text-ink">{summary.eventCount.toLocaleString('en-US')}</dd>
           </div>
           <div>
             <dt className="text-sm text-ink-muted">Arcs</dt>
-            <dd className="text-2xl font-semibold text-ink">{summary.arcCount}</dd>
+            <dd className="text-2xl font-semibold text-ink">{summary.arcCount.toLocaleString('en-US')}</dd>
           </div>
           <div>
             <dt className="text-sm text-ink-muted">Links</dt>
-            <dd className="text-2xl font-semibold text-ink">{summary.relationshipCount}</dd>
+            <dd className="text-2xl font-semibold text-ink">{summary.relationshipCount.toLocaleString('en-US')}</dd>
           </div>
           <div>
             <dt className="text-sm text-ink-muted">Pressures</dt>
-            <dd className="text-2xl font-semibold text-ink">{summary.pressureCount}</dd>
+            <dd className="text-2xl font-semibold text-ink">{summary.pressureCount.toLocaleString('en-US')}</dd>
           </div>
         </dl>
         
@@ -181,10 +181,10 @@ export function ImportValidationStep({
         
         {summary.actors.length > 0 && (
           <div className="mt-2">
-            <dt className="text-sm text-ink-muted">Actors ({summary.actors.length})</dt>
+            <dt className="text-sm text-ink-muted">Actors ({summary.actors.length.toLocaleString('en-US')})</dt>
             <dd className="text-sm text-ink truncate">
               {summary.actors.slice(0, 5).join(', ')}
-              {summary.actors.length > 5 && ` and ${summary.actors.length - 5} more`}
+              {summary.actors.length > 5 && ` and ${(summary.actors.length - 5).toLocaleString('en-US')} more`}
             </dd>
           </div>
         )}

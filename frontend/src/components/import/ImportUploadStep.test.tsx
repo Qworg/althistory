@@ -213,6 +213,20 @@ describe('ImportUploadStep', () => {
       expect(mockOnError).toHaveBeenCalledWith('This export is format version 2.0; this version of althistory reads versions 1.0 and 1.1.')
     })
 
+    it.each([
+      ['a package.json', { name: 'some-app', version: '1.4.0', dependencies: {} }, '"metadata" and no "data" section'],
+      ['one whose version is one of ours', { version: '1.0', items: [] }, '"metadata" and no "data" section'],
+      ['one with data of its own', { version: '3.1.0', data: [] }, '"metadata" section'],
+    ])('takes %s for no export, not for one of another version (#185)', async (_what, content, lacks) => {
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(content) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      expect(mockOnError).toHaveBeenCalledWith(
+        `This isn’t an althistory export: it has no ${lacks}. Export a graph from althistory (Graph › Export) and import that file.`
+      )
+      expect(mockOnUpload).not.toHaveBeenCalled()
+    })
+
     it('should call onError when metadata is missing', async () => {
       renderComponent()
       

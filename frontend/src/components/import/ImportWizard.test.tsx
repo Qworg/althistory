@@ -666,6 +666,28 @@ describe('ImportWizard', () => {
       )
     })
 
+    it('drops what choices come to that were changed before the answer (#185)', async () => {
+      let answer!: (preview: ImportPreview) => void
+      vi.mocked(mockPreviewMutation.mutateAsync)
+        .mockResolvedValueOnce(conflictOnE)
+        .mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+        .mockResolvedValueOnce({ ...conflictOnE, toCreate: { events: 0, arcs: 0, relationships: 0, pressures: 0 }, toUpdate: { events: 7, arcs: 0, relationships: 0, pressures: 0 } })
+      await checkMerge()
+      await user.click(screen.getByRole('button', { name: 'Continue to Preview' }))
+      await user.click(await screen.findByRole('button', { name: 'Resolve Conflicts' }))
+      await user.click(await screen.findByRole('button', { name: 'Skip All' }))
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      await user.click(screen.getByRole('button', { name: 'Overwrite All' }))
+      await act(async () => answer({ ...conflictOnE, toUpdate: { events: 3, arcs: 0, relationships: 0, pressures: 0 } }))
+      // Still here: the answer was to the choices before.
+      expect(screen.getByText('Resolution Progress')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Continue to Import' }))
+      expect((await screen.findByText('To Update')).parentElement).toHaveTextContent('7 events')
+      expect(mockPreviewMutation.mutateAsync).toHaveBeenLastCalledWith(
+        expect.objectContaining({ manualResolutions: { 'conflict-event-E': 'overwrite' } })
+      )
+    })
+
     it('goes on to the import when what the choices come to cannot be worked out', async () => {
       vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValueOnce(conflictOnE).mockRejectedValueOnce(new Error('network down'))
       await checkMerge()

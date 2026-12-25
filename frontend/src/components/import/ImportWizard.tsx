@@ -29,7 +29,7 @@ import { quoted } from '@/components/branch/branchUi'
 import { newGraphName } from './newGraphName'
 import { jobRefusalErrorsOf, refusalErrorsOf } from './importRefusal'
 import { ProblemKinds } from './ImportProblems'
-import { ImportRecordNames, recordNames, type ImportProblem } from './importProblems'
+import { ImportRecordNames, recordNames, type ImportProblem } from './problemWords'
 import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { describeWriteFailure } from '@/services/failureText'
 import { reportApiError } from '@/services/rateLimitNotice'
@@ -303,6 +303,8 @@ export function ImportWizard({
   // one is the choice for every conflict of that entity, so the rows agree.
   const handleResolve = useCallback(
     (conflictId: string, resolution: ConflictResolution) => {
+      // An answer still on its way is to the choices before this one.
+      checkSeq.current += 1
       const conflicts = state.preview?.conflicts ?? []
       const chosen = conflicts.find((conflict) => conflict.id === conflictId)
       const sameEntity = chosen
@@ -323,6 +325,7 @@ export function ImportWizard({
   const handleResolveAll = useCallback(
     (resolution: ConflictResolution) => {
       if (!state.preview?.conflicts) return
+      checkSeq.current += 1
       const entityOf = (conflict: { entityType: string; entityId: string }) => `${conflict.entityType}:${conflict.entityId}`
       const open = new Set(openConflicts.map(entityOf))
       const resolutions: Record<string, ConflictResolution> = {}
@@ -334,7 +337,6 @@ export function ImportWizard({
     [state.preview, openConflicts]
   )
 
-  // Handle conflicts continue
   // Handle conflicts continue: what the choices come to is worked out for the
   // last step. The import checks them again itself, so without an answer it
   // goes on, and that step says it has no counts by showing none.

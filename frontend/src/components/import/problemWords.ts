@@ -8,8 +8,7 @@
 
 import { toInstant } from '@althistory/calendar'
 import { createContext } from 'react'
-import { quoted } from '@/components/branch/branchUi'
-import { counted } from './importCounts'
+import { countNoun, quoted } from '@/components/branch/branchUi'
 import type { AlthistoryExport, ImportConflict } from '@/types'
 import { formatHistoricalTimestamp } from '@/utils/historicalTime'
 
@@ -132,10 +131,29 @@ function placeOf(path: string): Place {
 /** Kinds said without their records: they are about the file. */
 const ABOUT_THE_FILE = new Set(['CHECKSUM_MISMATCH', 'MISSING_CHECKSUM', 'EMPTY_COLLECTION'])
 
-/** Where a problem leaves out the sentence for its code, its own message is shown. */
-function sentenceOf(code: string, { section, field }: Place, n: number, settleable: boolean): string | undefined {
+const settling = ', as the graph is now. Your choices under Conflicts may put that right.'
+
+/** What is wrong with where `n` arcs are, or with their dates; `text` is the server's message without the names in it. */
+function arcMisfit(text: string, n: number): string {
+  const count = countNoun(n, 'arc')
+  const [be, have] = n === 1 ? ['is', 'has'] : ['are', 'have']
+  if (/^Event/.test(text)) return `${count} ${have} dates that leave out an event the graph has in ${n === 1 ? 'it' : 'them'}`
+  if (/must lie within/.test(text)) return `${count} ${have} dates that do not fit the arc ${n === 1 ? 'it is' : 'they are'} in, or an arc inside ${n === 1 ? 'it' : 'them'}`
+  if (/circular|its own parent|descendants/i.test(text)) return `${count} ${be} inside ${n === 1 ? 'itself' : 'themselves'}, directly or through other arcs`
+  if (/not an arc in this graph/.test(text)) return `${count} ${be} inside an arc that the graph would not have`
+  if (/level/i.test(text)) return `${count} ${have} a level that does not match ${n === 1 ? 'its' : 'their'} place among the arcs`
+  return `${count} ${n === 1 ? 'does' : 'do'} not fit among the arcs`
+}
+
+/**
+ * The sentence for a problem of `n` records; problems with the same sentence
+ * are one kind. Where it leaves one out, the problem's own message is shown.
+ */
+function sentenceOf({ code, message }: ImportProblem, { section, index, field }: Place, n: number, settleable: boolean): string | undefined {
   if (!section && !ABOUT_THE_FILE.has(code) && code !== 'EXPORT_ADJUSTED') return undefined
-  const count = section ? counted(n, NOUNS[section]) : ''
+  const count = section ? countNoun(n, NOUNS[section]) : ''
+  // One code covers several faults; the names in a message could be any words.
+  const text = message.replace(/"[^"]*"/g, '""')
   const be = (one: string, many: string) => (n === 1 ? one : many)
   const have = be('has', 'have')
   switch (code) {
@@ -152,11 +170,13 @@ function sentenceOf(code: string, { section, field }: Place, n: number, settleab
     case 'MISSING_FIELD':
       return section && field ? `${count} ${have} no ${FIELDS[field] ?? field}.` : undefined
     case 'INVALID_VALUE':
-      if (!section || field.endsWith('sourceRef')) return undefined
+      if (!section) return undefined
+      if (field.endsWith('sourceRef')) return `${count} ${have} a source that is not text, and ${be('comes', 'come')} in without it.`
       if (/timestamp|_time$/.test(field)) return `${count} ${have} a date that cannot be read.`
       if (field === 'weight' || field === 'confidence') return `${count} ${have} a ${field} that is not from 0 to 1.`
       return `${count} ${have} a value that cannot be used.`
     case 'INVALID_TYPE':
+      if (section && index === undefined) return `The file’s ${NOUNS[section]}s are not a list, so they cannot be read.`
       return section ? `${count} ${be('is', 'are')} not written the way an export writes ${be('it', 'them')}.` : undefined
     case 'DUPLICATE_ID':
       return section ? `${count} ${be('has', 'have')} an id that another record has too.` : undefined
@@ -166,19 +186,28 @@ function sentenceOf(code: string, { section, field }: Place, n: number, settleab
         : section === 'arcs'
           ? `${count} ${have} dates that do not fit.`
           : undefined
-    case 'CAUSAL_PARADOX':
-      return section
-        ? settleable
-          ? `${count} ${have} a cause that is later than its effect, at the dates the graph has now. Your choices under Conflicts may put that right.`
-          : `${count} ${have} a cause that is later than its effect.`
-        : undefined
+    case 'CAUSAL_PARADOX': {
+      if (!section) return undefined
+      const cycle = /cycle/i.test(text)
+      const what =
+        section === 'events'
+          ? // The event may be the cause or the effect of a link the graph has.
+            `${count} ${be('is', 'are')} dated so that ${cycle ? 'causes at one moment go round in a circle' : 'a cause comes later than its effect'}`
+          : cycle
+            ? `${count} ${be('closes', 'close')} a circle of causes that all happen at one moment`
+            : `${count} ${have} a cause that is later than its effect`
+      if (!settleable) return `${what}.`
+      return cycle || section === 'events' ? `${what}${settling}` : `${what}, at the dates the graph has now. Your choices under Conflicts may put that right.`
+    }
     case 'ARC_HIERARCHY_VIOLATION': {
       if (section !== 'events' && section !== 'arcs') return undefined
       const what =
         section === 'events'
-          ? `${count} ${be('is', 'are')} dated outside the arc ${be('it is', 'they are')} in`
-          : `${count} ${be('does', 'do')} not fit the arc ${be('it is', 'they are')} in`
-      return settleable ? `${what}, as the graph has it now. Your choices under Conflicts may put that right.` : `${what}.`
+          ? /would not hold/.test(text)
+            ? `${count} ${be('is', 'are')} in an arc that the graph would not have`
+            : `${count} ${be('is', 'are')} dated outside the arc ${be('it is', 'they are')} in`
+          : arcMisfit(text, n)
+      return settleable ? `${what}${settling}` : `${what}.`
     }
     case 'CHECKSUM_MISMATCH':
       return 'The file was changed after it was exported, or it is damaged. Export the graph again.'
@@ -221,16 +250,8 @@ export function problemKinds(problems: readonly ImportProblem[], names: RecordNa
     // A standard export has none: nothing to tell anyone.
     if (problem.code === 'MISSING_PROVENANCE') continue
     const place = placeOf(problem.path)
-    const perField = place.section === undefined || problem.code === 'MISSING_FIELD' || problem.code === 'INVALID_VALUE'
-    const graph = problem.code === 'ORPHAN_REFERENCE' && place.field.endsWith('GraphId') ? 'graph' : ''
-    // The export's own notes all lie under one path; each is one record.
-    const key =
-      sentenceOf(problem.code, place, 1, settleable) === undefined
-        ? // No sentence covers it: only the same message is the same kind.
-          `${problem.code}|${problem.message}`
-        : problem.code === 'EXPORT_ADJUSTED'
-          ? problem.code
-          : `${problem.code}|${place.section ?? ''}|${perField ? place.field : graph}`
+    // Where no sentence covers it, only the same message about the same kind of record is the same kind.
+    const key = sentenceOf(problem, place, 1, settleable) ?? `${problem.code}|${place.section ?? ''}|${problem.message}`
     const kind = kinds.get(key)
     if (kind) kind.push({ problem, place })
     else kinds.set(key, [{ problem, place }])
@@ -240,13 +261,14 @@ export function problemKinds(problems: readonly ImportProblem[], names: RecordNa
     const { problem, place } = kind[0]!
     const recordOf = ({ index }: Place) => (index === undefined ? undefined : `${index}`)
     const n = new Set(kind.map(({ place: at }, i) => recordOf(at) ?? `#${i}`)).size
-    const said = sentenceOf(problem.code, place, n, settleable)
+    const said = sentenceOf(problem, place, n, settleable)
     if (!said) {
+      if (n > 1 && place.section) return { said: `${countNoun(n, NOUNS[place.section])}: ${withNames(problem.message, names)}`, records: [] }
       const name = place.section && place.index !== undefined ? names.at(place.section, place.index) : undefined
       const message = withNames(problem.message, names)
       return { said: name && !message.includes(name) ? `${name}: ${message}` : message, records: [] }
     }
-    const lines = ABOUT_THE_FILE.has(problem.code)
+    const lines = ABOUT_THE_FILE.has(problem.code) || (problem.code === 'INVALID_TYPE' && place.index === undefined)
       ? []
       : kind.map(({ problem: { code, message, path }, place: at }) => {
           const name = at.section && at.index !== undefined ? names.at(at.section, at.index) : undefined

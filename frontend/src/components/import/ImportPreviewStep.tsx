@@ -6,7 +6,7 @@
 
 import { ImportPreview, ImportMode } from '@/types'
 import { CountRows } from './CountRows'
-import { counted } from './importCounts'
+import { countNoun } from '@/components/branch/branchUi'
 import { ImportErrors } from './ImportProblems'
 import { ImportWarnings } from './ImportWarnings'
 
@@ -35,7 +35,7 @@ export function ImportPreviewStep({
       <div className="text-center">
         <h3 className="text-lg font-medium text-ink">Import Preview</h3>
         <p className="mt-1 text-sm text-ink-muted">
-          Review what changes will be made to your graph
+          {mode === 'create-new' ? 'What the new graph will have. Your other graphs stay as they are.' : 'Review what changes will be made to your graph'}
         </p>
       </div>
 
@@ -72,7 +72,7 @@ export function ImportPreviewStep({
                 Conflicts Detected
               </h3>
               <p className="mt-1 text-sm text-yellow-700">
-                {counted(openCount, 'record')} in the file {openCount === 1 ? 'differs from the graph’s and needs' : 'differ from the graph’s and need'} your
+                {countNoun(openCount, 'record')} in the file {openCount === 1 ? 'differs from the graph’s and needs' : 'differ from the graph’s and need'} your
                 choice before importing. The counts above keep the graph’s version; your choices can change them.
               </p>
             </div>

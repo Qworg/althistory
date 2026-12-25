@@ -1,5 +1,5 @@
 import { APIError } from '@/services/api'
-import type { ImportProblem } from './importProblems'
+import type { ImportProblem } from './problemWords'
 
 /**
  * The problems a refused import lists (`error.details.errors` of the server's

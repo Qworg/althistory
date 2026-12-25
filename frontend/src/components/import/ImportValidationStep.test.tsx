@@ -125,6 +125,11 @@ describe('ImportValidationStep', () => {
       expect(screen.getByText('2')).toBeInTheDocument()
     })
 
+    it('writes large numbers as the rest of the wizard does (#185)', () => {
+      renderComponent({ ...validValidation, summary: { ...validValidation.summary, eventCount: 6000 } })
+      expect(screen.getByText('6,000')).toBeInTheDocument()
+    })
+
     it('should show temporal range when available', () => {
       renderComponent(validValidation)
       

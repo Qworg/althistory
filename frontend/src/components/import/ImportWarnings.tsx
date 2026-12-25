@@ -1,6 +1,6 @@
 import { useContext } from 'react'
 import type { ImportWarning } from '@/types'
-import { ImportRecordNames, problemKinds } from './importProblems'
+import { ImportRecordNames, problemKinds } from './problemWords'
 import { ProblemKinds } from './ImportProblems'
 
 /**

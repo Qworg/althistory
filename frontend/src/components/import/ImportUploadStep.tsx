@@ -66,12 +66,22 @@ export function ImportUploadStep({
           return
         }
 
-        if (parsed.version === undefined) {
-          onError('This isn’t an althistory export: it has no "version" field. Export a graph from althistory (Graph › Export) and import that file.')
+        // What an export is made of first: another program's file can have a "version" too.
+        const readable = READABLE_EXPORT_VERSIONS.includes(parsed.version)
+        const lacks =
+          !parsed.metadata && !parsed.data
+            ? '"metadata" and no "data" section'
+            : parsed.version === undefined
+              ? '"version" field'
+              : !readable && !(parsed.metadata && parsed.data)
+                ? `"${parsed.data ? 'metadata' : 'data'}" section`
+                : null
+        if (lacks) {
+          onError(`This isn’t an althistory export: it has no ${lacks}. Export a graph from althistory (Graph › Export) and import that file.`)
           return
         }
 
-        if (!READABLE_EXPORT_VERSIONS.includes(parsed.version)) {
+        if (!readable) {
           onError(`This export is format version ${parsed.version}; this version of althistory reads versions ${READABLE_EXPORT_VERSIONS.join(' and ')}.`)
           return
         }

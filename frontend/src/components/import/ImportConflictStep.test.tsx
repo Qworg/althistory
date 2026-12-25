@@ -102,6 +102,21 @@ describe('ImportConflictStep', () => {
     })
   })
 
+  it('takes no other choice while what the last ones come to is worked out (#185)', () => {
+    render(
+      <ImportConflictStep
+        conflicts={[errorConflict, warningConflict]}
+        resolutions={{ 'conflict-1': 'skip' }}
+        onResolve={mockOnResolve}
+        onResolveAll={mockOnResolveAll}
+        onContinue={mockOnContinue}
+        onBack={mockOnBack}
+        isLoading
+      />
+    )
+    for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled()
+  })
+
   describe('Conflict Display', () => {
     it('should group errors separately from warnings', () => {
       renderComponent([errorConflict, warningConflict, anotherErrorConflict])

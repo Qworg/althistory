@@ -77,6 +77,11 @@ describe('ImportPreviewStep', () => {
       renderComponent(createPreviewMock())
       
       expect(screen.getByText('Import Preview')).toBeInTheDocument()
+      expect(screen.getByText('What the new graph will have. Your other graphs stay as they are.')).toBeInTheDocument()
+    })
+
+    it.each(['merge', 'replace'] as const)('speaks of changes to your graph only when there are some (%s)', (mode) => {
+      renderComponent(createPreviewMock(), mode)
       expect(screen.getByText('Review what changes will be made to your graph')).toBeInTheDocument()
     })
 

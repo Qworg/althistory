@@ -1,5 +1,5 @@
 import { useContext } from 'react'
-import { ImportRecordNames, problemKinds, type ImportProblem } from './importProblems'
+import { ImportRecordNames, problemKinds, type ImportProblem } from './problemWords'
 
 /** The most kinds, and records of one kind, listed; the rest are counted. */
 const MAX_NAMED = 20
