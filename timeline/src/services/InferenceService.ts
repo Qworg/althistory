@@ -2,20 +2,8 @@ import { compareInstants, msApart, toInstant } from '@althistory/calendar';
 import { Event, InferredPressure, PressureType } from '@/models';
 import { CausalSuggestion, CausalRelationshipType, DrivenByRelationship } from '@/models/relationships';
 import { isTemporalInversion } from '@/utils/causalOrder';
-import { formatHistoricalSpan } from '@/utils/historicalDate';
+import { pressuresIn, runInTurns } from './pressureDetection';
 import type { WorldCalendarSet } from '@althistory/calendar';
-
-/**
- * Represents a cluster of temporally related events
- */
-interface EventCluster {
-  events: Event[];
-  timeRange: { start: Date; end: Date };
-  actors: Set<string>;
-  targets: Set<string>;
-  density: number;
-  centroid: Date;
-}
 
 /**
  * Event shape required to build arc suggestions.
@@ -293,50 +281,36 @@ export class InferenceService {
     }
   }
 
-  private readonly MIN_CLUSTER_SIZE = 2; // Reduced from 3 to 2
-  private readonly MIN_DENSITY_THRESHOLD = 0.1; // Reduced from 0.3 to 0.1
   private readonly HIGH_CONFIDENCE_THRESHOLD = 0.8;
-  private readonly MEDIUM_CONFIDENCE_THRESHOLD = 0.3; // Reduced from 0.5 to 0.3
 
   // Completeness analysis thresholds (in days)
   private readonly TEMPORAL_GAP_THRESHOLD_DAYS = 90;
   private readonly ACTOR_GAP_THRESHOLD_DAYS = 180;
 
   /**
-   * Analyze event clusters to identify patterns and infer pressures
+   * The pressures a set of events suggests, the surest first (see
+   * `pressureDetection.ts`). For a few events; a whole graph is read with
+   * {@link detectPressures}.
    */
-  /** The world calendars the pressures' descriptions name their time in (set for one analysis). */
-  private describeIn: WorldCalendarSet | undefined;
-
   analyzeEventClusters(events: Event[], calendar?: WorldCalendarSet): InferredPressure[] {
-    this.describeIn = calendar;
-    try {
-      return this.inDay(calendar, () => this.analyzeClusters(events));
-    } finally {
-      this.describeIn = undefined;
+    const work = this.pressuresIn(events, calendar);
+    for (;;) {
+      const step = work.next();
+      if (step.done) return step.value;
     }
   }
 
-  private analyzeClusters(events: Event[]): InferredPressure[] {
-    if (events.length === 0) {
-      return [];
-    }
+  /** {@link analyzeEventClusters} over a whole graph, letting the process answer other requests as it goes. */
+  async detectPressures(events: Event[], calendar?: WorldCalendarSet): Promise<InferredPressure[]> {
+    return runInTurns(this.pressuresIn(events, calendar));
+  }
 
-    // Sort events by timestamp for temporal analysis
-    const sortedEvents = [...events].sort((a, b) => compareInstants(a.timestamp, b.timestamp));
-
-    // Perform temporal clustering
-    const clusters = this.performTemporalClustering(sortedEvents);
-
-    // Analyze each cluster for pressure patterns
-    const pressures: InferredPressure[] = [];
-
-    for (const cluster of clusters) {
-      const clusterPressures = this.analyzeClusterForPressures(cluster);
-      pressures.push(...clusterPressures);
-    }
-
-    return pressures;
+  private pressuresIn(events: Event[], calendar?: WorldCalendarSet): Generator<void, InferredPressure[]> {
+    return pressuresIn(
+      events,
+      (event, type) => this.getKeywordsForPressureType(type).some((keyword) => mentions(event, keyword)),
+      calendar
+    );
   }
 
   /**
@@ -790,231 +764,6 @@ export class InferenceService {
   }
 
   /**
-   * Perform temporal clustering of events using sliding window approach
-   */
-  private performTemporalClustering(sortedEvents: Event[]): EventCluster[] {
-    const clusters: EventCluster[] = [];
-    let currentCluster: Event[] = [];
-    let windowStart = sortedEvents[0].timestamp;
-
-    for (const event of sortedEvents) {
-      const timeDiff = msApart(windowStart, event.timestamp);
-
-      if (timeDiff <= this.temporalWindowMs) {
-        // Event fits in current window
-        currentCluster.push(event);
-      } else {
-        // Process current cluster if it meets minimum size
-        if (currentCluster.length >= this.MIN_CLUSTER_SIZE) {
-          const cluster = this.createEventCluster(currentCluster);
-          if (cluster.density >= this.MIN_DENSITY_THRESHOLD) {
-            clusters.push(cluster);
-          }
-        }
-
-        // Start new cluster
-        currentCluster = [event];
-        windowStart = event.timestamp;
-      }
-    }
-
-    // Process final cluster
-    if (currentCluster.length >= this.MIN_CLUSTER_SIZE) {
-      const cluster = this.createEventCluster(currentCluster);
-      if (cluster.density >= this.MIN_DENSITY_THRESHOLD) {
-        clusters.push(cluster);
-      }
-    }
-
-    return clusters;
-  }
-
-  /**
-   * Create an EventCluster from a group of events
-   */
-  private createEventCluster(events: Event[]): EventCluster {
-    // Exactly, on the axis: the earliest, the latest and the median moment.
-    const ordered = [...events].map((e) => e.timestamp).sort(compareInstants);
-    const start = ordered[0]!;
-    const end = ordered[ordered.length - 1]!;
-
-    const actors = new Set(events.map((e) => e.actor));
-    const targets = new Set(events.map((e) => e.target));
-
-    // Calculate density based on event frequency and actor/target overlap
-    const timeSpan = msApart(start, end);
-    const temporalDensity = timeSpan > 0 ? Math.min(1.0, events.length / (timeSpan / this.dayMs)) : 1; // events per day, capped at 1
-    const actorOverlap = this.calculateOverlapRatio(actors, targets);
-    const density = Math.min(1.0, Math.max(0.1, temporalDensity * 0.7 + actorOverlap * 0.3)); // Ensure minimum density of 0.1
-
-    // Calculate centroid (median timestamp)
-    const medianIndex = Math.floor(ordered.length / 2);
-    const centroid = ordered[medianIndex]!;
-
-    return {
-      events,
-      timeRange: { start, end },
-      actors,
-      targets,
-      density,
-      centroid,
-    };
-  }
-
-  /**
-   * Analyze a cluster to identify potential pressures
-   */
-  private analyzeClusterForPressures(cluster: EventCluster): InferredPressure[] {
-    const pressures: InferredPressure[] = [];
-
-    // Analyze for different pressure types
-    const economicPressure = this.detectEconomicPressure(cluster);
-    if (economicPressure) pressures.push(economicPressure);
-
-    const socialPressure = this.detectSocialPressure(cluster);
-    if (socialPressure) pressures.push(socialPressure);
-
-    const politicalPressure = this.detectPoliticalPressure(cluster);
-    if (politicalPressure) pressures.push(politicalPressure);
-
-    const environmentalPressure = this.detectEnvironmentalPressure(cluster);
-    if (environmentalPressure) pressures.push(environmentalPressure);
-
-    return pressures;
-  }
-
-  /**
-   * Detect economic pressure patterns in a cluster
-   */
-  private detectEconomicPressure(cluster: EventCluster): InferredPressure | null {
-    const economicEvents = this.filterRelevantEvidence(cluster.events, 'economic');
-
-    if (economicEvents.length < 2) return null;
-
-    const confidence = this.calculateConfidenceScore(economicEvents, cluster.events);
-    if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
-
-    const evidence = economicEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = economicEvents.map((e) => e.id);
-    const timeRange = {
-      start: cluster.timeRange.start.toISOString(),
-      end: cluster.timeRange.end.toISOString(),
-    };
-
-    return new InferredPressure({
-      description: `Economic pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
-      confidence_score: confidence,
-      pressure_type: 'economic',
-      evidence,
-      evidence_event_ids: evidenceEventIds,
-      time_range: timeRange,
-    });
-  }
-
-  /**
-   * Detect social pressure patterns in a cluster
-   */
-  private detectSocialPressure(cluster: EventCluster): InferredPressure | null {
-    const socialEvents = this.filterRelevantEvidence(cluster.events, 'social');
-
-    if (socialEvents.length < 2) return null;
-
-    const confidence = this.calculateConfidenceScore(socialEvents, cluster.events);
-    if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
-
-    const evidence = socialEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = socialEvents.map((e) => e.id);
-    const timeRange = {
-      start: cluster.timeRange.start.toISOString(),
-      end: cluster.timeRange.end.toISOString(),
-    };
-
-    return new InferredPressure({
-      description: `Social pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
-      confidence_score: confidence,
-      pressure_type: 'social',
-      evidence,
-      evidence_event_ids: evidenceEventIds,
-      time_range: timeRange,
-    });
-  }
-
-  /**
-   * Detect political pressure patterns in a cluster
-   */
-  private detectPoliticalPressure(cluster: EventCluster): InferredPressure | null {
-    const politicalEvents = this.filterRelevantEvidence(cluster.events, 'political');
-
-    if (politicalEvents.length < 2) return null;
-
-    const confidence = this.calculateConfidenceScore(politicalEvents, cluster.events);
-    if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
-
-    const evidence = politicalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = politicalEvents.map((e) => e.id);
-    const timeRange = {
-      start: cluster.timeRange.start.toISOString(),
-      end: cluster.timeRange.end.toISOString(),
-    };
-
-    return new InferredPressure({
-      description: `Political pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
-      confidence_score: confidence,
-      pressure_type: 'political',
-      evidence,
-      evidence_event_ids: evidenceEventIds,
-      time_range: timeRange,
-    });
-  }
-
-  /**
-   * Detect environmental pressure patterns in a cluster
-   */
-  private detectEnvironmentalPressure(cluster: EventCluster): InferredPressure | null {
-    const environmentalEvents = this.filterRelevantEvidence(cluster.events, 'environmental');
-
-    if (environmentalEvents.length < 2) return null;
-
-    const confidence = this.calculateConfidenceScore(environmentalEvents, cluster.events);
-    if (confidence < this.MEDIUM_CONFIDENCE_THRESHOLD) return null;
-
-    const evidence = environmentalEvents.map((e) => `Event: ${e.description} (${e.timestamp.toISOString()})`);
-    const evidenceEventIds = environmentalEvents.map((e) => e.id);
-    const timeRange = {
-      start: cluster.timeRange.start.toISOString(),
-      end: cluster.timeRange.end.toISOString(),
-    };
-
-    return new InferredPressure({
-      description: `Environmental pressure detected in cluster ${formatHistoricalSpan(cluster.timeRange.start, cluster.timeRange.end, this.describeIn)}`,
-      confidence_score: confidence,
-      pressure_type: 'environmental',
-      evidence,
-      evidence_event_ids: evidenceEventIds,
-      time_range: timeRange,
-    });
-  }
-
-  /**
-   * How strongly the words point one way, 0 to 0.9: the share of the cluster's
-   * events that use them and how many do. Not a probability that it is so.
-   */
-  private calculateConfidenceScore(relevantEvents: Event[], allEvents: Event[]): number {
-    const share = relevantEvents.length / allEvents.length;
-    const more = 0.05 * Math.min(4, relevantEvents.length - 1);
-    return Math.min(0.9, 0.3 + share * 0.4 + more);
-  }
-
-  /**
-   * Calculate overlap ratio between two sets
-   */
-  private calculateOverlapRatio(set1: Set<string>, set2: Set<string>): number {
-    const intersection = new Set([...set1].filter((x) => set2.has(x)));
-    const union = new Set([...set1, ...set2]);
-    return union.size > 0 ? intersection.size / union.size : 0;
-  }
-
-  /**
    * Evaluate potential causal relationship between two events
    */
   private evaluateCausalRelationship(causeEvent: Event, effectEvent: Event): CausalSuggestion | null {
@@ -1202,21 +951,6 @@ export class InferenceService {
     );
 
     return pressure.addEvidence(newEvidenceDescriptions, updatedConfidence);
-  }
-
-  /**
-   * Run periodic inference to update pressures
-   * This would typically be called by a background job
-   */
-  runPeriodicInference(): void {
-    // This is a placeholder for a background process that would:
-    // 1. Fetch recent events from the database
-    // 2. Analyze them for new patterns
-    // 3. Update existing pressure confidences
-    // 4. Create new pressure inferences
-
-    // In a real implementation, this would integrate with the repository layer
-    console.log('Periodic inference would run here - requires database integration');
   }
 
   /**

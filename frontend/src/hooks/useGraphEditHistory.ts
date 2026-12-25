@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useMemo } from 'react'
 import { QueryClientContext } from '@tanstack/react-query'
-import type { Arc, CausalRelationship, DeletedArc, Event } from '@/types'
+import type { Arc, CausalRelationship, DeletedArc, Event, InferredPressure } from '@/types'
 import type { OfflineWriteOutcome } from '@/offline/offlineSync'
 import { queuedWrite } from '@/offline/waiting'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
@@ -18,6 +18,8 @@ export interface GraphEdits {
   linkCreated: (link: CausalRelationship, name: string) => void
   linkEdited: (before: CausalRelationship, after: CausalRelationship, name: string) => void
   linkDeleted: (link: CausalRelationship, name: string) => void
+  pressureKept: (pressure: InferredPressure) => void
+  pressureRemoved: (pressure: InferredPressure) => void
   /** A change that waits in the offline queue: it cannot be undone until it is sent, and nor can what came before it. */
   queued: (what: string, outcome: OfflineWriteOutcome<unknown>) => void
 }
@@ -48,6 +50,8 @@ const NOT_KEPT: GraphEdits = {
   linkCreated: nothing,
   linkEdited: nothing,
   linkDeleted: nothing,
+  pressureKept: nothing,
+  pressureRemoved: nothing,
   queued: nothing,
 }
 
@@ -87,6 +91,8 @@ export function useGraphEditHistory(): GraphEditHistory {
       linkCreated: (link, name) => keep(edits.linkCreated(ctx, link, name)),
       linkEdited: (before, after, name) => keep(edits.linkEdited(ctx, before, after, name)),
       linkDeleted: (link, name) => keep(edits.linkDeleted(ctx, link, name)),
+      pressureKept: (pressure) => keep(edits.pressureKept(ctx, pressure)),
+      pressureRemoved: (pressure) => keep(edits.pressureRemoved(ctx, pressure)),
       queued: (what, outcome) => clear(untilSent(what, outcome), graphId),
     }
   }, [queryClient, record, clear, graphId])

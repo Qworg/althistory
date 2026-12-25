@@ -19,8 +19,8 @@ import { arcPlacementsOfCopy, isSureEnough, placedArcData } from './copyHierarch
  * live copy to follow.
  *
  * Done first, so a copy that cannot be versioned has written nothing to the live store, and the
- * caller can remove the empty graph. Pressures are not versioned: a copy gives them new ids and
- * the inference recomputes them.
+ * caller can remove the empty graph. The pressures the source keeps go along: all of them into a
+ * full copy; into another, those on an arc or an event it has (see `pressureWithin`).
  *
  * A source with no head but with live nodes (data that predates versions, adopted at startup) has
  * nothing to take a head from: the copy is versioned from the selected live nodes instead, so a
@@ -74,6 +74,11 @@ export async function versionCopyFromHead(
     }
   }
 
+  for (const [id, data] of Object.entries(head.pressures)) {
+    const pressure = selected === null ? data : pressureWithin(data, keep);
+    if (pressure) changes.added.push({ type: 'pressure', id, data: pressure });
+  }
+
   if (changes.added.length > 0) {
     await container.graphRepository.commitChanges(
       targetGraphId,
@@ -93,6 +98,24 @@ export async function versionCopyFromHead(
     versionedNodes: nodes,
     versioned: { events: added('event'), arcs: added('arc'), relationships: added('relationship') },
   };
+}
+
+/**
+ * A kept pressure as a part of its graph holds it, naming only the arcs and
+ * events there: null when it acts on arcs and none of them is there, or on
+ * none and none of its events is.
+ */
+export function pressureWithin(
+  data: Record<string, unknown>,
+  keep: (label: 'Event' | 'Arc', id: string) => boolean
+): Record<string, unknown> | null {
+  const named = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  const allArcs = named(data.affected_arc_ids);
+  const arcs = allArcs.filter((id) => keep('Arc', id));
+  const events = named(data.evidence_event_ids).filter((id) => keep('Event', id));
+  if (arcs.length === 0 && (allArcs.length > 0 || events.length === 0)) return null;
+  return { ...data, affected_arc_ids: arcs, evidence_event_ids: events };
 }
 
 function headParent(data: Record<string, unknown>): string | null {

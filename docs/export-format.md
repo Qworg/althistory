@@ -77,7 +77,7 @@ starts without any.
 | `events` | array | See below. |
 | `arcs` | array | See below. |
 | `causalRelationships` | array | The causal links. |
-| `inferredPressures` | array | The pressures **stored** in the graph (those an import brought in). The pressures `GET /api/inference/pressures` reports are computed from the events each time it is asked and are not stored, so they are not here: an export of a graph that has only computed pressures has `inferredPressures: []`. |
+| `inferredPressures` | array | The pressures **kept** in the graph (someone chose Keep, called `POST /api/inference/pressures`, or an import brought them in). The ones `GET /api/inference/pressures` only suggests are found in the events each time it is asked and are stored nowhere, so they are not here: a graph that keeps none has `inferredPressures: []`. |
 | `crossGraphRefs` | array? | References into another graph. Omitted when empty. |
 
 ### `data.events[]`
@@ -190,7 +190,7 @@ its links are judged at the document's dates alone.
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `id` | string | yes | Stable identifier. |
-| `description` | string | yes | The pressure as a sentence. |
+| `description` | string | yes | The pressure as a sentence, as the app shows it. The sentence the detection writes names the time its events span, so it is written for the events the pressure still rests on in this document, not as it was stored; any other wording is as it was given. |
 | `confidence_score` | number | yes | `0..1`. |
 | `pressure_type` | `"economic"` \| `"social"` \| `"environmental"` \| `"political"` | yes | The kind of pressure. |
 | `evidence_event_ids` | string[] | yes | The events it is inferred from. |
@@ -361,8 +361,9 @@ events are chosen by actor, target or id, the document holds only those arcs.
 
 A filtered export is a document the importer accepts. It holds the links
 whose two events it holds, each arc's ancestors as well as the arc (an arc's
-parent must be in the document), and the pressures that name an arc it holds,
-each naming only the arcs and events the document holds.
+parent must be in the document), and the pressures that name an arc it holds, or
+that name no arc and rest on an event it holds, each naming only the arcs and
+events the document holds.
 
 A graph above the server's entity threshold (10 000 by default) is exported
 as an **async job**: the route answers `202` with a job id instead of the
