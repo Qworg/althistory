@@ -1270,6 +1270,7 @@ export function TimelineView() {
     <NotSearched
       why={timelineEvents.overviewUnanswered}
       searched={timelineEvents.filteredByServer}
+      noMatches={events.length === 0}
       error={timelineEvents.overviewError}
       onRetry={() => void timelineEvents.retryOverview()}
       className="rounded-md border border-line bg-subtle px-3 py-2"

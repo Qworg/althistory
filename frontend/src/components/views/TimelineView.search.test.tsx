@@ -127,7 +127,7 @@ describe('TimelineView searching a graph past a thousand events (#106)', () => {
       </QueryClientProvider>
     )
     const notice = await screen.findByTestId('not-searched')
-    expect(notice).toHaveTextContent('The whole graph could not be searched. These are the matches among the events loaded.')
+    expect(notice).toHaveTextContent('The whole graph could not be searched. None of the events loaded match.')
     // Nothing loaded matches, but it is not known that nothing does.
     expect(screen.queryByTestId('empty-graph-filtered')).toBeNull()
     expect(screen.queryByTestId('timeline-searching')).toBeNull()
@@ -135,7 +135,7 @@ describe('TimelineView searching a graph past a thousand events (#106)', () => {
     // Some loaded match: 99 and 990 to 999.
     act(() => useGlobalStore.setState({ activeFilters: { ...filters, searchQuery: 'Event 99' } }))
     await waitFor(() => expect(screen.getByTestId('timeline')).toHaveTextContent('11'))
-    expect(await screen.findByTestId('not-searched')).toBeInTheDocument()
+    expect(await screen.findByTestId('not-searched')).toHaveTextContent('These are the matches among the events loaded.')
 
     fails = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))

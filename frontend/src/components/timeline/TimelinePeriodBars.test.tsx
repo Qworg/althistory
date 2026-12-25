@@ -120,10 +120,15 @@ describe('a timeline too full for marks', () => {
     expect(document.activeElement).toHaveAttribute('data-mark-key', `event:e${before}`)
   })
 
+  /** Just past what is drawn one by one, over nearly all the time there is. */
+  const deep = Array.from({ length: 320 }, (_, i) => ({ ...event(`d${i}`, 0), timestamp: `-${280_000_000 - i * 870_000}-03-04T00:00:00.000Z` }))
+
   it('hands focus into every bar that Enter opens, though its start is a rounding before the view', () => {
+    // Two close together let the zoom go in as far as a bar.
+    const close = [...deep, { ...event('close', 0), timestamp: '-280000000-03-05T00:00:00.000Z' }]
     const lost: number[] = []
     for (let n = 0, all = 1; n < all; n++) {
-      const { unmount } = render(<Timeline events={events} arcs={[]} width={1000} />)
+      const { unmount } = render(<Timeline events={close} arcs={[]} width={1000} />)
       all = bars().length
       act(() => bars()[n]!.focus())
       press('Enter')
@@ -132,6 +137,16 @@ describe('a timeline too full for marks', () => {
       forgetTimelineViews()
     }
     expect(lost).toEqual([])
+  })
+
+  it('opens the first bar of a history that begins near the first moment there is', () => {
+    render(<Timeline events={deep} arcs={[]} width={1000} />)
+    act(() => bars()[0]!.focus())
+    // As wide as the zoom allows, it would begin before that moment.
+    press('Enter')
+    expect(zoomOf()).toBeGreaterThan(1)
+    expect((canvas() as SVGSVGElement & { __zoom?: { x: number } }).__zoom?.x).not.toBeNaN()
+    expect(marks()).toContain('d0')
   })
 
   it('goes to the ends of the history with Home and End, and on past the edge of the view', () => {

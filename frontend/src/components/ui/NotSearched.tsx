@@ -5,6 +5,8 @@ export interface NotSearchedProps {
   why: NonNullable<Unanswered>
   /** Whether events were being searched or filtered; else they were only being loaded. */
   searched?: boolean
+  /** None of the events loaded match. */
+  noMatches?: boolean
   error?: unknown
   onRetry: () => void
   className?: string
@@ -15,9 +17,13 @@ export interface NotSearchedProps {
  * when the server, which has the rest, did not answer. Offline there is
  * nothing to try: the request waits and goes out with the connection.
  */
-export function NotSearched({ why, searched = true, error, onRetry, className = '' }: NotSearchedProps) {
+export function NotSearched({ why, searched = true, noMatches = false, error, onRetry, className = '' }: NotSearchedProps) {
   const what = searched ? 'The whole graph could not be searched.' : 'The rest of this graph’s events could not be loaded.'
-  const shown = searched ? 'These are the matches among the events loaded.' : 'These are the first of them.'
+  const shown = !searched
+    ? 'These are the first of them.'
+    : noMatches
+      ? 'None of the events loaded match.'
+      : 'These are the matches among the events loaded.'
   return (
     <div
       role="status"

@@ -332,15 +332,18 @@ function viewOf(
   if (!(nextSpan > 0) || !(span > 0) || !(innerWidth > 0)) return null
   let range = visible
   let k = nextSpan / span
+  // How far into the new extent it starts: a distance, as a start before the
+  // first moment there is (deep time ends) is no date.
+  let from = msApart(next.start, visible.start)
   if (k > maxZoom || k < MIN_ZOOM) {
     // Past what the zoom allows on the new extent: the nearest it allows, about the same centre.
     k = Math.min(maxZoom, Math.max(MIN_ZOOM, k))
-    const centre = addInstantMs(visible.start, span / 2)
+    from += (span - nextSpan / k) / 2
     span = nextSpan / k
-    const start = addInstantMs(centre, -span / 2)
+    const start = addInstantMs(next.start, from)
     range = { start, end: addInstantMs(start, span) }
   }
-  const wanted = -k * (msApart(next.start, range.start) / nextSpan) * innerWidth
+  const wanted = -k * (from / nextSpan) * innerWidth
   // Inside the new extent (zoomed in, the plot's width of it), as d3 allows.
   const x = allowedX(wanted, k, innerWidth)
   if (x !== wanted) {

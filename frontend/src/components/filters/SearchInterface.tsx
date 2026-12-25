@@ -338,6 +338,7 @@ export function SearchInterface({
           {notSearched && (
             <NotSearched
               why={notSearched.why}
+              noMatches={foundNow?.total === 0}
               error={notSearched.error}
               onRetry={() => {
                 inputRef.current?.focus()
