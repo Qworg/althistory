@@ -177,8 +177,8 @@ const DEFAULT_ALLOWED_HOSTS: readonly string[] = ['query.wikidata.org'];
 const DEFAULT_ALLOWED_HOST_SUFFIXES: readonly string[] = ['.wikipedia.org', '.wikidata.org'];
 
 /**
- * `fetch`-backed client. Node 18+ provides global `fetch`; the backend targets
- * Node 20. No HTTP dependency is added because the platform already ships one.
+ * `fetch`-backed client. Node provides a global `fetch` in every version this
+ * project runs on, so no HTTP dependency is added.
  */
 export class FetchHttpClient implements HttpClient {
   private readonly defaultTimeoutMs: number;

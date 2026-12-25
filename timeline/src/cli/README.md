@@ -225,8 +225,8 @@ any length divided its own way, months and festival days, leap years, eras, a
 week, and how dates are written; several at once, one of them shown first.
 `--calendar-file <path>` gives them as JSON, in the shape
 [docs/specs/world-calendars.md](../../../docs/specs/world-calendars.md)
-defines (`{ "version": 2, "dayLength": 108000, "calendars": [ … ],
-"primary": "reckoning" }`). The command refuses a set it could not read
+defines; [docs/examples/vael-calendars.json](../../../docs/examples/vael-calendars.json)
+is a whole one to copy. The command refuses a set it could not read
 dates back in, and says which field is wrong.
 
 In such a graph every command that takes a date takes it as the world writes

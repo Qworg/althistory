@@ -57,7 +57,13 @@ npm install --prefix calendar
 
 Then open http://localhost:5173. On first run the script writes
 `timeline/.env.local` and `frontend/.env.local` (mode 600) with an admin API
-key generated for this install; the frontend sends it with every request.
+key generated for this install; the frontend sends it with every request. If
+you made either file yourself, with a model key in it say, the script adds the
+settings that are missing, tells you which, and leaves what is there alone. It
+copies the admin key from one file to the other only when it looks like one of
+this app's (`ak_...`), because every browser can read the frontend's. If your
+`timeline/.env.local` does not say which mode to use and `timeline/.env` sets up
+cloud mode, that stays as it is.
 
 Local mode needs no API key for the entity routes by default, so the backend
 listens on `127.0.0.1` only. To use the app from your other devices on a
@@ -160,7 +166,9 @@ date (in its own calendar or another of the world's) is refused, with an
 example.
 Every date is still one moment on the graph's timeline, so sorting, causal
 order and validation are unchanged. The calendars are defined in
-[docs/specs/world-calendars.md](docs/specs/world-calendars.md); a world that
+[docs/specs/world-calendars.md](docs/specs/world-calendars.md), and Vael's two
+are a file to copy, [vael-calendars.json](docs/examples/vael-calendars.json);
+a world that
 keeps Earth's calendar and only counts its own years can give just the year
 that is its year 1 (`epochYear`) and a label (`eraLabel`).
 
@@ -168,7 +176,8 @@ that is its year 1 (`epochYear`) and a label (`eraLabel`).
 Generate…** in the web app) drafts a graph whole-cloth from a premise or a
 world description. It uses a model only when
 `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is set where the drafting runs; put it
-in `timeline/.env.local`, which the app, the CLI and the MCP server all read.
+in `timeline/.env.local`, which the app, the CLI and the MCP server all read
+(before or after the first `./start-local.sh`; restart the app to pick it up).
 Without one it returns a template skeleton, and the result says
 `"source": "template"`. With the app running, the CLI and the MCP server work
 through it (authenticating with the app's admin key, also from
@@ -181,8 +190,8 @@ write the same files.
 ./bin/althistory schema                 # the JSON Schema of every command
 ./bin/althistory schema --mcp           # the MCP tools
 
-# An invented world, with its calendars from a file (see docs/specs/world-calendars.md)
-./bin/althistory graph create "Vael" --calendar-file vael-calendars.json
+# An invented world, with its calendars from a file: Vael's, to use or to start your own from
+./bin/althistory graph create "Vael" --calendar-file docs/examples/vael-calendars.json
 ./bin/althistory event add "The harbours close" -g <graphId> -a Priests --target Kings -t "Midyear's Day, 141 AR"
 ./bin/althistory generate timeline --world "A drowned archipelago ruled by salt-kings" --era-label AR
 ./bin/althistory prompt worldbuild world="A drowned archipelago" --plain   # the brief, for any agent
