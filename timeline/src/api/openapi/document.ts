@@ -1010,8 +1010,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
   InferredPressure: {
     type: 'object',
     properties: {
-      id: { type: 'string' },
-      description: { type: 'string' },
+      id: { type: 'string', description: 'No two pressures of one answer share an id.' },
+      description: {
+        type: 'string',
+        description:
+          'As it was put when kept. The text the detection writes names the time its events span, so it follows the events a kept pressure still rests on.',
+      },
       confidence_score: { type: 'number' },
       pressure_type: {
         type: 'string',
@@ -1028,8 +1032,51 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           end: { type: 'string', format: 'date-time' },
         },
       },
+      affected_arc_ids: { type: 'array', items: { type: 'string' }, description: 'The arcs it acts on.' },
+      status: {
+        type: 'string',
+        enum: ['kept', 'suggested'],
+        description: '`kept`: a record of the graph. `suggested`: found by rule just now, stored nowhere.',
+      },
+      tentative: {
+        type: 'boolean',
+        description: 'Only suggested, or kept with a confidence below 0.5 or with none of its events left.',
+      },
     },
-    required: ['id', 'description', 'confidence_score', 'pressure_type', 'evidence'],
+    required: [
+      'id',
+      'description',
+      'confidence_score',
+      'pressure_type',
+      'evidence',
+      'evidence_event_ids',
+      'affected_arc_ids',
+      'status',
+      'tentative',
+    ],
+  },
+  KeepPressureRequest: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'string',
+        description: 'Left out, one made from its type and events: the id the suggestion has.',
+      },
+      description: { type: 'string' },
+      confidence_score: { type: 'number', minimum: 0, maximum: 1 },
+      pressure_type: { type: 'string', enum: ['economic', 'social', 'environmental', 'political'] },
+      evidence_event_ids: { type: 'array', items: { type: 'string' }, minItems: 1 },
+      affected_arc_ids: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['description', 'confidence_score', 'pressure_type', 'evidence_event_ids'],
+  },
+  RestoredPressure: {
+    type: 'object',
+    properties: {
+      pressure: { $ref: '#/components/schemas/InferredPressure' },
+      deletedInVersion: { type: 'integer' },
+    },
+    required: ['pressure', 'deletedInVersion'],
   },
   ExportRequest: {
     type: 'object',

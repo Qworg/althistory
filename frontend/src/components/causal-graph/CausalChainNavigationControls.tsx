@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useMemo, useId } from 'react'
 import { CausalPath, Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
+import { calculateCumulativeStrength } from '@/utils/causalPathCalculations'
 
 export interface CausalChainNavigationControlsProps {
   className?: string
@@ -174,8 +175,9 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
                 <span>
                   {currentPath.events.length} events, {currentPath.relationships.length} {currentPath.relationships.length === 1 ? 'link' : 'links'}
                 </span>
-                <span>
-                  Chain weight {(currentPath.total_strength || 0).toFixed(2)}
+                {/* What the paths are ordered by, so a longer chain never reads as stronger than it is. */}
+                <span title="The weight times the confidence of every link on the path. The strongest path comes first.">
+                  cumulative strength {calculateCumulativeStrength(currentPath.relationships).toFixed(2)}
                 </span>
               </div>
             </div>
@@ -373,8 +375,8 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
                     {currentPath.relationships[currentStepIndex - 1]?.relationship_type}
                   </span>
                   <div className="flex items-center space-x-2">
-                    <span>W: {currentPath.relationships[currentStepIndex - 1]?.weight.toFixed(2)}</span>
-                    <span>C: {((currentPath.relationships[currentStepIndex - 1]?.confidence || 0) * 100).toFixed(0)}%</span>
+                    <span>weight {currentPath.relationships[currentStepIndex - 1]?.weight.toFixed(2)}</span>
+                    <span>confidence {(currentPath.relationships[currentStepIndex - 1]?.confidence || 0).toFixed(2)}</span>
                   </div>
                 </div>
               </div>

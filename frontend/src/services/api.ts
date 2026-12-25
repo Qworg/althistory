@@ -1209,6 +1209,7 @@ class APIClient {
          */
         getPressures: async (options?: {
             type?: string
+            status?: 'kept' | 'suggested'
             minStrength?: number
             minConfidence?: number
             limit?: number
@@ -1220,6 +1221,39 @@ class APIClient {
                     ...scopedTo(scope)
                 })
                 return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Stores a pressure in the graph: a suggested one, sent back as it was given. */
+        keepPressure: async (pressure: InferredPressure, scope?: GraphScope): Promise<InferredPressure> => {
+            const { id, description, confidence_score, pressure_type, evidence_event_ids, affected_arc_ids } = pressure
+            try {
+                const response: AxiosResponse<{ success: boolean; data: InferredPressure }> = await this.client.post(
+                    '/inference/pressures',
+                    { id, description, confidence_score, pressure_type, evidence_event_ids, affected_arc_ids },
+                    scopedTo(scope)
+                )
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Takes a kept pressure out of the graph. */
+        removePressure: async (id: string, scope?: GraphScope): Promise<void> => {
+            try {
+                await this.client.delete(`/inference/pressures/${encodeURIComponent(id)}`, scopedTo(scope))
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** Takes back a kept pressure's removal, under the id it had. */
+        restorePressure: async (id: string, scope?: GraphScope): Promise<void> => {
+            try {
+                await this.client.post(`/inference/pressures/${encodeURIComponent(id)}/restore`, undefined, scopedTo(scope))
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
