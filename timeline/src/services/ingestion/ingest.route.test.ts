@@ -133,6 +133,8 @@ function makeImportExecutor(): ImportExecutor {
         graphId: options.graphId ?? 'graph-1',
         graphVersion: 1,
         imported: { events: 1, arcs: 0, relationships: 0, pressures: 0 },
+        created: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
+        updated: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         skipped: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         deleted: { events: 0, arcs: 0, relationships: 0, pressures: 0 },
         errors: [],

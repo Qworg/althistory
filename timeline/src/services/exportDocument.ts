@@ -1,10 +1,11 @@
 /**
- * Reading an Althistory export document back into the CLI's object model.
+ * Reading an Althistory export document back into models, for the formats
+ * rendered from it.
  *
- * The daemon serves an export document (`GET /api/export`), and the direct
- * engine builds the same document with the same code (`ExportService`). Both
- * engines therefore hold a document rather than model instances, and the text
- * formats (Markdown, Graphviz DOT, GraphML) are rendered from it.
+ * The daemon serves an export document (`GET /api/export`), and the CLI's
+ * direct engine builds the same document with the same code (`ExportService`).
+ * The text formats (Markdown, the readable document, Graphviz DOT, GraphML)
+ * are rendered from it, here and in the CLI.
  *
  * The document is untrusted input: it can come from a remote process. Every field
  * is therefore narrowed before use, and a document that does not have the
@@ -13,8 +14,19 @@
 
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
-import type { ExportRelationship } from './GraphExporter';
+import type { ExportFilters } from '@/models/AsyncJob';
+import { type ExportAdjustments, adjustmentCounts, isUnreadableEntry } from './exportable';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
+
+export interface ExportRelationship {
+  id: string;
+  cause_event_id: string;
+  effect_event_id: string;
+  weight: number;
+  confidence: number;
+  evidence: string;
+  relationship_type: string;
+}
 
 export interface ParsedExportDocument {
   graphId: string;
@@ -24,9 +36,18 @@ export interface ParsedExportDocument {
   arcs: Arc[];
   relationships: ExportRelationship[];
   /** The records of the graph that could not be read when the document was made, so that it does not have them. */
-  unreadable: Array<{ type: string; id: string }>;
+  unreadable: ReadonlyArray<{ type: string; id: string }>;
   /** The graph's calendars; one that does not check out is left out. */
   calendar?: WorldCalendarSet;
+  /** What each stored pressure says. */
+  pressures: string[];
+  /** The web pages its records came from, each once. */
+  sources: string[];
+  exportedAt?: string;
+  /** Set when the document is a part of its graph. */
+  filters?: ExportFilters;
+  /** How it differs from the graph: the counts of `metadata.adjustments`. */
+  adjusted?: ExportAdjustments['counts'];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -144,11 +165,20 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     });
   }
 
+  const pressures = (Array.isArray(data.inferredPressures) ? data.inferredPressures : [])
+    .map((raw) => (isRecord(raw) ? readString(raw.description) : ''))
+    .filter((said) => said !== '');
+
+  const sources = new Set<string>();
+  for (const raw of [...rawEvents, ...rawArcs, ...rawRelationships]) {
+    const source = isRecord(raw) ? readString(raw.sourceRef).trim() : '';
+    if (/^https?:\/\/\S+$/i.test(source)) sources.add(source);
+  }
+
   const adjustments = isRecord(metadata.adjustments) ? metadata.adjustments : {};
+  const adjusted = adjustmentCounts(document);
   const unreadable = (Array.isArray(adjustments.leftOut) ? adjustments.leftOut : []).flatMap((entry: unknown) =>
-    isRecord(entry) && entry.record === null
-      ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }]
-      : []
+    isUnreadableEntry(entry) ? [{ type: readString(entry.type, 'record'), id: readString(entry.id) }] : []
   );
 
   return {
@@ -159,6 +189,11 @@ export function parseExportDocument(document: unknown): ParsedExportDocument {
     events,
     arcs,
     relationships,
+    pressures,
+    sources: [...sources],
+    exportedAt: readOptionalString(metadata.exportedAt),
+    ...(isRecord(metadata.filters) ? { filters: metadata.filters } : {}),
+    ...(adjusted ? { adjusted } : {}),
     ...(storedCalendarSet(metadata.calendar) ? { calendar: storedCalendarSet(metadata.calendar)! } : {}),
   };
 }

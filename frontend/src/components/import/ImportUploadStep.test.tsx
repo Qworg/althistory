@@ -175,8 +175,17 @@ describe('ImportUploadStep', () => {
       const parseButton = screen.getByRole('button', { name: 'Check pasted file' })
       await user.click(parseButton)
       
-      expect(mockOnError).toHaveBeenCalled()
+      expect(mockOnError).toHaveBeenCalledWith('The pasted text is not JSON. Paste the whole of a file made with Graph › Export.')
       expect(mockOnUpload).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['bad2.json', 'not json { ', 'bad2.json is not a JSON file. Choose a file made with Graph › Export.'],
+      ['cut.json', '{"version": "1.0", "data": {', 'cut.json is damaged or cut off, and cannot be read. Export the graph again with Graph › Export.'],
+    ])('says what is wrong with a file that is not JSON, without the parser’s words: %s (#185)', async (name, text, said) => {
+      const { container } = renderComponent()
+      await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, new File([text], name, { type: 'application/json' }))
+      await waitFor(() => expect(mockOnError).toHaveBeenCalledWith(said))
     })
 
     it('should call onError when JSON is not an object', async () => {
@@ -202,6 +211,20 @@ describe('ImportUploadStep', () => {
       await user.click(parseButton)
       
       expect(mockOnError).toHaveBeenCalledWith('This export is format version 2.0; this version of althistory reads versions 1.0 and 1.1.')
+    })
+
+    it.each([
+      ['a package.json', { name: 'some-app', version: '1.4.0', dependencies: {} }, '"metadata" and no "data" section'],
+      ['one whose version is one of ours', { version: '1.0', items: [] }, '"metadata" and no "data" section'],
+      ['one with data of its own', { version: '3.1.0', data: [] }, '"metadata" section'],
+    ])('takes %s for no export, not for one of another version (#185)', async (_what, content, lacks) => {
+      renderComponent()
+      fireEvent.change(screen.getByLabelText('Export file contents'), { target: { value: JSON.stringify(content) } })
+      await user.click(screen.getByRole('button', { name: 'Check pasted file' }))
+      expect(mockOnError).toHaveBeenCalledWith(
+        `This isn’t an althistory export: it has no ${lacks}. Export a graph from althistory (Graph › Export) and import that file.`
+      )
+      expect(mockOnUpload).not.toHaveBeenCalled()
     })
 
     it('should call onError when metadata is missing', async () => {

@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { ModalBase } from '@/components/modals/ModalBase'
 import { ExportPanel } from './ExportPanel'
-import { useExportManagement } from '@/hooks/useExport'
-import { useActiveGraphId, useActiveGraph } from '@/hooks/useGraphs'
-import { AlthistoryExport, ExportJob, Graph } from '@/types'
+import { useExportCount, useExportManagement } from '@/hooks/useExport'
+import { useActiveGraphId, useActiveGraph, useGraphs } from '@/hooks/useGraphs'
+import { useActorSearch, useActorSummary } from '@/hooks/useActorEvents'
+import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { AlthistoryExport, ApiKey, ExportCounts, ExportJob, Graph } from '@/types'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 
@@ -14,6 +17,11 @@ import { VAEL, vael } from '@/test/fixtures/worldCalendars'
 // Mock dependencies
 vi.mock('@/hooks/useExport')
 vi.mock('@/hooks/useGraphs')
+vi.mock('@/hooks/useActorEvents', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/hooks/useActorEvents')>()),
+  useActorSummary: vi.fn(),
+  useActorSearch: vi.fn(),
+}))
 
 // Mock URL and Blob APIs
 const mockCreateObjectURL = vi.fn().mockReturnValue('blob:test-url')
@@ -127,6 +135,7 @@ const createMockExportManagement = (
   isSyncExporting: false,
   createExport: vi.fn().mockResolvedValue({ jobId: 'new-job' }),
   syncExport: vi.fn().mockResolvedValue({ export: mockExportData, size: 1024 }),
+  syncDocument: vi.fn().mockResolvedValue({ content: '# Main Timeline' }),
   downloadExport: vi.fn().mockResolvedValue(new Blob()),
   cancelExport: vi.fn().mockResolvedValue(undefined),
   validateExport: vi.fn().mockResolvedValue({ valid: true, errors: [], warnings: [] }),
@@ -138,6 +147,29 @@ const createMockExportManagement = (
   completedJobs: [mockCompletedJob],
   failedJobs: [],
   ...overrides
+})
+
+/** The parts of a query's answer the panel reads. */
+const answer = <T,>(data: T | undefined, more: object = {}) =>
+  ({ data, isLoading: false, isError: false, ...more }) as never
+
+const actor = (name: string, asActor: number, asTarget = 0) => ({
+  name,
+  events: asActor + asTarget,
+  asActor,
+  asTarget,
+  first: '1800-01-01T00:00:00.000Z',
+  last: '1815-06-18T00:00:00.000Z',
+})
+const ACTORS = [actor('Napoleon', 40), actor('Wellington, Duke of', 7), actor('Blücher', 1), actor('Paris', 0, 5)]
+const COUNTS: ExportCounts = { events: 47, arcs: 3, relationships: 1, pressures: 0 }
+
+beforeEach(() => {
+  vi.mocked(useActorSummary).mockReturnValue(answer({ actors: ACTORS, total: ACTORS.length }))
+  vi.mocked(useActorSearch).mockReturnValue(answer(undefined))
+  vi.mocked(useExportCount).mockReturnValue(answer(COUNTS))
+  vi.mocked(useGraphs).mockReturnValue(answer({ graphs: [mockActiveGraph], total: 1 }))
+  useBrowserKeyStore.setState({ info: null })
 })
 
 describe('ExportPanel', () => {
@@ -314,21 +346,253 @@ describe('ExportPanel', () => {
     })
   })
 
-  describe('the Actors filter (#100)', () => {
-    it('keeps what is typed, commas included, and sends the names it lists', async () => {
-      const createExport = vi.fn().mockResolvedValue(undefined)
-      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ createExport }))
-      render(<ExportPanel />)
-      await user.click(screen.getByRole('button', { name: /Export/i }))
+  describe('picking events by actor (#185)', () => {
+    const open = async () => {
+      render(<ExportPanel collapsible={false} />)
       await user.click(screen.getByText('Only some events'))
       await user.click(screen.getByText('Choose which events'))
-      const actors = screen.getByLabelText('Actors, separated by commas')
-      await user.type(actors, 'Napoleon, Wellington')
-      expect(actors).toHaveValue('Napoleon, Wellington')
-      await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
-      expect(createExport).toHaveBeenCalledWith(
-        expect.objectContaining({ filters: expect.objectContaining({ actors: ['Napoleon', 'Wellington'] }) })
+      return screen.getByRole('combobox', { name: 'Actors' })
+    }
+    const options = () => within(screen.getByRole('listbox')).getAllByRole('option').map((option) => option.textContent)
+    const prepare = () => screen.getByRole('button', { name: 'Prepare export file' })
+
+    it("lists the graph's actors with their events, and not those only acted on", async () => {
+      await user.click(await open())
+      expect(options()).toEqual(['Napoleon40 events', 'Wellington, Duke of7 events', 'Blücher1 event'])
+    })
+
+    it('finds and picks by keyboard, a name with a comma whole, and takes one out', async () => {
+      const field = await open()
+      await user.type(field, 'duke{Enter}')
+      await user.keyboard('{ArrowDown}{Enter}')
+      expect(field).toHaveValue('')
+      expect(screen.getAllByRole('button', { name: /^Remove/ })).toHaveLength(2)
+      await user.click(prepare())
+      expect(mockExportManagement.createExport).toHaveBeenLastCalledWith(
+        expect.objectContaining({ filters: { actors: ['Wellington, Duke of', 'Napoleon'] } })
       )
+      await user.click(screen.getByRole('button', { name: 'Remove Napoleon' }))
+      expect(field).toHaveFocus()
+      await user.click(prepare())
+      expect(mockExportManagement.createExport).toHaveBeenLastCalledWith(
+        expect.objectContaining({ filters: { actors: ['Wellington, Duke of'] } })
+      )
+    })
+
+    it('takes a whole name left in the field, and nothing less', async () => {
+      const field = await open()
+      await user.type(field, 'napo')
+      await user.tab()
+      expect(screen.queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument()
+      expect(field).toHaveValue('')
+      await user.type(field, 'napoleon')
+      await user.tab()
+      expect(screen.getByRole('button', { name: 'Remove Napoleon' })).toBeInTheDocument()
+    })
+
+    it('says so when no actor is found, and Escape closes the list alone', async () => {
+      const closed = vi.fn()
+      document.addEventListener('keydown', closed)
+      const field = await open()
+      await user.type(field, 'zz')
+      expect(screen.getByText('No actor has that in their name.')).toBeInTheDocument()
+      closed.mockClear()
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(closed).not.toHaveBeenCalled()
+      document.removeEventListener('keydown', closed)
+    })
+
+    it('leaves the dialog it is in open when Escape closes the list', async () => {
+      const onClose = vi.fn()
+      render(
+        <ModalBase isOpen onClose={onClose} title="Export graph">
+          <ExportPanel collapsible={false} />
+        </ModalBase>
+      )
+      await user.click(screen.getByText('Only some events'))
+      await user.click(screen.getByText('Choose which events'))
+      await user.type(screen.getByRole('combobox', { name: 'Actors' }), 'zz')
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+      expect(onClose).not.toHaveBeenCalled()
+      await user.keyboard('{Escape}')
+      expect(onClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('searches the server in a graph with more actors than it lists', async () => {
+      vi.mocked(useActorSummary).mockReturnValue(answer({ actors: ACTORS, total: 4000 }))
+      vi.mocked(useActorSearch).mockImplementation((enabled, text) =>
+        answer(enabled && text === 'ney' ? { actors: [actor('Ney', 2)], total: 1 } : undefined)
+      )
+      await user.type(await open(), 'ney')
+      await waitFor(() => expect(options()).toEqual(['Ney2 events']))
+    })
+
+    it('takes a typed name when the actors cannot be listed', async () => {
+      vi.mocked(useActorSummary).mockReturnValue(answer(undefined, { isError: true }))
+      const field = await open()
+      expect(field).toHaveAccessibleDescription(/could not be listed/)
+      await user.type(field, 'Murat{Enter}')
+      expect(screen.getByRole('button', { name: 'Remove Murat' })).toBeInTheDocument()
+    })
+
+    it('counts the whole of a small graph too, and says what could not be read', () => {
+      vi.mocked(useExportCount).mockReturnValue(answer({ ...COUNTS, unreadable: 2 }))
+      render(<ExportPanel collapsible={false} />)
+      expect(useExportCount).toHaveBeenLastCalledWith('graph1', 'all')
+      expect(
+        screen.getByText('The file will have 47 events, 3 arcs and 1 link. 2 records could not be read, because their files on the server are damaged or missing. The file will not have them.')
+      ).toBeInTheDocument()
+    })
+
+    it('says what a graph has when its file is not counted: a large one, or no answer', () => {
+      vi.mocked(useExportCount).mockReturnValue(answer(undefined, { isError: true }))
+      const { unmount } = render(<ExportPanel collapsible={false} />)
+      expect(screen.getByText(/^The graph has /)).toBeInTheDocument()
+      unmount()
+      vi.mocked(useActiveGraph).mockReturnValue(
+        createMockActiveGraphResult({ ...mockActiveGraph, metadata: { eventCount: 6000, arcCount: 40, relationshipCount: 0, pressureCount: 0 } })
+      )
+      render(<ExportPanel collapsible={false} />)
+      expect(useExportCount).toHaveBeenLastCalledWith('graph1', null)
+      expect(screen.getByText('The graph has 6,000 events and 40 arcs.')).toBeInTheDocument()
+    })
+
+    it('says of a document that it lacks what could not be read', () => {
+      const summary = { graphId: 'graph1', graphName: 'Main Timeline', scope: 'full', format: 'html', adjustments: { unreadable: 1, linksLeftOut: 1 } } as const
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: [{ ...mockCompletedJob, result: { summary } }] }))
+      render(<ExportPanel collapsible={false} />)
+      expect(
+        screen.getByText('1 record could not be read, because its file on the server is damaged or missing. This document does not have it. This document also differs from the graph. It says how, at its start.')
+      ).toBeInTheDocument()
+    })
+
+    it('says what the file will have before it is made', async () => {
+      await user.type(await open(), 'napo{Enter}')
+      expect(await screen.findByText('The file will have 47 events, 3 arcs and 1 link.')).toBeInTheDocument()
+      expect(useExportCount).toHaveBeenLastCalledWith('graph1', { actors: ['Napoleon'] })
+    })
+
+    it('says that nothing matches, and offers no file of it', async () => {
+      vi.mocked(useExportCount).mockReturnValue(answer({ events: 0, arcs: 0, relationships: 0, pressures: 0 }))
+      await user.type(await open(), 'napo{Enter}')
+      expect(await screen.findByText(/^Nothing in this graph matches/)).toBeInTheDocument()
+      expect(prepare()).toBeDisabled()
+    })
+
+    it('can be exported when it cannot be counted', async () => {
+      vi.mocked(useExportCount).mockReturnValue(answer(undefined, { isError: true }))
+      await user.type(await open(), 'napo{Enter}')
+      expect(await screen.findByText(/could not be counted/)).toBeInTheDocument()
+      expect(prepare()).toBeEnabled()
+    })
+  })
+
+  describe('a document to read (#185)', () => {
+    it('is downloaded beside the backup', async () => {
+      render(<ExportPanel collapsible={false} />)
+      await user.click(screen.getByRole('button', { name: 'Readable document (.md)' }))
+      expect(mockExportManagement.syncDocument).toHaveBeenCalledWith('readable')
+      await waitFor(() => expect(mockCreateObjectURL).toHaveBeenCalled())
+      expect(mockCreateObjectURL.mock.lastCall![0].type).toBe('text/markdown')
+      expect(screen.queryByText(/differs from the graph/)).not.toBeInTheDocument()
+    })
+
+    it('is prepared by a job for a large graph, and for a chosen part', async () => {
+      vi.mocked(useActiveGraph).mockReturnValue(
+        createMockActiveGraphResult({ ...mockActiveGraph, metadata: { ...mockActiveGraph.metadata, eventCount: 9000 } })
+      )
+      render(<ExportPanel collapsible={false} />)
+      await user.click(screen.getByRole('button', { name: 'Page to print (.html)' }))
+      expect(mockExportManagement.syncDocument).not.toHaveBeenCalled()
+      expect(mockExportManagement.createExport).toHaveBeenLastCalledWith({ scope: 'full', includeProvenance: false, format: 'html' })
+      await user.click(screen.getByRole('checkbox'))
+      await user.selectOptions(screen.getByLabelText('File'), 'readable')
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Prepare export file' }))
+      expect(mockExportManagement.createExport).toHaveBeenLastCalledWith({ scope: 'full', includeProvenance: false, format: 'readable' })
+    })
+
+    it('says when it differs from the graph, without speaking of a backup', async () => {
+      vi.mocked(mockExportManagement.syncDocument).mockResolvedValue({ content: '#', adjustments: { linksLeftOut: 1 } })
+      render(<ExportPanel collapsible={false} />)
+      await user.click(screen.getByRole('button', { name: 'Readable document (.md)' }))
+      expect(await screen.findByText('This document differs from the graph. It says how, at its start.')).toBeInTheDocument()
+      expect(screen.queryByText(/can be imported, it has/)).not.toBeInTheDocument()
+    })
+  })
+
+  it('says why a key that may not export cannot, and sends nothing', async () => {
+    useBrowserKeyStore.setState({ info: { permissions: ['read:events'], allowedGraphs: '*' } as unknown as ApiKey })
+    render(<ExportPanel collapsible={false} />)
+    for (const name of [/Download the whole graph/, 'Readable document (.md)', 'Prepare export file', 'Download']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      await user.click(button)
+    }
+    for (const call of ['syncExport', 'syncDocument', 'createExport', 'downloadExport'] as const) {
+      expect(mockExportManagement[call]).not.toHaveBeenCalled()
+    }
+  })
+
+  describe('recent exports in words (#185)', () => {
+    const listed = (summary: NonNullable<ExportJob['result']>['summary'], more: Partial<ExportJob> = {}) => {
+      const jobs = [{ ...mockCompletedJob, ...more, result: { summary } }]
+      vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: jobs }))
+      render(<ExportPanel collapsible={false} />)
+    }
+    const made = { graphId: 'graph1', graphName: 'Main Timeline', scope: 'full', format: 'json', counts: COUNTS, size: 14_200 } as const
+
+    it('say the graph, what was exported, the counts and the size', () => {
+      listed(made)
+      expect(screen.getByText('“Main Timeline”')).toBeInTheDocument()
+      expect(screen.getByText('Backup (.json) · 47 events, 3 arcs and 1 link · 14 KB')).toBeInTheDocument()
+      expect(screen.queryByText(/job2|graphId|scope/)).not.toBeInTheDocument()
+    })
+
+    it('say which events a part was of', () => {
+      listed({
+        ...made,
+        scope: 'filtered',
+        format: 'readable',
+        filters: { actors: ['Napoleon', 'Lewis and Clark'], timeRange: { start: '1800-01-01T00:00:00.000Z' } },
+      })
+      expect(screen.getByText('Events by Napoleon or Lewis and Clark, from Jan 1, 1800')).toBeInTheDocument()
+      expect(screen.getByText(/^Readable document \(\.md\) · /)).toBeInTheDocument()
+    })
+
+    it('say a range sent as text as the export read it', () => {
+      listed({ ...made, scope: 'filtered', filters: { timeRange: { start: '1834', end: '1834' } } })
+      expect(screen.getByText('Events, from Jan 1, 1834 to Dec 31, 1834')).toBeInTheDocument()
+    })
+
+    it('say large numbers one way', () => {
+      listed({ ...made, counts: { events: 6000, arcs: 1, relationships: 12_500, pressures: 0 } })
+      expect(screen.getByText(/6,000 events, 1 arc and 12,500 links/)).toBeInTheDocument()
+    })
+
+    it('say that the graph was renamed, or deleted', () => {
+      listed({ ...made, graphName: 'First draft' })
+      expect(screen.getByText('“First draft”')).toBeInTheDocument()
+      expect(screen.getByText('now “Main Timeline”')).toBeInTheDocument()
+    })
+
+    it('say that the graph is gone', () => {
+      listed({ ...made, graphId: 'gone', graphName: 'Lost' })
+      expect(screen.getByText('the graph was deleted since')).toBeInTheDocument()
+    })
+
+    it('name one from before the server kept these by its graph', () => {
+      listed({ graphId: 'graph1', scope: 'full' })
+      expect(screen.getByText('“Main Timeline”')).toBeInTheDocument()
+      expect(screen.getByText('Everything', { selector: 'p' })).toBeInTheDocument()
+    })
+
+    it('are named after their own graph when downloaded', async () => {
+      listed({ ...made, graphId: 'gone', graphName: 'Lost', format: 'html' })
+      await user.click(screen.getByRole('button', { name: 'Download' }))
+      expect(vi.mocked(useExportManagement)(undefined).downloadExport).toHaveBeenCalledWith('job2', 'Lost_job2.html')
     })
   })
 
@@ -381,7 +645,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByText('Choose which events'))
       
       expect(screen.getByText('Between')).toBeInTheDocument()
-      expect(screen.getByText('Actors, separated by commas')).toBeInTheDocument()
+      expect(screen.getByLabelText('Actors')).toBeInTheDocument()
     })
 
     it('should allow setting time range filters', async () => {
@@ -391,9 +655,8 @@ describe('ExportPanel', () => {
       await user.click(screen.getByText('Only some events'))
       await user.click(screen.getByText('Choose which events'))
       
-      const dateInputs = screen.getAllByRole('textbox')
-      // First two date inputs should be for time range (type="date" shows as textbox)
-      expect(dateInputs.length).toBeGreaterThanOrEqual(1)
+      expect(screen.getByLabelText('Export from')).toBeInTheDocument()
+      expect(screen.getByLabelText('Export until')).toBeInTheDocument()
     })
 
     it('should allow setting actors filter', async () => {
@@ -403,7 +666,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByText('Only some events'))
       await user.click(screen.getByText('Choose which events'))
       
-      const actorsInput = screen.getByPlaceholderText('e.g., Napoleon, Wellington')
+      const actorsInput = screen.getByLabelText('Actors')
       await user.type(actorsInput, 'Napoleon')
       
       expect(actorsInput).toHaveValue('Napoleon')
@@ -463,8 +726,7 @@ describe('ExportPanel', () => {
       await user.click(screen.getByText('Only some events'))
       await user.click(screen.getByText('Choose which events'))
       
-      const actorsInput = screen.getByPlaceholderText('e.g., Napoleon, Wellington')
-      await user.type(actorsInput, 'Napoleon')
+      await user.type(screen.getByLabelText('Actors'), 'Napoleon{Enter}')
       
       await user.click(screen.getByRole('button', { name: /Prepare export file/i }))
       
@@ -516,8 +778,11 @@ describe('ExportPanel', () => {
       
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
-      const startButton = screen.getByRole('button', { name: /Preparing/i })
+      const startButton = screen.getByRole('button', { name: 'Preparing…' })
       expect(startButton).toBeDisabled()
+      // Nor can another be asked for before there is a job to wait for (#185).
+      expect(screen.getByRole('button', { name: 'Preparing the file…' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Readable document (.md)' })).toBeDisabled()
     })
 
     it('should handle export creation error gracefully', async () => {
@@ -571,9 +836,9 @@ describe('ExportPanel', () => {
       fireEvent.change(from(), { target: { value: '1840-01-01' } })
       fireEvent.change(from(), { target: { value: '' } })
       expect(prepare).toBeDisabled()
-      await user.type(screen.getByLabelText(/Actors/), 'Ada')
+      await user.type(screen.getByLabelText(/Actors/), 'Blücher{Enter}')
       await user.click(prepare)
-      expect(createExport.mock.calls[0]![0].filters).toEqual({ actors: ['Ada'] })
+      expect(createExport.mock.calls[0]![0].filters).toEqual({ actors: ['Blücher'] })
     })
   })
 
@@ -686,6 +951,13 @@ describe('ExportPanel', () => {
       expect(download()).toBeEnabled()
     })
 
+    it('makes one job of a double click (#185)', async () => {
+      const slow = vi.fn(() => new Promise<{ jobId: string }>(() => {}))
+      render(show({ createExport: slow as unknown as ExportManagement['createExport'] }))
+      await user.dblClick(download())
+      expect(slow).toHaveBeenCalledTimes(1)
+    })
+
     it('says what the file its job made changed, once, and how much of it has come', async () => {
       let ended!: () => void
       const slow = vi.fn(() => new Promise<Blob>((resolve) => (ended = () => resolve(new Blob()))))
@@ -748,7 +1020,7 @@ describe('ExportPanel', () => {
       
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
-      expect(screen.getByText(/Export job2/i)).toBeInTheDocument()
+      expect(screen.getByText('An earlier export')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /^Download$/i })).toBeInTheDocument()
     })
 
@@ -864,7 +1136,15 @@ describe('ExportPanel', () => {
       
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
-      expect(screen.getByText(/5 total exports - 4 completed/)).toBeInTheDocument()
+      expect(screen.getByText('5 exports so far, 4 ready')).toBeInTheDocument()
+    })
+
+    it('counts one export as one', () => {
+      vi.mocked(useExportManagement).mockReturnValue(
+        createMockExportManagement({ stats: { total: 1, pending: 0, processing: 0, completed: 1, failed: 0 } })
+      )
+      render(<ExportPanel collapsible={false} />)
+      expect(screen.getByText('1 export so far, all ready')).toBeInTheDocument()
     })
 
     it('should not display stats when not available', async () => {
@@ -876,7 +1156,7 @@ describe('ExportPanel', () => {
       
       await user.click(screen.getByRole('button', { name: /Export/i }))
       
-      expect(screen.queryByText(/total exports/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/so far/)).not.toBeInTheDocument()
     })
   })
 })
@@ -936,7 +1216,7 @@ describe('ExportPanel in a world calendar', () => {
     expect(screen.getByRole('button', { name: /Prepare export file/i })).toBeDisabled()
     await user.clear(start)
     expect(screen.queryByText(/not one this graph can read/)).not.toBeInTheDocument()
-    await user.type(screen.getByLabelText(/Actors/), 'Seren')
+    await user.type(screen.getByLabelText(/Actors/), 'Blücher{Enter}')
     expect(screen.getByRole('button', { name: /Prepare export file/i })).toBeEnabled()
   })
 
@@ -979,7 +1259,7 @@ describe('ExportPanel, for a graph with records an import would refuse', () => {
 
   it('says first which records could not be read, and never that nothing is lost', () => {
     const jobWith = (id: string, adjustments: Record<string, number>) => ({
-      ...mockCompletedJob, id, result: { ...mockCompletedJob.result, summary: { scope: 'full', adjustments } },
+      ...mockCompletedJob, id, result: { ...mockCompletedJob.result, summary: { scope: 'full' as const, adjustments } },
     })
     vi.mocked(useExportManagement).mockReturnValue(
       createMockExportManagement({ completedJobs: [jobWith('a', { unreadable: 2 }), jobWith('b', { unreadable: 1, linksLeftOut: 1 })] })
@@ -992,7 +1272,7 @@ describe('ExportPanel, for a graph with records an import would refuse', () => {
   })
 
   it('says it of a file prepared in the background, and nothing of one that is the graph as it is', () => {
-    const job = { ...mockCompletedJob, result: { ...mockCompletedJob.result, summary: { scope: 'full', adjustments: { linksLeftOut: 1 } } } }
+    const job = { ...mockCompletedJob, result: { ...mockCompletedJob.result, summary: { scope: 'full' as const, adjustments: { linksLeftOut: 1 } } } }
     vi.mocked(useExportManagement).mockReturnValue(createMockExportManagement({ completedJobs: [job, { ...mockCompletedJob, id: 'job3' }] }))
     render(<ExportPanel collapsible={false} />)
     expect(screen.getAllByText('This file differs from the graph')).toHaveLength(1)

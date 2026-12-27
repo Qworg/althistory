@@ -19,7 +19,8 @@
  *     against the parent at the branch point (`hooks/branchStart.ts`), so only
  *     the branch's own changes place it: an event the baseline gained after
  *     the fork does not (#111). The comparison, which sets the two graphs as
- *     they are now side by side, lists that event too.
+ *     they are now side by side, lists that event too. Where either is larger
+ *     than a page the server compares them (`wholeDivergenceQuery`).
  *  4. The result is shaped as the Timeline's `ghost` prop:
  *     `{ label: '<parent name>', events, divergence }` (Timeline adds "Baseline: "). The caller
  *     filters `events` with the view's active filters so the ghost and the
@@ -28,10 +29,13 @@
 
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { apiClient } from '@/services/api'
+import { apiClient, type EventPeriods } from '@/services/api'
+import { eventFilterKey, eventFilterOfKey, type ServerEventFilter } from '@/services/eventFilter'
+import { queryKeys } from '@/hooks/useAPI'
+import { WHOLE_PERIODS } from '@/hooks/useTimelineEvents'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, PointOfDivergence } from '@/utils/divergenceAnalysis'
-import { branchPointOf, branchStartQuery, divergenceBase } from './branchStart'
+import { branchPointOf, branchStartQuery, divergenceBase, wholeDivergenceQuery, wholePointOfDivergence, type DivergenceState } from './branchStart'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
 
@@ -42,6 +46,10 @@ export interface TimelineGhost {
   divergence?: Date | null
   /** The id of the event the point of divergence names (it may be an event the branch no longer has). */
   divergenceEventId?: string | null
+  /** How many events each stretch of the baseline holds, when it is larger than `events`. */
+  counts?: EventPeriods | null
+  /** The ids of the events only one of the two has, when they are not all loaded (see the Timeline's `TimelineGhost`). */
+  differing?: { own: ReadonlySet<string>; dropped: ReadonlySet<string> } | null
 }
 
 /** The baseline's events, matching the view's own `limit: 1000`. */
@@ -59,20 +67,29 @@ export interface BaselineGhostState {
   baselineEvents: Event[]
   /** The earliest point where the branch departs from its baseline. */
   pointOfDivergence: PointOfDivergence | null
+  /** Whether the server has answered, for a history it has to compare; 'known' for any other. */
+  divergenceState: DivergenceState
   /** How many events of the version it started from could not be read, and so are not compared. */
   unreadableAtStart: number
   /** The Timeline's `ghost` prop, or undefined when there is nothing to draw. */
   ghost: TimelineGhost | undefined
 }
 
-export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostState {
+/**
+ * `largerThanPage`: `branchEvents` are only a part of the branch's. `filter`
+ * is the one the server applies to them: the baseline's counts follow it.
+ */
+export function useBaselineGhost(
+  branchEvents: readonly Event[],
+  { largerThanPage = false, filter = null }: { largerThanPage?: boolean; filter?: ServerEventFilter | null } = {}
+): BaselineGhostState {
   const activeGraphId = useActiveGraphId()
   const { data: activeGraph } = useGraph(activeGraphId)
   // A deleted baseline answers no request: there is nothing to draw against.
   const parentId = (!activeGraph?.deletedParent && activeGraph?.parentGraphId) || null
 
   const { data: baseline } = useGraph(parentId)
-  const { data: baselineEvents } = useQuery({
+  const { data: baselineEvents, isPending: baselinePending } = useQuery({
     queryKey: baselineEventsKey(parentId ?? ''),
     queryFn: () =>
       apiClient.events.getAll({ limit: BASELINE_EVENT_LIMIT }, { graphId: parentId! }),
@@ -80,23 +97,46 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
     staleTime: 30_000,
   })
 
-  // What the branch started from: its parent at the branch point.
+  // A baseline larger than its page: how many events each stretch of it holds (#171).
+  const baselineCapped = (baselineEvents?.length ?? 0) >= BASELINE_EVENT_LIMIT
+  const filterKey = eventFilterKey(filter)
+  const { data: counts } = useQuery({
+    queryKey: queryKeys.events.periods(parentId, null, filterKey),
+    queryFn: ({ signal }) =>
+      apiClient.events.getPeriods({ periods: WHOLE_PERIODS, ...(eventFilterOfKey(filterKey) ?? {}) }, { graphId: parentId!, signal }),
+    enabled: !!parentId && baselineCapped,
+    staleTime: 30_000,
+  })
+
+  // Of a branch or a baseline larger than a page only a part is loaded, and a
+  // part cannot say what is gone: the server compares the two whole (#171).
+  const partial = largerThanPage || baselineCapped
+  const whole = useQuery({ ...wholeDivergenceQuery(activeGraphId ?? ''), enabled: !!activeGraphId && !!parentId && partial })
+  const wholeData = partial ? whole.data : undefined
+
+  // What the branch started from: its parent at the branch point. Not until
+  // the baseline is known to be small: it is the whole of a graph.
   const branchPoint = branchPointOf(activeGraph)
   const start = useQuery({
     ...branchStartQuery(parentId ?? '', branchPoint ?? 0),
-    enabled: !!parentId && branchPoint !== null,
+    enabled: !!parentId && branchPoint !== null && !baselinePending && !partial,
   })
   const startData = start.data
   const startFailed = start.isError
-  const { events: base, unreadable: unreadableAtStart } = useMemo(
+  const { events: base, unreadable } = useMemo(
     () => divergenceBase(branchPoint, { data: startData, isError: startFailed }, baselineEvents, branchEvents),
     [branchPoint, startData, startFailed, baselineEvents, branchEvents]
   )
 
   const pointOfDivergence = useMemo(() => {
+    if (partial) return wholeData ? wholePointOfDivergence(wholeData) : null
     if (!parentId || !base) return null
     return analyzeEventDivergence(base, branchEvents).metrics.pointOfDivergence
-  }, [parentId, base, branchEvents])
+  }, [parentId, base, branchEvents, partial, wholeData])
+  const differing = useMemo(
+    () => (partial ? { own: new Set(wholeData?.onlyInBranch), dropped: new Set(wholeData?.onlyInParent) } : null),
+    [partial, wholeData]
+  )
 
   const ghost = useMemo<TimelineGhost | undefined>(() => {
     if (!parentId || !baseline || !baselineEvents) return undefined
@@ -106,15 +146,18 @@ export function useBaselineGhost(branchEvents: readonly Event[]): BaselineGhostS
       events: baselineEvents,
       divergence: pointOfDivergence ? toInstant(pointOfDivergence.timestamp) : null,
       divergenceEventId: pointOfDivergence?.event?.id ?? null,
+      counts: baselineCapped ? counts ?? null : null,
+      differing,
     }
-  }, [parentId, baseline, baselineEvents, pointOfDivergence])
+  }, [parentId, baseline, baselineEvents, pointOfDivergence, baselineCapped, counts, differing])
 
   return {
     branch: activeGraph?.parentGraphId ? activeGraph : null,
     baseline: parentId ? baseline ?? null : null,
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,
-    unreadableAtStart,
+    divergenceState: !partial || wholeData ? 'known' : whole.isError ? 'failed' : 'loading',
+    unreadableAtStart: partial ? wholeData?.unreadable.length ?? 0 : unreadable,
     ghost,
   }
 }

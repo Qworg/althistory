@@ -12,7 +12,7 @@ vi.mock('@/hooks/useGraphs', () => ({
   useGraph: vi.fn(),
 }))
 vi.mock('@/services/api', () => ({
-  apiClient: { events: { getAll: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
+  apiClient: { events: { getAll: vi.fn(), getPeriods: vi.fn() }, graphs: { getEventsAt: vi.fn(), getDivergence: vi.fn() } },
 }))
 
 function graph(id: string, name: string, parentGraphId?: string): Graph {
@@ -79,6 +79,8 @@ describe('useBaselineGhost', () => {
       divergence: new Date('1860-07-12T00:00:00Z'),
       // The event the point of divergence names: the timeline protects its label.
       divergenceEventId: 'ban',
+      counts: null,
+      differing: null,
     })
   })
 
@@ -154,5 +156,51 @@ describe('useBaselineGhost', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(apiClient.events.getAll).not.toHaveBeenCalled()
     expect(result.current).toMatchObject({ branch: null, baseline: null, ghost: undefined, pointOfDivergence: null })
+  })
+
+  describe('a history larger than a page (#171)', () => {
+    const history = Array.from({ length: 3000 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
+    beforeEach(() => {
+      vi.mocked(useActiveGraphId).mockReturnValue('clerks')
+      vi.mocked(apiClient.events.getAll).mockResolvedValue(history.slice(0, 1000))
+      vi.mocked(apiClient.events.getPeriods).mockResolvedValue({ total: 3000, first: null, last: null, periods: [] })
+      vi.mocked(useGraph).mockImplementation(
+        (id) => ({ data: id === 'clerks' ? { ...graphs.clerks!, branchPoint: 4 } : id ? graphs[id] : undefined }) as ReturnType<typeof useGraph>
+      )
+    })
+
+    it('is compared whole by the server: an event that is only not loaded is no change', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({ first: null, onlyInBranch: [], onlyInParent: [], unreadable: [] })
+      // h5 is not among what is loaded of the branch.
+      const loaded = history.slice(0, 1000).filter((e) => e.id !== 'h5')
+      const { result } = renderHook(() => useBaselineGhost(loaded, { largerThanPage: true }), { wrapper })
+      await waitFor(() => expect(result.current.divergenceState).toBe('known'))
+      await waitFor(() => expect(result.current.ghost?.counts?.total).toBe(3000))
+      expect(vi.mocked(apiClient.events.getPeriods).mock.calls[0]![1]).toMatchObject({ graphId: 'engine' })
+      expect(result.current.pointOfDivergence).toBeNull()
+      expect(result.current.ghost?.differing).toEqual({ own: new Set(), dropped: new Set() })
+      // The whole starting version is not read for it.
+      expect(apiClient.graphs.getEventsAt).not.toHaveBeenCalled()
+    })
+
+    it('departs where the server says, among events that are not loaded too', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({
+        first: { from: history[2500]!, to: { ...history[2500]!, timestamp: history[2600]!.timestamp } },
+        onlyInBranch: ['new'], onlyInParent: ['h2700'], unreadable: [{ type: 'event', id: 'h2' }],
+      })
+      const { result } = renderHook(() => useBaselineGhost(history.slice(0, 1000), { largerThanPage: true }), { wrapper })
+      await waitFor(() => expect(result.current.pointOfDivergence?.event?.id).toBe('h2500'))
+      expect(result.current.ghost).toMatchObject({ divergenceEventId: 'h2500', differing: { own: new Set(['new']), dropped: new Set(['h2700']) } })
+      expect(result.current.unreadableAtStart).toBe(1)
+    })
+
+    it('claims no change when the server does not answer', async () => {
+      vi.mocked(apiClient.graphs.getDivergence).mockRejectedValue(new Error('down'))
+      const { result } = renderHook(() => useBaselineGhost([], { largerThanPage: true }), { wrapper })
+      expect(result.current.divergenceState).toBe('loading')
+      await waitFor(() => expect(result.current.divergenceState).toBe('failed'))
+      expect(result.current.pointOfDivergence).toBeNull()
+      expect(result.current.ghost?.differing).toEqual({ own: new Set(), dropped: new Set() })
+    })
   })
 })

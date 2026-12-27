@@ -12,7 +12,7 @@ vi.mock('@/hooks/useGraphs', () => ({
   useGraphs: vi.fn(),
 }))
 vi.mock('@/services/api', () => ({
-  apiClient: { events: { getAll: vi.fn() }, graphs: { getEventsAt: vi.fn() } },
+  apiClient: { events: { getAll: vi.fn() }, graphs: { getEventsAt: vi.fn(), getDivergence: vi.fn() } },
 }))
 
 const graph = (id: string, name: string, extra: Partial<Graph> = {}): Graph => ({
@@ -73,5 +73,37 @@ describe('useBranchDivergences (#111)', () => {
     const { result } = renderHook(() => useBranchDivergences([ides, ...shared]), { wrapper })
     await waitFor(() => expect(result.current[0]?.unreadableAtStart).toBe(1))
     expect(result.current[0]?.point).toBeNull()
+  })
+
+  describe('a branch larger than a page (#171)', () => {
+    const history = Array.from({ length: 1000 }, (_, i) => event(`h${i}`, new Date(Date.UTC(1200, 0, 1 + i)).toISOString()))
+    beforeEach(() => {
+      vi.mocked(apiClient.events.getAll).mockResolvedValue(history)
+    })
+
+    it('is compared whole by the server, so what its page leaves out is no divergence', async () => {
+      // The version it started from holds more than the page.
+      vi.mocked(apiClient.graphs.getEventsAt).mockResolvedValue({ events: [...history, event('h1000', '1300-01-01T00:00:00Z')], unreadable: [] })
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValue({ first: null, onlyInBranch: [], onlyInParent: [], unreadable: [] })
+      const { result } = renderHook(() => useBranchDivergences(history, true), { wrapper })
+      await waitFor(() => expect(apiClient.graphs.getDivergence).toHaveBeenCalled())
+      expect(vi.mocked(apiClient.graphs.getDivergence).mock.calls[0]![0]).toBe('branch-a')
+      await waitFor(() => expect(result.current[0]?.state).toBe('known'))
+      expect(result.current[0]).toMatchObject({ point: null, date: null })
+      // The whole starting version is not read for it.
+      expect(apiClient.graphs.getEventsAt).not.toHaveBeenCalled()
+    })
+
+    it('is dated where the server says, or not at all when it does not answer', async () => {
+      const late = event('late', '1900-01-01T00:00:00Z')
+      vi.mocked(apiClient.graphs.getDivergence).mockResolvedValueOnce({ first: { from: null, to: late }, onlyInBranch: ['late'], onlyInParent: [], unreadable: [] })
+      const { result } = renderHook(() => useBranchDivergences(history, true), { wrapper })
+      await waitFor(() => expect(result.current[0]?.point).toMatchObject({ type: 'event_added', event: { id: 'late' } }))
+
+      vi.mocked(apiClient.graphs.getDivergence).mockRejectedValue(new Error('down'))
+      const failed = renderHook(() => useBranchDivergences(history, true), { wrapper })
+      await waitFor(() => expect(failed.result.current[0]?.state).toBe('failed'))
+      expect(failed.result.current[0]?.date).toBeNull()
+    })
   })
 })

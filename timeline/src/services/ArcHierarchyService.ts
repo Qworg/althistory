@@ -659,11 +659,16 @@ export class ArcHierarchySession {
       headArcs?: (
         graphId: string,
         ids: string[],
-        options?: { strict?: boolean }
+        options?: { strict?: boolean; lost?: string[] }
       ) => Promise<Record<string, Record<string, unknown>>>;
       calendarOf?: (graphId: string) => Promise<WorldCalendarSet | undefined>;
+      olderArcs?: (graphId: string, ids: string[]) => Promise<Record<string, Record<string, unknown>>>;
+      headOnlyRecord?: (graphId: string, type: 'arc', id: string) => Promise<Record<string, unknown> | undefined>;
     }
   ) {}
+
+  /** Arcs a step deletes that only the version history holds, by id, with what it has of them. */
+  private readonly headOnly = new Map<string, Record<string, unknown>>();
 
   private calendar?: Promise<WorldCalendarSet | undefined>;
 
@@ -676,11 +681,21 @@ export class ArcHierarchySession {
   /** Read the graph's arcs and their recorded parents, fresh. */
   private async loadNodes(): Promise<Map<string, ArcNode>> {
     const arcs = await this.repositories.arcRepository.findAll();
+    const lost: string[] = [];
     const head =
       (await this.versioning.headArcs?.(
         this.graphId,
-        arcs.map((arc) => arc.id)
+        arcs.map((arc) => arc.id),
+        { lost }
       )) ?? {};
+    // Where a damaged one is that does not say so itself: as an older version has it, if it is still at that level.
+    const unplaced = new Map(arcs.filter((arc) => lost.includes(arc.id)).map((arc) => [arc.id, arc]));
+    for (const [id, arc] of unplaced) if (arc.level === 0 || recordedParent(arc.metadata)) unplaced.delete(id);
+    if (unplaced.size > 0)
+      for (const [id, older] of Object.entries(
+        (await this.versioning.olderArcs?.(this.graphId, [...unplaced.keys()])) ?? {}
+      ))
+        if (older.level === unplaced.get(id)?.level) head[id] = older;
     const nodes = new Map<string, ArcNode>();
     for (const arc of arcs) {
       this.current.set(arc.id, arc);
@@ -855,8 +870,8 @@ export class ArcHierarchySession {
     const existing = await this.arcOf(id);
     // Not in the store: a step of this batch may create it.
     if (!existing) return true;
-    // Strict, as the edit's own version is: an arc whose head copy cannot be read is not edited.
-    const head = ((await this.versioning.headArcs?.(this.graphId, [id], { strict: true })) ?? {})[id];
+    // Strict, as the edit's own version is, but for a damaged record: that one is written anew, or refused, there.
+    const head = ((await this.versioning.headArcs?.(this.graphId, [id], { strict: true, lost: [] })) ?? {})[id];
     const effective = asParent(head?.parent_arc_id) ?? recordedParent(existing.metadata);
     const named = namedParent(data);
     if (named !== undefined && named.value !== effective) return true;
@@ -886,6 +901,7 @@ export class ArcHierarchySession {
   async preflight(allSteps: Array<PlanStep | EventStep>): Promise<void> {
     const steps = allSteps.filter((step): step is PlanStep => !isEventStep(step));
     const needsBase = await this.needsBase(steps);
+    for (const step of steps) if (step.kind === 'delete') await this.findHeadOnly(step.id);
     const dry = new ArcHierarchyPlan(needsBase ? await this.load() : new Map(), await this.when());
     this.planned.clear();
     const queue = (kind: string, id: string, planned: Planned): void => {
@@ -920,6 +936,40 @@ export class ArcHierarchySession {
     await this.judgePlacement(allSteps, dry);
     this.target = dry;
     this.targetHasBase = needsBase;
+  }
+
+  /**
+   * An arc a step deletes that is in the version head and not in the live
+   * store (its record was damaged when the store was last rebuilt): it joins
+   * the arcs the plan starts from, so its children and events are let go of as
+   * those of any deleted arc.
+   */
+  private async findHeadOnly(id: string): Promise<void> {
+    if (this.headOnly.has(id) || (await this.arcOf(id))) return;
+    const record = await this.versioning.headOnlyRecord?.(this.graphId, 'arc', id);
+    if (!record) return;
+    this.headOnly.set(id, record);
+    const base = await this.load();
+    base.set(id, {
+      id,
+      name: typeof record.name === 'string' ? record.name : id,
+      level: typeof record.level === 'number' ? record.level : 0,
+      parent: asParent(record.parent_arc_id) ?? recordedParent(record.metadata),
+      metaParent: recordedParent(record.metadata),
+      start: instantOf(record.start_time),
+      end: instantOf(record.end_time),
+    });
+  }
+
+  /** The name of an arc: a live one, or one of the version head that a step deletes. */
+  async nameOf(id: string): Promise<string | undefined> {
+    const name = (await this.arcOf(id))?.name ?? this.headOnly.get(id)?.name;
+    return typeof name === 'string' ? name : undefined;
+  }
+
+  /** The deleted arcs that only the version head held. */
+  headOnlyIds(): string[] {
+    return [...this.headOnly.keys()].filter((id) => this.deletedIds.has(id));
   }
 
   private take(kind: string, id: string): Planned | undefined {
@@ -1023,11 +1073,12 @@ export class ArcHierarchySession {
    */
   async delete(id: string): Promise<boolean> {
     const arc = await this.arcOf(id);
-    if (!arc) return this.repositories.arcRepository.delete(id);
     if (!this.planned.has(`delete:${id}`)) await this.preflight([{ kind: 'delete', id }]);
     const planned = this.take('delete', id);
-    if (!(await this.repositories.arcRepository.delete(id))) return false;
-    if (!this.arcWrites.has(id)) this.arcWrites.set(id, { before: arc });
+    if (arc || !this.headOnly.has(id) || this.deletedIds.has(id)) {
+      if (!(await this.repositories.arcRepository.delete(id))) return false;
+      if (arc && !this.arcWrites.has(id)) this.arcWrites.set(id, { before: arc });
+    }
     this.deletedIds.add(id);
     this.current.delete(id);
     for (const childId of planned?.lifted ?? []) this.liftedIds.add(childId);
@@ -1183,7 +1234,7 @@ export class ArcHierarchySession {
 
   /** Every arc id this session wrote, created, moved or deleted. */
   arcIds(): string[] {
-    return [...this.arcWrites.keys()];
+    return [...this.arcWrites.keys(), ...this.headOnlyIds()];
   }
 
   /** Arcs written beyond the ones the caller named (a subtree that moved, children lifted). */
@@ -1247,13 +1298,18 @@ export class ArcHierarchySession {
 }
 
 /** A sentence for the live feed and Version history: what a delete or an edit moved. */
-export function describeMoves(name: string, kind: 'delete' | 'update', moved: number, events: number): string {
+export function describeMoves(
+  name: string | undefined,
+  kind: 'delete' | 'update',
+  moved: number,
+  events: number
+): string {
   const children = moved === 1 ? '1 child arc' : `${moved} child arcs`;
   const parts: string[] = [];
   if (kind === 'delete') {
     if (moved > 0) parts.push(`moved ${children} up a level`);
     if (events > 0) parts.push(`unassigned ${events === 1 ? '1 event' : `${events} events`}`);
-    return `Deleted arc “${name}”${parts.length > 0 ? `, ${parts.join(' and ')}` : ''}`;
+    return `${name === undefined ? 'Deleted an arc' : `Deleted arc “${name}”`}${parts.length > 0 ? `, ${parts.join(' and ')}` : ''}`;
   }
   if (moved === 0) return `Edited arc “${name}”`;
   return `Edited arc “${name}” and moved ${moved === 1 ? '1 descendant arc' : `${moved} descendant arcs`} with it`;
@@ -1291,23 +1347,28 @@ export class ArcHierarchyService {
     graphId: string,
     repositories: ArcHierarchyRepositories,
     id: string,
-    updates: UpdateArcRequest & ArcParentRequest
+    updates: UpdateArcRequest & ArcParentRequest,
+    /** Takes what the caller should be told of the edit (`WriteOptions.warnings`). */
+    warnings: string[] = []
   ): Promise<Arc | null> {
     // A move writes its whole subtree: saved once, when it is done (#56).
-    return deferLiveStoreSaves(() => this.updateArcNow(graphId, repositories, id, updates));
+    return deferLiveStoreSaves(() => this.updateArcNow(graphId, repositories, id, updates, warnings));
   }
 
   private async updateArcNow(
     graphId: string,
     repositories: ArcHierarchyRepositories,
     id: string,
-    updates: UpdateArcRequest & ArcParentRequest
+    updates: UpdateArcRequest & ArcParentRequest,
+    warnings: string[]
   ): Promise<Arc | null> {
     const session = this.open(graphId, repositories);
     await session.preflight([{ kind: 'update', id, data: updates }]);
     // An edit that changes nothing is not written, nor versioned as one.
     const existing = await session.peek(id);
-    if (existing && !session.decided && changesNothing(existing, updates)) return existing;
+    if (existing && !session.decided && changesNothing(existing, updates)) {
+      if (!(await this.versioning.isDamaged(graphId, 'arc', id))) return existing;
+    }
     let updated: Arc | null;
     try {
       updated = await session.update(id, updates);
@@ -1324,12 +1385,16 @@ export class ArcHierarchyService {
       graphId,
       session,
       async () => {
-        if (!session.decided) await this.versioning.recordArc(graphId, arc, 'update', { undoneOnFailure: true });
+        const options = { undoneOnFailure: true, before: existing ?? undefined, warnings };
+        if (!session.decided) await this.versioning.recordArc(graphId, arc, 'update', options);
         else
           await this.versioning.recordArcEdit(
             graphId,
-            session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)),
-            { undoneOnFailure: true }
+            {
+              ...session.edit(describeMoves(arc.name, 'update', session.moved().length, 0)),
+              named: existing ?? undefined,
+            },
+            options
           );
       },
       id,
@@ -1339,15 +1404,16 @@ export class ArcHierarchyService {
   }
 
   /**
-   * Delete an arc, lifting its children, and version it. False when there is
-   * no such arc. A child that would not lie within its new parent refuses the
+   * Delete an arc, lifting its children, and version it: one of the live
+   * store, or one that only the version head names. False when there is no
+   * such arc. A child that would not lie within its new parent refuses the
    * delete (a 400).
    */
   async deleteArc(
     graphId: string,
     repositories: ArcHierarchyRepositories,
     id: string
-  ): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
+  ): Promise<{ deleted: boolean; name?: string; moved: string[]; unassigned: string[] }> {
     // A delete lifts children and lets go of events: saved once, when it is done (#56).
     return deferLiveStoreSaves(() => this.deleteArcNow(graphId, repositories, id));
   }
@@ -1356,10 +1422,10 @@ export class ArcHierarchyService {
     graphId: string,
     repositories: ArcHierarchyRepositories,
     id: string
-  ): Promise<{ deleted: boolean; moved: string[]; unassigned: string[] }> {
+  ): Promise<{ deleted: boolean; name?: string; moved: string[]; unassigned: string[] }> {
     const session = this.open(graphId, repositories);
-    const name = (await session.peek(id))?.name ?? '';
     await session.preflight([{ kind: 'delete', id }]);
+    const name = await session.nameOf(id);
     try {
       if (!(await session.delete(id))) return { deleted: false, moved: [], unassigned: [] };
       await session.finish();
@@ -1374,7 +1440,7 @@ export class ArcHierarchyService {
         );
       throw error;
     }
-    return { deleted: true, moved: session.lifted(), unassigned: session.eventIds() };
+    return { deleted: true, name, moved: session.lifted(), unassigned: session.eventIds() };
   }
 
   private async version(

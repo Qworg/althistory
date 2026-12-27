@@ -79,6 +79,27 @@ describe('useEditHistory', () => {
     return { edit: entry(description, { undo: vi.fn(wait), redo: vi.fn(wait) }), release: () => act(async () => release()) }
   }
 
+  it('takes a redo asked for while the only entry is being undone, and an undo while it is redone (#171)', async () => {
+    const { result } = renderHook(() => useEditHistory())
+    const { edit, release } = slow('moved "Hastings"')
+    act(() => result.current.record(edit))
+    const redo = () => act(async () => void fireEvent.keyDown(document, { key: 'z', ctrlKey: true, shiftKey: true }))
+    const undo = () => act(async () => void fireEvent.keyDown(document, { key: 'z', ctrlKey: true }))
+
+    await undo()
+    expect(result.current.canRedo).toBe(true)
+    await redo()
+    expect(edit.redo).not.toHaveBeenCalled()
+    await release()
+    expect(edit.redo).toHaveBeenCalledTimes(1)
+    await undo()
+    await release()
+    expect(edit.undo).toHaveBeenCalledTimes(2)
+    await release()
+    expect(result.current.canUndo).toBe(false)
+    expect(result.current.canRedo).toBe(true)
+  })
+
   it('keeps an edit made while an undo is under way, and drops the one undone', async () => {
     const { result } = renderHook(() => useEditHistory())
     const { edit: first, release } = slow('first')

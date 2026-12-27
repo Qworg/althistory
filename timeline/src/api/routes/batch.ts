@@ -53,7 +53,7 @@ import type { Event } from '@/models/Event';
 import { TransactionUndo, type UndoFailure } from './batchUndo';
 import { TemporalConstraintError, UnreadableRecordsError, errorCodeOf } from '@/utils/errors';
 import { momentText } from '@/services/ArcHierarchyService';
-import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
+import { type BatchLiveState, type BatchStep, linkOnlyInHead } from '@/services/GraphWriteVersioningService';
 
 const logger = createLogger('BatchRoutes');
 
@@ -70,8 +70,18 @@ class Touched {
   readonly links = new Map<string, LinkPair>();
   /** An event or a link was deleted: the version must read every head link (`BatchLiveState.deletesLinks`). */
   deletesLinks = false;
+  /** What was deleted that only the version head held: a rollback leaves it there. */
+  readonly headOnly = { events: new Set<string>(), arcs: new Set<string>(), links: new Set<string>() };
   /** The parent the arc hierarchy decided for each arc it wrote (`BatchLiveState.parents`). */
   parents?: ReadonlyMap<string, string | null>;
+
+  /** The batch, or its arc steps, were undone: what only the head held is still there. */
+  keepHeadOnly(...kinds: Array<'events' | 'arcs' | 'links'>): void {
+    for (const kind of kinds) {
+      if (kind !== 'links') this.headOnly[kind].forEach((id) => this[kind].delete(id));
+      this.headOnly[kind].clear();
+    }
+  }
 
   link(pair: LinkPair): void {
     this.links.set(JSON.stringify([pair.cause_event_id, pair.effect_event_id]), {
@@ -130,7 +140,11 @@ async function versionBatch(
 /** What the live store now holds of what a batch touched. */
 async function readBack(live: LiveReaders, touched: Touched): Promise<BatchLiveState> {
   const { eventRepository, arcRepository, causalService } = live;
-  const state: BatchLiveState = { deletesLinks: touched.deletesLinks, parents: touched.parents };
+  const state: BatchLiveState = {
+    deletesLinks: touched.deletesLinks,
+    parents: touched.parents,
+    headOnlyLinks: touched.headOnly.links,
+  };
   if (touched.events.size > 0 && eventRepository) {
     state.events = new Map();
     for (const id of touched.events) state.events.set(id, await eventRepository.findById(id));
@@ -1133,6 +1147,9 @@ batchRoutes.post(
       throw error;
     }
     // What every step finds, to put back if the transaction fails.
+    const versioning = req.container.graphWriteVersioningService;
+    /** The links the steps deleted, by the id the graph gave each. */
+    const deletedLinks = new Set<string>();
     const undo = new TransactionUndo(eventRepository, causalService, arcSession);
     const keptIds = keptPressureIds(req.container.graphRepository, requireGraphId(req));
 
@@ -1210,7 +1227,15 @@ batchRoutes.post(
             const deleteEventId = (op.data as { id: string }).id;
             undo.keepEvent(await eventRepository.findById(deleteEventId));
             await undo.keepLinks();
-            const deletedEvent = await eventRepository.delete(deleteEventId);
+            let deletedEvent = await eventRepository.delete(deleteEventId);
+            if (
+              !deletedEvent &&
+              !touched.events.has(deleteEventId) &&
+              (await versioning.headNames(requireGraphId(req), 'event', deleteEventId))
+            ) {
+              deletedEvent = true;
+              touched.headOnly.events.add(deleteEventId);
+            }
             if (deletedEvent) {
               touched.events.add(deleteEventId);
               // Its links went with it (DETACH DELETE).
@@ -1225,6 +1250,7 @@ batchRoutes.post(
             // Its children move up to its parent; its events stay, unassigned.
             const deletedArc = await arcSession.delete(deleteArcId);
             if (deletedArc) touched.arcs.add(deleteArcId);
+            arcSession.headOnlyIds().forEach((id) => touched.headOnly.arcs.add(id));
             opResult = { success: deletedArc, id: deleteArcId };
             break;
           }
@@ -1266,10 +1292,19 @@ batchRoutes.post(
           case 'delete_relationship': {
             const deleteRelData = op.data as { cause_event_id: string; effect_event_id: string };
             await undo.keepLinks();
-            const deletedId = await causalService.deleteCausalLink(
-              deleteRelData.cause_event_id,
-              deleteRelData.effect_event_id
+            const headOnly = await linkOnlyInHead(
+              versioning,
+              causalService,
+              requireGraphId(req),
+              deleteRelData,
+              undefined,
+              deletedLinks
             );
+            if (headOnly !== undefined) touched.headOnly.links.add(headOnly);
+            const deletedId =
+              headOnly ??
+              (await causalService.deleteCausalLink(deleteRelData.cause_event_id, deleteRelData.effect_event_id));
+            deletedLinks.add(deletedId);
             touched.link(deleteRelData);
             touched.deletesLinks = true;
             const relId = `${deleteRelData.cause_event_id}_${deleteRelData.effect_event_id}`;
@@ -1298,6 +1333,7 @@ batchRoutes.post(
           // announce; what could not be put back is listed, versioned as it
           // stands, and announced.
           const failures = await undo.undo();
+          touched.keepHeadOnly('events', 'arcs', 'links');
           result.rollbackPerformed = failures.length === 0;
           if (failures.length > 0) {
             result.rollbackFailures = failures;
@@ -1330,6 +1366,7 @@ batchRoutes.post(
         absorbArcMoves(touched, arcSession, []);
         const made = arcSession.createdArcIds();
         await arcSession.undo();
+        touched.keepHeadOnly('arcs');
         // An event a step put in an arc that was not made no longer names it.
         await arcSession.clearReferences(made, arcRefsWrittenBy(operations, result.results));
         const cleared = new Set(arcSession.clearedEventIds());
@@ -1355,6 +1392,7 @@ batchRoutes.post(
         ) {
           absorbArcMoves(touched, arcSession, []);
           await arcSession.undo();
+          touched.keepHeadOnly('arcs');
           for (const step of result.results) {
             if (arcStep(step) && step.success) {
               step.success = false;

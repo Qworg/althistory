@@ -31,6 +31,18 @@ export function useActorSummary(enabled: boolean) {
   })
 }
 
+/** The actors whose name holds `text`, asked of the server: for a graph with more than the summary holds. */
+export function useActorSearch(enabled: boolean, text: string) {
+  const graphId = useActiveGraphId()
+  return useQuery({
+    queryKey: [...queryKeys.events.all, 'actor-search', graphId ?? '', text] as const,
+    queryFn: ({ signal }) =>
+      apiClient.events.getActors({ limit: 50, offset: 0, q: text }, { graphId: graphId ?? undefined, signal }),
+    enabled: enabled && text !== '',
+    staleTime: 60 * 1000,
+  })
+}
+
 /**
  * One name's own entry in the summary (its events, sides and span over the
  * whole graph), looked up by the exact name: for an actor past the summary's

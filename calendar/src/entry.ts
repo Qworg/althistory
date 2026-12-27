@@ -16,7 +16,7 @@
 
 import { type DateBoundEdge, formatBoundAt, readHistoricalText } from './bounds'
 import type { DatePrecision } from './describe'
-import { toAxisTime, toInstant } from './instant'
+import { parseIsoInstant, toAxisTime, toInstant } from './instant'
 import { type AxisTime, civilOfAxisTime, instantOfAxisTime, isoOfAxisTime } from './time'
 import { formatHistoricalDate, formatHistoricalTimestamp } from './locale'
 import type { WorldCalendarSet } from './world/definition'
@@ -116,6 +116,24 @@ function isDayStart(position: AxisTime, calendar: WorldCalendarSet | null): bool
   if (!calendar) return position % 86_400_000n === 0n
   const shown = calendarIn(calendar)
   return position % BigInt(shown.dayMs) === 0n
+}
+
+/**
+ * The moment one end of a range names, or an Invalid Date when it names none:
+ * a day, a month or a year alone is the whole of it, so as a start it is its
+ * first moment and as an end its last; one with a time is that moment. Text is
+ * ISO 8601, or in a graph with world calendars (`calendar`) a date in the
+ * world's notation, where an ISO month or year is no period and names nothing.
+ * Year-first text that is not ISO ("312"), and prose, name none either.
+ *
+ * The one reading of a range a filter or a query is sent as and keeps, for
+ * applying it and for saying what it was (Req 15).
+ */
+export function rangeBound(value: unknown, edge: DateBoundEdge, calendar?: WorldCalendarSet | null): Date {
+  if (typeof value !== 'string') return toInstant(value)
+  if (!calendar && !parseIsoInstant(value.trim())) return new Date(NaN)
+  const read = readWorldTimestamp(calendar, value, edge)
+  return read ? (instantOfAxisTime(read.time) ?? new Date(NaN)) : new Date(NaN)
 }
 
 /**

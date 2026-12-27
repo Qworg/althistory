@@ -14,6 +14,7 @@ import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { outOfTimeText, serverErrorText } from './failureText'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { announceBulkWrite } from './bulkWrites'
+import { noticeEditWarnings } from './editWarnings'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { compareInstants, toInstant } from '@althistory/calendar'
@@ -79,6 +80,9 @@ import {
   BranchGraphRequest,
   MergeGraphRequest,
   ExportJob,
+  ExportAdjustmentCounts,
+  ExportCounts,
+  ExportFormat,
   CreateExportJobRequest,
   AlthistoryExport,
   ExportValidationResult,
@@ -300,6 +304,8 @@ export interface EventPage {
 export interface EventPageQuery extends ServerEventFilter {
     limit: number
     offset: number
+    /** A sample in place of a page: `limit` of what matches, taken evenly from all of it (with `offset` 0). */
+    spread?: true
     /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
     startTime?: string
     endTime?: string
@@ -307,6 +313,29 @@ export interface EventPageQuery extends ServerEventFilter {
 
 /** A list parameter as the routes read it: `actor=a&actor=b`, not axios's `actor[]=a`. */
 const REPEATED_PARAMS = { indexes: null } as const
+
+/**
+ * How many events each stretch of a history holds (`GET /events/stats/periods`):
+ * the periods that hold any, oldest first, all of one length, laid end to end
+ * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
+ */
+/** Where a branch departs from its parent (`GET /api/graphs/:id/divergence`). */
+export interface GraphDivergence {
+    /** The earliest event that happens otherwise, was added (`from` null) or removed (`to` null); null for none. */
+    first: { from: Event | null; to: Event | null } | null
+    /** The ids of the events only one of the two has, as both are now. */
+    onlyInBranch: string[]
+    onlyInParent: string[]
+    /** Changed events that cannot be read, and so were not compared. */
+    unreadable: UnreadableRecord[]
+}
+
+export interface EventPeriods {
+    total: number
+    first: string | null
+    last: string | null
+    periods: Array<{ start: string; end: string; count: number }>
+}
 
 /** A name the graph's events give as actor or target (`GET /events/stats/actors`). */
 export interface ActorSummary {
@@ -645,6 +674,7 @@ class APIClient {
         this.client.interceptors.response.use(
             (response) => {
                 announceBulkWrite(response)
+                noticeEditWarnings(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
                 return response
@@ -792,6 +822,25 @@ class APIClient {
                 return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
                 // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How the events a filter matches lie in time, counted by the server over the whole graph. */
+        getPeriods: async (
+            query: ServerEventFilter & { periods: number },
+            options?: GraphScope & { signal?: AbortSignal }
+        ): Promise<EventPeriods> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: EventPeriods }> = await this.client.get('/events/stats/periods', {
+                    params: query,
+                    paramsSerializer: REPEATED_PARAMS,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                return response.data.data
+            } catch (error) {
                 if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
@@ -1632,6 +1681,10 @@ class APIClient {
             try {
                 const response: AxiosResponse<Omit<GraphMergeResponse, 'graph'> & { data?: Graph }> =
                     await this.client.post(`/graphs/${targetGraphId}/merge`, request, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
+                // An answer without a report says neither that the graphs merge cleanly nor that they were merged.
+                if (typeof response.data !== 'object' || response.data === null) {
+                    throw new APIError('The server’s answer was empty or could not be read', 0, 'EMPTY_ANSWER')
+                }
                 const { data: graph, ...report } = response.data
                 return {
                     ...report,
@@ -1667,6 +1720,24 @@ class APIClient {
             return {
                 events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
                 unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
+            }
+        },
+
+        /**
+         * Where a branch departs from its parent, over every event of both:
+         * the server compares the two without sending either.
+         */
+        getDivergence: async (id: string, signal?: AbortSignal): Promise<GraphDivergence> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: GraphDivergence }> =
+                    await this.client.get(`/graphs/${id}/divergence`, { signal, timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                const { first, ...rest } = response.data.data
+                // As in getEventsAt: a version's events carry no created/updated times.
+                const timed = (event: Event | null) =>
+                    event && { ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' }
+                return { ...rest, first: first && { from: timed(first.from), to: timed(first.to) } }
+            } catch (error) {
+                handleAPIError(error as AxiosError)
             }
         },
 
@@ -1843,6 +1914,39 @@ class APIClient {
             }
         },
 
+        /** The same as a document to read: `format` says which. */
+        documentSync: async (
+            data: CreateExportJobRequest & { format: Exclude<ExportFormat, 'json'> }
+        ): Promise<{ content: string; adjustments?: ExportAdjustmentCounts }> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: { content: string; adjustments?: ExportAdjustmentCounts } }> =
+                    await transfer((config) => this.client.post('/export/sync', body, {
+                        ...config,
+                        headers: { 'X-Graph-Id': graphId },
+                    }))
+                return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How many records an export would hold; makes no file. */
+        count: async (
+            data: Pick<CreateExportJobRequest, 'graphId' | 'scope' | 'filters'>,
+            signal?: AbortSignal
+        ): Promise<ExportCounts> => {
+            try {
+                const { graphId, ...body } = data
+                const response: AxiosResponse<{ success: boolean; data: ExportCounts }> =
+                    await this.client.post('/export/count', body, { headers: { 'X-Graph-Id': graphId }, signal })
+                return response.data.data
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
         validate: async (exportData: AlthistoryExport): Promise<ExportValidationResult> => {
             try {
                 const response: AxiosResponse<{ success: boolean; data: ExportValidationResult }> = 
@@ -1880,10 +1984,21 @@ class APIClient {
             }
         },
 
-        preview: async (data: AlthistoryExport, targetGraphId?: string, mode: ImportMode = 'create-new'): Promise<ImportPreview> => {
+        /** With `manualResolutions`: what the import does with those choices, not with every conflict skipped. */
+        preview: async (
+            data: AlthistoryExport,
+            targetGraphId?: string,
+            mode: ImportMode = 'create-new',
+            manualResolutions?: Record<string, ConflictResolution>
+        ): Promise<ImportPreview> => {
             try {
                 const response: AxiosResponse<ImportPreview> = 
-                    await transfer((config) => this.client.post('/import/preview', { data, targetGraphId, mode }, config))
+                    await transfer((config) => this.client.post('/import/preview', {
+                        data,
+                        targetGraphId,
+                        mode,
+                        ...(manualResolutions ? { conflictResolution: 'manual', manualResolutions } : {}),
+                    }, config))
                 return response.data
             } catch (error) {
                 handleAPIError(error as AxiosError)

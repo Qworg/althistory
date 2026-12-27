@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { subscribeMutationQueue, wasSent, type QueuedMutation } from '@/offline/mutationQueue'
-import { queuedEditsIn, withQueuedEdits } from '@/offline/queuedEdits'
+import { editsOnTheWay, subscribeEditsOnTheWay, withEdits, type LaidEdit } from '@/offline/onTheWay'
+import { queuedEditsIn } from '@/offline/queuedEdits'
 
 interface Edits {
   queued: QueuedMutation[]
@@ -11,7 +12,7 @@ const NONE: Edits = { queued: [], sent: [] }
 
 /**
  * The events or arcs read from the server as they will be once the edits
- * waiting on this device are sent, so that they are drawn where they were put
+ * waiting on this device, and those on their way, are saved, so that they are drawn where they were put
  * and the next edit starts from there. An edit that is refused or discarded,
  * in any tab, is no longer laid over them; one that is sent is, until they are
  * read again. With no edit waiting this is `records` itself.
@@ -27,6 +28,7 @@ export function useWithQueuedEdits<T extends { id: string; metadata?: unknown }>
   const held = useRef<Edits | null>(null)
   if (held.current === null) held.current = { queued: queuedEditsIn(kind, graphId), sent: [] }
   const [edits, setEdits] = useState<Edits>(held.current)
+  const onTheWay = useSyncExternalStore(subscribeEditsOnTheWay, editsOnTheWay)
 
   useEffect(() => {
     const read = (before: Edits) => {
@@ -45,17 +47,20 @@ export function useWithQueuedEdits<T extends { id: string; metadata?: unknown }>
   }, [kind, graphId])
 
   return useMemo(() => {
-    const byKey = new Map<string, QueuedMutation[]>()
-    for (const mutation of [...edits.sent.filter(({ at }) => updatedAt <= at).map((edit) => edit.mutation), ...edits.queued]) {
+    // What was saved since the records were read, by when; then what waits; then what is being sent, the latest last.
+    const saved: Array<{ edit: Partial<LaidEdit>; at: number }> = edits.sent.map(({ mutation, at }) => ({ edit: mutation, at }))
+    for (const edit of onTheWay) if (edit.answeredAt !== undefined) saved.push({ edit, at: edit.answeredAt })
+    const since = saved.filter(({ at }) => updatedAt <= at).sort((a, b) => a.at - b.at)
+    const byKey = new Map<string, Partial<LaidEdit>[]>()
+    for (const edit of [...since.map((each) => each.edit), ...edits.queued, ...onTheWay.filter((each) => each.answeredAt === undefined)]) {
       // Another graph was opened just now: a branch has the same ids.
-      if (mutation.graphId !== graphId) continue
-      const key = mutation.entityKey!
-      byKey.set(key, [...(byKey.get(key) ?? []), mutation])
+      if (edit.graphId !== graphId || !edit.entityKey?.startsWith(`${kind}:`)) continue
+      byKey.set(edit.entityKey, [...(byKey.get(edit.entityKey) ?? []), edit])
     }
     if (byKey.size === 0) return records
     return records.map((record) => {
       const own = byKey.get(`${kind}:${record.id}`)
-      return own ? withQueuedEdits(record, own) : record
+      return own ? withEdits(record, own) : record
     })
-  }, [kind, graphId, records, updatedAt, edits])
+  }, [kind, graphId, records, updatedAt, edits, onTheWay])
 }

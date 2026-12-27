@@ -10,6 +10,7 @@ import { Container } from '@/container';
 import { LocalDatabaseManager } from '@/utils/database';
 import { LocalGraphStore } from '@/utils/LocalGraphStore';
 import { AppConfig } from '@/utils/config';
+import { toInstant } from '@althistory/calendar';
 
 /**
  * `GET /api/events` against a real local store (#77): every filter applies,
@@ -264,6 +265,63 @@ describe('GET /api/events filters on a real store', () => {
 
     const none = await request(app).get('/api/events/stats/actors').query({ name: 'T' }).expect(200);
     expect(none.body.data).toEqual([]);
+  });
+
+  it('counts the events by period with the same filters, from the first match to the last (#171)', async () => {
+    const all = await request(app).get('/api/events/stats/periods').query({ periods: 3 }).expect(200);
+    // 1901 to 1904 in three: 365 days each, and a millisecond so that the last event falls in the last.
+    expect(all.body.data).toEqual({
+      total: 4,
+      first: '1901-01-01T00:00:00.000Z',
+      last: '1904-01-01T00:00:00.000Z',
+      periods: [
+        { start: '1901-01-01T00:00:00.000Z', end: '1902-01-01T00:00:00.001Z', count: 2 },
+        { start: '1902-01-01T00:00:00.001Z', end: '1903-01-01T00:00:00.002Z', count: 1 },
+        { start: '1903-01-01T00:00:00.002Z', end: '1904-01-01T00:00:00.003Z', count: 1 },
+      ],
+    });
+    // A period with none is left out; one event is one period of a millisecond.
+    const ends = await request(app)
+      .get('/api/events/stats/periods')
+      .query({ periods: 1000, actor: ['Solo', 'Other'], target: ['T1', 'T3'] })
+      .expect(200);
+    expect(ends.body.data).toMatchObject({ total: 2, periods: [{ count: 1 }, { count: 1 }] });
+    expect(ends.body.filters).toMatchObject({ actor: ['Solo', 'Other'], target: ['T1', 'T3'] });
+    const one = await request(app).get('/api/events/stats/periods').query({ q: 'one' }).expect(200);
+    expect(one.body.data.periods).toEqual([
+      { start: '1901-01-01T00:00:00.000Z', end: '1901-01-01T00:00:00.001Z', count: 1 },
+    ]);
+    const none = await request(app).get('/api/events/stats/periods').query({ q: 'nothing at all' }).expect(200);
+    expect(none.body.data).toEqual({ total: 0, first: null, last: null, periods: [] });
+    for (const periods of ['0', '1001', '2.5', 'many']) {
+      await request(app).get('/api/events/stats/periods').query({ periods }).expect(400);
+    }
+  });
+
+  it('counts periods beyond a Date’s range, over the whole of the axis (#171)', async () => {
+    const { eventRepository } = await container.graphScopedRepositories('graph-a');
+    for (const year of ['-280000000', '+280000000']) {
+      await eventRepository.create({
+        description: 'Deep',
+        actor: 'Deep',
+        target: 'Deep',
+        timestamp: toInstant(`${year}-01-01T00:00:00.000Z`),
+      });
+    }
+    const { body } = await request(app).get('/api/events/stats/periods').query({ periods: 3 }).expect(200);
+    expect(body.data.periods.map((p: { count: number }) => p.count)).toEqual([1, 4, 1]);
+    expect(body.data.first).toBe('-280000000-01-01T00:00:00.000Z');
+    expect(body.data.periods[2].end >= body.data.last).toBe(true);
+  });
+
+  it('answers events spread evenly over all that match, the first and the last among them (#171)', async () => {
+    const spread = await request(app).get('/api/events').query({ spread: 'true', limit: 2 }).expect(200);
+    expect(descriptions(spread.body)).toEqual(['One', 'Four']);
+    expect(spread.body.pagination).toEqual({ limit: 2, offset: 0, total: 4, hasMore: false });
+    const three = await request(app).get('/api/events').query({ spread: 'true', limit: 3, actor: 'Other' }).expect(200);
+    expect(descriptions(three.body)).toEqual(['Two', 'Three', 'Four']);
+    await request(app).get('/api/events').query({ spread: 'true', offset: 1 }).expect(400);
+    await request(app).get('/api/events').query({ spread: 'yes' }).expect(400);
   });
 
   it('counts with the same filters in /stats/count', async () => {
