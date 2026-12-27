@@ -261,7 +261,7 @@ test('forks the history in the browser', async ({ page }) => {
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Branch name').fill('The Engine Stays Secret')
   await dialog.getByRole('button', { name: 'Create branch' }).click()
-  await dialog.getByRole('button', { name: 'Switch to branch' }).click()
+  await dialog.getByRole('button', { name: 'Open branch' }).click()
   await expect(page.getByText(/Branch of\s*The Engine Age/)).toBeVisible()
   await expect(page.getByText(COUNTS)).toBeVisible()
 
@@ -419,7 +419,7 @@ test('a branch of the world keeps its calendar', async ({ page }) => {
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Branch name').fill('The Last King Lives')
   await dialog.getByRole('button', { name: 'Create branch' }).click()
-  await dialog.getByRole('button', { name: 'Switch to branch' }).click()
+  await dialog.getByRole('button', { name: 'Open branch' }).click()
   await expect(page.getByText(/Branch of\s*Vael/)).toBeVisible()
   await expect(page.getByText(WORLD_COUNTS)).toBeVisible()
   await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Siege of Hollow Isle"]')).toHaveAttribute('aria-label', /at Gale 1, 163 AR\b/)
