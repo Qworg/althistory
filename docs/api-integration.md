@@ -639,6 +639,11 @@ its limit, an event in an arc that is not there -- is among its `warnings`.)
 - **An `id` a client gives is usable text**: not empty, no space at its ends, at
   most 200 characters, no slash, backslash or control character. `metadata`, if
   given, is an object.
+- **An event's or an arc's confidence is `metadata.confidence`**, a number from 0
+  to 1 (or `null` for none). Anything else is a `400`, and so is a `confidence`
+  beside the other fields, where only a link has one. A value from before this
+  rule loads, exports and stays through an edit that does not change it, and an
+  import keeps it with a warning.
 
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
@@ -978,7 +983,7 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `COLLECTION_IN_PROGRESS` | `503` | The collection asked for with `POST /api/graphs/:id/gc` takes longer than a minute, and goes on; the graph can be used meanwhile. Send the request again after `Retry-After` to wait for its result. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
-| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. When `message` says that a file could not be read just now, send the request again. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing); if something only the history held of it may be lost, the answer's `warnings` (a list of sentences, absent when there is nothing to say) says what. Its deletion takes it out, also when the event, arc or link itself answers `404` because the graph was rebuilt without it (name such a link by its `id` as well as its two events). Then ask again. |
+| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. When `message` says that a file could not be read just now, send the request again; when it names a file and the system's code (`EACCES`, `EIO`), that has to be seen to first, though the record can be deleted without it. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing); if something only the history held of it may be lost, the answer's `warnings` (a list of sentences, absent when there is nothing to say) says what. Its deletion takes it out, also when the event, arc or link itself answers `404` because the graph was rebuilt without it (name such a link by its `id`). Then ask again. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
 | `INTERNAL_ERROR` | `500` | The server failed. |
@@ -1641,7 +1646,10 @@ made (`data.relationship.id`).
 to `causeEventId` and `effectEventId`). With it, exactly that link is changed or
 removed, and a link that is not between those two events in this graph is a
 `404`. Without it they act on the oldest link of the pair. `DELETE` answers with
-the id it removed (`data.id`).
+the id it removed (`data.id`), and takes the `id` alone too, without the events.
+So does the `delete_relationship` step of `POST /api/batch/transaction`: its
+`data` is `cause_event_id` and `effect_event_id`, or `id`, or all three. Its
+result then carries that `id`.
 
 In cloud mode, links stored before ids existed are named once, when the server
 starts (never by a read): for each pair of events the oldest such edge takes

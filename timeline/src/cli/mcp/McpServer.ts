@@ -420,8 +420,12 @@ export class McpServer {
         }
 
         case 'althistory_unlink_events': {
-          await this.engine.deleteCausalLink(String(args.graphId), String(args.causeId), String(args.effectId));
-          toolOutput = { success: true, unlinked: { cause: args.causeId, effect: args.effectId } };
+          const [cause, effect, id] = [args.causeId, args.effectId, args.linkId].map(optionalString);
+          if (!(cause && effect) && !(id && !cause && !effect)) {
+            throw new ValidationErrorCLI('Name the link by causeId and effectId, by linkId, or by all three');
+          }
+          await this.engine.deleteCausalLink(String(args.graphId), cause, effect, id);
+          toolOutput = { success: true, unlinked: { cause, effect, id } };
           break;
         }
 

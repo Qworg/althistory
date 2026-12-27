@@ -524,6 +524,24 @@ describe('replaying with the same credentials and graph as the live app (#36)', 
     expect(headers[CLIENT_ID_HEADER]).toBe(CLIENT_ID)
   })
 
+  it('says what the server says of a queued edit it made, and takes an answer it cannot read for sent', async () => {
+    useGlobalStore.setState({ errors: [] })
+    enqueueMutation({ method: 'PUT', url: '/events/tax', body: { actor: 'Bank' }, graphId: 'graph-a' })
+    enqueueMutation({ method: 'PUT', url: '/arcs/crisis', body: { name: 'Crisis' }, graphId: 'graph-a' })
+    const warnings = ['The version history’s record of event “The tax” was damaged']
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, data: {}, warnings })))
+        .mockResolvedValueOnce(new Response('<html>')),
+    )
+    const result = await replayQueuedMutations()
+    expect(result).toMatchObject({ remaining: 0, rejected: [] })
+    expect(result.replayed).toHaveLength(2)
+    expect(useGlobalStore.getState().errors).toMatchObject([{ type: 'info', message: warnings[0] }])
+  })
+
   it('refreshes the entity and graph queries after a pass that sent something (#62)', async () => {
     enqueueMutation({ method: 'POST', url: '/events', body: {}, graphId: 'graph-a' })
     vi.stubGlobal('fetch', okFetch())

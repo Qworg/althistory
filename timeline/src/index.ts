@@ -185,6 +185,9 @@ class Application {
         // (#87): its version head is committed, its live data may be half
         // deleted. One that fails again is logged and kept for the next start.
         await container.liveStoreSyncService.resumeInterrupted();
+        // Say so where Neo4j and the version files are of different days (a
+        // restore of only one of them). Not waited for: it changes nothing.
+        void container.startLiveStoreCheck();
       }
 
       // Setup middleware

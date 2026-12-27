@@ -572,6 +572,23 @@ export class DataCorruptionError extends AppError {
   }
 }
 
+/** A file that is there and could not be read: the file system's code, and the file inside the data directory. */
+export interface FailedRead {
+  code: string;
+  file: string;
+}
+
+/**
+ * What to do about damaged records of a graph as it is now, which are in the
+ * way of something else.
+ */
+export function wayPastDamage(records: ReadonlyArray<{ type: string }>): string {
+  const link = records.some(({ type }) => type === 'relationship')
+    ? ' A link that the graph no longer shows is deleted by its id.'
+    : '';
+  return `Edit or delete ${records.length === 1 ? 'that record' : 'each of them'} on its own first: either writes past the damage.${link}`;
+}
+
 /** How many records an `UnreadableRecordsError` names. */
 const NAMED_RECORDS = 20;
 
@@ -590,11 +607,14 @@ export class UnreadableRecordsError extends DataCorruptionError {
     {
       wayOut,
       passing = false,
+      failure,
     }: {
       /** What gets the graph out of it, as a sentence. */
       wayOut?: string;
-      /** Reading failed for a reason that may pass (too many open files): nothing says that a file is damaged. */
+      /** Reading failed, for a reason that may pass (too many open files) or `failure`: nothing says that a file is damaged. */
       passing?: boolean;
+      /** What failed, when it will not pass by itself (permissions, the disk). */
+      failure?: FailedRead;
     } = {}
   ) {
     const [first] = records;
@@ -602,9 +622,13 @@ export class UnreadableRecordsError extends DataCorruptionError {
     const which = one
       ? `A record of the graph cannot be read: ${first.type} ${first.id}.`
       : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}).`;
-    const why = passing
-      ? `${one ? 'Its file' : 'A file of theirs'} could not be read just now: try again.`
-      : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
+    const file = one ? 'Its file' : 'A file of theirs';
+    const why = failure
+      ? `${file} could not be read (${failure.code}: ${failure.file}), though it may be whole: ` +
+        `see to its permissions or the disk and try again. Deleting ${one ? 'the record' : 'each record'} on its own works without it.`
+      : passing
+        ? `${file} could not be read just now: try again.`
+        : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
     super([which, why, ...(wayOut ? [wayOut] : [])].join(' '));
     this.passing = passing;
   }

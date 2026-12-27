@@ -53,6 +53,11 @@ import { type CalendarChangeReport, howToAnswer } from '../services/calendarChan
 import { formatSuccessJson } from './formatters/jsonFormatter';
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
 
+/** What an edit has to say, on stderr too: the answer on stdout has it in its `warnings`. */
+function noticeEditWarnings({ warnings }: { warnings?: string[] }): void {
+  for (const warning of warnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
+}
+
 /** The world calendars a result carries itself (a generated world's), if any. */
 function worldOf(result: unknown): WorldCalendarSet | undefined {
   return storedCalendarSet((result as { calendar?: unknown } | null)?.calendar) ?? undefined;
@@ -672,6 +677,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           actor: cmdOpts?.actor as string | undefined,
           target: cmdOpts?.target as string | undefined,
         });
+        noticeEditWarnings(updated);
         const output = formatOutput(updated, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: String(cmdOpts?.graphId),
@@ -822,6 +828,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         }
         const engine = await ctx.getEngine();
         const arc = await engine.updateArc(String(cmdOpts.graphId), id, data);
+        noticeEditWarnings(arc);
         const output = formatOutput(arc, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: String(cmdOpts.graphId),
@@ -866,6 +873,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       try {
         const engine = await ctx.getEngine();
         const event = await engine.assignEventToArc(String(cmdOpts?.graphId), eventId, String(cmdOpts?.arc));
+        noticeEditWarnings(event);
         const output = formatOutput(
           { success: true, event, arcId: String(cmdOpts?.arc) },
           getFormat(opts),
@@ -928,26 +936,26 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   causalCmd
     .command('unlink')
-    .description('Remove a causal link between two events')
+    .description('Remove a causal link, named by its two events, by its id, or by both')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .requiredOption('-c, --cause <eventId>', 'Cause event ID')
-    .requiredOption('-e, --effect <eventId>', 'Effect event ID')
+    .option('-c, --cause <eventId>', 'Cause event ID')
+    .option('-e, --effect <eventId>', 'Effect event ID')
+    .option('--id <linkId>', 'The id of the link; without it, the oldest link between the two events is removed')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
+        const { cause, effect, id } = (cmdOpts ?? {}) as Record<'cause' | 'effect' | 'id', string | undefined>;
+        if (!(cause && effect) && !(id && !cause && !effect)) {
+          throw new ValidationErrorCLI('Name the link by --cause and --effect, by --id, or by all three');
+        }
         const engine = await ctx.getEngine();
-        await engine.deleteCausalLink(String(cmdOpts?.graphId), String(cmdOpts?.cause), String(cmdOpts?.effect));
-        const output = formatOutput(
-          { success: true, unlinked: { cause: cmdOpts?.cause, effect: cmdOpts?.effect } },
-          getFormat(opts),
-          engine.mode,
-          {
-            durationMs: Date.now() - start,
-            graphId: String(cmdOpts?.graphId),
-          }
-        );
+        await engine.deleteCausalLink(String(cmdOpts?.graphId), cause, effect, id);
+        const output = formatOutput({ success: true, unlinked: { cause, effect, id } }, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: String(cmdOpts?.graphId),
+        });
         process.stdout.write(output + '\n');
       } finally {
         await ctx.shutdown();

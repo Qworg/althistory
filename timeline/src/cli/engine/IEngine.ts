@@ -143,7 +143,13 @@ export interface IEngine {
     data: { causeId: string; effectId: string; weight?: number; type?: string; reasoning?: string }
   ): Promise<CausalRelationshipDto>;
   listCausalLinks(graphId: string): Promise<CausalRelationshipDto[]>;
-  deleteCausalLink(graphId: string, causeId: string, effectId: string): Promise<void>;
+  /** By its two events (the oldest link between them), by its id alone, or by both. */
+  deleteCausalLink(
+    graphId: string,
+    causeId: string | undefined,
+    effectId: string | undefined,
+    linkId?: string
+  ): Promise<void>;
   findCausalPaths(graphId: string, fromId: string, toId: string, maxDepth?: number): Promise<CausalPathsResult>;
 
   // Ingestion & Generation

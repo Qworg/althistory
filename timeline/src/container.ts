@@ -37,7 +37,9 @@ import {
   ApiKeyRepository,
 } from '@/repositories';
 import { AppConfig } from '@/utils/config';
-import { LiveStoreSyncService } from '@/services/LiveStoreSyncService';
+import { graphWriteWaits } from '@/utils/graphWriteLock';
+import { liveCountsOf, LiveStoreSyncService } from '@/services/LiveStoreSyncService';
+import { type LiveCounts, LiveStoreCheck, type LiveStoreStatus } from '@/services/liveStoreCheck';
 import { ChangeFeedService, replacedSummary } from '@/services/ChangeFeedService';
 import { FeedbackService } from '@/services/feedback/FeedbackService';
 import { SuggestionFeedbackRepository } from '@/repositories/SuggestionFeedbackRepository';
@@ -185,6 +187,8 @@ export class Container implements ServiceContainer {
   private _jobService?: JobService;
   private _graphWriteVersioningService?: GraphWriteVersioningService;
   private _liveStoreSyncService?: LiveStoreSyncService;
+  /** Cloud mode, once the server has started the check (`startLiveStoreCheck`). */
+  private liveStoreCheck?: LiveStoreCheck;
   private _changeFeedService?: ChangeFeedService;
   private _feedbackService?: FeedbackService;
   private _generationJobService?: GenerationJobService;
@@ -621,6 +625,7 @@ export class Container implements ServiceContainer {
             }),
         // The live store holds the new head: tell whoever is watching the graph.
         onReplaced: (graphId, result, reason) => {
+          this.liveStoreCheck?.settled(graphId);
           this.changeFeedService.publish(graphId, {
             kind: 'replaced',
             reason,
@@ -671,6 +676,73 @@ export class Container implements ServiceContainer {
     }
   }
 
+  /**
+   * How many events, arcs and links Neo4j holds, of each graph or of one
+   * (cloud mode). Neo4j itself ends a query that runs past `timeoutMs`.
+   */
+  private async neo4jCounts(timeoutMs: number, graphId?: string): Promise<Map<string, LiveCounts>> {
+    const counts = new Map<string, LiveCounts>();
+    const session = (this.databaseManager as DatabaseManager).getReadOnlySession();
+    const scope = graphId === undefined ? '' : ' {graphId: $graphId}';
+    const until = Date.now() + timeoutMs;
+    try {
+      for (const [kind, pattern] of [
+        ['events', `(x:Event${scope})`],
+        ['arcs', `(x:Arc${scope})`],
+        ['relationships', `(:Event)-[x:CAUSES${scope}]->(:Event)`],
+      ] as const) {
+        const left = until - Date.now();
+        if (left <= 0) throw new Error('The count of Neo4j ran past its time');
+        const { records } = await session.run(
+          `MATCH ${pattern} WHERE x.graphId IS NOT NULL RETURN x.graphId AS graphId, count(x) AS total`,
+          graphId === undefined ? {} : { graphId },
+          { timeout: Math.max(1, Math.floor(left)) }
+        );
+        for (const record of records) {
+          const id = String(record.get('graphId'));
+          const known = counts.get(id) ?? { events: 0, arcs: 0, relationships: 0 };
+          counts.set(id, { ...known, [kind]: Number(record.get('total')) });
+        }
+      }
+    } finally {
+      await session.close();
+    }
+    return counts;
+  }
+
+  /**
+   * Cloud mode, once the server is ready: look, beside it, for graphs whose
+   * versions and Neo4j are of different days (`liveStoreCheck.ts`). The result
+   * is for a test; nothing waits for it.
+   */
+  startLiveStoreCheck(limits?: ConstructorParameters<typeof LiveStoreCheck>[0]['limits']): Promise<unknown> {
+    if (this.databaseManager instanceof LocalDatabaseManager) return Promise.resolve();
+    this.liveStoreCheck?.stop();
+    this.liveStoreCheck = new LiveStoreCheck({
+      graphs: async () =>
+        (
+          await this.graphRepository.findAll({
+            limit: Number.MAX_SAFE_INTEGER,
+            includeDeleted: true,
+          })
+        ).graphs.map(({ id, metadata, status }) => ({
+          id,
+          counts: { events: metadata.eventCount, arcs: metadata.arcCount, relationships: metadata.relationshipCount },
+          deleted: status === 'deleted',
+        })),
+      liveCounts: (timeoutMs, graphId) => this.neo4jCounts(timeoutMs, graphId),
+      headVersion: async (graphId) => {
+        const latest = await this.graphRepository.getLatestVersion(graphId);
+        return latest && { version: latest.version, timestamp: latest.timestamp };
+      },
+      headCounts: async (graphId) =>
+        liveCountsOf(graphId, await this.graphRepository.checkout(graphId, undefined, { unreadable: [] })),
+      isWriting: graphWriteWaits,
+      limits,
+    });
+    return this.liveStoreCheck.run();
+  }
+
   /** Remove the live data of a graph that is going for good, in local mode with the file that held it. */
   async removeLiveStore(graphId: string): Promise<void> {
     await this.clearLiveStore(graphId);
@@ -716,7 +788,10 @@ export class Container implements ServiceContainer {
         // whoever is watching the graph list.
         onGraphChanged: (graphId, change) => {
           this.changeFeedService.publish(graphId, change);
-          if (change.operation === 'delete') this.changeFeedService.forget(graphId);
+          if (change.operation === 'delete') {
+            this.changeFeedService.forget(graphId);
+            this.liveStoreCheck?.settled(graphId);
+          }
         },
         beforeRestore: (graphId) => this.repairDeletedGraph(graphId),
         removeGraphData: (graphId) => this.removeGraphData(graphId),
@@ -1211,6 +1286,7 @@ export class Container implements ServiceContainer {
     // First: the stores a running copy writes to are about to close. Such a
     // copy now records nothing, and the next start removes what it made (#47).
     stopCopies();
+    this.liveStoreCheck?.stop();
 
     try {
       // Stop Phase 1 I/O services
@@ -1270,6 +1346,8 @@ export class Container implements ServiceContainer {
     database: { neo4j: boolean; redis: boolean };
     /** Which storage the server runs on: files (`local`) or Neo4j and Redis (`cloud`). */
     mode: 'local' | 'cloud';
+    /** Cloud mode: whether Neo4j and the versions agree, as the check at startup found it. It does not decide the status. */
+    liveStore?: LiveStoreStatus;
     timestamp: string;
   }> {
     const dbHealth = await this.databaseManager.healthCheck();
@@ -1331,6 +1409,7 @@ export class Container implements ServiceContainer {
         redis: dbHealth.redis,
       },
       mode: local ? 'local' : 'cloud',
+      ...(this.liveStoreCheck ? { liveStore: this.liveStoreCheck.status() } : {}),
       timestamp: new Date().toISOString(),
     };
   }

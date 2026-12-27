@@ -111,7 +111,7 @@ import type { StreamSession, StreamSessionRefusalReason } from './StreamSession'
 import type { CreateEventRequest } from '@/models/Event';
 import type { CreateArcRequest } from '@/models/Arc';
 import { ArcHierarchySession, momentText } from '@/services/ArcHierarchyService';
-import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { assertEventPlacement, confidenceProblem, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { loadConfig } from '@/utils/config';
 import { CalendarChangedError, GraphBusyError, NotFoundError } from '@/utils/errors';
 import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
@@ -2036,7 +2036,7 @@ async function toCreateEventRequest(
     return { ok: false, error: time.error };
   }
 
-  const badMetadata = metadataProblem(data.metadata);
+  const badMetadata = metadataProblem(data.metadata) ?? confidenceProblem(data);
   if (badMetadata) {
     return { ok: false, error: badMetadata };
   }
@@ -2076,6 +2076,11 @@ async function toCreateArcRequest(
   const overLimit = overTextLimits(data, ['name', 'description']);
   if (overLimit.length > 0) {
     return { ok: false, error: overLimit.join('; ') };
+  }
+
+  const badConfidence = confidenceProblem(data);
+  if (badConfidence) {
+    return { ok: false, error: badConfidence };
   }
 
   // As POST /api/arcs reads them: an end without a time is the last moment it names.

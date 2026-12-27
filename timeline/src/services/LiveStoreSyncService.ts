@@ -32,6 +32,7 @@ import type { UnreadableRecord } from '@/models/Graph';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
+import { arcSpanProblem, isArcLevel } from '@/models/Arc';
 import { AppError, LiveStoreRebuildPendingError } from '@/utils/errors';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget';
@@ -178,6 +179,56 @@ function skipOrThrow(error: unknown, type: string, id: string): string {
   throw Object.assign(new Error(`Rebuilding the live store failed writing ${type} ${id}: ${reasonOf(error)}`), {
     cause: error,
   });
+}
+
+/** Why a head's link cannot be in the live store with `events`, or undefined when it can. */
+function linkProblem(data: Record<string, unknown>, graphId: string, events: ReadonlySet<string>): string | undefined {
+  const cause = asString(data.cause_event_id);
+  const effect = asString(data.effect_event_id);
+  if (!cause || !effect) return 'missing cause_event_id or effect_event_id';
+  // A link with an end in another graph joins that graph's event, which
+  // the live store does not hold -- even when this graph holds an event
+  // with the same id: written as a link here, it joined the wrong event.
+  const elsewhere = [data.causeGraphId, data.effectGraphId].find(
+    (end) => typeof end === 'string' && end !== '' && end !== graphId
+  );
+  if (elsewhere !== undefined) return `it joins an event of another graph (${String(elsewhere)})`;
+  // A link to an event the head lacks, or one skipped above, is the data's
+  // fault, not the database's: reported, and not tried.
+  const absent = [cause, effect].find((eventId) => !events.has(eventId));
+  return absent === undefined ? undefined : `its event ${absent} is not in the live store`;
+}
+
+/** How many of a head's entities a rebuild would write to the live store: those it would not skip. */
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+export function liveCountsOf(
+  graphId: string,
+  head: ResolvedGraphData
+): { events: number; arcs: number; relationships: number } {
+  const arcs = Object.values(head.arcs).filter(({ name, start_time, end_time, level }) => {
+    const [start, end] = [asDate(start_time), asDate(end_time)];
+    // As the rebuild hands them to Arc: a missing or non-number level becomes 1.
+    return (
+      nonBlank(name) &&
+      isArcLevel(asNumber(level, 1)) &&
+      start &&
+      end &&
+      arcSpanProblem(compareInstants(start, end)) === null
+    );
+  });
+  const events = new Set(
+    Object.entries(head.events)
+      .filter(
+        ([, { description, actor, target, timestamp }]) =>
+          nonBlank(description) && nonBlank(actor) && nonBlank(target) && asDate(timestamp)
+      )
+      .map(([id]) => id)
+  );
+  const links = Object.values(head.relationships).filter((link) => linkProblem(link, graphId, events) === undefined);
+  return { events: events.size, arcs: arcs.length, relationships: links.length };
 }
 
 export class LiveStoreSyncService {
@@ -493,33 +544,13 @@ export class LiveStoreSyncService {
 
     for (const [id, data] of Object.entries(tree.relationships)) {
       if (control) await step();
-      const cause = asString(data.cause_event_id);
-      const effect = asString(data.effect_event_id);
-      if (!cause || !effect) {
-        result.skipped.push({ type: 'relationship', id, reason: 'missing cause_event_id or effect_event_id' });
+      const problem = linkProblem(data, graphId, written);
+      if (problem !== undefined) {
+        result.skipped.push({ type: 'relationship', id, reason: problem });
         continue;
       }
-      // A link with an end in another graph joins that graph's event, which
-      // the live store does not hold -- even when this graph holds an event
-      // with the same id: written as a link here, it joined the wrong event.
-      const elsewhere = [data.causeGraphId, data.effectGraphId].find(
-        (end) => typeof end === 'string' && end !== '' && end !== graphId
-      );
-      if (elsewhere !== undefined) {
-        result.skipped.push({
-          type: 'relationship',
-          id,
-          reason: `it joins an event of another graph (${String(elsewhere)})`,
-        });
-        continue;
-      }
-      // A link to an event the head lacks, or one skipped above, is the data's
-      // fault, not the database's: reported, and not tried.
-      const absent = [cause, effect].find((eventId) => !written.has(eventId));
-      if (absent !== undefined) {
-        result.skipped.push({ type: 'relationship', id, reason: `its event ${absent} is not in the live store` });
-        continue;
-      }
+      const cause = data.cause_event_id as string;
+      const effect = data.effect_event_id as string;
       const relationship: StoredCausalRelationship = {
         id,
         cause_event_id: cause,

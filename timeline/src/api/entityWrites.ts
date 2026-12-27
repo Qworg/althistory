@@ -62,7 +62,9 @@ export function assertUpdateBody(body: unknown, fields: readonly string[]): void
   }
   const given = Object.keys(body);
   const unknown = given.filter((name) => !fields.includes(name) && !READ_ONLY.includes(name));
-  if (unknown.length > 0 && !given.some((name) => fields.includes(name))) {
+  // A misplaced `confidence` is refused by `assertConfidence` with a message
+  // saying where it belongs, even when it is the only field in the body.
+  if (unknown.length > 0 && !given.some((name) => fields.includes(name) || name === 'confidence')) {
     throw new ValidationError(
       `Nothing to update: ${unknown.join(', ')} ${unknown.length === 1 ? 'is not a field' : 'are not fields'} that can be changed (${fields.join(', ')})`,
       unknown[0]

@@ -2165,6 +2165,52 @@ describe('ImportService', () => {
       expect(localIds.some((id) => id.startsWith('event-1_imported_'))).toBe(true);
     });
 
+    it('should keep the other metadata of an entity that has references, a link’s too', async () => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      const remote = await repository.create({ name: 'Remote of a link' });
+
+      const document = createExportWithRefs(remote.id, remote.id);
+      const [first] = document.data.events;
+      document.data.events = [
+        { ...first!, metadata: { note: 'Page 5' } },
+        { ...first!, id: 'event-2', timestamp: '2023-02-01T00:00:00Z' },
+      ];
+      document.data.arcs = document.data.arcs.map((arc) => ({ ...arc, metadata: { note: 'Page 6' } }));
+      const link = {
+        cause_event_id: 'event-1',
+        effect_event_id: 'event-2',
+        weight: 0.5,
+        evidence: 'It followed',
+        confidence: 0.7,
+        relationship_type: 'direct' as const,
+      };
+      // The format gives a link no metadata, but a document may, and the import keeps it.
+      document.data.causalRelationships = [
+        { ...link, id: 'link-1', metadata: { note: 'Page 7' } },
+        { ...link, id: 'link-2', metadata: 'Page 8' },
+        { ...link, id: 'link-3' },
+      ] as typeof document.data.causalRelationships;
+      const reference = {
+        referencedGraphId: remote.id,
+        referencedEntityId: 'remote-event',
+        referencedEntityType: 'event' as const,
+      };
+      for (const id of ['link-1', 'link-2', 'link-3'])
+        document.data.crossGraphRefs!.push({ ...reference, localEntityId: id, localEntityType: 'relationship' });
+
+      const result = await importService.executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
+      expect(result.errors).toEqual([]);
+
+      const data = await repository.checkout(result.graphId);
+      expect(data.events['event-1'].metadata).toMatchObject({ note: 'Page 5', crossGraphRefs: [{}] });
+      expect(data.arcs['arc-1'].metadata).toMatchObject({ note: 'Page 6', crossGraphRefs: [{}] });
+      expect(data.relationships['link-1'].metadata).toEqual({ note: 'Page 7', crossGraphRefs: [reference] });
+      // Text is no metadata: it is not spread into characters.
+      expect(data.relationships['link-2'].metadata).toEqual({ crossGraphRefs: [reference] });
+      expect(data.relationships['link-3'].metadata).toEqual({ crossGraphRefs: [reference] });
+    });
+
     it('should preserve entity sourceRef on import and export', async () => {
       const repository = new GraphRepository({ dataDir: testDataDir });
 

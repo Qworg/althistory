@@ -337,7 +337,7 @@ Removes the event and every link to or from it. Destructive.
 
 #### `althistory_unlink_events`
 Removes a causal link; both events stay. Destructive.
-- `graphId`, `causeId`, `effectId` *(required)*.
+- `graphId` *(required)*, and `causeId` with `effectId` (the oldest link between them), or `linkId`, or all three.
 
 #### `althistory_delete_arc`
 Its events stay, in no arc; child arcs move up. Destructive.

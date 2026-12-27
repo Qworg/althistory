@@ -42,6 +42,7 @@ import {
   IdempotencyKeyReusedError,
   DataCorruptionError,
   UnreadableRecordsError,
+  wayPastDamage,
   CalendarChangeError,
   MergeCalendarError,
 } from '../utils/errors';
@@ -1240,8 +1241,15 @@ export class GraphService {
       .catch((error: unknown) => {
         if (isCancellation(error)) throw error;
         if (error instanceof AppError && !(error instanceof UnreadableRecordsError)) throw error;
+        // Damaged records of the graph as it is now can be written past; those of an older version cannot.
+        const wayOut =
+          !(error instanceof UnreadableRecordsError) || error.passing
+            ? ''
+            : version === undefined
+              ? ` ${wayPastDamage(error.records)}`
+              : ' Branch from another version, or from the graph as it is now.';
         throw new DataCorruptionError(
-          `No branch was made. ${error instanceof Error ? error.message : String(error)}`,
+          `No branch was made. ${error instanceof Error ? error.message : String(error)}${wayOut}`,
           undefined,
           undefined,
           undefined,

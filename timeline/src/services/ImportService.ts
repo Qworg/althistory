@@ -36,6 +36,7 @@ import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories
 import type { AsyncJob } from '../models/AsyncJob';
 import { detachedFromRequest, rethrowPassThrough } from '../utils/requestBudget';
 import { adjustmentWarnings } from './exportable';
+import { isScore } from './entityRules';
 import {
   AlthistoryExport,
   ExportData,
@@ -1107,6 +1108,30 @@ export class ImportService {
     });
   }
 
+  /**
+   * An event's or an arc's confidence is `metadata.confidence`, a number from
+   * 0 to 1. One that is not is kept with a warning, not refused: a graph from
+   * before the rule can hold it, and its own export must import.
+   */
+  private warnOfConfidence(kind: 'Event' | 'Arc', entity: object, path: string, warnings: ImportWarning[]): void {
+    const { confidence: misplaced, metadata } = entity as { confidence?: unknown; metadata?: unknown };
+    if (misplaced !== undefined && misplaced !== null) {
+      warnings.push({
+        path: `${path}.confidence`,
+        message: `${kind} confidence is not read here: it belongs in metadata.confidence`,
+        code: 'INVALID_VALUE',
+      });
+    }
+    const confidence = (metadata as { confidence?: unknown } | null | undefined)?.confidence ?? null;
+    if (confidence !== null && !isScore(confidence)) {
+      warnings.push({
+        path: `${path}.metadata.confidence`,
+        message: `${kind} metadata.confidence should be a number from 0 to 1; it is kept as given`,
+        code: 'INVALID_VALUE',
+      });
+    }
+  }
+
   private validateEvents(
     events: unknown,
     errors: ImportError[],
@@ -1211,6 +1236,7 @@ export class ImportService {
       ) {
         errors.push({ path: `${path}.metadata`, message: 'Event metadata must be an object', code: 'INVALID_TYPE' });
       }
+      this.warnOfConfidence('Event', e, path, warnings);
 
       // `sourceRef` is a string in the format; a number or object would be
       // stored under that string-typed field and re-exported unchanged.
@@ -1224,8 +1250,6 @@ export class ImportService {
     });
   }
 
-  // NOTE: `_warnings` is accepted for symmetry with the other validate* helpers;
-  // arc checks currently only ever produce errors.
   private validateArcs(
     arcs: unknown,
     errors: ImportError[],
@@ -1379,6 +1403,8 @@ export class ImportService {
           code: 'INVALID_VALUE',
         });
       }
+
+      this.warnOfConfidence('Arc', a, path, warnings);
 
       // Validate level
       if (!isArcLevel(a.level)) {
@@ -3285,6 +3311,9 @@ export class ImportService {
       }
       const newId = link.id;
       const sanitizedRel = this.sanitizeObject(link.data);
+      // Not of the format, but a document may give a link metadata: kept, as an event's is.
+      const { metadata: given } = sanitizedRel as { metadata?: unknown };
+      const originalMetadata = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
       const storedCrossRefs = storedCrossRefsFor('relationship', link.originalId);
 
       relationshipsToImport.push({
@@ -3299,7 +3328,7 @@ export class ImportService {
           // An end in another graph (the plan has dropped an id that names the target graph).
           causeGraphId: link.data.causeGraphId,
           effectGraphId: link.data.effectGraphId,
-          ...(storedCrossRefs ? { metadata: { crossGraphRefs: storedCrossRefs } } : {}),
+          ...(storedCrossRefs ? { metadata: { ...originalMetadata, crossGraphRefs: storedCrossRefs } } : {}),
         },
       });
       imported.relationships++;

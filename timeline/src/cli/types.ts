@@ -136,6 +136,8 @@ export interface EventDto {
   metadata?: Record<string, unknown>;
   createdAt?: string;
   updatedAt?: string;
+  /** What an edit has to say: its stored record was damaged, and what may be lost with it. */
+  warnings?: string[];
 }
 
 export interface ArcDto {
@@ -148,6 +150,8 @@ export interface ArcDto {
   parentArcId?: string;
   level?: number;
   eventIds?: string[];
+  /** As an event's. */
+  warnings?: string[];
 }
 
 export interface CausalRelationshipDto {

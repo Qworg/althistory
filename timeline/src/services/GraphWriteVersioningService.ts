@@ -34,7 +34,7 @@ import type { UnreadableRecord, VersionRef } from '@/models/Graph';
 import { EntityType } from '@/models/Graph';
 import { Event } from '@/models/Event';
 import { Arc } from '@/models/Arc';
-import { UnreadableRecordsError } from '@/utils/errors';
+import { NotFoundError, UnreadableRecordsError, ValidationError, wayPastDamage } from '@/utils/errors';
 import { createLogger, ILogger } from '@/utils/logger';
 import type { CausalService, StoredCausalRelationship } from './CausalService';
 import type { ChangeBody, ChangedEntity, ChangeRecord } from './ChangeFeedService';
@@ -484,9 +484,6 @@ function asStored(data: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
 }
 
-/** What to do about a damaged record that is in the way of another write. */
-const REPAIR = 'Edit or delete that record on its own first: either writes past the damage.';
-
 /** A read of the head for a write: one stopped by a damaged record says what to do about it. */
 async function withWayOut<T>(read: Promise<T>): Promise<T> {
   try {
@@ -494,7 +491,9 @@ async function withWayOut<T>(read: Promise<T>): Promise<T> {
   } catch (error) {
     if (!(error instanceof UnreadableRecordsError)) throw error;
     // Nothing says that one is damaged which could not be read just now.
-    throw error.passing ? error : new UnreadableRecordsError(error.graphId, error.records, { wayOut: REPAIR });
+    throw error.passing
+      ? error
+      : new UnreadableRecordsError(error.graphId, error.records, { wayOut: wayPastDamage(error.records) });
   }
 }
 
@@ -566,29 +565,55 @@ export interface ArcEdit {
   parents?: ReadonlyMap<string, string | null>;
 }
 
+/** The two events of a link. */
+export interface LinkPair {
+  cause_event_id: string;
+  effect_event_id: string;
+}
+
 /**
- * The link a deletion names that the version head holds and the live store
- * does not (`GraphWriteVersioningService.headOnlyLink`); undefined when the
- * live store holds the one it names.
+ * How a deletion names a link: by its two events (the oldest link between
+ * them is meant), by its id, or by both (that link, if it is between them).
  */
-export async function linkOnlyInHead(
+export function readLinkName(cause: unknown, effect: unknown, id: unknown): { pair?: LinkPair; linkId?: string } {
+  const given = (value: unknown): boolean => value !== undefined && value !== null && value !== '';
+  if (id !== undefined && id !== null && (typeof id !== 'string' || id.trim() === '')) {
+    throw new ValidationError('id must be the id of a link, as a non-empty string', 'id', id);
+  }
+  const linkId = id ?? undefined;
+  if (linkId !== undefined && !given(cause) && !given(effect)) return { linkId };
+  if (!given(cause) || !given(effect)) {
+    throw new ValidationError('Name the link by its two events (its cause and its effect), by its id, or by both');
+  }
+  return { pair: { cause_event_id: cause as string, effect_event_id: effect as string }, linkId };
+}
+
+/**
+ * The link a deletion names: `headOnly` when the version head holds it and the
+ * live store does not (`GraphWriteVersioningService.headOnlyLink`), else its
+ * two events. One named by its events alone that neither holds is left for the
+ * live store to refuse.
+ */
+export async function linkToDelete(
   versioning: Pick<GraphWriteVersioningService, 'headOnlyLink'>,
   causalService: Pick<CausalService, 'getAllRelationships'>,
   graphId: string,
-  pair: { cause_event_id: string; effect_event_id: string },
-  linkId?: string,
+  { pair, linkId }: { pair?: LinkPair; linkId?: string },
   /** Links the same write deleted from the live store already. */
   deleted: Iterable<string> = []
-): Promise<string | undefined> {
+): Promise<{ headOnly: string; pair?: undefined } | { headOnly?: undefined; pair: LinkPair }> {
   const live = (await causalService.getAllRelationships()) as StoredCausalRelationship[];
-  const held = live.some(
+  const held = live.find(
     (link) =>
-      link.cause_event_id === pair.cause_event_id &&
-      link.effect_event_id === pair.effect_event_id &&
+      (!pair || (link.cause_event_id === pair.cause_event_id && link.effect_event_id === pair.effect_event_id)) &&
       (linkId === undefined || link.id === linkId)
   );
+  if (held) return { pair: { cause_event_id: held.cause_event_id, effect_event_id: held.effect_event_id } };
   const known = new Set([...live.map((link) => link.id), ...deleted]);
-  return held ? undefined : versioning.headOnlyLink(graphId, pair, linkId, known);
+  const headOnly = await versioning.headOnlyLink(graphId, pair, linkId, known);
+  if (headOnly !== undefined) return { headOnly };
+  if (pair) return { pair };
+  throw new NotFoundError(`Causal link ${linkId} not found`, 'CausalRelationship', linkId);
 }
 
 export class GraphWriteVersioningService {
@@ -881,7 +906,7 @@ export class GraphWriteVersioningService {
    */
   async headOnlyLink(
     graphId: string,
-    pair: { cause_event_id: string; effect_event_id: string },
+    pair: LinkPair | undefined,
     linkId: string | undefined,
     live: ReadonlySet<string>
   ): Promise<string | undefined> {
@@ -892,10 +917,11 @@ export class GraphWriteVersioningService {
       { unreadable }
     );
     const joins = (link: Record<string, unknown>): boolean =>
-      link.cause_event_id === pair.cause_event_id &&
-      link.effect_event_id === pair.effect_event_id &&
-      // Named by its id, one with an end in another graph is meant too.
-      (linkId !== undefined || !(endElsewhere(link, 'cause', graphId) || endElsewhere(link, 'effect', graphId)));
+      !pair ||
+      (link.cause_event_id === pair.cause_event_id &&
+        link.effect_event_id === pair.effect_event_id &&
+        // Named by its id, one with an end in another graph is meant too.
+        (linkId !== undefined || !(endElsewhere(link, 'cause', graphId) || endElsewhere(link, 'effect', graphId))));
     const readable = Object.keys(relationships).find((id) => !live.has(id) && joins(relationships[id]!));
     if (readable !== undefined) return readable;
     const lost = unreadable.map(({ id }) => id).filter((id) => !live.has(id));
@@ -940,21 +966,29 @@ export class GraphWriteVersioningService {
     const lost: string[] = [];
     const previous = (await this.requireHeadEntities(graphId, type, [id], lost))[id];
     if (lost.length === 0) return { previous };
-    const record = (await this.graphRepository.findOlderRecords(graphId, type, [id])).get(id);
-    const older = record?.older;
-    this.logger.warn(`An edit meets the damaged record of ${type} ${id}, to write it anew`, { graphId });
-
     // Stored after they are laid over each other, as a write is: a field the live entity has no value for goes.
     const was = before && asStored(before);
-    const together = older && before ? asStored(overlay(type, older.data, before)) : (was ?? older?.data);
-    for (const data of [together, was]) {
-      if (!data) continue;
-      // The live store gives an entity without metadata an empty one.
-      const { metadata, ...bare } = data;
-      const spellings = isEmptyObject(metadata) ? [data, bare, { ...data, metadata: null }] : [data];
-      const same = spellings.find((spelling) => hashOfRecord(type, spelling) === record?.hash);
-      if (same) return { previous: same, damage: { said: PAST_DAMAGE } };
-    }
+    const over = (older?: Record<string, unknown>) =>
+      older && before ? asStored(overlay(type, older, before)) : (was ?? older);
+    /** The lost record, when the live entity laid over an older state of it, or that entity alone, has its hash. */
+    const whole = (hash: string | undefined, older?: Record<string, unknown>): Record<string, unknown> | undefined => {
+      for (const data of [over(older), was]) {
+        if (!data) continue;
+        // The live store gives an entity without metadata an empty one.
+        const { metadata, ...bare } = data;
+        const spellings = isEmptyObject(metadata) ? [data, bare, { ...data, metadata: null }] : [data];
+        const same = spellings.find((spelling) => hashOfRecord(type, spelling) === hash);
+        if (same) return same;
+      }
+      return undefined;
+    };
+    const matches = (data: Record<string, unknown>, hash: string) => whole(hash, data) !== undefined;
+    const record = (await this.graphRepository.findOlderRecords(graphId, type, [id], matches)).get(id);
+    const older = record?.older;
+    this.logger.warn(`An edit meets the damaged record of ${type} ${id}, to write it anew`, { graphId });
+    const together = over(older?.data);
+    const same = whole(record?.hash, older?.data);
+    if (same) return { previous: same, damage: { said: PAST_DAMAGE } };
 
     const olderPlace =
       type === 'arc' && !saysParent(projection) && older && older.data.level === (was ?? projection).level
@@ -967,7 +1001,8 @@ export class GraphWriteVersioningService {
       });
     }
     const only = `${HISTORY_ONLY[type]}${placed ? ', and the arc it is in' : ''}`;
-    const what = `The version history's record of ${NOUN[type]} ${entityName(type, was ?? projection) ?? id} was damaged, and this edit wrote it anew.`;
+    const name = await this.recordName(graphId, type, id, was ?? projection);
+    const what = `The version history's record of ${name} was damaged, and this edit wrote it anew.`;
     return {
       previous: together,
       damage: older
@@ -1232,7 +1267,7 @@ export class GraphWriteVersioningService {
     if (goneEvents.size > 0 && unknownLinks.length > 0) {
       // `deletesLinks` makes every link strict; a caller that deleted an event
       // without saying so cannot be versioned without knowing its links.
-      throw new UnreadableRecordsError(graphId, unknownLinks, { wayOut: REPAIR });
+      throw new UnreadableRecordsError(graphId, unknownLinks, { wayOut: wayPastDamage(unknownLinks) });
     }
     for (const [id, link] of Object.entries(head.relationships)) {
       if (liveLinkIds.has(id)) continue;
@@ -1364,6 +1399,19 @@ export class GraphWriteVersioningService {
     const description = describeEntityWrite(operation, write.type, context) + (damage?.said ?? '');
     await this.commit(graphId, changes, operation, description, options);
     if (damage?.warning) options.warnings?.push(damage.warning);
+  }
+
+  /** A record in words, for whoever edited it: a link by the events it joins, and by its id only when they have no names. */
+  private async recordName(
+    graphId: string,
+    type: EntityType,
+    id: string,
+    data: Record<string, unknown>
+  ): Promise<string> {
+    if (type !== 'relationship') return `${NOUN[type]} ${entityName(type, data) ?? id}`;
+    const ends = await this.linkEnds(graphId, data);
+    const [cause, effect] = [entityName('event', ends.cause), entityName('event', ends.effect)];
+    return cause && effect ? `the link ${cause} → ${effect}` : `link ${id}`;
   }
 
   /** A link's cause and effect events, as the head holds them. */
