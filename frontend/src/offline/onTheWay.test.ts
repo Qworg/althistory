@@ -109,7 +109,8 @@ describe('edits on their way', () => {
     it('shows it at the date it was given meanwhile', () => {
       setCalendar(VAEL)
       layEdit(dated)
-      const shown = () => withEdits({ timestamp: 'x' }, editsOnTheWay()).timestamp
+      const record: { timestamp?: string; metadata?: unknown } = { timestamp: 'x' }
+      const shown = () => withEdits(record, editsOnTheWay()).timestamp
       expect(shown()).toBe(then)
       setCalendar(SHORT)
       expect(shown()).toBe(now)
