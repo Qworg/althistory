@@ -58,6 +58,13 @@ export interface OperationSpec {
   status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
   graphScoped?: boolean;
+  /** Whether it answers with the calendars of its dates (`X-Graph-Calendar`) though it is not scoped by the header. */
+  namesCalendar?: boolean;
+  /**
+   * Whether its body gives dates that may have been read with the graph's
+   * calendars: it takes `X-Graph-Calendar`, and may answer 409 `CALENDAR_CHANGED`.
+   */
+  givesDates?: boolean;
   /** Whether it writes a graph named in the path or the body, and so may answer `503 GRAPH_BUSY` as a scoped write does. */
   waitsForGraph?: boolean;
   /**
@@ -240,12 +247,19 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: 'required',
   },
   'PUT /api/graphs/:id': {
-    summary: 'Rename a graph, change its description or calendar, or archive it.',
+    summary:
+      'Rename a graph, change its description or calendar, or archive it. A calendar that changes how dates read ' +
+      'needs `confirmDateChanges` or `keepDates: "written"`; `dryRun` answers what it would do (the `CalendarChange` ' +
+      'schema, in `calendarChange`). The change is one version, and rolling back to the one before restores the calendar.',
     request: 'GraphUpdate',
     response: 'Graph',
     auth: 'required',
+    waitsForGraph: true,
     responses: {
       404: 'The graph does not exist or is deleted. A deleted graph is brought back by `POST /api/graphs/:id/restore`, not by its status.',
+      409:
+        'Nothing was changed: dates would read differently and that was not confirmed (code `CALENDAR_CHANGES_DATES`), ' +
+        'or they cannot be kept as written (`CALENDAR_DATES_NOT_KEPT`). The details are a `CalendarChange`.',
     },
   },
   'DELETE /api/graphs/:id': {
@@ -335,7 +349,8 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/graphs/:id/branch': {
-    summary: 'Branch a graph: copy it at its head, or at the `version` given, under a new name.',
+    summary:
+      'Branch a graph: copy it at its head, or at the `version` given (with the calendars it had then), under a new name.',
     headers: [
       {
         name: 'Idempotency-Key',
@@ -382,14 +397,18 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       400: 'The request cannot be read, or a combined value is not one its field can hold (a date that is not a date, say).',
       409:
         'Nothing was merged, and the body holds the whole report (`MergeReport`). `MERGE_CONFLICTS`: conflicts that ' +
-        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected.',
+        'need a choice, or anomalies in the result. `MERGE_STALE`: a graph is no longer at the version expected. ' +
+        '`MERGE_CALENDARS_DIFFER`, without the report: a change of calendar that kept the written dates has moved ' +
+        'those of one graph since the two were the same, and the other has another calendar. `details` names the ' +
+        'graph to give the calendar to (`giveCalendarTo`), whose (`calendarFrom`) and what to keep (`keepDates`).',
       429: 'The key asked for more than 10 merges in a minute. A preview (dryRun) is not counted.',
     },
   },
   'GET /api/graphs/:id/data': {
     summary:
-      'The contents of a graph at its head, or at one of its versions. Records whose files are missing or damaged are ' +
-      'left out, and named beside `data`: `unreadable: [{ type, id }]` (absent when there are none).',
+      'The contents of a graph at its head, or at one of its versions, with the world calendars it had then: a later ' +
+      'change of calendar may have moved its dates. Records whose files are missing or damaged are left out, and named ' +
+      'beside `data`: `unreadable: [{ type, id }]` (absent when there are none).',
     response: 'GraphData',
     auth: 'required',
     query: [
@@ -409,6 +428,17 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary:
       'Where a branch departs from the graph it was made from: over every event of both, at the cost of what differs. ' +
       'The key must be allowed the parent graph too.',
+    query: [
+      {
+        name: 'dates',
+        type: 'string',
+        enum: ['branch', 'parent'],
+        description:
+          'Whose calendar the dates of `first` are of, where the two have others: the branch (the default) or its ' +
+          'parent. `X-Graph-Calendar` names it.',
+      },
+    ],
+    namesCalendar: true,
     response: 'BranchDivergence',
     auth: 'required',
     responses: {
@@ -494,6 +524,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     },
   },
   'POST /api/events': {
+    givesDates: true,
     summary: 'Create an event.',
     request: 'EventRequest',
     requestRequired: true,
@@ -509,6 +540,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'PUT /api/events/:id': {
+    givesDates: true,
     summary: 'Change an event. Only the fields that are given are changed.',
     request: 'EventUpdate',
     response: 'Event',
@@ -534,7 +566,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 201,
     responses: {
       404: 'The graph’s history has no deletion of an event with this id.',
-      409: 'The event is in the graph already.',
+      409:
+        'The event is in the graph already; or (`CALENDAR_DATES_NOT_KEPT`) the graph has had another calendar since, ' +
+        'which does not have the date the event had.',
     },
   },
   'GET /api/events/stats/count': {
@@ -604,6 +638,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     ],
   },
   'POST /api/arcs': {
+    givesDates: true,
     summary:
       'Create an arc. A parent named in `metadata.parentArcId` or `parent_arc_id` must be an arc of the graph, ' +
       "a child sits one level below it, and it lies within the parent's time span; an arc with no parent is " +
@@ -622,6 +657,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
   },
   'PUT /api/arcs/:id': {
+    givesDates: true,
     summary:
       'Change an arc. Only the fields that are given are changed. Changing its level or parent moves its ' +
       "subtree with it (every descendant stays its parent's level + 1). `400` for a parent that is the arc " +
@@ -1421,6 +1457,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   },
   'GET /api/ingest/jobs/:id/preview': {
     summary: 'The entities an extraction found, for review.',
+    headers: [
+      {
+        name: 'X-Graph-Id',
+        description:
+          'The graph the review goes into: its dates are then answered as an approval would write them, in the ' +
+          'calendars that graph has now. One they do not have is left empty, with a `validationIssues` entry. Optional: ' +
+          'without it, as extracted.',
+      },
+    ],
     response: 'IngestPreview',
     envelope: 'bare',
     auth: 'required',
@@ -1441,6 +1486,9 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     graphScoped: true,
     responses: {
       403: `The key lacks \`ingest\` or may not access the graph; or, for a new graph, ${NEW_GRAPH_REFUSAL}`,
+      409:
+        'The review is not awaiting approval; or (`CALENDAR_CHANGED`) the graph has other calendars than the text was ' +
+        'read with, and they do not have the dates in `details.dates`: give those rows a date in `edits`, or leave them out.',
     },
   },
   'DELETE /api/ingest/jobs/:id': {
@@ -1494,6 +1542,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     status: 202,
     auth: 'required',
     graphScoped: true,
+    givesDates: true,
     responses: { 429: 'The key, or the app, is at its limit of generation jobs; see `Retry-After`.' },
   },
   'GET /api/generate/jobs': {
@@ -1600,6 +1649,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
 
   // --- batch ---------------------------------------------------------------
   'POST /api/batch/events': {
+    givesDates: true,
     summary: 'Create many events at once, recorded as one version of the graph.',
     request: 'BatchEventsRequest',
     requestRequired: true,
@@ -1610,6 +1660,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/arcs': {
+    givesDates: true,
     summary:
       "Create many arcs at once, recorded as one version of the graph. The arcs' parents and levels are judged " +
       'once, against the state the whole batch ends in (a child may come before its parent); `400` if that is ' +
@@ -1633,6 +1684,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: { 207: 'Some items were not made; `failed` lists each with why.' },
   },
   'POST /api/batch/transaction': {
+    givesDates: true,
     summary:
       'Apply many changes at once. A step that does not apply (an id that is not there) is a failed step, ' +
       'like one that throws. With `atomic` (the default) a failed step ends the transaction with a `400` and ' +

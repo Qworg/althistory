@@ -88,6 +88,8 @@ describe('useBranchDivergences (#111)', () => {
       const { result } = renderHook(() => useBranchDivergences(history, true), { wrapper })
       await waitFor(() => expect(apiClient.graphs.getDivergence).toHaveBeenCalled())
       expect(vi.mocked(apiClient.graphs.getDivergence).mock.calls[0]![0]).toBe('branch-a')
+      // Dated as the graph on screen, the parent, writes it (#177).
+      expect(vi.mocked(apiClient.graphs.getDivergence).mock.calls[0]![1]).not.toBe('branch-a')
       await waitFor(() => expect(result.current[0]?.state).toBe('known'))
       expect(result.current[0]).toMatchObject({ point: null, date: null })
       // The whole starting version is not read for it.

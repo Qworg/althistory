@@ -1,6 +1,6 @@
-import { useCallback } from 'react'
+import { useCallback, useRef } from 'react'
 import { create } from 'zustand'
-import { type WorldCalendarSet, sameCalendarSet, storedCalendarSet } from '@althistory/calendar'
+import { type WorldCalendarSet, calendarsAgree, sameCalendarSet, storedCalendarSet } from '@althistory/calendar'
 
 /**
  * The world calendars of the graph on screen, and the one its dates are shown in.
@@ -91,6 +91,26 @@ export function useViewOfCalendars(): (calendars: WorldCalendarSet | null) => Wo
 /** The active view, re-rendering the caller when it changes. */
 export function useWorldCalendar(): WorldCalendarSet | null {
   return useWorldCalendarStore((state) => state.calendar)
+}
+
+/**
+ * For a form whose dates were written in the calendar shown: a function that
+ * answers once, after that calendar changed, with the one they were written in
+ * (`from`), and whether the open graph was given other calendars (`redated`)
+ * rather than the viewer picking another of them, or another graph being
+ * opened. Then a date typed is kept as it was typed; else it is written anew
+ * for the moment it named.
+ */
+export function useCalendarSwitch(): () => { from: WorldCalendarSet | null; redated: boolean } | null {
+  const calendar = useWorldCalendar()
+  const known = useRef({ calendar, set: useWorldCalendarStore.getState().set, owner: useWorldCalendarStore.getState().owner })
+  return useCallback(() => {
+    const before = known.current
+    if (before.calendar === calendar) return null
+    const { set, owner } = useWorldCalendarStore.getState()
+    known.current = { calendar, set, owner }
+    return { from: before.calendar, redated: before.owner === owner && !calendarsAgree(before.set, set) }
+  }, [calendar])
 }
 
 /** A string that changes exactly when the dates shown change: the boundary's key. */

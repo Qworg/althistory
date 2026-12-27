@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { LABEL_FONT_SIZE } from './eventLabelLayout'
 import { barHeight, barText, type PeriodBar } from './timelineDensity'
 
@@ -49,6 +50,8 @@ export const TimelinePeriodBars = memo(function TimelinePeriodBars({
   onHoverEnter: (bar: PeriodBar, position: { x: number; y: number }) => void
   onHoverLeave: () => void
 }) {
+  // Its dates are named in the calendar shown, which can change with nothing else.
+  useWorldCalendar()
   let most = 0
   for (const bar of bars) most = Math.max(most, bar.count)
   return (

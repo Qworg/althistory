@@ -2,6 +2,8 @@
  * Job Service for managing async operations (export, import, ingest)
  */
 
+import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
+import { hasInstantBound } from '../utils/rangeBound';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -353,6 +355,9 @@ export class JobService extends EventEmitter {
       filters: request.filters,
       includeProvenance: request.includeProvenance ?? false,
       version: request.version,
+      ...(request.version === undefined && request.scope === 'filtered' && hasInstantBound(request.filters)
+        ? { rangeReadIn: storedCalendarSet(graph.calendar) }
+        : {}),
       // Req 4.4: the job has to know whether to embed, and whose access to
       // check. Without these the job silently exported the graph without any
       // embedded payload.
@@ -597,6 +602,7 @@ export class JobService extends EventEmitter {
       // Carried through the job parameters so a pinned export does not silently
       // export the head once it crosses the async threshold.
       version: params.version,
+      rangeReadIn: params.rangeReadIn,
       embedReferences: params.embedReferences,
       // Whether the requesting key may read a referenced graph. The job runs
       // after the request, so the decision is made again here from the key
@@ -644,6 +650,7 @@ export class JobService extends EventEmitter {
 
     let adjustments: ExportAdjustments['counts'] | undefined;
     let counts: ExportCounts | undefined;
+    let calendar: WorldCalendarSet | null = null;
     let size: number | undefined;
     // The name the file has in it: the graph may be renamed, or gone, when someone looks for the export.
     const graphName = (await this.graphRepository.findById(params.graphId))?.name;
@@ -656,8 +663,9 @@ export class JobService extends EventEmitter {
         onAdjusted: (settled) => {
           adjustments = settled;
         },
-        onContents: (contents) => {
+        onContents: (contents, datedIn) => {
           counts = contents;
+          calendar = datedIn ?? null;
         },
         onWritten: (bytes) => {
           size = bytes;
@@ -690,7 +698,8 @@ export class JobService extends EventEmitter {
         // What was asked for and what the file holds, for a list of exports to say.
         ...(graphName !== undefined ? { graphName } : {}),
         format: params.format ?? 'json',
-        ...(params.scope === 'filtered' && params.filters ? { filters: params.filters } : {}),
+        // With the calendars its range is said in: the graph may be given others, or be gone.
+        ...(params.scope === 'filtered' && params.filters ? { filters: params.filters, calendar } : {}),
         ...(counts ? { counts } : {}),
         ...(size !== undefined ? { size } : {}),
         // What the file changes or leaves out so that it can be imported; the file has it in full.

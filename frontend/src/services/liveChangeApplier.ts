@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { LiveChange } from '@/types'
+import { graphKeys } from '@/hooks/graphKeys'
 import { releaseGraphWrites } from '@/offline/offlineSync'
 import { changesGraphCounts, describeChanges, freshIdsOf, generationNotice, queryRootsFor, rebuildNotice } from './liveChanges'
 import { GRAPH_LIST_CHANNEL } from './liveFeedClient'
@@ -160,18 +161,33 @@ export class LiveChangeApplier {
   /** What the client holds for a graph (or the graph list) may be stale: read it again. */
   resync(graphId: string): void {
     const { queryClient } = this.options
-    const roots =
-      graphId === this.options.activeGraphId()
-        ? [['graphs'], ['events'], ['arcs'], ['causal'], ['inference']]
-        : [['graphs']]
-    if (graphId === GRAPH_LIST_CHANNEL) {
-      this.invalidateGraphs()
+    this.invalidateGraphs()
+    if (graphId === GRAPH_LIST_CHANNEL || graphId !== this.options.activeGraphId()) return
+    this.afterGraph(graphId, () => {
+      for (const root of ['events', 'arcs', 'causal', 'inference']) void queryClient.invalidateQueries({ queryKey: [root] })
+    })
+  }
+
+  /**
+   * Do what refreshes a graph's dates once the read of the graph itself under
+   * way has ended: with another calendar they are read for it at once
+   * (`readDatesAside`). It only spares requests: dates that are answered before
+   * the graph's new calendar is known are never shown in the old one
+   * (`datesHeldBack` in services/graphCalendar.ts).
+   */
+  private afterGraph(graphId: string, refresh: () => void): void {
+    const refreshNow = (): void => {
+      if (!this.disposed) refresh()
+    }
+    // Joins the read `invalidateGraphs` began; with none, there is nothing to wait for.
+    const reading = this.options.queryClient.isFetching({ queryKey: graphKeys.detail(graphId), exact: true }) > 0
+    if (!reading) {
+      refresh()
       return
     }
-    for (const queryKey of roots) {
-      if (queryKey[0] === 'graphs') this.invalidateGraphs()
-      else void queryClient.invalidateQueries({ queryKey })
-    }
+    void this.options.queryClient
+      .refetchQueries({ queryKey: graphKeys.detail(graphId), exact: true, type: 'active' }, { cancelRefetch: false })
+      .then(refreshNow, refreshNow)
   }
 
   /** Apply what has been gathered. */
@@ -204,10 +220,18 @@ export class LiveChangeApplier {
     for (const root of freshByRoot.keys()) if (!roots.includes(root)) roots.push(root)
     // Only this tab's own event writes, whose pages it patched: those pages stay.
     const pagesTookIt = active !== null && batch.every((change) => this.pagesTook(change, active))
-    for (const root of roots) {
-      if (root === 'graphs') this.invalidateGraphs()
-      else this.invalidateData(root, freshByRoot.get(root), root === 'events' && pagesTookIt)
+    if (roots.includes('graphs')) this.invalidateGraphs()
+    const refreshData = (): void => {
+      for (const root of roots) {
+        if (root !== 'graphs') this.invalidateData(root, freshByRoot.get(root), root === 'events' && pagesTookIt)
+      }
     }
+    // A calendar given, or a whole graph replaced, which can bring another one.
+    const mayMoveDates = batch.some(
+      (change) => change.graphId === active && (change.kind === 'replaced' || (change.kind === 'graph' && change.fields?.includes('calendar')))
+    )
+    if (active !== null && mayMoveDates) this.afterGraph(active, refreshData)
+    else refreshData()
     if (changesGraphCounts(batch)) this.scheduleGraphCounts()
 
     // Restored, or gone for good: edits made in it offline waited to know which.

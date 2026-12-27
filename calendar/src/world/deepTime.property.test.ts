@@ -7,6 +7,7 @@
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
+import { expectLabelsReadBack } from '../test/axisLabels'
 import * as warb from '../test/worldArbitraries'
 import {
   type CompiledCalendar,
@@ -14,7 +15,6 @@ import {
   type WorldDateFields,
   MAX_AXIS_MS,
   MIN_AXIS_MS,
-  worldLabelsDistinct,
   axisTimeOfCivil,
   calendarIn,
   compileCalendar,
@@ -212,7 +212,7 @@ describe('a timeline beyond a Date (Req 12)', () => {
           if (index > 0) expect(tick.position).toBeGreaterThan(ticks[index - 1]!.position)
         }
         // Each labelled differently ("+250ms" belongs to the time before it).
-        expect(worldLabelsDistinct(ticks.map((tick) => tick.label))).toBe(true)
+        expectLabelsReadBack(calendar, lo, ticks)
       }),
       arb.runs(1500)
     )

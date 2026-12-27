@@ -62,4 +62,20 @@ describe('thinning tick labels that would overprint', () => {
     expect(kept).toHaveLength(2)
     expect(kept.includes(ticks[0]!) && kept.includes(ticks[1]!)).toBe(false)
   })
+
+  it('never keeps "+200ms" without the second it is counted from', () => {
+    const labels = ['13:50:02', '+200ms', '+400ms', '13:50:03', '+200ms', '+400ms', '13:50:04', '+200ms', '+400ms']
+    for (const step of [12, 25, 40, 60, 90]) {
+      for (let from = 0; from < 3; from++) {
+        const ticks = labels.slice(from).map((label, i) => ({ x: i * step, label, second: Math.floor((i + from) / 3) }))
+        const kept = thinTickLabels(ticks, fit)
+        expect(kept.length).toBeGreaterThan(0)
+        for (const tick of kept) {
+          if (!tick.label.startsWith('+') || tick.second === ticks[0]!.second) continue
+          const named = kept.filter((other) => other.x < tick.x && !other.label.startsWith('+')).pop()
+          expect(named?.second).toBe(tick.second)
+        }
+      }
+    }
+  })
 })

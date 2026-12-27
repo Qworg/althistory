@@ -128,6 +128,28 @@ function historyFor(name: string | undefined, key: unknown): HistoryState {
   return fresh
 }
 
+/** Empty a history, what waits its turn with it, and say why in the line that tells of the latest edit. */
+function forget(history: HistoryState, because?: string | (() => string | null)): void {
+  history.past = []
+  history.future = []
+  history.waiting = []
+  history.epoch += 1
+  history.message = because ? { text: because } : null
+}
+
+/**
+ * Forget what can be undone in the kept histories of `key` (a graph), and say
+ * why: something changed under those edits that makes writing their old values
+ * back wrong. A history with nothing in it has nothing to say.
+ */
+export function clearEditHistories(key: unknown, because: string): void {
+  for (const history of kept.values()) {
+    if (!Object.is(history.key, key) || history.past.length + history.future.length === 0) continue
+    forget(history, because)
+    for (const view of history.views) view()
+  }
+}
+
 /**
  * Takes back (or makes again) the latest entry. Returns whether it was: a
  * step that was refused or stood aside is said, and waits for a further key
@@ -252,11 +274,7 @@ export function useEditHistory({
 
   const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
     if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
-    history.current.past = []
-    history.current.future = []
-    history.current.waiting = []
-    history.current.epoch += 1
-    history.current.message = because ? { text: because } : null
+    forget(history.current, because)
     rerender()
   }, [rerender])
 

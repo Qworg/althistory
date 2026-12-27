@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { axisTicks, formatTimeAxisTicks } from './d3Calculations'
+import { AXIS_LABEL_CHAR_PX, axisTicks, fitAxis, formatTimeAxisTicks } from './d3Calculations'
+import { labelExtent } from './axisLabelFit'
 import { formatEventDate } from './historicalTime'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { AR, VAEL, vael } from '@/test/fixtures/worldCalendars'
@@ -31,9 +32,9 @@ describe('the time axis in a world calendar', () => {
       'Longnight 312 AR',
       'Lowtide 313 AR',
     ])
-    // A day of 20 hours, a tick every six of them.
+    // A day of 20 hours, a tick every four of them, so the last step before midnight is no shorter.
     const hours = axisTicks(domain(vael(312, 2, 4), vael(312, 2, 5)), 6, VAEL).map((tick) => tick.label)
-    expect(hours).toEqual(['Thaw 4, 312 AR', '06:00', '12:00', '18:00', 'Thaw 5, 312 AR'])
+    expect(hours).toEqual(['Thaw 4, 312 AR', '04:00', '08:00', '12:00', '16:00', 'Thaw 5, 312 AR'])
   })
 
   it('counts years before the first era back', () => {
@@ -55,6 +56,46 @@ describe('the time axis in a world calendar', () => {
     const ticks = axisTicks(domain(new Date('1309-01-01T00:00:00Z'), new Date('1313-06-01T00:00:00Z')), 5, AR)
     const tick = ticks.find((candidate) => candidate.label === '312 AR')
     expect(tick?.date.toISOString()).toBe('1311-01-01T00:00:00.000Z')
+  })
+})
+
+describe("fitting a world's axis to its room (#177)", () => {
+  /** The axis as the main timeline draws it, `width` px across. */
+  const drawn = (from: Date, to: Date, width: number, count = Math.max(2, Math.floor(width / 96))) => {
+    const x = (date: Date) => ((+date - +from) / (+to - +from)) * width
+    const ticks = axisTicks([from, to], count, VAEL).map((tick) => ({ ...tick, x: x(tick.date) }))
+    return fitAxis(ticks, VAEL, { left: -40, right: width + 20 }, [from, to])
+  }
+
+  it('never overprints or clips a label, at any zoom or width', () => {
+    const start = vael(312, 2, 4)
+    const day = +vael(312, 2, 5) - +start
+    for (const span of [0.02, 0.5, 1, 2.5, 6, 20, 90, 400, 4000, 40_000]) {
+      for (const shift of [0, 0.3]) {
+        for (const width of [230, 280, 360, 700, 1300]) {
+          const from = new Date(+start + shift * day)
+          const { ticks, caption, captionX = 0 } = drawn(from, new Date(+from + span * day), width)
+          const where = `${span} days at ${width}px: ${ticks.map((tick) => tick.label).join(' | ')}`
+          expect(ticks.length, where).toBeGreaterThan(0)
+          const extents = ticks.map((tick) => labelExtent(tick, AXIS_LABEL_CHAR_PX))
+          for (const [index, [left, right]] of extents.entries()) {
+            expect(left, where).toBeGreaterThanOrEqual(-40)
+            expect(right, where).toBeLessThanOrEqual(width + 20)
+            if (index > 0) expect(left - extents[index - 1]![1], where).toBeGreaterThanOrEqual(4)
+          }
+          // The day is said by a label or by the caption, which fits too.
+          if (!ticks.some((tick) => / AR/.test(tick.label))) expect(caption, where).toMatch(/ AR/)
+          if (caption) expect(captionX + caption.length * AXIS_LABEL_CHAR_PX, where).toBeLessThanOrEqual(width + 20)
+        }
+      }
+    }
+  })
+
+  it('writes the date once a day, and names the days in view under times', () => {
+    const { ticks, caption } = drawn(vael(312, 2, 4), vael(312, 2, 6, 10), 700)
+    expect(ticks.map((tick) => tick.label)).toEqual(['Thaw 4, 312 AR', '10:00', 'Thaw 5, 312 AR', '10:00', 'Thaw 6, 312 AR', '10:00'])
+    expect(caption).toBe('Thaw 4, 312 AR – Thaw 6, 312 AR')
+    expect(drawn(vael(300, 0, 1), vael(360, 0, 1), 700).caption).toBeNull()
   })
 })
 

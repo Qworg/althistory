@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { UseQueryResult } from '@tanstack/react-query'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { ExportPanel } from './ExportPanel'
@@ -565,6 +565,24 @@ describe('ExportPanel', () => {
     it('say a range sent as text as the export read it', () => {
       listed({ ...made, scope: 'filtered', filters: { timeRange: { start: '1834', end: '1834' } } })
       expect(screen.getByText('Events, from Jan 1, 1834 to Dec 31, 1834')).toBeInTheDocument()
+    })
+
+    it('say a range in the calendar the file is in, whatever the graph has now, or though it is gone', () => {
+      const calendar = {
+        version: 2 as const,
+        dayLength: 86_400,
+        primary: 'main',
+        calendars: [{ id: 'main', name: 'the Count', parts: [{ name: 'Thaw', days: 100 }], epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+      }
+      const ranged = { ...made, scope: 'filtered', filters: { timeRange: { start: '1970-01-04T00:00:00.000Z' } }, calendar } as const
+      listed(ranged)
+      expect(screen.getByText('Events, from Thaw 4, 1 AR')).toBeInTheDocument()
+      cleanup()
+      listed({ ...ranged, graphId: 'gone' })
+      expect(screen.getByText('Events, from Thaw 4, 1 AR')).toBeInTheDocument()
+      cleanup()
+      listed({ ...ranged, calendar: null })
+      expect(screen.getByText('Events, from Jan 4, 1970')).toBeInTheDocument()
     })
 
     it('say large numbers one way', () => {

@@ -27,7 +27,7 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
-import { branchDivergence, type BranchDivergence } from './branchDivergence';
+import { branchDivergence, type BranchDivergence, type DivergenceDates } from './branchDivergence';
 import { GraphRepository, BranchFill, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
@@ -42,6 +42,8 @@ import {
   IdempotencyKeyReusedError,
   DataCorruptionError,
   UnreadableRecordsError,
+  CalendarChangeError,
+  MergeCalendarError,
 } from '../utils/errors';
 import { validateMergedEntity, describeMergedEntityProblems, readMergedPayload } from './mergedEntityValidation';
 import { findMergeBase } from './mergeHistory';
@@ -58,12 +60,17 @@ import {
   type AxisTime,
   type WorldCalendarSet,
   calendarSetFromInput,
+  calendarsAgree,
   sameCalendarSet,
   storedCalendarSet,
   toAxisTime,
 } from '@althistory/calendar';
+import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
+import { pressuresRedated, sentencesAsOne } from './keptPressures';
+import { type DateMove, movedRecord, movesBetween } from './dateMoves';
 import { withGraphRead } from '@/utils/graphReaders';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { noteCalendarChange, whileCalendarsChange, withGraphWrite } from '@/utils/graphWriteLock';
+import { shortName } from '@/utils/shortName';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
 
@@ -103,6 +110,11 @@ export interface GraphServiceConfig {
    * the old state. See `LiveStoreSyncService`.
    */
   onHeadReplaced?: HeadReplacedHook;
+  /**
+   * Called after a version that changed no entity (a new calendar): the live
+   * store already holds what it names, and can note that it holds it too.
+   */
+  onVersionOnly?(graphId: string, version: VersionRef): Promise<void>;
   /**
    * Told when a graph is made, changed (name, description, status, calendar) or
    * deleted, for the live change feed. A failure is logged, never raised.
@@ -308,6 +320,43 @@ function twoWayWarning(reason: 'unrelated' | 'unreadable', target: string, sourc
   };
 }
 
+/** A version two graphs share, with its dates where both have since moved them: a record only one of them edited is no conflict. */
+function withDatesMoved(base: ResolvedGraphData, moves: readonly DateMove[]): ResolvedGraphData {
+  const all = (type: 'event' | 'arc', records: ResolvedGraphData['events']): ResolvedGraphData['events'] =>
+    Object.fromEntries(
+      Object.entries(records).map(([id, record]) => {
+        const moved = movedRecord(type, id, record, moves);
+        return [id, moved.ok ? moved.data : record];
+      })
+    );
+  return { ...base, events: all('event', base.events), arcs: all('arc', base.arcs) };
+}
+
+/** Why a merge is refused after a calendar moved the dates of one side, and what makes it possible. */
+function calendarsRefusal(
+  target: IGraph,
+  source: IGraph,
+  moved: ReadonlyArray<'target' | 'source'>
+): MergeCalendarError {
+  // The side that kept its dates where they were can follow the other.
+  const [keeps, follows] = moved.includes('target') ? [target, source] : [source, target];
+  const [first, second] = [shortName(keeps.name), shortName(follows.name)];
+  const same = keeps.calendar
+    ? `Give “${second}” the calendar of “${first}”, keeping its dates as they are written, and merge again.`
+    : `Remove the calendar of “${second}”, and merge again.`;
+  return new MergeCalendarError(
+    `The dates of ${moved.length > 1 ? `“${first}” and “${second}” have both` : `“${first}” have`} moved on the timeline with a new ` +
+      `calendar since the two graphs were the same, and “${second}” has another. Merged, the same moment would be a ` +
+      `different date in each. Nothing was merged. ${same}`,
+    {
+      moved: [...moved],
+      calendarFrom: keeps.id,
+      giveCalendarTo: follows.id,
+      keepDates: keeps.calendar ? 'written' : 'moments',
+    }
+  );
+}
+
 function calendarWarning(target: IGraph, source: IGraph): MergeWarning {
   return {
     code: 'CALENDAR_MISMATCH',
@@ -332,6 +381,19 @@ function checkedCalendar(value: unknown): WorldCalendarSet {
     return calendarSetFromInput(value);
   } catch (err) {
     throw new ValidationError((err as Error).message, 'calendar', value);
+  }
+}
+
+/** What a request says of a calendar change besides the calendar, checked by type. */
+function checkCalendarOptions({ calendar, keepDates, confirmDateChanges }: UpdateGraphRequest): void {
+  if (keepDates !== undefined && keepDates !== 'moments' && keepDates !== 'written') {
+    throw new ValidationError('keepDates must be "moments" or "written"', 'keepDates', keepDates);
+  }
+  if (confirmDateChanges !== undefined && typeof confirmDateChanges !== 'boolean') {
+    throw new ValidationError('confirmDateChanges must be true or false', 'confirmDateChanges', confirmDateChanges);
+  }
+  if (calendar === undefined && (keepDates !== undefined || confirmDateChanges !== undefined)) {
+    throw new ValidationError('keepDates and confirmDateChanges are about a new calendar: give `calendar`', 'calendar');
   }
 }
 
@@ -382,6 +444,7 @@ export class GraphService {
   private readonly graphRepository: GraphRepository;
   private readonly dataDir: string;
   private readonly onHeadReplaced?: HeadReplacedHook;
+  private readonly onVersionOnly?: GraphServiceConfig['onVersionOnly'];
   private readonly onGraphChanged?: GraphServiceConfig['onGraphChanged'];
   private readonly exportProblems?: GraphServiceConfig['exportProblems'];
   private readonly beforeRestore?: GraphServiceConfig['beforeRestore'];
@@ -395,6 +458,7 @@ export class GraphService {
     this.graphRepository = new GraphRepository({ dataDir: config.dataDir });
     this.dataDir = config.dataDir;
     this.onHeadReplaced = config.onHeadReplaced;
+    this.onVersionOnly = config.onVersionOnly;
     this.onGraphChanged = config.onGraphChanged;
     this.exportProblems = config.exportProblems;
     this.beforeRestore = config.beforeRestore;
@@ -568,6 +632,7 @@ export class GraphService {
     if (description !== undefined && typeof description !== 'string') {
       throw new ValidationError('Graph description must be a string', 'description', description);
     }
+    checkCalendarOptions(request);
     try {
       await this.usableGraph(id);
     } catch (error) {
@@ -582,22 +647,33 @@ export class GraphService {
       }
       throw error;
     }
-    const graph = await asValidationError(() =>
-      this.graphRepository.update(
-        id,
-        {
-          name: request.name?.trim(),
-          description: request.description?.trim(),
-          status: request.status,
-          calendar:
-            request.calendar === undefined || request.calendar === null
-              ? request.calendar
-              : checkedCalendar(request.calendar),
-        },
-        // Deleted since it was looked at: the change must not bring it back.
-        (now) => now.status !== 'deleted' && now.status !== 'copying'
-      )
-    );
+    const calendar =
+      request.calendar === undefined || request.calendar === null
+        ? request.calendar
+        : checkedCalendar(request.calendar);
+    const update = (rest: { calendar?: WorldCalendarSet | null } = {}) =>
+      asValidationError(() =>
+        this.graphRepository.update(
+          id,
+          { name: request.name?.trim(), description: request.description?.trim(), status: request.status, ...rest },
+          // Deleted since it was looked at: the change must not bring it back.
+          (now) => now.status !== 'deleted' && now.status !== 'copying'
+        )
+      );
+    let graph: Graph | null;
+    if (calendar === undefined) graph = await update();
+    else {
+      // The rest of the request is checked before the calendar's version is recorded.
+      const problems = Graph.validate({ name: request.name ?? 'unchanged', description: request.description }).errors;
+      if (problems.length > 0) throw new ValidationError(`Graph validation failed: ${problems.join(', ')}`);
+      // The only write on the graph from the dates it reads to the live store
+      // it leaves: no edit is judged against, or undone by, half of a change.
+      graph = await withGraphWrite(id, async () => {
+        const recorded = await this.changeCalendar(id, calendar, request);
+        // The version's own write set the calendar; setting it once more could undo a later one.
+        return update(recorded ? {} : { calendar });
+      });
+    }
 
     if (!graph) {
       throw new NotFoundError('Graph not found', 'Graph', id);
@@ -620,6 +696,107 @@ export class GraphService {
           : `Changed the graph “${graph.name}”`,
     });
     return graph.toJSON();
+  }
+
+  /**
+   * What `updateGraph` with this calendar would do to the graph's dates; nothing is changed.
+   */
+  async previewCalendarChange(id: string, request: UpdateGraphRequest): Promise<CalendarChangeReport> {
+    checkCalendarOptions(request);
+    if (request.calendar === undefined) {
+      throw new ValidationError('A dry run shows what a new calendar does: give `calendar`', 'dryRun', true);
+    }
+    const graph = await this.usableGraph(id);
+    const calendar = request.calendar === null ? null : checkedCalendar(request.calendar);
+    const { events, arcs, relationships } = await this.graphRepository.checkout(id);
+    return planCalendarChange({ events, arcs, relationships }, graph.calendar ?? null, calendar, id).report;
+  }
+
+  /**
+   * Change the calendars of a graph that has dates, as one version, so that
+   * restoring the version before brings back the calendars and the moments
+   * alike. Refused (409) when dates would read differently and that was not
+   * confirmed, or when dates to be kept as written cannot be (see
+   * `services/calendarChange.ts`). Whether a version was recorded, and the
+   * calendar set with it: a graph without a history has nothing to record.
+   */
+  private async changeCalendar(
+    id: string,
+    after: WorldCalendarSet | null,
+    request: UpdateGraphRequest
+  ): Promise<boolean> {
+    for (let attempt = 1; ; attempt++) {
+      const before = (await this.usableGraph(id)).calendar ?? null;
+      if (sameCalendarSet(before, after)) return false;
+      const latest = await this.graphRepository.getLatestVersion(id);
+      if (!latest) {
+        if (!calendarsAgree(before, after)) noteCalendarChange(id);
+        return false;
+      }
+      // Moving some of the dates and not one that could not be read would break their order unseen.
+      const written = request.keepDates === 'written';
+      const data = await this.graphRepository.checkout(id, latest.version, { strict: written });
+      const { report, moves } = planCalendarChange(data, before, after, id);
+
+      if (written && !report.writtenDates.possible) {
+        const { problems, problemCount } = report.writtenDates;
+        throw new CalendarChangeError(
+          'CALENDAR_DATES_NOT_KEPT',
+          `The new calendar cannot keep the dates as they are written: ${problems[0]!.message}` +
+            `${problemCount > 1 ? ` (and ${problemCount - 1} more)` : ''}. Nothing was changed.`,
+          report
+        );
+      }
+      if (!written && report.changed > 0 && request.confirmDateChanges !== true) {
+        const [first] = report.examples;
+        throw new CalendarChangeError(
+          'CALENDAR_CHANGES_DATES',
+          `The new calendar would write ${report.changed} of the graph's ${report.dates} dates differently ` +
+            `(“${shortName(first!.name)}”: ${first!.before} would read ${first!.after}). Nothing was changed. ` +
+            howToAnswer(report, 'Send confirmDateChanges: true', 'keepDates: "written"'),
+          report
+        );
+      }
+
+      const movedEvents = new Map(
+        written ? moves.filter((move) => move.type === 'event').map((e) => [e.id, e.data]) : []
+      );
+      const resaid = pressuresRedated(data, movedEvents, before, after);
+
+      // Out of time while it was worked out: nothing has been written.
+      checkpoint();
+      const name = after?.calendars.find((definition) => definition.id === after.primary)?.name;
+      const description =
+        (after ? `Changed the calendar to “${name}”` : 'Removed the calendar') +
+        (written && moves.length > 0 ? ', keeping the dates as written' : '');
+      try {
+        await whileCalendarsChange(id, async () => {
+          const version = await this.graphRepository.commitChanges(
+            id,
+            { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
+            'update',
+            description,
+            undefined,
+            undefined,
+            latest.version,
+            { calendarChange: { before, after } }
+          );
+          try {
+            if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
+            else await this.onVersionOnly?.(id, version);
+          } finally {
+            // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
+            // Other names for the same dates change nothing that was read.
+            if (!calendarsAgree(before, after)) noteCalendarChange(id);
+          }
+        });
+      } catch (error) {
+        // Another write came first: what it left is judged afresh.
+        if (error instanceof StaleVersionError && attempt < MAX_MERGE_ATTEMPTS) continue;
+        throw error;
+      }
+      return true;
+    }
   }
 
   /**
@@ -868,18 +1045,41 @@ export class GraphService {
       throw new NotFoundError('Version not found', 'Version', version.toString());
     }
 
-    const versionRef = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
-      if (!(error instanceof UnreadableRecordsError)) throw error;
-      throw new DataCorruptionError(
-        `Version ${version} was not restored. ${error.message} Nothing was changed.`,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        error
-      );
-    });
-    await this.onHeadReplaced?.(graphId, 'rollback');
+    const restore = async (): Promise<VersionRef> => {
+      const made = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
+        if (!(error instanceof UnreadableRecordsError)) throw error;
+        throw new DataCorruptionError(
+          `Version ${version} was not restored. ${error.message} Nothing was changed.`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          error
+        );
+      });
+      try {
+        await this.onHeadReplaced?.(graphId, 'rollback');
+      } finally {
+        const { calendarChange } = made;
+        if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
+      }
+      return made;
+    };
+    const sameCalendars = sameCalendarSet(
+      await this.graphRepository.calendarAt(graphId, version),
+      (await this.usableGraph(graphId)).calendar
+    );
+    const versionRef = await (sameCalendars ? restore() : whileCalendarsChange(graphId, restore));
+    if (versionRef.calendarChange) {
+      const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
+      this.announce(graphId, {
+        kind: 'graph',
+        operation: 'update',
+        fields: ['calendar'],
+        name,
+        summary: `Changed the calendar of “${name}”`,
+      });
+    }
     return versionRef;
   }
 
@@ -1268,7 +1468,7 @@ export class GraphService {
       }
     };
     const targetData = await read(targetGraph.id, targetVersion);
-    const sourceData = await read(sourceGraph.id, sourceVersion);
+    let sourceData = await read(sourceGraph.id, sourceVersion);
     // A request that is out of time stops here rather than work on for nobody.
     checkpoint();
 
@@ -1296,6 +1496,25 @@ export class GraphService {
         reason = 'unreadable';
       }
     }
+
+    // Both sides moved the shared dates to one place: that is where they are compared.
+    const together = found.found && found.bothMoved ? movesBetween(found.bothMoved.from, found.bothMoved.to) : null;
+    if (bases && together && together.length > 0) bases = bases.map((base) => withDatesMoved(base, together));
+
+    // What the app itself says of a pressure is no edit: said in the target's calendars on every side.
+    const calendarOf = async (graphId: string, version: number | null): Promise<WorldCalendarSet | null> =>
+      version === null || version < 0 ? null : this.graphRepository.calendarAt(graphId, version);
+    const said = await sentencesAsOne({ data: targetData, calendar: storedCalendarSet(targetGraph.calendar) }, [
+      { data: sourceData, calendar: () => calendarOf(sourceGraph.id, sourceVersion) },
+      ...(bases && found.found
+        ? bases.map((data, index) => {
+            const { graphId, version } = found.points[index]!.readFrom;
+            return { data, calendar: () => calendarOf(graphId, version) };
+          })
+        : []),
+    ]);
+    sourceData = said[0]!;
+    if (bases) bases = said.slice(1);
 
     checkpoint();
 
@@ -1339,6 +1558,15 @@ export class GraphService {
         request.manualResolutions,
         problems
       );
+    }
+
+    const sameCalendars = calendarsAgree(
+      storedCalendarSet(targetGraph.calendar),
+      storedCalendarSet(sourceGraph.calendar)
+    );
+    const somethingToMerge = result.conflicts.length > 0 || !isEmpty(result.changes);
+    if (found.datesMoved.length > 0 && !sameCalendars && somethingToMerge) {
+      throw calendarsRefusal(targetGraph, sourceGraph, found.datesMoved);
     }
 
     const anomalies = this.detectMergeAnomalies(result.merged, result.changes, targetData);
@@ -1423,12 +1651,36 @@ export class GraphService {
     });
   }
 
-  /** Where a branch departs from the graph it was made from (see `branchDivergence.ts`). */
-  async getBranchDivergence(graphId: string): Promise<BranchDivergence> {
+  /** Where a branch departs from the graph it was made from (see `branchDivergence.ts`), in the dates of either. */
+  async getBranchDivergence(graphId: string, dates: DivergenceDates = 'branch'): Promise<BranchDivergence> {
     const branch = await this.usableGraph(graphId);
     if (branch.parentGraphId)
       await this.usableGraph(branch.parentGraphId, 'The graph this branch was made from was not found');
-    return branchDivergence(this.graphRepository, branch);
+    return branchDivergence(this.graphRepository, branch, dates);
+  }
+
+  /**
+   * {@link getGraphData} with the calendars its dates are in: the ones the
+   * graph had at that version, since a later change of calendar may have moved
+   * every date of the graph.
+   */
+  async getDatedGraphData(
+    graphId: string,
+    version?: number
+  ): Promise<{
+    data: Awaited<ReturnType<GraphService['getGraphData']>>;
+    calendar: WorldCalendarSet | null;
+  }> {
+    assertSafeGraphId(graphId);
+    return withGraphRead(graphId, 'read', async () => {
+      const graph = await this.usableGraph(graphId);
+      const at = version ?? (await this.graphRepository.getLatestVersion(graphId))?.version;
+      const data = await this.getGraphData(graphId, at);
+      return {
+        data,
+        calendar: at === undefined ? (graph.calendar ?? null) : await this.graphRepository.calendarAt(graphId, at),
+      };
+    });
   }
 
   /**
@@ -1584,8 +1836,8 @@ export class GraphService {
         // The rule lives in `@/utils/causalOrder`, which every other path
         // uses too, so a graph the importer accepts cannot be refused here.
         if (causeTime !== null && effectTime !== null && isTemporalInversion(causeTime, effectTime)) {
-          const causeDesc = (cause.description || cause.id || causeId) as string;
-          const effectDesc = (effect.description || effect.id || effectId) as string;
+          const causeDesc = shortName(String(cause.description || cause.id || causeId));
+          const effectDesc = shortName(String(effect.description || effect.id || effectId));
           anomalies.push({
             type: 'temporal_inversion',
             message: `Temporal paradox: cause "${causeDesc}" occurs after effect "${effectDesc}"`,

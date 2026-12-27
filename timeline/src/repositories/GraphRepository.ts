@@ -2,7 +2,14 @@
  * Graph Repository for managing multiple graphs with versioning
  */
 
-import { inAxisRange, isoOfAxisTime, storedCalendarSet, toAxisTime } from '@althistory/calendar';
+import {
+  type WorldCalendarSet,
+  inAxisRange,
+  isoOfAxisTime,
+  sameCalendarSet,
+  storedCalendarSet,
+  toAxisTime,
+} from '@althistory/calendar';
 import { beginCommit, checkpoint, commitSection } from '@/utils/requestBudget';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -21,6 +28,7 @@ import {
   VersionOperation,
   MergeParent,
   EntityType,
+  CalendarChange,
   UnreadableRecord,
   GraphStorage,
   StorageUse,
@@ -595,15 +603,44 @@ export class GraphRepository {
    * Rollback to a specific version
    */
   async rollback(graphId: string, version: number, userId?: string): Promise<VersionRef> {
-    const versionRef = await this.versionRepository.rollback(graphId, version, userId);
+    const calendarChange = await this.calendarChangeBackTo(graphId, version);
+    const versionRef = calendarChange
+      ? await this.versionRepository.rollback(graphId, version, userId, { calendarChange })
+      : await this.versionRepository.rollback(graphId, version, userId);
 
     // Rollback commits a new tree directly through the version repository, so
     // the metadata recompute in `commitChanges` does not run. Without this the
     // graph's counts keep describing the pre-rollback head, which the export
     // entity-count trigger reads.
-    await this.refreshMetadata(graphId);
+    await this.refreshMetadata(graphId, undefined, calendarChange);
 
     return versionRef;
+  }
+
+  /**
+   * The graph's calendars as they were at one of its versions: what the first
+   * later version that changed them found, or, when none did, those it has.
+   */
+  async calendarAt(graphId: string, version: number): Promise<WorldCalendarSet | null> {
+    // Read before the versions: a change that lands in between is among them.
+    const now = (await this.findById(graphId))?.calendar ?? null;
+    const latest = await this.versionRepository.getLatestVersion(graphId);
+    if (!latest) return now;
+    // The head's own change is recorded a moment before the graph's record says so.
+    if (latest.version <= version) return latest.calendarChange ? (latest.calendarChange.after ?? null) : now;
+    const { versions } = await this.versionRepository.getVersionHistory(graphId, latest.version - version);
+    let first: VersionRef | undefined;
+    for (const ref of versions) {
+      if (ref.version > version && ref.calendarChange && !(first && first.version < ref.version)) first = ref;
+    }
+    return first ? (first.calendarChange!.before ?? null) : now;
+  }
+
+  /** What restoring a version does to the graph's calendars; undefined when they stay as they are. */
+  private async calendarChangeBackTo(graphId: string, version: number): Promise<CalendarChange | undefined> {
+    const before = (await this.findById(graphId))?.calendar ?? null;
+    const after = await this.calendarAt(graphId, version);
+    return sameCalendarSet(before, after) ? undefined : { before, after };
   }
 
   /**
@@ -644,7 +681,7 @@ export class GraphRepository {
     // Update graph metadata. The version is recorded by now, so the metadata
     // is part of the same write: a timeout that arrives meanwhile waits for it
     // rather than answering 408 over a version that stays.
-    await commitSection(() => this.refreshMetadata(graphId, before ?? undefined));
+    await commitSection(() => this.refreshMetadata(graphId, before ?? undefined, control?.calendarChange));
 
     return versionRef;
   }
@@ -655,26 +692,33 @@ export class GraphRepository {
    * tree of the commit that asked: two commits finishing out of order would
    * otherwise leave the metadata of the earlier one.
    */
-  private refreshMetadata(graphId: string, known?: KnownTree): Promise<void> {
+  private refreshMetadata(graphId: string, known?: KnownTree, changed?: CalendarChange): Promise<void> {
     return queued(metadataQueues, path.resolve(this.getSummaryPath(graphId)), async () => {
       if (!(await this.findById(graphId))) return;
       const latest = await this.versionRepository.getLatestVersion(graphId);
       const reckoned =
         (latest ? await this.advanceMetadata(graphId, latest.treeHash, known) : undefined) ??
         (await this.recount(graphId));
-      await this.storeMetadata(graphId, reckoned);
+      // The calendars a version changed are kept with the counts, in one write.
+      // `changed` is the asking commit's, should another have become the head since.
+      await this.storeMetadata(graphId, reckoned, latest?.calendarChange ?? changed);
     });
   }
 
   /**
    * Bring the graph's metadata up to its head if it describes another: a
    * process killed between recording a version and refreshing the metadata
-   * left the counts of the version before. True when it had to.
+   * left the counts of the version before, or its calendars. True when it had to.
    */
   async repairMetadata(graphId: string): Promise<boolean> {
     const graph = await this.findById(graphId);
     const latest = graph ? await this.versionRepository.getLatestVersion(graphId) : null;
-    if (!graph || !latest || graph.metadata.headTree === latest.treeHash) return false;
+    if (!graph || !latest) return false;
+    if (latest.calendarChange && !sameCalendarSet(graph.calendar, latest.calendarChange.after)) {
+      await this.refreshMetadata(graphId);
+      return true;
+    }
+    if (graph.metadata.headTree === latest.treeHash) return false;
     if (graph.metadata.headTree === undefined) {
       // Kept by an older release, which did not say of which tree: compared by its counts.
       const tree = await this.versionRepository.getTree(graphId, latest.treeHash);
@@ -926,7 +970,14 @@ export class GraphRepository {
 
     // Create new graph with branch metadata. `null` means the source had no
     // versions, i.e. there is no fork point to recover.
-    const branched = source.branch(name, description, forkVersion ? forkVersion.version : null, id);
+    const branched = source.branch(
+      name,
+      description,
+      forkVersion ? forkVersion.version : null,
+      // Of that version, as its dates are: the source may have been given another since.
+      forkVersion ? await this.calendarAt(sourceGraphId, forkVersion.version) : undefined,
+      id
+    );
     const branchGraph = fill ? branched.update({ status: 'copying' }) : branched;
 
     // Copy the state at the recorded fork point, read before anything is
@@ -1061,8 +1112,8 @@ export class GraphRepository {
   }
 
   /** Keep reckoned metadata: in the graph's record, and its summary beside it. */
-  private async storeMetadata(graphId: string, reckoned: Reckoned): Promise<void> {
-    await this.update(graphId, { metadata: reckoned.metadata });
+  private async storeMetadata(graphId: string, reckoned: Reckoned, calendars?: CalendarChange): Promise<void> {
+    await this.update(graphId, { metadata: reckoned.metadata, ...(calendars ? { calendar: calendars.after } : {}) });
     if (reckoned.summary) await this.saveSummary(graphId, reckoned.summary);
   }
 

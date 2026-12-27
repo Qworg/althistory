@@ -29,6 +29,8 @@ export type StreamErrorCode =
   | 'GRAPH_UNAVAILABLE'
   /** Another write held the graph too long; nothing was saved, and the message can be sent again. */
   | 'GRAPH_BUSY'
+  /** The graph's calendars changed while the write waited its turn, and it gives a date as an instant; nothing was saved. */
+  | 'CALENDAR_CHANGED'
   | 'SUBSCRIPTION_LIMIT'
   | 'READ_ONLY_STREAM';
 

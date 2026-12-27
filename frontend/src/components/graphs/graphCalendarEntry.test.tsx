@@ -6,18 +6,20 @@ import { apiClient } from '@/services/api'
 import { useGlobalStore } from '@/stores/globalStore'
 import { answerGraphReads, testGraph } from '@/test/apiStubs'
 import { VAEL } from '@/test/fixtures/worldCalendars'
-import type { Graph } from '@/types'
+import type { CalendarChangeReport, Graph } from '@/types'
 import { GraphCalendarDialog } from './GraphCalendarDialog'
 import { NoActiveGraph } from './NoActiveGraph'
 
 const show = (ui: React.ReactElement) =>
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{ui}</QueryClientProvider>)
+const NO_DATES: CalendarChangeReport = { dates: 0, events: 0, arcs: 0, changed: 0, examples: [], writtenDates: { possible: true, moved: 0, problemCount: 0, problems: [] } }
 const notices = () => useGlobalStore.getState().errors.map((e) => e.message)
 
 beforeEach(() => {
   vi.restoreAllMocks()
   useGlobalStore.setState({ errors: [] })
   answerGraphReads({ active: null })
+  vi.spyOn(apiClient.graphs, 'previewCalendar').mockResolvedValue(NO_DATES)
 })
 
 // #164: only one of the three ways to make a graph offered a world calendar.
@@ -49,6 +51,34 @@ describe('a world calendar, from where a graph is made or used', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith('g', { calendar: expect.objectContaining({ version: 2 }) }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(notices()).toEqual(['Saved the calendar of “Vael”.'])
+  })
+
+  it('asks before it changes how the dates in the graph read (#177)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    const update = vi.spyOn(apiClient.graphs, 'update').mockImplementation(async (id, data) => testGraph({ id, name: 'Vael', ...data } as Partial<Graph>))
+    vi.mocked(apiClient.graphs.previewCalendar).mockResolvedValue({
+      dates: 3,
+      events: 1,
+      arcs: 0,
+      changed: 1,
+      examples: [{ type: 'event', id: 'e1', name: 'The flood', field: 'timestamp', before: 'Mar 4, 312', after: 'Thaw 4, 312 AR' }],
+      writtenDates: { possible: true, moved: 1, problemCount: 0, problems: [] },
+    })
+    show(<GraphCalendarDialog graph={testGraph({ id: 'g', name: 'Vael' })} onClose={onClose} />)
+    const save = screen.getByRole('button', { name: 'Save calendar' })
+    await user.click(save)
+    const question = await screen.findByRole('dialog', { name: 'This calendar changes dates' })
+    await user.click(within(question).getByRole('button', { name: 'Keep editing' }))
+    expect(update).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(save).toHaveFocus()
+
+    await user.click(save)
+    await user.click(await screen.findByRole('radio', { name: /The dates as written/ }))
+    await user.click(within(screen.getByRole('dialog', { name: 'This calendar changes dates' })).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(update).toHaveBeenCalledWith('g', { calendar: expect.objectContaining({ version: 2 }), keepDates: 'written' })
   })
 
   it('sends nothing when the calendar was not changed', async () => {

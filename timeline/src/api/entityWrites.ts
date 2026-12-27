@@ -5,25 +5,34 @@
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { ValidationError } from '@/utils/errors';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import { momentText } from '@/services/ArcHierarchyService';
 import type { PlacementReaders } from '@/services/entityRules';
 import { type RequestWithContainer, requireGraphId } from './middleware';
-import { requestCalendar } from './worldDates';
+import { assertCalendarAsRead, givesInstants, requestCalendar } from './worldDates';
 
 type Handler = (req: Request, res: Response, next: NextFunction) => Promise<unknown>;
 
 /**
  * Run a write as the only one on the request's graph, from its first read
  * to its answer (`withGraphWrite`): what it checks is still so when it writes.
+ * Where the body gives instants, it is refused if the graph's calendars are
+ * not those they were read with: changed while it waited its turn, or since
+ * the client read the graph (`X-Graph-Calendar`).
  */
 export async function inTurnOnGraph<T>(req: Request, write: () => Promise<T>): Promise<T> {
   const graphId = requireGraphId(req);
-  return withGraphWrite(graphId, async () => {
-    // The graph may have been deleted while the request waited for its turn.
-    await (req as RequestWithContainer).container.graphService.requireGraph(graphId);
-    return write();
-  });
+  const dated = givesInstants(req.body);
+  return withGraphWrite(
+    graphId,
+    async () => {
+      // The graph may have been deleted while the request waited for its turn.
+      await (req as RequestWithContainer).container.graphService.requireGraph(graphId);
+      if (dated) await assertCalendarAsRead(req);
+      return write();
+    },
+    dated ? { datesReadAt: calendarMark(graphId) } : {}
+  );
 }
 
 /** A route's handler, run as `inTurnOnGraph` runs a write. */
