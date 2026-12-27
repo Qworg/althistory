@@ -2,6 +2,7 @@ import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import * as arb from '../test/arbitraries'
 import { MAX_TIME } from '../test/arbitraries'
+import { expectLabelsReadBack } from '../test/axisLabels'
 import { processorMs } from '../test/processorMs'
 import * as warb from '../test/worldArbitraries'
 import type { WorldCalendarSet } from './definition'
@@ -36,8 +37,8 @@ describe('a timeline in any world calendar (Req 17)', () => {
           if (hi - lo >= (maxTicks + 1) * minute) expect(date.second).toBe(0)
           if (hi - lo >= (maxTicks + 1) * second) expect(positionOf(calendar, date)).toBe(BigInt(tick.position))
         }
-        // Each labelled differently ("+250ms" belongs to the time before it, and may repeat in another second).
-        expect(worldLabelsDistinct(ticks.map((tick) => tick.label)), JSON.stringify(ticks.map((tick) => tick.label))).toBe(true)
+        // Each labelled differently, a time by the dated tick before it (or the first day in view).
+        expectLabelsReadBack(calendar, lo, ticks)
         // Every domain has a tick, however narrow (#118: below two minutes there were none, or the year's).
         expect(ticks.length).toBeGreaterThanOrEqual(1)
       }),
@@ -93,6 +94,54 @@ describe('a filter bound in a world calendar (Req 15)', () => {
     expect(day.length).toBeGreaterThanOrEqual(5)
     expect(day.length).toBeLessThanOrEqual(10)
     expect(processorMs(() => worldTicks(calendar, [calendar.dayMs * 3, calendar.dayMs * 3 + 1000], 10))).toBeLessThan(100)
+  })
+
+  it('steps a day of 20 hours evenly, and names each day once (#177)', () => {
+    const set = {
+      version: 2 as const,
+      dayLength: 108_000,
+      primary: 'vael',
+      calendars: [
+        {
+          id: 'vael',
+          name: 'the Reckoning of the Rising',
+          parts: [{ name: 'Thaw', days: 30 }],
+          epoch: 0,
+          eras: [{ label: 'AR', from: 1 }],
+          time: { hoursPerDay: 20, minutesPerHour: 100, secondsPerMinute: 100 },
+        },
+      ],
+    }
+    const calendar = calendarIn(set)
+    const day = BigInt(calendar.dayMs)
+    // Was "Thaw 4, 1 AR", "Thaw 4, 1 AR, 12:00", "Thaw 5, 1 AR", ...: 12 hours, then 8, the date on every tick.
+    expect(worldTicks(calendar, [day * 3n, day * 6n - 1n], 6).map((tick) => tick.label)).toEqual(['Thaw 4, 1 AR', '10:00', 'Thaw 5, 1 AR', '10:00', 'Thaw 6, 1 AR', '10:00'])
+    expect(worldTicks(calendar, [day * 3n + 1n, day * 4n - 1n], 4).map((tick) => tick.label)).toEqual(['04:00', '08:00', '12:00', '16:00'])
+  })
+
+  it('ticks inside a minute of 61 seconds, which no step but 1 divides', () => {
+    const set: WorldCalendarSet = {
+      version: 2,
+      dayLength: 1_000_000,
+      primary: 'world',
+      calendars: [{ id: 'world', name: 'The Reckoning', parts: [{ name: 'Qaa', days: 1 }], epoch: 0, time: { hoursPerDay: 3, minutesPerHour: 74, secondsPerMinute: 61 } }],
+    }
+    expect(worldTicks(calendarIn(set), [10712031531533, 10712032713043], 2).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('leaves no gap under half another across midnight, however a day is divided', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, fc.integer({ min: 2, max: 12 }), fc.integer({ min: 1, max: 5 }), (set, maxTicks, days) => {
+        const calendar = calendarIn(set)
+        const day = BigInt(calendar.dayMs)
+        const ticks = worldTicks(calendar, [0n, day * BigInt(days)], maxTicks)
+        fc.pre(ticks.length > 2 && ticks.some((tick) => tick.position % day !== 0n))
+        const gaps = ticks.slice(1).map((tick, index) => Number(tick.position - ticks[index]!.position))
+        // A millisecond of rounding: a second starts on a whole one.
+        expect(Math.min(...gaps) * 2 + 2, JSON.stringify(ticks.map((tick) => tick.label))).toBeGreaterThanOrEqual(Math.max(...gaps))
+      }),
+      arb.runs(500)
+    )
   })
 
   it("keeps Earth's even steps in a Gregorian-shaped calendar", () => {

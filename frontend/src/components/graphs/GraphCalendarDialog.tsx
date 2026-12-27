@@ -5,6 +5,7 @@ import { reportApiError } from '@/services/rateLimitNotice'
 import type { Graph } from '@/types'
 import { firstPosition } from './firstPosition'
 import { useCalendarDraft } from './useCalendarDraft'
+import { useCalendarQuestion } from './useCalendarQuestion'
 import { WorldCalendarFields } from './WorldCalendarFields'
 
 interface GraphCalendarDialogProps {
@@ -21,6 +22,8 @@ export function GraphCalendarDialog({ graph: opened, onClose }: GraphCalendarDia
   const graph = useRef(opened).current
   const draft = useCalendarDraft(graph.calendar ?? null)
   const update = useUpdateGraph()
+  const { saveAsked, isChecking, dialog: calendarQuestion } = useCalendarQuestion()
+  const busy = isChecking || update.isPending
   const formId = 'graph-calendar-form'
 
   // A graph without a calendar opens on one to fill in: that is what was asked for.
@@ -33,12 +36,14 @@ export function GraphCalendarDialog({ graph: opened, onClose }: GraphCalendarDia
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
-    if (update.isPending) return
+    if (busy) return
     const read = draft.resolve()
     if (!read.ok) return
     if (read.calendar !== undefined) {
       try {
-        await update.mutateAsync({ id: graph.id, data: { calendar: read.calendar } })
+        const { calendar } = read
+        // False when the author went back to the form from the question about the dates.
+        if (!(await saveAsked(graph, calendar, (choice) => update.mutateAsync({ id: graph.id, data: { calendar, ...choice } })))) return
       } catch (error) {
         reportApiError('Failed to save the calendar', error)
         return
@@ -61,17 +66,19 @@ export function GraphCalendarDialog({ graph: opened, onClose }: GraphCalendarDia
           <button
             type="submit"
             form={formId}
+            // Not while it checks: the question gives the focus back to it.
             disabled={update.isPending}
             className="rounded bg-baseline px-4 py-2 text-sm text-on-accent hover:bg-baseline/90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {update.isPending ? 'Saving…' : 'Save calendar'}
+            {update.isPending ? 'Saving…' : isChecking ? 'Checking dates…' : 'Save calendar'}
           </button>
         </div>
       }
     >
+      {calendarQuestion}
       <form id={formId} onSubmit={(event) => void save(event)} className="space-y-3">
         <p className="text-sm text-ink-secondary">
-          Events stay at the same moments on the timeline; their dates are written in the calendar you set here.
+          Dates are written in the calendar you set here. If it would change how the dates already in the graph read, you are asked first.
         </p>
         <WorldCalendarFields state={draft} idPrefix="graph-calendar" samplePosition={firstPosition(graph)} />
       </form>

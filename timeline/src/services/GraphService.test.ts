@@ -23,6 +23,7 @@ describe('GraphService', () => {
     getVersion: ReturnType<typeof vi.fn>;
     getLatestVersion: ReturnType<typeof vi.fn>;
     rollback: ReturnType<typeof vi.fn>;
+    calendarAt: ReturnType<typeof vi.fn>;
     branch: ReturnType<typeof vi.fn>;
     checkout: ReturnType<typeof vi.fn>;
     commitChanges: ReturnType<typeof vi.fn>;
@@ -105,6 +106,7 @@ describe('GraphService', () => {
       getVersion: vi.fn(),
       getLatestVersion: vi.fn(),
       rollback: vi.fn(),
+      calendarAt: vi.fn().mockResolvedValue(null),
       branch: vi.fn(),
       checkout: vi.fn(),
       commitChanges: vi.fn(),

@@ -8,7 +8,8 @@ import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import {
   analyzeEventDivergence,
   comparisonCalendar,
-  comparisonSide,
+  counterfactualPlaces,
+  calendarOfItem,
   formatDivergenceDate,
   PointOfDivergence,
   EventComparisonItem,
@@ -269,10 +270,16 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
     }),
     [activeCalendar, baselineCalendar, counterfactualCalendar]
   )
+  // Dates kept as written through a new calendar: the lanes line up by date, not by moment.
+  const places = useMemo(
+    () => counterfactualPlaces(baselineEvents, counterfactualEvents, calendars),
+    [baselineEvents, counterfactualEvents, calendars]
+  )
+  const placeOfCounterfactual = useCallback((event: Event) => toInstant(places?.get(event.id) ?? event.timestamp), [places])
   // The axis spans both lanes: their common calendar, or stored years.
-  const worldCalendar = comparisonCalendar('both', calendars)
+  const worldCalendar = places ? calendars.baseline : comparisonCalendar('both', calendars)
   const laneCalendar = (lane: 'baseline' | 'counterfactual') => calendars[lane]
-  const podCalendar = (pod: PointOfDivergence) => comparisonCalendar(comparisonSide(pod.type), calendars)
+  const podCalendar = (pod: PointOfDivergence) => calendarOfItem({ status: pod.type, place: pod.place }, calendars)
   const [zoomFactor, setZoomFactor] = useState(1)
   const [panOffset, setPanOffset] = useState(0)
   const [hovered, setHovered] = useState<HoveredItem | null>(null)
@@ -305,7 +312,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
     // The first and last moment of both lanes, compared exactly; the pad is measured from them.
     const extent = instantExtent([
       ...baselineEvents.map(e => toInstant(e.timestamp)),
-      ...counterfactualEvents.map(e => toInstant(e.timestamp)),
+      ...counterfactualEvents.map(placeOfCounterfactual),
     ])
 
     if (!extent) {
@@ -319,7 +326,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
     const span = Math.max(86400000, msApart(min, max))
     const pad = span * 0.06
     return [clampedAddInstantMs(min, -pad), clampedAddInstantMs(max, pad)]
-  }, [baselineEvents, counterfactualEvents])
+  }, [baselineEvents, counterfactualEvents, placeOfCounterfactual])
 
   // 3. Compute scaled domain accounting for zoom and pan
   const currentDomain = useMemo<[Date, Date]>(() => {
@@ -368,7 +375,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
     if (!focusDivergence || !pod) return null
     // Offsets from the domain's start, from exact differences.
     const [start, end] = baseDomain
-    const podTime = toInstant(pod.timestamp)
+    const podTime = toInstant(pod.place ?? pod.timestamp)
     const total = msApart(start, end)
     const podOffset = msApart(start, podTime)
     if (!(total > 0) || podOffset / total < 0.35) return null
@@ -403,7 +410,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
   // Point of Divergence coordinate
   const podCoordinate = useMemo(() => {
     if (!metrics.pointOfDivergence) return null
-    const podTime = toInstant(metrics.pointOfDivergence.timestamp)
+    const podTime = toInstant(metrics.pointOfDivergence.place ?? metrics.pointOfDivergence.timestamp)
     const x = xScale(podTime)
     return {
       x,
@@ -459,14 +466,14 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
       layoutEventLabels(
         counterfactualEvents.map(event => ({
           id: event.id,
-          x: xScale(toInstant(event.timestamp)),
+          x: xScale(placeOfCounterfactual(event)),
           description: event.description,
           priority: event.id === podEventId,
         })),
         innerWidth,
         LANE_LABEL_CONFIG
       ),
-    [counterfactualEvents, xScale, innerWidth, podEventId]
+    [counterfactualEvents, xScale, innerWidth, podEventId, placeOfCounterfactual]
   )
 
   const laneLabelMaxChars = Math.max(6, Math.floor((margin.left - 16) / LANE_LABEL_CHAR_PX))
@@ -507,7 +514,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
         <text
           key={`${lane}-label-${event.id}`}
           data-testid={`${lane === 'baseline' ? 'event' : 'cf-event'}-label-${event.id}`}
-          x={xScale(toInstant(event.timestamp))}
+          x={xScale(lane === 'baseline' ? toInstant(event.timestamp) : placeOfCounterfactual(event))}
           y={laneY + placement.offset}
           textAnchor={placement.anchor}
           fontSize={LABEL_FONT_PX}
@@ -763,7 +770,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
 
               {/* Counterfactual Lane Events */}
               {counterfactualEvents.map(event => {
-                const x = xScale(toInstant(event.timestamp))
+                const x = xScale(placeOfCounterfactual(event))
                 if (x < -20 || x > innerWidth + 20) return null
 
                 const item = itemMap.get(event.id)

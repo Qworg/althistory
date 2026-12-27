@@ -8,7 +8,8 @@
  * `analyzeEventDivergence` the ghost lane uses, against the same base: the
  * open graph as each branch found it, at its branch point
  * (`hooks/branchStart.ts`), so an event added here after the fork is not read
- * as the branch's divergence (#111).
+ * as the branch's divergence (#111). Where a branch has other world calendars,
+ * its dates are placed where this graph writes them (`utils/sameDates.ts`).
  *
  * Each branch's events are one `GET /events` scoped by `X-Graph-Id`, keyed
  * under `'events'` like the ghost's, so writes and graph switches refresh them.
@@ -22,7 +23,17 @@ import { useQueries } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraphs } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
-import { branchPointOf, branchStartQuery, divergenceBase, wholeDivergenceQuery, wholePointOfDivergence, type DivergenceState } from './branchStart'
+import { alignDates } from '@/utils/sameDates'
+import {
+  branchPointOf,
+  branchStartQuery,
+  calendarsOf,
+  divergenceBase,
+  wholeDivergenceQuery,
+  wholePointOfDivergence,
+  withStandIns,
+  type DivergenceState,
+} from './branchStart'
 import { branchLabel } from '@/components/graphs/graphTree'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
@@ -87,7 +98,7 @@ export function useBranchDivergences(baselineEvents: readonly Event[], baselineP
       isCapped(index) || (baselinePartial && (branchPointOf(branch) === null || starts[index]?.isError === true))
   )
   const wholes = useQueries({
-    queries: branches.map((branch, index) => ({ ...wholeDivergenceQuery(branch.id), enabled: needsWhole[index] === true })),
+    queries: branches.map((branch, index) => ({ ...wholeDivergenceQuery(branch.id, activeGraphId ?? ''), enabled: needsWhole[index] === true })),
   })
 
   // `results` is a new array every render; when its data last changed is what matters.
@@ -110,15 +121,24 @@ export function useBranchDivergences(baselineEvents: readonly Event[], baselineP
         }
         const events = results[index]?.data
         const start = starts[index]
-        const { events: base, unreadable: unreadableAtStart } = start
-          ? divergenceBase(branchPointOf(branch), start, baselineEvents, events ?? [])
-          : { events: baselineEvents, unreadable: 0 }
-        const point = events && base ? analyzeEventDivergence([...base], events).metrics.pointOfDivergence : null
+        const here = calendarsOf(active)
+        const parentNow = { events: baselineEvents, calendar: here }
+        const { base, unreadable } = start
+          ? divergenceBase(branchPointOf(branch), start, parentNow)
+          : { base: parentNow, unreadable: [] }
+        const placed = events && alignDates(events, calendarsOf(branch), baselineEvents, here)
+        const point =
+          placed && base
+            ? analyzeEventDivergence(
+                withStandIns(alignDates(base.events, base.calendar, baselineEvents, here), unreadable, placed),
+                placed
+              ).metrics.pointOfDivergence
+            : null
         return {
           ...named,
           date: point ? toInstant(point.timestamp) : null,
           point,
-          unreadableAtStart,
+          unreadableAtStart: unreadable.length,
           state: 'known',
         }
       }),

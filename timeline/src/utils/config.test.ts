@@ -245,6 +245,7 @@ describe('Configuration System', () => {
       const ranged: Array<[string, string, (config: ReturnType<typeof loadConfig>) => number | undefined, number]> = [
         ['QUERY_TIMEOUT_MS', '50', (config) => config.performance.queryTimeoutMs, 2000],
         ['GRAPH_WRITE_WAIT_MS', '50', (config) => config.performance.graphWriteWaitMs, 5000],
+        ['CALENDAR_TIMEOUT_MS', '50', (config) => config.performance.calendarTimeoutMs, 60000],
         ['MERGE_TIMEOUT_MS', '50', (config) => config.performance.mergeTimeoutMs, 60000],
         ['MAX_QUERY_RESULTS', '0', (config) => config.performance.maxQueryResults, 10000],
         ['CACHE_EXPIRATION_MS', '50', (config) => config.performance.cacheExpirationMs, 300000],

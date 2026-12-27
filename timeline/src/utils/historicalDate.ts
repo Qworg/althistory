@@ -11,8 +11,12 @@
 import {
   type DatePrecision,
   type WorldCalendarSet,
+  dateCalendarOf,
+  datePrecisionOf,
   formatDateEntry,
   formatHistoricalDate as formatInLocale,
+  formatHistoricalDateAt,
+  formatHistoricalTimestamp,
   readDateEntry,
   toAxisTime,
   toInstant,
@@ -64,6 +68,37 @@ export function formatHistoricalSpan(
   const from = formatHistoricalDate(start, calendar);
   const to = formatHistoricalDate(end, calendar);
   return from === to ? `on ${from}` : `from ${from} to ${to}`;
+}
+
+/**
+ * A moment as a refusal names it in a graph with world calendars: in the
+ * world's notation, with its time, and the last moment of a day as that day
+ * ("Thaw 1, 200 AR", not "Thaw 1, 200 AR, 19:99"), as the app shows an arc's end.
+ */
+export function formatWorldMoment(value: Date, calendar: WorldCalendarSet): string {
+  const at = toAxisTime(value);
+  if (at === null) return 'an unknown date';
+  const endsDay = (at + 1n) % BigInt(calendar.dayLength * 1000) === 0n;
+  return endsDay ? formatInLocale(value, 'en-US', calendar) : formatHistoricalTimestamp(value, 'en-US', calendar);
+}
+
+/**
+ * A moment as a message names it, in words its reader may type back: with
+ * world calendars, as {@link formatWorldMoment}; without, as it was typed
+ * (`formatTypedDate`: "1900-01-01", not "1900-01-01T00:00:00.000Z"), the last
+ * moment of a day as that day. `metadata` is its event's, which says whether
+ * only a month or a year is known ("300 AR", not "Lowtide 1, 300 AR").
+ */
+export function namedMoment(value: Date, calendar?: WorldCalendarSet | null, metadata?: unknown): string {
+  const known = typeof metadata === 'object' && metadata !== null ? (metadata as Record<string, unknown>) : undefined;
+  const precision = datePrecisionOf(known) ?? 'day';
+  if (calendar) {
+    return precision === 'day'
+      ? formatWorldMoment(value, calendar)
+      : formatHistoricalDateAt(value, precision, 'en-US', calendar, dateCalendarOf(known));
+  }
+  const at = toAxisTime(value);
+  return formatTypedDate(value, precision, at !== null && (at + 1n) % 86_400_000n === 0n ? 'end' : 'start');
 }
 
 /**

@@ -567,7 +567,9 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
       'conflict-event-B': 'rename',
     });
     expect(ma.status).toBe(400);
-    expect(ma.body).toMatch(/Causal paradox: cause event \(A\) occurs after effect event \(B\)/);
+    expect(ma.body).toMatch(
+      /Causal paradox: cause event .+ \(1900-01-01\) occurs after effect event .+ \(1800-01-01\)/
+    );
     expect(ma.stored.links).toEqual([]);
     // MB, MC: a choice for a link out of order is no choice; the link is refused.
     for (const choice of ['rename', 'overwrite', 'skip']) {
@@ -711,7 +713,7 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     for (const strategy of STRATEGIES) {
       const [direct, remote] = [await seed(), await seed()];
       if (strategy !== 'skip') {
-        const outside = /Event "N" \(2000-01-01T00:00:00\.000Z\) falls outside arc "R"/;
+        const outside = /Event "N \(document\)" \(2000-01-01\) falls outside arc "R" \(1800-01-01 to 1900-01-01\)/;
         await expect(
           new DirectEngine().importGraph(JSON.stringify(document()), { strategy, graphId: direct })
         ).rejects.toThrow(outside);
@@ -1198,9 +1200,9 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     const outside = doc(arcsOf({ end_time: Y(2200), metadata: { parentArcId: 'P' } }));
     const refused = await importer.executeImport(outside, { mode: 'create-new', conflictResolution: 'skip' });
     expect(refused.success).toBe(false);
-    expect(refused.errors[0]?.message).toMatch(/Arc "C" extends outside parent arc "P"/);
+    expect(refused.errors[0]?.message).toMatch(/Arc "C" \(1100-01-01 to 2200-01-01\) extends outside parent arc "P"/);
     await expect(new DirectEngine().importGraph(JSON.stringify(outside), {})).rejects.toThrow(
-      /Arc "C" extends outside parent arc "P"/
+      /Arc "C" \(1100-01-01 to 2200-01-01\) extends outside parent arc "P"/
     );
   });
 
@@ -1718,7 +1720,7 @@ describe('the import judges and writes one resolved plan (fifth review)', () => 
     expect(job).toMatchObject({
       status: 'failed',
       error: expect.stringMatching(
-        /^Import refused: \$\.data\.causalRelationships\[0\]: Causal paradox: cause event \(E\) occurs after effect event \(N\)/
+        /^Import refused: \$\.data\.causalRelationships\[0\]: Causal paradox: cause event "E" \(2000-01-01\) occurs after effect event "N \(document\)" \(1950-01-01\)/
       ),
       result: { success: false, errors: [expect.objectContaining({ code: 'CAUSAL_PARADOX' })] },
     });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import { Timeline } from './Timeline'
@@ -6,6 +6,8 @@ import { forgetTimelineViews } from './timelineViewMemory'
 import type { TimelineLink } from './timelineLinks'
 import type { Arc, Event } from '@/types'
 import type { TimelinePeriods } from '@/hooks/useTimelineEvents'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { VAEL } from '@/test/fixtures/worldCalendars'
 
 /**
  * The timeline of a history too full to draw event by event, or larger than
@@ -46,6 +48,7 @@ const wheel = (deltaY: number, clientX = 500) =>
     canvas().dispatchEvent(new WheelEvent('wheel', { deltaY, clientX, clientY: 200, ctrlKey: true, bubbles: true, cancelable: true }))
   })
 
+afterEach(() => act(() => useWorldCalendarStore.getState().setCalendar(null)))
 beforeEach(() => {
   Object.defineProperty(SVGElement.prototype, 'getScreenCTM', {
     configurable: true, writable: true, value: () => ({ inverse: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }) }),
@@ -77,6 +80,24 @@ describe('a timeline too full for marks', () => {
     expect(bars()).toHaveLength(0)
     expect(marks().length).toBeGreaterThan(50)
     expect(drawnAs).toHaveBeenLastCalledWith('marks')
+  })
+
+  it('names its bars, marks and arcs in the calendar shown, again when that changes', () => {
+    const { setCalendar, showCalendar } = useWorldCalendarStore.getState()
+    const names = (all: string) => [...document.querySelectorAll(all)].map((mark) => mark.getAttribute('aria-label') ?? '')
+    const every = (label: string) => {
+      const found = [...names('[data-timeline-period]'), ...names('[data-event-id][aria-label]'), ...names('[data-arc-id][aria-label]')]
+      expect(found.length).toBeGreaterThan(5)
+      expect(found.filter((name) => !name.includes(label))).toEqual([])
+    }
+    act(() => setCalendar(VAEL))
+    // The same props throughout: the moments stay, their dates do not.
+    render(<Timeline events={events} arcs={[arc]} width={1000} selectedEventId="e500" />)
+    every(' AR')
+    act(() => showCalendar('tide'))
+    every(' TC')
+    act(() => setCalendar({ ...VAEL, calendars: VAEL.calendars.map((each) => ({ ...each, eras: [{ label: 'ZZ', from: 1 }] })) }))
+    every(' ZZ')
   })
 
   it('draws as many elements for ten times the events', () => {

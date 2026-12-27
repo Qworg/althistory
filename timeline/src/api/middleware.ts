@@ -16,6 +16,8 @@ import { ApiKey, Permission, RateLimitConfig } from '@/models/ApiKey';
 import { RequestBudget, isCancellation, runWithBudget } from '@/utils/requestBudget';
 import { UNSAFE_METHODS, isUntrustedBrowserRequest, refuseUntrustedOrigin } from '@/api/cors';
 import { errorBody, generateRequestId, requestPath, sendError } from '@/api/errorResponse';
+import { stampDatedRead } from '@/api/datedReads';
+import { calendarChangesBegun } from '@/utils/graphWriteLock';
 import { createLogger } from '@/utils/logger';
 
 /** What the server says about requests, held to `LOG_LEVEL`. */
@@ -141,8 +143,8 @@ export function injectContainer(req: RequestWithContainer, res: Response, next: 
  * reintroducing the same scope.
  */
 export interface GraphLookup {
-  findById(id: string): Promise<{ id: string; status?: string } | null>;
-  getActiveGraph(): Promise<{ id: string; status?: string } | null>;
+  findById(id: string): Promise<{ id: string; status?: string; calendar?: unknown } | null>;
+  getActiveGraph(): Promise<{ id: string; status?: string; calendar?: unknown } | null>;
 }
 
 /** Resolves the graph lookup for a request. Injectable for tests and wiring. */
@@ -180,13 +182,14 @@ export function resolveGraphContext(
   const ensure =
     ensureLive ??
     (resolveGraphLookup ? undefined : (graphId: string) => getContainer().liveStoreSyncService.ensureLive(graphId));
-  return (req: Request, _res: Response, next: NextFunction): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
       try {
         const lookup = lookupOf(req);
         const headerValue = req.get(GRAPH_ID_HEADER);
 
-        let graphId: string;
+        const begun = calendarChangesBegun();
+        let scope: { id: string; calendar?: unknown };
         if (headerValue !== undefined) {
           // Present-but-invalid is a client error. Validate before any lookup so
           // a malformed scope can never reach the active-graph fallback.
@@ -206,7 +209,7 @@ export function resolveGraphContext(
             // Incomplete until its copy ends; a failed or cancelled copy is removed (#47).
             throw new GraphBeingCopiedError(graph.id);
           }
-          graphId = graph.id;
+          scope = graph;
         } else {
           const activeGraph = await lookup.getActiveGraph();
           if (!activeGraph || activeGraph.status === 'deleted') {
@@ -219,8 +222,9 @@ export function resolveGraphContext(
             // Never made active while it fills; kept out all the same (#47).
             throw new GraphBeingCopiedError(activeGraph.id);
           }
-          graphId = activeGraph.id;
+          scope = activeGraph;
         }
+        const graphId = scope.id;
 
         // Half-cleared live data is never served as the graph (#87). Not for
         // a key that may not use the graph: the access check after this
@@ -228,6 +232,7 @@ export function resolveGraphContext(
         // of one, first. (Authentication runs before this middleware.)
         const key = (req as Partial<AuthenticatedRequest>).apiKey;
         if (ensure && (!key || key.canAccessGraph(graphId))) await ensure(graphId);
+        await stampDatedRead(req, res, scope, begun, () => lookup.findById(graphId));
         req.graphId = graphId;
         next();
       } catch (error) {
@@ -468,7 +473,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
     // behind the request stops (a write is refused or rolled back) and a 408
     // means nothing was saved. `res.locals.signal` is the same signal for a
     // route that wants it; the stores read it from the request's async context.
-    const budget = new RequestBudget(
+    const budget: RequestBudget = new RequestBudget(
       budgetMs,
       () => {
         if (res.headersSent) return;
@@ -478,11 +483,11 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
           request: {
             method: req.method,
             path: req.path,
-            timeout: budgetMs,
+            timeout: budget.limitMs,
           },
         });
 
-        sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budgetMs });
+        sendError(req, res, 408, 'REQUEST_TIMEOUT', 'Request timeout', { timeout: budget.limitMs });
         // Whatever still runs for this request (a rate limiter that was waiting,
         // a route that does not check the signal) must not write to the response
         // that has gone.
@@ -491,7 +496,7 @@ export function requestTimeout(timeoutMs: number = 30000, overrides: Record<stri
       () => res.headersSent,
       (budgets) => {
         logger.warn(
-          `Request still running after ${budgets} budgets of ${budgetMs} ms: it had begun to commit, so it is not answered 408`,
+          `Request still running after ${budgets} budgets of ${budget.limitMs} ms: it had begun to commit, so it is not answered 408`,
           { requestId, method: req.method, path: req.path }
         );
       }

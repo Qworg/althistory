@@ -12,13 +12,24 @@ import {
 import { keyRefusalText } from './keyRefusals'
 import { toGraphVersion, type ServerVersionRef } from './graphVersions'
 import { outOfTimeText, serverErrorText } from './failureText'
+import {
+  CALENDAR_CHANGED,
+  CALENDAR_HEADER,
+  announceCalendarOutdated,
+  calendarsReadFor,
+  datesHeldBack,
+  mayWriteDates,
+  readsDates,
+  stampOf,
+} from './graphCalendar'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { announceBulkWrite } from './bulkWrites'
 import { noticeEditWarnings } from './editWarnings'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
-import { compareInstants, toInstant } from '@althistory/calendar'
+import { type WorldCalendarSet, compareInstants, storedCalendarSet, toInstant } from '@althistory/calendar'
 import type { ServerEventFilter } from './eventFilter'
+import type { IngestionPreview } from '@/types'
 import { recordApiFailure } from '@/components/feedback/diagnostics'
 import { API_BASE_URL } from './apiBaseUrl'
 
@@ -77,6 +88,7 @@ import {
   GraphVersion,
   CreateGraphRequest,
   UpdateGraphRequest,
+  CalendarChangeReport,
   BranchGraphRequest,
   MergeGraphRequest,
   ExportJob,
@@ -183,6 +195,8 @@ export interface IncrementalValidationResponse {
  */
 export interface GraphScope {
     graphId?: string | null
+    /** For a write: the calendars its dates were read with; left out, those the app has for the graph as it is sent. */
+    calendar?: WorldCalendarSet | null
 }
 
 /** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
@@ -192,7 +206,9 @@ function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, str
 
 /** The same for a write: no config at all when it names no graph. */
 function writtenTo(scope: GraphScope | undefined): [] | [{ headers?: Record<string, string> }] {
-    return scope?.graphId ? [scopedTo(scope)] : []
+    if (!scope?.graphId) return []
+    const { headers } = scopedTo(scope)
+    return [{ headers: { ...headers, ...(scope.calendar === undefined ? {} : { [CALENDAR_HEADER]: stampOf(scope.calendar) }) } }]
 }
 
 const SUGGESTED_TYPES = ['direct', 'indirect', 'contributory'] as const
@@ -314,11 +330,6 @@ export interface EventPageQuery extends ServerEventFilter {
 /** A list parameter as the routes read it: `actor=a&actor=b`, not axios's `actor[]=a`. */
 const REPEATED_PARAMS = { indexes: null } as const
 
-/**
- * How many events each stretch of a history holds (`GET /events/stats/periods`):
- * the periods that hold any, oldest first, all of one length, laid end to end
- * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
- */
 /** Where a branch departs from its parent (`GET /api/graphs/:id/divergence`). */
 export interface GraphDivergence {
     /** The earliest event that happens otherwise, was added (`from` null) or removed (`to` null); null for none. */
@@ -330,6 +341,11 @@ export interface GraphDivergence {
     unreadable: UnreadableRecord[]
 }
 
+/**
+ * How many events each stretch of a history holds (`GET /events/stats/periods`):
+ * the periods that hold any, oldest first, all of one length, laid end to end
+ * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
+ */
 export interface EventPeriods {
     total: number
     first: string | null
@@ -506,9 +522,9 @@ const INGEST_REQUEST_TIMEOUT_MS = 310_000
 const CHECK_REQUEST_TIMEOUT_MS = 60_000
 
 /**
- * How long a merge, its preview or a branch is waited for. The server's own
- * limit (a minute, unless `MERGE_TIMEOUT_MS` raises a merge's) is reached long
- * before this, and says that nothing was changed; giving up here could not say
+ * How long a merge, its preview, a branch, or a change of a graph's calendar
+ * and its dry run is waited for. The server's own limit (a minute, unless
+ * `MERGE_TIMEOUT_MS` or `CALENDAR_TIMEOUT_MS` raises it) is reached long before this, and says that nothing was changed; giving up here could not say
  * that.
  */
 const WHOLE_GRAPH_WRITE_TIMEOUT_MS = 600_000
@@ -628,6 +644,12 @@ function copySource(scope?: GraphScope): { sourceGraphId?: string } {
   return graphId ? { sourceGraphId: graphId } : {}
 }
 
+/** A read that names in its path the graph whose dates it gives, or another: whose they are. */
+type DatedConfig = AxiosRequestConfig & { datesOf?: string }
+
+/** A read made again because its dates were of other calendars: how often it was. */
+type HeldConfig = InternalAxiosRequestConfig & { heldBack?: number; datesOf?: string }
+
 class APIClient {
     private client: AxiosInstance
 
@@ -665,6 +687,13 @@ class APIClient {
                     const graphId = getTabGraphId()
                     if (graphId) config.headers['X-Graph-Id'] = graphId
                 }
+                // The calendars this tab read the write's dates with, so that
+                // it is not saved as another date in a graph whose calendars
+                // changed since.
+                if (mayWriteDates(config.method, config.url) && !config.headers[CALENDAR_HEADER]) {
+                    const read = calendarsReadFor(config.headers['X-Graph-Id'] as string | undefined)
+                    if (read !== undefined) config.headers[CALENDAR_HEADER] = stampOf(read)
+                }
                 return config
             },
             (error) => Promise.reject(error)
@@ -677,7 +706,7 @@ class APIClient {
                 noticeEditWarnings(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
-                return response
+                return this.inCalendarsShown(response)
             },
             (error: AxiosError) => {
                 // Not sent at all, and told to the person already.
@@ -693,6 +722,10 @@ class APIClient {
                 const key = sentKey(error.config)
                 if (key && error.response?.status === 401 && answered === 'KEY_INVALID') noteKeyRefused(key)
                 if (key && error.response?.status === 403 && answered === 'PERMISSION_DENIED') announceBrowserKey('denied')
+
+                // This tab has the graph's old calendars: read the graph again.
+                const written = (error.config?.headers as Record<string, unknown> | undefined)?.['X-Graph-Id']
+                if (answered === CALENDAR_CHANGED && typeof written === 'string') announceCalendarOutdated(written)
 
                 // A refused request is told to the person, wherever it came from.
                 noticeRateLimited(error.response, error.config)
@@ -728,6 +761,20 @@ class APIClient {
                 return Promise.reject(error)
             }
         )
+    }
+
+    /** The answer to a read of dates, once they are of the calendars the app has for the graph (`datesHeldBack`). */
+    private inCalendarsShown(response: AxiosResponse): AxiosResponse | Promise<AxiosResponse> {
+        const { config } = response
+        const stamp: unknown = response.headers?.[CALENDAR_HEADER.toLowerCase()]
+        const { datesOf } = config as HeldConfig
+        const graphId: unknown = datesOf ?? config.headers?.['X-Graph-Id']
+        if (typeof stamp !== 'string' || typeof graphId !== 'string') return response
+        if (!datesOf && !readsDates(config.method, config.url)) return response
+        const tries = (config as HeldConfig).heldBack ?? 0
+        const held = datesHeldBack(graphId, stamp, tries, config.signal as AbortSignal | undefined)
+        if (!held) return response
+        return held.then((shown) => (shown ? response : this.client.request({ ...config, heldBack: tries + 1 } as HeldConfig)))
     }
 
     // In-app feedback (issue #49): filed as a GitHub issue when the server has a token.
@@ -1581,8 +1628,19 @@ class APIClient {
 
         update: async (id: string, data: UpdateGraphRequest): Promise<Graph> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.put(`/graphs/${id}`, data)
+                const response: AxiosResponse<{ success: boolean; data: Graph }> = await this.client.put(`/graphs/${id}`, data, data.calendar === undefined ? {} : { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
                 return response.data.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** What a calendar (or `null`, none) would do to the graph's dates. Changes nothing. */
+        previewCalendar: async (id: string, calendar: UpdateGraphRequest['calendar']): Promise<CalendarChangeReport> => {
+            try {
+                const response: AxiosResponse<{ calendarChange: CalendarChangeReport }> =
+                    await this.client.put(`/graphs/${id}`, { calendar, dryRun: true }, { timeout: WHOLE_GRAPH_WRITE_TIMEOUT_MS })
+                return response.data.calendarChange
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -1712,31 +1770,42 @@ class APIClient {
          * A graph's events as they stood at one of its versions: a branch's
          * parent at its branch point is the history the branch started from. A
          * version's events carry no created/updated times; they read as empty.
-         * `unreadable` holds the ids of the events the version has but the
-         * server could not read.
+         * With them, the world calendars their dates are in: the graph's at
+         * that version, which it may have changed since (undefined from an
+         * older server). `unreadable` holds the ids of the events the version
+         * has but the server could not read.
          */
-        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; unreadable: string[] }> => {
-            const { events, unreadable = [] } = await this.graphs.getContents(id, version)
+        getEventsAt: async (id: string, version: number): Promise<{ events: Event[]; calendar?: WorldCalendarSet | null; unreadable: string[] }> => {
+            const { events, calendar, unreadable = [] } = await this.graphs.getContents(id, version)
             return {
                 events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
+                ...(calendar === undefined ? {} : { calendar }),
                 unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
             }
         },
 
         /**
          * Where a branch departs from its parent, over every event of both:
-         * the server compares the two without sending either.
+         * the server compares the two without sending either. Its dates are
+         * as `openGraphId`, the branch or its parent, writes them.
          */
-        getDivergence: async (id: string, signal?: AbortSignal): Promise<GraphDivergence> => {
+        getDivergence: async (id: string, openGraphId: string, signal?: AbortSignal): Promise<GraphDivergence> => {
             try {
+                const config: DatedConfig = {
+                    signal,
+                    timeout: WHOLE_GRAPH_TIMEOUT_MS,
+                    params: { dates: openGraphId === id ? 'branch' : 'parent' },
+                    datesOf: openGraphId,
+                }
                 const response: AxiosResponse<{ success: boolean; data: GraphDivergence }> =
-                    await this.client.get(`/graphs/${id}/divergence`, { signal, timeout: WHOLE_GRAPH_TIMEOUT_MS })
+                    await this.client.get(`/graphs/${id}/divergence`, config)
                 const { first, ...rest } = response.data.data
                 // As in getEventsAt: a version's events carry no created/updated times.
                 const timed = (event: Event | null) =>
                     event && { ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' }
                 return { ...rest, first: first && { from: timed(first.from), to: timed(first.to) } }
             } catch (error) {
+                if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
         },
@@ -1747,10 +1816,14 @@ class APIClient {
          */
         getContents: async (id: string, version: number): Promise<GraphContents> => {
             try {
-                const response: AxiosResponse<{ success: boolean; data: GraphContents; unreadable?: UnreadableRecord[] }> =
+                const response: AxiosResponse<{ success: boolean; data: Omit<GraphContents, 'calendar'> & { calendar?: unknown }; unreadable?: UnreadableRecord[] }> =
                     await this.client.get(`/graphs/${id}/data`, { params: { version }, timeout: WHOLE_GRAPH_TIMEOUT_MS })
-                const { events, arcs, relationships, pressures } = response.data.data
-                return { events, arcs, relationships, pressures, unreadable: response.data.unreadable ?? [] }
+                const { events, arcs, relationships, pressures, calendar } = response.data.data
+                return {
+                    events, arcs, relationships, pressures,
+                    unreadable: response.data.unreadable ?? [],
+                    ...(calendar === undefined ? {} : { calendar: storedCalendarSet(calendar) })
+                }
             } catch (error) {
                 handleAPIError(error as AxiosError)
             }
@@ -2211,6 +2284,18 @@ class APIClient {
                 const response: AxiosResponse<IngestResponse> = await this.client.post('/ingest/wikidata', body, {
                     timeout: INGEST_REQUEST_TIMEOUT_MS,
                     ...(targetGraphId ? { headers: { 'X-Graph-Id': targetGraphId } } : {}),
+                })
+                return response.data
+            } catch (error) {
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** A review again, its dates in the calendars the graph has now. */
+        preview: async (jobId: string, graphId: string): Promise<IngestionPreview> => {
+            try {
+                const response: AxiosResponse<IngestionPreview> = await this.client.get(`/ingest/jobs/${jobId}/preview`, {
+                    headers: { 'X-Graph-Id': graphId },
                 })
                 return response.data
             } catch (error) {

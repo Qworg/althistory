@@ -149,3 +149,22 @@ describe('withGraphWrite', () => {
     await expect(job).resolves.toBe('job');
   });
 });
+
+describe('extendTo', () => {
+  it('gives a request a longer budget from its start, never a shorter one, nor one already spent', async () => {
+    let expired = 0;
+    const budget = new RequestBudget(40, () => void (expired += 1));
+    budget.start();
+    budget.extendTo(200);
+    budget.extendTo(10);
+    expect(budget.limitMs).toBe(200);
+    await pause(100);
+    expect(expired).toBe(0);
+    await pause(160);
+    expect(expired).toBe(1);
+    expect(budget.signal.aborted).toBe(true);
+    budget.extendTo(1000);
+    expect(budget.limitMs).toBe(200);
+    budget.dispose();
+  });
+});

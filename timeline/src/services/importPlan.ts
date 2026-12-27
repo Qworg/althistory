@@ -33,6 +33,7 @@ import * as crypto from 'crypto';
 import { type WorldCalendarSet, compareInstants, toInstant } from '@althistory/calendar';
 import { type CausalPair, isSimultaneous, isTemporalInversion, newlyInvertedLinks } from '@/utils/causalOrder';
 import { type ArcNode, type HierarchyProblem, ArcHierarchyPlan, momentText } from './ArcHierarchyService';
+import { shortName } from '@/utils/shortName';
 import { arcsOf } from './entityRules';
 import type {
   AlthistoryExport,
@@ -573,11 +574,35 @@ export function judgeEveryCheck(
   ].map(({ error, about }) => ({ error, subjects: about.map((each) => each.subject) }));
 }
 
+/**
+ * How a refusal names an event: by what happened, and its date as the graph
+ * writes it (docs/specs/world-calendars.md, Req 18). `named` is the id the
+ * document gives it, for one with no description.
+ */
+function eventNaming(
+  { calendar, events }: ImportPlan,
+  graph: ImportGraphState
+): (id: string, at: Date | undefined, named?: string) => string {
+  const when = momentText(calendar);
+  let known: Map<string, { description?: unknown; metadata?: unknown }> | undefined;
+  return (id, at, named = id) => {
+    known ??= new Map<string, Record<string, unknown> | ExportedEvent>([
+      ...graph.events.map((event) => [event.id, event] as const),
+      ...events.filter((event) => event.action !== 'skip').map((event) => [event.id, event.data] as const),
+    ]);
+    const { description, metadata } = known.get(id) ?? ({} as Record<string, unknown>);
+    const name = typeof description === 'string' && description.trim() ? description : named;
+    return `"${shortName(name)}" (${when(at, metadata)})`;
+  };
+}
+
 /** A cause after its effect: each link the plan writes, and each the graph keeps whose event it re-dates. */
 function orderRefusals(plan: ImportPlan, graph: ImportGraphState, { stored, final, redated }: CausalState): Refusal[] {
   const refusals = new Refusals();
-  const message = (causeId: string, effectId: string): string =>
-    `Causal paradox: cause event (${causeId}) occurs after effect event (${effectId})`;
+  const named = eventNaming(plan, graph);
+  // `cause` and `effect` are the ids the graph ends with, `causeId` and `effectId` those the document gives.
+  const message = (causeId: string, effectId: string, cause = causeId, effect = effectId): string =>
+    `Causal paradox: cause event ${named(cause, final.get(cause), causeId)} occurs after effect event ${named(effect, final.get(effect), effectId)}`;
 
   for (const link of plan.links) {
     if (link.action === 'skip' || link.data.causeGraphId || link.data.effectGraphId) continue;
@@ -586,7 +611,7 @@ function orderRefusals(plan: ImportPlan, graph: ImportGraphState, { stored, fina
       refusals.add(
         'CAUSAL_PARADOX',
         `$.data.causalRelationships[${link.index}]`,
-        message(link.data.cause_event_id, link.data.effect_event_id),
+        message(link.data.cause_event_id, link.data.effect_event_id, link.cause, link.effect),
         { check: 'order', link, subject: subjectOf('order', 'link', String(link.index)) }
       );
     }
@@ -741,11 +766,18 @@ function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }:
 
   // Each event against the arc it ends in, its dates in the graph's calendar.
   const when = momentText(plan.calendar);
+  const naming = eventNaming(plan, graph);
   // An arc the document or the graph names that the graph will not end with:
   // one the import skips that the graph does not hold, or one `replace` drops.
   const known = new Set<string>([...graph.arcs.map((arc) => arc.id), ...plan.arcs.map((arc) => arc.originalId)]);
   // `arcIds`: each arc it is placed in, as its final id and the id it is named by.
-  const judge = (eventId: string, time: Date | undefined, arcIds: Array<[string, string]>, path: string): void => {
+  const judge = (
+    eventId: string,
+    time: Date | undefined,
+    arcIds: Array<[string, string]>,
+    path: string,
+    finalId = eventId
+  ): void => {
     for (const [arcId, named] of arcIds) {
       const arc = hierarchy.get(arcId);
       const about: About = {
@@ -767,7 +799,7 @@ function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }:
         refusals.add(
           'ARC_HIERARCHY_VIOLATION',
           path,
-          `Event "${eventId}" (${when(time)}) falls outside arc "${arc.name}" (${when(arc.start)} to ${when(arc.end)})`,
+          `Event ${naming(finalId, time, eventId)} falls outside arc "${shortName(arc.name)}" (${when(arc.start)} to ${when(arc.end)})`,
           about
         );
       }
@@ -781,7 +813,8 @@ function hierarchyRefusals(plan: ImportPlan, graph: ImportGraphState, { final }:
       event.originalId,
       event.time,
       arcsOf(event.data.metadata).map((id) => [plan.finalId('arc', id), id]),
-      `$.data.events[${event.index}].timestamp`
+      `$.data.events[${event.index}].timestamp`,
+      event.id
     );
   }
   if (merge && written.size > 0) {
@@ -918,12 +951,13 @@ function cycleRefusals(plan: ImportPlan, graph: ImportGraphState, { final, redat
   // A link closes a cycle when its two ends are in one component.
   const component = stronglyConnected(successors(edges));
   const refusals = new Refusals();
+  const named = eventNaming(plan, graph);
   for (const edge of edges) {
     if (!edge.path || component.get(edge.from) !== component.get(edge.to)) continue;
     refusals.add(
       'CAUSAL_PARADOX',
       edge.path,
-      `Causal cycle detected: the link "${edge.label[0]}" -> "${edge.label[1]}" closes a cycle among events at the same moment`,
+      `Causal cycle detected: the link ${named(edge.from, final.get(edge.from), edge.label[0])} -> ${named(edge.to, final.get(edge.to), edge.label[1])} closes a cycle among events at the same moment`,
       edge.about
     );
   }

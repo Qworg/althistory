@@ -235,7 +235,7 @@ naming the field (`context.defaultTimeRange.start`).
 | `POST /api/ingest/wikidata` | Extract from a Wikidata item. |
 | `GET /api/ingest/jobs` | The key's own jobs, newest first. |
 | `GET /api/ingest/jobs/:id` | The job's status. |
-| `GET /api/ingest/jobs/:id/preview` | What was extracted, for review. |
+| `GET /api/ingest/jobs/:id/preview` | What was extracted, for review; with an `X-Graph-Id`, dated in the calendars that graph has now. |
 | `POST /api/ingest/jobs/:id/approve` | Commit the reviewed extraction to the `X-Graph-Id` graph, or to a new one (`graphName`, needs `write:graphs` and a key not limited to certain graphs; hidden until the import succeeds, and removed if it fails or the server stops first). |
 | `DELETE /api/ingest/jobs/:id` | Discard it. |
 
@@ -300,6 +300,14 @@ the body must match the resolved graph context, so a key cannot approve an
 extraction into a graph it cannot access. The reviewer's dates are read
 with that graph's calendars, not those the job was extracted with: a date in
 a world's notation goes only into a graph of that world.
+
+A graph can be given another calendar between the extraction and its approval.
+The review then keeps the dates the text gives, not the moments they were: each
+is read again in the graph's calendar. One that calendar does not have is taken
+off its row in the preview, and an approval that includes the row is refused
+(`409` `CALENDAR_CHANGED`, the dates in `error.details.dates`) until the row is
+given a date in `edits` or left out. The wizard shows the same rows without a
+date, and says so.
 
 `validationIssues` are worth reading: they name the events that were dropped
 and why (no date, no actor, below the confidence threshold).

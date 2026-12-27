@@ -28,6 +28,7 @@
  */
 
 import { Router, type RequestHandler, type Response } from 'express';
+import { parseIsoInstant } from '@althistory/calendar';
 import { sendError } from '@/api/errorResponse';
 import {
   type AuthenticatedRequest,
@@ -40,6 +41,7 @@ import {
   requireGraphId,
   resolveGraphContext,
 } from '../middleware';
+import { assertCalendarAsRead } from '../worldDates';
 import { getContainer } from '@/container';
 import { CLIError } from '@/cli/utils/exitCodes';
 import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
@@ -277,6 +279,11 @@ generateRoutes.post(
     const graphId = requireGraphId(req);
     checkNamedGraph(body, 'graphId', graphId);
     const arcId = readString(body, 'arcId', 200);
+    const timeWindow = readString(body, 'timeWindow', 400);
+    // Moments, read by the client perhaps with calendars the graph no longer has; a world's own dates are read here.
+    if (timeWindow?.split(/\.\.|\//).some((date) => parseIsoInstant(date.trim()) !== null)) {
+      await assertCalendarAsRead(req);
+    }
     // The arc to expand has to exist, or the run would expand something else.
     if (arcId) {
       const { arcRepository } = await getContainer().graphScopedRepositories(graphId);
@@ -288,7 +295,7 @@ generateRoutes.post(
     const options: GenerateExpandOptions = {
       graphId,
       arcId,
-      timeWindow: readString(body, 'timeWindow', 400),
+      timeWindow,
       eventCount: readInteger(body, 'eventCount'),
       ...(model.provider ? { provider: model.provider } : {}),
       ...(model.model ? { model: model.model } : {}),

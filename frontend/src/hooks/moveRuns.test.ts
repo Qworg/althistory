@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { calendarStamp } from '@althistory/calendar'
+import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
+import { AR, VAEL } from '@/test/fixtures/worldCalendars'
 import { clearMutationQueue, getQueuedMutations } from '@/offline/mutationQueue'
 import { editsOnTheWay, resetEditsOnTheWayForTests } from '@/offline/onTheWay'
 import { endMoveRuns, hasUnsavedMoves, moveInRun, RUN_GAP_MS, RUN_PAUSE_MS, RUN_SAVE_EVERY_MS, type MoveSteps } from './moveRuns'
@@ -48,6 +51,7 @@ describe('a run of moves of one mark', () => {
     resetEditsOnTheWayForTests()
     clearMutationQueue()
     vi.useRealTimers()
+    useWorldCalendarStore.getState().setCalendar(null, null)
   })
 
   it.each([0, 100, 240])('saves three presses %i ms apart as one change, the last place last', async (gap) => {
@@ -172,5 +176,65 @@ describe('a run of moves of one mark', () => {
     void moveInRun(steps(), 1913, 1914)
     window.dispatchEvent(new Event('pagehide'))
     expect(getQueuedMutations()).toEqual([])
+  })
+
+  describe('when the graph gets another calendar on the way (#177)', () => {
+    const setCalendar = (set: typeof AR | null) => useWorldCalendarStore.getState().setCalendar(set, 'g')
+    const CHANGED = expect.stringContaining('calendar has changed')
+
+    it('refuses the places not sent yet, once, as a single move is refused', async () => {
+      setCalendar(AR)
+      const { at, parts, failed, steps } = server()
+      for (const year of [1911, 1912, 1913]) void moveInRun(steps(), year - 1, year)
+      await vi.advanceTimersByTimeAsync(150)
+      setCalendar(VAEL)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect([at.sent, failed, parts]).toEqual([[1911], [CHANGED], [{ from: 1910, to: 1911 }]])
+      expect([editsOnTheWay(), hasUnsavedMoves('g')]).toEqual([[], false])
+    })
+
+    it('refuses them too when it came while the first was being saved, which is no longer to be undone', async () => {
+      setCalendar(AR)
+      const { at, parts, failed, steps } = server()
+      for (const year of [1911, 1912]) void moveInRun(steps(), year - 1, year)
+      setCalendar(VAEL)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect([at.sent, failed, parts]).toEqual([[1911], [CHANGED], []])
+    })
+
+    it('begins anew with a press of a place read in the new one', async () => {
+      setCalendar(AR)
+      const { at, parts, failed, steps } = server()
+      for (const year of [1911, 1912]) void moveInRun(steps(), year - 1, year)
+      await vi.advanceTimersByTimeAsync(150)
+      setCalendar(VAEL)
+      void moveInRun(steps(), 5000, 5001)
+      expect(drawn()).toBe(5001)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect([at.sent, failed]).toEqual([[1911, 5001], [CHANGED]])
+      expect(parts).toEqual([{ from: 1910, to: 1911 }, { from: 5000, to: 5001 }])
+    })
+
+    it('goes on when only another of its calendars is shown, or its names are read again', async () => {
+      setCalendar(VAEL)
+      const { at, failed, steps } = server()
+      for (const year of [1911, 1912]) void moveInRun(steps(), year - 1, year)
+      useWorldCalendarStore.getState().showCalendar('tide')
+      setCalendar({ ...VAEL })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect([at.sent, failed]).toEqual([[1911, 1912], []])
+    })
+
+    it('leaves them to the offline queue with the calendars they were read in, to be held there', () => {
+      setCalendar(AR)
+      const { steps } = server()
+      for (const year of [1911, 1912]) void moveInRun(steps(), year - 1, year)
+      setCalendar(VAEL)
+      window.dispatchEvent(new Event('pagehide'))
+      const [queued, ...more] = getQueuedMutations()
+      expect(more).toEqual([])
+      expect(queued!.body).toEqual({ year: 1912 })
+      expect(calendarStamp(queued!.calendar!)).toBe(calendarStamp(AR))
+    })
   })
 })
