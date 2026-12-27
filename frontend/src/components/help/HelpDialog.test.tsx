@@ -256,6 +256,8 @@ describe('Help & reference', () => {
         // #184
         'World calendar', 'Live sync', 'Counterfactual', 'Simulate forward', 'Bring in history',
         'Firm, probable and speculative',
+        // #187: the in-app reference names the remaining tools and settings.
+        'Explore Paths', 'Suggest Links', 'Thematic layout', 'Settings',
       ]) {
         expect(terms).toContain(term)
       }

@@ -48,6 +48,20 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'A directed relationship from a cause event to an effect event. Each link has a type (direct, indirect or contributory), a weight and a confidence.',
   },
   {
+    id: 'explore-paths',
+    term: 'Explore Paths',
+    aliases: ['explore paths', 'causal chain', 'path exploration'],
+    definition:
+      'A Causal Graph tool that steps along the chains leading from the selected event, strongest first. It shows one step at a time, with the path number and depth, and closes back to the view you had.',
+  },
+  {
+    id: 'suggested-links',
+    term: 'Suggest Links',
+    aliases: ['suggest links', 'suggested links', 'suggestions'],
+    definition:
+      'A Causal Graph tool that asks the server for likely cause-and-effect links from the selected event to its neighbours. Proposals are drawn dashed; accept or reject each one, and nothing is saved until you accept it.',
+  },
+  {
     id: 'direct',
     term: 'Direct link',
     definition: 'The cause brings about the effect without an intervening step.',
@@ -109,6 +123,20 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     aliases: ['simulation', 'steps'],
     definition:
       'Extending a graph past its last event, in steps, driven by the pressures inferred from its history. What it adds is generated, not recorded: read it as a hypothesis.',
+  },
+  {
+    id: 'thematic-layout',
+    term: 'Thematic layout',
+    aliases: ['thematic', 'chronological', 'actor layout'],
+    definition:
+      'An Actor Perspective arrangement that groups the actor’s events by role, against the Chronological layout that places them by date. Switch with the Layout control in the view, or the C and T keys.',
+  },
+  {
+    id: 'settings',
+    term: 'Settings',
+    aliases: ['theme', 'dark mode', 'high contrast', 'layout', 'api keys'],
+    definition:
+      'The gear menu in the header. It holds the sidebar or top-bar layout, the light, dark or system theme, High contrast, and links to the API Keys manager and this browser’s key. Preferences are saved in this browser.',
   },
   {
     id: 'counterfactual',

@@ -17,6 +17,9 @@
 services:
   neo4j:
     image: neo4j:5-community
+    # Give Neo4j time to close its files on `docker compose stop`; the default
+    # 10 seconds can kill it mid-flush, and a dump after that is refused.
+    stop_grace_period: 2m
     environment:
       NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
       NEO4J_PLUGINS: '["apoc"]'
