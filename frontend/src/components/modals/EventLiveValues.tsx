@@ -15,11 +15,14 @@ export function EventLiveValues({
   graphId,
   onRead,
   onDeleted,
+  onUnread,
 }: {
   eventId: string
   graphId: string
   onRead: (event: Event) => void
   onDeleted: () => void
+  /** Whether the event as it is now is not known: it could not be read, and what was read before no longer holds. */
+  onUnread: (unread: boolean) => void
 }) {
   const { data, error, isFetchedAfterMount } = useQuery({
     queryKey: queryKeys.events.detail(graphId, eventId),
@@ -32,6 +35,8 @@ export function EventLiveValues({
   useEffect(() => {
     if (isFetchedAfterMount && data && data.id === eventId && !gone) onRead(data)
   }, [data, eventId, gone, isFetchedAfterMount, onRead])
+  const unread = Boolean(error) && !data
+  useEffect(() => onUnread(unread), [unread, onUnread])
   useEffect(() => {
     if (gone) onDeleted()
   }, [gone, onDeleted])

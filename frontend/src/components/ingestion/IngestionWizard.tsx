@@ -14,7 +14,7 @@
  * to smuggle in an edit.
  */
 
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { EntityReviewTable } from './EntityReviewTable'
@@ -31,6 +31,8 @@ import { useModelConfigured } from '@/hooks/useModelConfigured'
 import { WikipediaIngestTab } from './WikipediaIngestTab'
 import { WikidataIngestTab } from './WikidataIngestTab'
 import { TextIngestTab } from './TextIngestTab'
+import { calendarStamp } from '@althistory/calendar'
+import { useCalendarSwitch, useWorldCalendar, useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { countsText } from '@/components/generate/generationText'
 import { NoCausesHint } from '@/components/import/NoCausesHint'
@@ -40,6 +42,7 @@ import {
   useIngestText,
   useIngestWikidata,
   useIngestWikipedia,
+  useReviewDatedAgain,
 } from '@/hooks/useIngestion'
 import type {
   ApproveIngestionRequest,
@@ -221,6 +224,49 @@ export function IngestionWizard({
   // calendar dates it: the one named, or the active graph the approval falls
   // back to. Every source names it, as the server checks access to it.
   const textGraphId = targetGraphId ?? activeGraph?.id
+
+  // The graph was given another calendar while its rows were reviewed: the
+  // moments they hold are other dates now. The server reads the dates the text
+  // gives in the new calendar, as the approval will; one typed here stays.
+  const worldCalendar = useWorldCalendar()
+  const takeSwitch = useCalendarSwitch()
+  const [redatedFor, setRedatedFor] = useState<string | null>(null)
+  useEffect(() => {
+    if (takeSwitch()?.redated && jobId) setRedatedFor(calendarStamp(useWorldCalendarStore.getState().set))
+    if (!jobId) setRedatedFor(null)
+  }, [takeSwitch, worldCalendar, jobId])
+  const datedAgain = useReviewDatedAgain(jobId, textGraphId, redatedFor)
+  const editsNow = useRef(edits)
+  editsNow.current = edits
+  useEffect(() => {
+    const again = datedAgain.data
+    if (!again) return
+    const typed = (tempId: string, field: keyof ExtractedEdit) => editsNow.current[tempId]?.[field] !== undefined
+    const events = new Map(again.extraction.events.map((event) => [event.tempId, event]))
+    const arcs = new Map(again.extraction.arcs.map((arc) => [arc.tempId, arc]))
+    setExtraction((previous) =>
+      previous && {
+        ...previous,
+        events: previous.events.map((event) => {
+          const now = events.get(event.tempId)
+          if (!now || typed(event.tempId, 'timestamp')) return event
+          return { ...event, timestamp: now.timestamp, datePrecision: now.datePrecision, dateCalendar: now.dateCalendar }
+        }),
+        arcs: previous.arcs.map((arc) => {
+          const now = arcs.get(arc.tempId)
+          if (!now) return arc
+          return {
+            ...arc,
+            ...(typed(arc.tempId, 'start_time') ? {} : { start_time: now.start_time }),
+            ...(typed(arc.tempId, 'end_time') ? {} : { end_time: now.end_time }),
+          }
+        }),
+      }
+    )
+    const dateTyped = ({ entityTempId: id }: IngestionValidationIssue) =>
+      typed(id, 'timestamp') || typed(id, 'start_time') || typed(id, 'end_time')
+    setIssues((previous) => [...again.validationIssues.filter((issue) => !dateTyped(issue)), ...previous.filter(dateTyped)])
+  }, [datedAgain.data])
 
   const handleWikipediaSubmit = useCallback(
     (request: WikipediaIngestRequest) => {
@@ -700,6 +746,16 @@ export function IngestionWizard({
 
       {step === 'review' && extraction && (
         <div>
+          {redatedFor && (
+            <p role="status" className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
+              This graph has a new calendar.{' '}
+              {datedAgain.isError
+                ? 'The dates below could not be read in it, so they may look wrong. What you add still gets the dates the text gives.'
+                : datedAgain.data
+                  ? 'The dates below are the ones the text gives, read in it. A row without a date has one that the new calendar lacks: write it again to add the row.'
+                  : 'The dates are being read in it…'}
+            </p>
+          )}
           {extraction.llmError && <ModelErrorNotice reason={extraction.llmError} />}
           {readByRules(extraction) && (
             <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink" role="note">

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { storedCalendarSet } from '@althistory/calendar';
+import type { VersionRef } from '@/models/Graph';
 import type { StoredCausalRelationship } from './services/CausalService';
 import { liveDiffersFromHead } from './services/GraphWriteVersioningService';
 import { GraphRepairFailedError } from './utils/errors';
@@ -413,12 +414,15 @@ export class Container implements ServiceContainer {
         this.validationService,
         undefined,
         this.cacheInvalidationService,
-        { graphId }
+        { graphId, calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId) }
       );
       const repositories: GraphScopedRepositories = {
         eventRepository,
         arcRepository,
-        causalService: new CausalService({ graphId }),
+        causalService: new CausalService({
+          graphId,
+          calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId),
+        }),
         temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),
       };
       this._graphScopedRepositories.set(graphId, {
@@ -452,14 +456,19 @@ export class Container implements ServiceContainer {
       databaseManager,
       this.validationService,
       undefined,
-      this.cacheInvalidationService
+      this.cacheInvalidationService,
+      { calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId) }
     );
     const repositories: GraphScopedRepositories = {
       eventRepository,
       arcRepository,
       // Bound to this graph's store, so causal reads, writes and caches stay
       // inside the request's graph instead of the process-wide singleton.
-      causalService: new CausalService({ graphStore: store, graphId }),
+      causalService: new CausalService({
+        graphStore: store,
+        graphId,
+        calendarOf: () => this.graphWriteVersioningService.calendarOf(graphId),
+      }),
       // Constructed from the scoped repositories, so temporal queries (e.g.
       // findEventsInRange) read this graph rather than the global store.
       temporalService: new TemporalService(eventRepository, arcRepository, { graphId }),
@@ -675,16 +684,19 @@ export class Container implements ServiceContainer {
     const counts = new Map<string, LiveCounts>();
     const session = (this.databaseManager as DatabaseManager).getReadOnlySession();
     const scope = graphId === undefined ? '' : ' {graphId: $graphId}';
+    const until = Date.now() + timeoutMs;
     try {
       for (const [kind, pattern] of [
         ['events', `(x:Event${scope})`],
         ['arcs', `(x:Arc${scope})`],
         ['relationships', `(:Event)-[x:CAUSES${scope}]->(:Event)`],
       ] as const) {
+        const left = until - Date.now();
+        if (left <= 0) throw new Error('The count of Neo4j ran past its time');
         const { records } = await session.run(
           `MATCH ${pattern} WHERE x.graphId IS NOT NULL RETURN x.graphId AS graphId, count(x) AS total`,
           graphId === undefined ? {} : { graphId },
-          { timeout: timeoutMs }
+          { timeout: Math.max(1, Math.floor(left)) }
         );
         for (const record of records) {
           const id = String(record.get('graphId'));
@@ -708,9 +720,15 @@ export class Container implements ServiceContainer {
     this.liveStoreCheck?.stop();
     this.liveStoreCheck = new LiveStoreCheck({
       graphs: async () =>
-        (await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER })).graphs.map(({ id, metadata }) => ({
+        (
+          await this.graphRepository.findAll({
+            limit: Number.MAX_SAFE_INTEGER,
+            includeDeleted: true,
+          })
+        ).graphs.map(({ id, metadata, status }) => ({
           id,
           counts: { events: metadata.eventCount, arcs: metadata.arcCount, relationships: metadata.relationshipCount },
+          deleted: status === 'deleted',
         })),
       liveCounts: (timeoutMs, graphId) => this.neo4jCounts(timeoutMs, graphId),
       headVersion: async (graphId) => {
@@ -765,6 +783,7 @@ export class Container implements ServiceContainer {
         onHeadReplaced: async (graphId, reason, control) => {
           await this.liveStoreSyncService.materialize(graphId, reason, control);
         },
+        onVersionOnly: (graphId, version) => this.noteLiveStoreHolds(graphId, version),
         // A graph made, renamed, given a calendar or deleted is announced to
         // whoever is watching the graph list.
         onGraphChanged: (graphId, change) => {
@@ -794,19 +813,23 @@ export class Container implements ServiceContainer {
       this._graphWriteVersioningService = new GraphWriteVersioningService({
         graphRepository: this.graphRepository,
         changeFeed: this.changeFeedService,
-        // The live store holds the write each version records: it now holds
-        // that version too, if it held the one before (#56). Recorded now
-        // (without a second save of the whole store), so a restart finds it
-        // current and does not rebuild it. Local mode only.
-        onCommitted: async (graphId, version) => {
-          if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
-          await this.graphContextStore.withStore(graphId, (store) =>
-            store.recordCommitted(version.parentVersion, version.version)
-          );
-        },
+        onCommitted: (graphId, version) => this.noteLiveStoreHolds(graphId, version),
       });
     }
     return this._graphWriteVersioningService;
+  }
+
+  /**
+   * The live store holds the write each version records: it now holds that
+   * version too, if it held the one before (#56). Recorded now (without a
+   * second save of the whole store), so a restart finds it current and does
+   * not rebuild it. Local mode only.
+   */
+  private async noteLiveStoreHolds(graphId: string, version: VersionRef): Promise<void> {
+    if (!(this.databaseManager instanceof LocalDatabaseManager)) return;
+    await this.graphContextStore.withStore(graphId, (store) =>
+      store.recordCommitted(version.parentVersion, version.version)
+    );
   }
 
   /**

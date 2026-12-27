@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readDateBound, toAxisTime } from '@althistory/calendar'
+import { readWorldTimestamp, toAxisTime } from '@althistory/calendar'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 import { instantScale } from '@/utils/timeScale'
 import { axisTicks } from '@/utils/d3Calculations'
@@ -104,10 +104,9 @@ describe('the counterfactual axis in a world calendar', () => {
           if (i > 0) expect(labelExtent(tick, 7.2)[0] - labelExtent(kept[i - 1]!, 7.2)[1], `${where} "${tick.label}"`).toBeGreaterThanOrEqual(12)
           expect(labelExtent(tick, 7.2)[0], where).toBeGreaterThanOrEqual(-margin.left - 0.5)
           expect(labelExtent(tick, 7.2)[1], where).toBeLessThanOrEqual(innerWidth + margin.right + 0.5)
-          // A world's time of day alone ("12:00") names no day, as on the main axis; the rest read back.
-          if (/^\d+:\d+/.test(tick.label)) continue
-          const read = readDateBound(tick.label, 'start', VAEL)
-          expect(read.ok && read.time, `${where} "${tick.label}"`).toBe(toAxisTime(tick.date))
+          // Every label reads back; a time names its day, as no caption does here.
+          const read = readWorldTimestamp(VAEL, tick.label)
+          expect(read && read.time, `${where} "${tick.label}"`).toBe(toAxisTime(tick.date))
         }
       }
     }

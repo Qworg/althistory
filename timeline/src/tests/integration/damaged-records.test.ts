@@ -341,6 +341,26 @@ describe('an edit of a damaged record', () => {
     expect(matched.get('bank')!.older!.data).toEqual(event(210).data);
   });
 
+  it('stops looking for an older state of a record within its version bound, even when none touches it', async () => {
+    const id = await imported('Bound');
+    let yielded = 0;
+    const stream = versions() as unknown as {
+      versionsNewestFirst: (graphId: string) => AsyncGenerator<unknown>;
+    };
+    vi.spyOn(stream, 'versionsNewestFirst').mockImplementation(async function* () {
+      for (let n = 0; n < 2100; n++) {
+        yielded++;
+        yield {
+          version: 2100 - n,
+          changes: { added: [], modified: [{ type: 'event', id: 'somebody-else', hash: `h${n}` }], deleted: [] },
+        };
+      }
+    });
+    const found = await versions().findOlderRecords(id, 'event', ['tax'], () => false);
+    expect(found.get('tax')?.older).toBeUndefined();
+    expect(yielded).toBe(2000);
+  });
+
   it('is refused while the machine is too busy to read, with the advice to try again and no other', async () => {
     const id = await imported('Busy');
     const busy = Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });

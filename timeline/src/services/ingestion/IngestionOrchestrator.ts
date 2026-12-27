@@ -27,7 +27,7 @@ import { createLogger } from '../../utils/logger';
 import { exportVersionOf } from '../../utils/exportVersion';
 import { withGraphWrite } from '../../utils/graphWriteLock';
 import * as crypto from 'crypto';
-import { AppError, ValidationError } from '../../utils/errors';
+import { AppError, CalendarChangedError, ValidationError } from '../../utils/errors';
 import {
   AlthistoryExport,
   DataSource,
@@ -38,6 +38,7 @@ import {
 } from '../ExportService';
 import { ConflictResolution, ImportMode, ImportOptions, ImportResult } from '../ImportService';
 import { newTempId } from './ids';
+import { type LostDate, datedFor, lostDateIssue } from './reviewDates';
 import { overTextLimits } from '../../utils/inputLimits';
 import { arcSpanProblem, isArcLevel } from '../../models/Arc';
 import {
@@ -500,13 +501,26 @@ export class IngestionOrchestrator {
       .reverse();
   }
 
-  getPreview(jobId: string, ownerKeyId?: string): IngestionPreview {
+  /** The review as extracted, or with `target` its dates as an approval into that graph would write them. */
+  getPreview(jobId: string, ownerKeyId?: string, target?: { calendar?: WorldCalendarSet }): IngestionPreview {
     const job = this.requireJob(jobId, ownerKeyId);
+    const { extraction, lost } = target
+      ? datedFor(job.extraction, job.calendar, target.calendar)
+      : { extraction: job.extraction, lost: [] };
     return {
       jobId: job.id,
       status: job.status,
-      extraction: job.extraction,
-      validationIssues: job.validationIssues,
+      extraction,
+      validationIssues:
+        extraction === job.extraction
+          ? job.validationIssues
+          : [
+              ...lost.map(lostDateIssue),
+              // Said once: a row without its date is not also one with an invalid date.
+              ...validateExtraction(extraction, target?.calendar).filter(
+                (found) => !lost.some((date) => date.tempId === found.entityTempId && isAboutDates(found))
+              ),
+            ],
     };
   }
 
@@ -535,7 +549,7 @@ export class IngestionOrchestrator {
      * them: the reviewer's dates are read and checked with these, not the
      * ones (if any) the job was extracted with. Left out, the job's.
      */
-    target?: { calendar?: WorldCalendarSet },
+    target?: { calendar?: WorldCalendarSet; /** The graph's `calendarMark` when they were read. */ readAt?: number },
     /** Makes the graph to write into, once the approval has passed every check. */
     newGraph?: NewTargetGraph
   ): Promise<ImportResult> {
@@ -567,7 +581,13 @@ export class IngestionOrchestrator {
       );
     }
     const calendar = target ? target.calendar : job.calendar;
-    const selected = selectForImport(job.extraction, request, calendar);
+    // A new graph takes the dates where they are: it has no calendar to have changed.
+    const dated = newGraph
+      ? { extraction: job.extraction, lost: [] }
+      : datedFor(job.extraction, job.calendar, calendar);
+    const selected = selectForImport(dated.extraction, withoutSameDates(request, job.extraction), calendar);
+    const undated = dated.lost.filter((date) => isStillLost(date, selected));
+    if (undated.length > 0) throw datesNotInCalendar(undated, request.targetGraphId ?? '');
 
     const issues = validateExtraction(selected, calendar);
     const errors = issues.filter((issue) => issue.severity === 'error');
@@ -598,6 +618,8 @@ export class IngestionOrchestrator {
         const exportData = toAlthistoryExport(selected, {
           graphId,
           graphName: 'Ingestion import',
+          // What the dates were read with: only then is one not of the graph's worth a warning.
+          calendar: job.calendar && (calendar ?? job.calendar),
           userId: request.userId,
           now: this.now,
         });
@@ -613,7 +635,9 @@ export class IngestionOrchestrator {
           });
         };
         // One turn on the graph, so what it is said to repeat is what the import found there.
-        result = await (graphId ? withGraphWrite(graphId, run) : run());
+        result = await (graphId
+          ? withGraphWrite(graphId, run, { datesReadAt: created ? undefined : target?.readAt })
+          : run());
         if (result.success && repeated > 0) {
           result.warnings = [
             ...(result.warnings ?? []),
@@ -696,6 +720,41 @@ export class IngestionOrchestrator {
     if (!job) throw new IngestionJobNotFoundError(jobId);
     return job;
   }
+}
+
+const isAboutDates = ({ message }: ValidationIssue): boolean =>
+  /^(No date yet|Invalid event timestamp|Arc start)/.test(message);
+
+/** Whether a chosen row still lacks the date it lost: the reviewer gave it no other. */
+const isStillLost = ({ tempId, type, field }: LostDate, selected: ExtractionResult): boolean =>
+  (type === 'event' ? selected.events : selected.arcs).some(
+    (row) => row.tempId === tempId && !(row as unknown as Record<string, unknown>)[field]
+  );
+
+/** The edits, without the dates that say what was extracted: those are the review's own, read again with its rows. */
+function withoutSameDates(request: ApproveIngestionRequest, held: ExtractionResult): ApproveIngestionRequest {
+  if (!request.edits) return request;
+  const rows = new Map<string, object>([...held.events, ...held.arcs].map((row) => [row.tempId, row]));
+  const edits = Object.entries(request.edits).map(([tempId, edit]) => {
+    const row = rows.get(tempId) as Record<string, unknown> | undefined;
+    const kept = Object.entries(edit).filter(
+      ([field, value]) => !(['timestamp', 'start_time', 'end_time'].includes(field) && value === row?.[field])
+    );
+    return [tempId, Object.fromEntries(kept) as ExtractedEdit];
+  });
+  return { ...request, edits: Object.fromEntries(edits) as Record<string, ExtractedEdit> };
+}
+
+/** The graph's calendars do not have some dates of the rows to import: nothing is written, and what to do is said. */
+function datesNotInCalendar(lost: LostDate[], graphId: string): CalendarChangedError {
+  const shown = lost.slice(0, 3).map(({ written, reason }) => `“${written}” (${reason})`);
+  const more = lost.length > shown.length ? ` and ${lost.length - shown.length} more` : '';
+  return new CalendarChangedError(
+    graphId,
+    `The text was read with other calendars than the graph has now, and the graph's do not have ${shown.join(', ')}${more}. ` +
+      'Nothing was imported. Give those rows a date of the graph’s calendar, leave them out, or extract the text again.',
+    lost
+  );
 }
 
 /** Apply edits and the approved selection to produce the subset to import. */
@@ -942,6 +1001,8 @@ export function extractionMethodOf(type: ExtractionResultSource): 'model' | 'rul
 export interface ExportConversionOptions {
   graphId?: string;
   graphName: string;
+  /** The world calendars the dates are of. */
+  calendar?: WorldCalendarSet;
   userId?: string;
   now: () => Date;
 }
@@ -1025,6 +1086,7 @@ export function toAlthistoryExport(extraction: ExtractionResult, options: Export
       sourceVersion: '1.0.0',
       graphVersion: 0,
       checksum,
+      ...(options.calendar ? { calendar: options.calendar } : {}),
     },
     data,
     provenance,

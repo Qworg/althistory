@@ -1,6 +1,7 @@
 import React, { memo, useCallback } from 'react'
 import { ArcWithUIState } from './arcHierarchyUtils'
 import { formatHistoricalRange } from '@/utils/historicalTime'
+import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { truncateLabel, LABEL_FONT_SIZE } from './eventLabelLayout'
 import { ARC_BAR_HEIGHT, arcHandles } from './timelineLayout'
 
@@ -83,6 +84,8 @@ export const TimelineArc = memo(function TimelineArc({
   onHoverEnter,
   onHoverLeave
 }: TimelineArcProps) {
+  // Its dates are named in the calendar shown, which can change with nothing else.
+  useWorldCalendar()
   const hasChildren = arc.childArcs.length > 0
   const height = ARC_BAR_HEIGHT
 

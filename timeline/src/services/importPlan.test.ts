@@ -114,7 +114,7 @@ describe('planImport and judgeImportPlan', () => {
     expect(judgeImportPlan(kept, graph)).toEqual([
       {
         path: '$.data.causalRelationships[0]',
-        message: 'Causal paradox: cause event (E) occurs after effect event (N)',
+        message: 'Causal paradox: cause event "E" (2000-01-01) occurs after effect event "N" (1950-01-01)',
         code: 'CAUSAL_PARADOX',
         settleable: true,
       },
@@ -133,7 +133,7 @@ describe('planImport and judgeImportPlan', () => {
     expect(judgeImportPlan(redated, graph)).toEqual([
       {
         path: '$.data.events[0].timestamp',
-        message: 'Causal paradox: cause event (A) occurs after effect event (B)',
+        message: 'Causal paradox: cause event "A" (1800-01-01) occurs after effect event "B" (1710-01-01)',
         code: 'CAUSAL_PARADOX',
         settleable: true,
       },
@@ -216,7 +216,8 @@ describe('planImport and judgeImportPlan', () => {
     expect(judgeImportPlan(closing, graph)).toEqual([
       {
         path: '$.data.causalRelationships[0]',
-        message: 'Causal cycle detected: the link "C" -> "D" closes a cycle among events at the same moment',
+        message:
+          'Causal cycle detected: the link "C" (1850-01-01) -> "D" (1850-01-01) closes a cycle among events at the same moment',
         code: 'CAUSAL_PARADOX',
       },
     ]);
@@ -323,7 +324,7 @@ describe('planImport and judgeImportPlan', () => {
       expect(judgeImportPlan(paradox, graph)).toEqual([
         {
           path: '$.data.causalRelationships[0]',
-          message: 'Causal paradox: cause event (A) occurs after effect event (B)',
+          message: 'Causal paradox: cause event "A" (1900-01-01) occurs after effect event "B" (1800-01-01)',
           code: 'CAUSAL_PARADOX',
         },
       ]);
@@ -361,7 +362,8 @@ describe('planImport and judgeImportPlan', () => {
         calendar: vael,
       });
       const messages = judgeImportPlan(plan, emptyGraphState()).map((error) => error.message);
-      const named = (year: number): string => `${formatInWorld(vael, toAxisTime(Y(year))!)} (${Y(year)})`;
+      // In the world's dates alone (#177: the ISO instant stood beside each).
+      const named = (year: number): string => formatInWorld(vael, toAxisTime(Y(year))!);
       expect(messages).toEqual(
         expect.arrayContaining([
           expect.stringContaining(

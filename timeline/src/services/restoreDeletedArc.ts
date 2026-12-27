@@ -21,6 +21,7 @@ import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import type { BatchStep } from './GraphWriteVersioningService';
 import type { Container } from '../container';
 import { ArcHierarchyService } from './ArcHierarchyService';
+import { recordAsDatedNow } from './dateMoves';
 import { entry, findDeletion, unreadableDeletion } from './deletionHistory';
 import { assertNoPressureInTheWay } from './keptPressures';
 import { arcsOf, assertIdNotALinks, withoutArcs } from './entityRules';
@@ -89,12 +90,14 @@ async function restoreNow(container: RestoreContainer, graphId: string, arcId: s
     .catch((error: unknown) => {
       throw unreadableDeletion(graphId, what, deletion.from, error);
     });
-  const stored = entry(before.arcs, arcId);
-  const start = stored && toInstant(stored.start_time as string);
-  const end = stored && toInstant(stored.end_time as string);
-  if (!stored || !start || !end || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+  const held = entry(before.arcs, arcId);
+  if (!held || [held.start_time, held.end_time].some((at) => Number.isNaN(toInstant(at as string).getTime()))) {
     throw unreadableDeletion(graphId, what, deletion.from);
   }
+  // A calendar changed since, its dates kept as written, has moved every date but this arc's.
+  const stored = recordAsDatedNow(deletion.versions, deletion.from, 'arc', arcId, held);
+  const start = toInstant(stored.start_time as string);
+  const end = toInstant(stored.end_time as string);
 
   const wereChildren = Object.keys(before.arcs).filter((id) => id !== arcId && parentOfArc(before.arcs[id]) === arcId);
   const lifted = (await graphRepository.checkoutSelected(graphId, { arcs: wereChildren }, {}, deletion.version)).arcs;

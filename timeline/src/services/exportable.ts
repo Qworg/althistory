@@ -384,9 +384,7 @@ class Settler {
     // A date alone where that is all there is to say.
     const when = momentText(options.calendar);
     const shown = options.when;
-    this.when = shown
-      ? (date) => (date ? shown(date) : when(date))
-      : (date) => when(date).replace('T00:00:00.000Z', '');
+    this.when = shown ? (date) => (date ? shown(date) : when(date)) : (date) => when(date);
     const kept = (kind: Kind): Map<string, Entity> => new Map(Object.entries(data[kind] as Record<string, Entity>));
     this.now = {
       events: kept('events'),

@@ -7,7 +7,7 @@ import {
 } from '@tanstack/react-query'
 import type { QueryClient } from '@tanstack/react-query'
 import { compareInstants, toInstant } from '@althistory/calendar'
-import { apiClient, APIError, type EventPage, type EventSpan } from '@/services/api'
+import { apiClient, APIError, type EventPage, type EventSpan, type GraphScope } from '@/services/api'
 import { getTabGraphId } from '@/services/activeGraph'
 import { isTimelinePage, notePatchedEvent, outsideTimelinePages } from '@/services/timelinePages'
 import { eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
@@ -410,7 +410,8 @@ export interface WriteScope {
   graphId?: string | null
 }
 /** What names the graph in the API call: nothing when the write names none. */
-const scopeOf = (graphId: GraphKey): [] | [{ graphId: string }] => (graphId ? [{ graphId }] : [])
+const scopeOf = (graphId: GraphKey, calendar?: GraphScope['calendar']): [] | [GraphScope] =>
+  graphId ? [{ graphId, ...(calendar === undefined ? {} : { calendar }) }] : []
 const queuedFor = (graphId: GraphKey) => (graphId ? { graphId } : {})
 /**
  * The name of the event or arc `id`, where any page read so far holds it: a
@@ -489,12 +490,13 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
       const data = { ...given }
       if (patch) delete data.metadata
       const edit = { entityKey: `event:${id}`, graphId: graphId ?? getTabGraphId(), body: data, ...(patch ? { metadataPatch: patch } : {}) }
-      return sentTo(graphId, () => sendInTurn(edit, (goesOut) =>
+      return sentTo(graphId, () => sendInTurn(edit, (goesOut, calendar) =>
         submitMutation<Event>(
           {
             method: 'PUT',
             url: `/events/${id}`,
             body: data,
+            calendar,
             ...(patch ? { metadataPatch: patch } : {}),
             entityKey: `event:${id}`,
             ...labelled(queryClient, queryKeys.events.all, id),
@@ -504,12 +506,12 @@ export function useUpdateEvent(options?: UseMutationOptions<OfflineWriteOutcome<
             send: async () => {
               if (!patch) {
                 goesOut()
-                return apiClient.events.update(id, data, ...scopeOf(graphId))
+                return apiClient.events.update(id, data, ...scopeOf(graphId, calendar))
               }
               const stored = await apiClient.events.getById(id, ...scopeOf(graphId))
               const metadata = applyMetadataPatch(stored.metadata, patch)
               goesOut()
-              return apiClient.events.update(id, { ...data, metadata }, ...scopeOf(graphId))
+              return apiClient.events.update(id, { ...data, metadata }, ...scopeOf(graphId, calendar))
             },
           },
         ),
@@ -643,13 +645,13 @@ export function useUpdateArc(options?: UseMutationOptions<OfflineWriteOutcome<Ar
 
   return useMutation({
     mutationFn: ({ id, data, graphId }: { id: string; data: UpdateArcRequest } & WriteScope) =>
-      sendInTurn({ entityKey: `arc:${id}`, graphId: graphId ?? getTabGraphId(), body: data }, (goesOut) =>
+      sendInTurn({ entityKey: `arc:${id}`, graphId: graphId ?? getTabGraphId(), body: data }, (goesOut, calendar) =>
         submitMutation<Arc>(
-          { method: 'PUT', url: `/arcs/${id}`, body: data, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
+          { method: 'PUT', url: `/arcs/${id}`, body: data, calendar, entityKey: `arc:${id}`, ...labelled(queryClient, queryKeys.arcs.all, id), ...queuedFor(graphId) },
           {
             send: () => {
               goesOut()
-              return apiClient.arcs.update(id, data, ...scopeOf(graphId))
+              return apiClient.arcs.update(id, data, ...scopeOf(graphId, calendar))
             },
           },
         ),

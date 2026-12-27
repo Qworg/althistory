@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { renderHook, act, fireEvent } from '@testing-library/react'
-import { useEditHistory, type EditHistoryEntry } from './useEditHistory'
+import { clearEditHistories, useEditHistory, type EditHistoryEntry } from './useEditHistory'
 import { useGlobalStore } from '@/stores/globalStore'
 import { READS, setBrowserKey } from '@/test/browserKey'
 
@@ -30,6 +30,33 @@ describe('useEditHistory', () => {
     expect(edit.redo).toHaveBeenCalledTimes(1)
     expect(result.current.canUndo).toBe(true)
     expect(result.current.lastMessage).toBe('Redone: moved "Hastings"')
+  })
+
+  it('drops what waits its turn, and an undo under way, with the history a new calendar ends (#177)', async () => {
+    const { result } = renderHook(() => useEditHistory({ keepAs: 'graph', resetKey: 'vael' }))
+    let finish!: (done: boolean) => void
+    const under = entry('moved "The flood"', { undo: vi.fn(() => new Promise<boolean>((resolve) => (finish = resolve))) })
+    const older = entry('moved "The rise"')
+    act(() => result.current.record(older))
+    act(() => result.current.record(under))
+    let undoing!: Promise<unknown>
+    act(() => {
+      undoing = Promise.all([result.current.undo(), result.current.undo()])
+    })
+    act(() => clearEditHistories('other', 'Not this one.'))
+    expect(result.current.canUndo).toBe(true)
+    act(() => clearEditHistories('vael', 'This graph has a new calendar.'))
+    // An edit made in the new calendar, while the old undo is still being answered.
+    const next = entry('moved "The census"')
+    act(() => result.current.record(next))
+    await act(async () => {
+      finish(true)
+      await undoing
+    })
+    expect(older.undo).not.toHaveBeenCalled()
+    expect(next.undo).not.toHaveBeenCalled()
+    expect([result.current.canUndo, result.current.canRedo]).toEqual([true, false])
+    expect(result.current.lastMessage).toBe('moved "The census"')
   })
 
   it('writes a description given as a function each time it is read, so its dates follow the calendar shown', async () => {

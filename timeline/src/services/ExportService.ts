@@ -2,7 +2,7 @@
  * Export Service for generating Althistory export files
  */
 
-import { formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
+import { calendarsAgree, formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
 import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -23,7 +23,7 @@ import type { ExportCounts, ExportFileFormat, ExportFilters } from '../models/As
 import { parseExportDocument } from './exportDocument';
 import { type ReadableFormat, readableChunks } from './readableDocument';
 import type { IGraph, UnreadableRecord } from '../models/Graph';
-import { NotFoundError } from '../utils/errors';
+import { CalendarChangedError, NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { pressureWithin } from './CopyVersioning';
@@ -182,6 +182,8 @@ export const EXPORT_FILES: Record<ExportFileFormat, { extension: string; content
 
 export interface ExportOptions {
   graphId: string;
+  /** What a job's range was read in (`ExportJobParams.rangeReadIn`): refused where the graph has other calendars by then. */
+  rangeReadIn?: WorldCalendarSet | null;
   /** What `exportToFile` writes: the export document when it is left out. (`exportGraph` is always the document.) */
   format?: ExportFileFormat;
   scope: 'full' | 'filtered';
@@ -229,8 +231,8 @@ export interface ExportHooks {
   onProgress?: (fraction: number) => void;
   /** Told what the document changes or leaves out so that it can be imported; not called when nothing. */
   onAdjusted?: (counts: ExportAdjustments['counts']) => void;
-  /** Told what the file holds, before it is written. */
-  onContents?: (counts: ExportCounts) => void;
+  /** Told what the file holds, and the calendars its dates are in, before it is written. */
+  onContents?: (counts: ExportCounts, calendar: WorldCalendarSet | undefined) => void;
   /** Told the size of the file, in bytes, once it is written. */
   onWritten?: (bytes: number) => void;
 }
@@ -425,6 +427,7 @@ export class ExportService {
     const versionRef = await this.resolveVersionRef(options);
 
     const isFiltered = options.scope === 'filtered' && options.filters !== undefined;
+    const calendar = await this.calendarOf(graph, versionRef);
     const unreadable: UnreadableRecord[] = [];
 
     let data: ResolvedGraphData;
@@ -441,7 +444,7 @@ export class ExportService {
         await this.checkoutStored(options.graphId, versionRef?.version ?? options.version, unreadable),
         options
       );
-      scoped = isFiltered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
+      scoped = isFiltered ? this.applyFilters(data, options.filters!, calendar) : data;
       estimatedSize = this.estimateExportSizeFromData(scoped);
     } else {
       // An unfiltered latest-version estimate comes from `graph.metadata`, so
@@ -460,7 +463,7 @@ export class ExportService {
     }
 
     // Convert to export format, as an import takes it back
-    const settled = await this.settle(scoped, data, options.graphId, graph.calendar, {
+    const settled = await this.settle(scoped, data, options.graphId, calendar, {
       unreadable,
       filtered: isFiltered,
     });
@@ -490,7 +493,7 @@ export class ExportService {
         checksum: '', // Will be calculated
         filters: options.scope === 'filtered' ? options.filters : undefined,
         ...(settled.adjustments ? { adjustments: settled.adjustments } : {}),
-        ...(graph.calendar ? { calendar: graph.calendar } : {}),
+        ...(calendar ? { calendar } : {}),
       },
       data: exportData,
     };
@@ -607,14 +610,16 @@ export class ExportService {
 
     // A pinned version that does not exist is a 404, not a 500 from the
     // version store's own throw.
-    if (options.version !== undefined) {
-      await this.resolveVersionRef(options);
-    }
+    const versionRef = options.version !== undefined ? await this.resolveVersionRef(options) : null;
+    const calendarHere = async (): Promise<WorldCalendarSet | undefined> => {
+      const graph = await this.graphRepository.findById(options.graphId);
+      return graph ? this.calendarOf(graph, versionRef) : undefined;
+    };
 
     const data = await this.checkoutStored(options.graphId, options.version);
     const scoped =
       options.scope === 'filtered' && options.filters
-        ? this.applyFilters(data, options.filters, (await this.graphRepository.findById(options.graphId))?.calendar)
+        ? this.applyFilters(data, options.filters, await calendarHere())
         : data;
 
     return (
@@ -638,12 +643,12 @@ export class ExportService {
     if (!graph || graph.status === 'deleted') {
       throw new Error(`Graph not found: ${options.graphId}`);
     }
-    if (options.version !== undefined) await this.resolveVersionRef(options);
+    const calendar = await this.calendarOf(graph, await this.resolveVersionRef(options));
     const unreadable: UnreadableRecord[] = [];
     const data = await this.checkoutStored(options.graphId, options.version, unreadable);
     const filtered = options.scope === 'filtered' && options.filters !== undefined;
-    const scoped = filtered ? this.applyFilters(data, options.filters!, graph.calendar) : data;
-    const settled = await this.settle(scoped, data, options.graphId, graph.calendar, { unreadable, filtered });
+    const scoped = filtered ? this.applyFilters(data, options.filters!, calendar) : data;
+    const settled = await this.settle(scoped, data, options.graphId, calendar, { unreadable, filtered });
     return countsOf(settled.data, unreadable);
   }
 
@@ -687,6 +692,15 @@ export class ExportService {
     }
 
     const versionRef = await this.resolveVersionRef(options);
+    const calendar = await this.calendarOf(graph, versionRef);
+    const { rangeReadIn } = options;
+    if (rangeReadIn !== undefined && !calendarsAgree(rangeReadIn, calendar ?? null)) {
+      throw new CalendarChangedError(
+        options.graphId,
+        "The graph's calendar has changed since this export was asked for, so its range could now name other days. " +
+          'Nothing was exported. Choose the range again.'
+      );
+    }
     const unreadable: UnreadableRecord[] = [];
     const data = this.withoutStamps(
       await this.checkoutStored(options.graphId, versionRef?.version ?? options.version, unreadable),
@@ -694,15 +708,15 @@ export class ExportService {
     );
 
     const { data: scoped, adjustments } = await this.settle(
-      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, graph.calendar) : data,
+      options.scope === 'filtered' && options.filters ? this.applyFilters(data, options.filters, calendar) : data,
       data,
       options.graphId,
-      graph.calendar,
+      calendar,
       { unreadable, filtered: options.scope === 'filtered' && options.filters !== undefined }
     );
 
     if (adjustments) hooks.onAdjusted?.(adjustments.counts);
-    hooks.onContents?.(countsOf(scoped, unreadable));
+    hooks.onContents?.(countsOf(scoped, unreadable), calendar);
 
     const format = options.format ?? 'json';
     const fileName = `export_${options.graphId}_${Date.now()}.${EXPORT_FILES[format].extension}`;
@@ -717,7 +731,7 @@ export class ExportService {
         exportedAt: new Date().toISOString(),
         filters: options.scope === 'filtered' ? options.filters : undefined,
         adjustments,
-        calendar: graph.calendar,
+        calendar,
       });
       return filePath;
     }
@@ -745,7 +759,7 @@ export class ExportService {
       checksum,
       filters: options.scope === 'filtered' ? options.filters : undefined,
       ...(adjustments ? { adjustments } : {}),
-      ...(graph.calendar ? { calendar: graph.calendar } : {}),
+      ...(calendar ? { calendar } : {}),
     };
 
     const provenance = options.includeProvenance ? await this.getProvenance(options.graphId) : undefined;
@@ -1154,6 +1168,18 @@ export class ExportService {
       return stripped;
     };
     return { ...data, events: strip(data.events), arcs: strip(data.arcs) };
+  }
+
+  /**
+   * The calendars the exported version's dates are in: those the graph had at
+   * it. A later change of calendar may have moved every date of the graph.
+   */
+  private async calendarOf(
+    graph: Pick<IGraph, 'id' | 'calendar'>,
+    version: { version: number } | null | undefined
+  ): Promise<WorldCalendarSet | undefined> {
+    if (!version) return graph.calendar;
+    return (await this.graphRepository.calendarAt(graph.id, version.version)) ?? undefined;
   }
 
   /**

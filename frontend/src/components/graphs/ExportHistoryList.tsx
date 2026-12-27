@@ -154,9 +154,10 @@ export const ExportHistoryList = memo(function ExportHistoryList({
         const summary = job.result?.summary
         const { name, since, graph } = graphOf(job, graphs)
         const format = summary?.format ?? 'json'
-        // A graph that is gone took the calendar its dates are in with it.
+        // Said in the calendar the file is in. A job from before that was kept is said in
+        // the graph's, and a graph that is gone took it along.
         const what = summary?.filters
-          ? describeExportFilters(summary.filters, graph ? (graph.calendar ?? null) : undefined)
+          ? describeExportFilters(summary.filters, summary.calendar !== undefined ? summary.calendar : graph ? (graph.calendar ?? null) : undefined)
           : summary?.scope === 'filtered'
             ? 'Only some events'
             : 'Everything'

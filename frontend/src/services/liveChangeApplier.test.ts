@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import type { ChangeActor, LiveChange } from '@/types'
 import {
   DATA_REFRESH_MS,
@@ -58,6 +58,29 @@ describe('LiveChangeApplier', () => {
     applier.push({ kind: 'replaced', graphId: 'g1', seq: ++seq, at: 'x', actor: { kind: 'cli' }, reason: 'import', summary: 'x', warnings: 2, skipped: 1 } as LiveChange)
     vi.advanceTimersByTime(150)
     expect(sink.setNotice).toHaveBeenCalledWith('rebuild:g1', expect.stringMatching(/2 arcs lie outside their parent.*1 entity could not be restored/))
+  })
+
+  it.each([
+    { kind: 'graph', operation: 'update', fields: ['calendar'], summary: 'x' },
+    { kind: 'replaced', reason: 'rollback', summary: 'x' },
+  ])('reads the graph again before the dates of one that may have another calendar (#177): $kind', async (change) => {
+    let answer!: (graph: unknown) => void
+    void queryClient.prefetchQuery({ queryKey: ['graphs', 'detail', 'g1'], queryFn: () => new Promise((resolve) => (answer = resolve)) })
+    const push = () => applier.push({ graphId: 'g1', seq: ++seq, at: 'x', actor: { kind: 'cli' }, ...change } as LiveChange)
+    const stop = new QueryObserver(queryClient, { queryKey: ['graphs', 'detail', 'g1'] }).subscribe(() => {})
+    push()
+    await vi.advanceTimersByTimeAsync(150)
+    expect(invalidated).toEqual(['graphs'])
+    answer({ id: 'g1' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(invalidated).toEqual(expect.arrayContaining(['graphs', 'events', 'arcs']))
+    // With no read of it under way there is nothing to wait for.
+    invalidated = []
+    push()
+    applier.flush()
+    await vi.advanceTimersByTimeAsync(DATA_REFRESH_MS)
+    expect(invalidated).toEqual(expect.arrayContaining(['graphs', 'events', 'arcs']))
+    stop()
   })
 
   it('invalidates what a change made stale, so the active queries refetch', () => {

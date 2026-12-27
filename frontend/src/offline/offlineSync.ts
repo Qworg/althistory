@@ -34,6 +34,13 @@
  * another key, or the person tries again or discards them (`HeldPrompt.tsx`).
  * Other graphs' writes go on being sent.
  *
+ * Another calendar (409 `CALENDAR_CHANGED`)
+ * -----------------------------------------
+ * A write that gives a date is queued with the calendars the date was read with.
+ * When the graph has others by the time it is sent, the server refuses it, and
+ * it waits with its graph's later writes until the person says what to keep: its
+ * dates as written, or its place on the timeline (`CalendarHeldPrompt.tsx`).
+ *
  * Which writes are covered
  * ------------------------
  * Event, arc, and causal-link create/update/delete through the mutation hooks
@@ -61,7 +68,9 @@ import {
   onBrowserKeyEvent,
 } from '@/services/currentApiKey'
 import { keyRefusalText } from '@/services/keyRefusals'
+import type { WorldCalendarSet } from '@althistory/calendar'
 import { API_BASE_URL } from '@/services/apiBaseUrl'
+import { CALENDAR_CHANGED, CALENDAR_HEADER, announceCalendarOutdated, calendarsReadFor, givesDate, stampOf } from '@/services/graphCalendar'
 import { DEMO_MODE } from '@/demo/flag'
 import { isOnline, subscribeConnectivity } from './connectivity'
 import {
@@ -71,6 +80,7 @@ import {
   getQueuedMutations,
   isUnscoped,
   removeMutation,
+  replaceMutations,
   stampUnscopedMutations,
   subscribeMutationQueue,
   QueueStorageError,
@@ -80,6 +90,7 @@ import {
 import { noticeEditWarnings } from '@/services/editWarnings'
 import { applyMetadataPatch } from './metadataPatch'
 import { countOfChanges, describeChange, describeChanges } from './queuedChange'
+import { withDatesIn, withPlaceIn } from './queuedDates'
 import {
   GraphDeletedError,
   HttpMutationError,
@@ -94,7 +105,6 @@ import {
 export { HttpMutationError } from './mutationReplay'
 export { QueueStorageError }
 export type { MutationSender, RejectedMutation, ReplayResult }
-
 
 /**
  * Abort a replayed request that never answers. A hung request would otherwise
@@ -183,6 +193,7 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       headers['X-API-Key'] = token
     }
     if (mutation.graphId !== null) headers['X-Graph-Id'] = mutation.graphId
+    if (mutation.calendar !== undefined) headers[CALENDAR_HEADER] = stampOf(mutation.calendar)
 
     /** Throw what a refusal of the key (401, 403) or of the pace (429) means for the write: it stays queued. */
     const throwIfRefused = async (response: Response, method: string, url: string): Promise<void> => {
@@ -225,6 +236,11 @@ export function createHttpMutationSender(baseURL: string = API_BASE_URL): Mutati
       if (response.ok) return response
 
       await throwIfRefused(response, method, mutation.url)
+      if (response.status === 409 && mutation.graphId && (await refusalOf(response)).code === CALENDAR_CHANGED) {
+        // This tab may have the old calendars itself.
+        announceCalendarOutdated(mutation.graphId)
+        throw new HttpMutationError(409, `${method} ${mutation.url} was dated in another calendar`, undefined, 'calendar')
+      }
       if (response.status === 404 && mutation.graphId) {
         // A 404 can be the item or the graph. Ask which, so the notice does not
         // blame the wrong one.
@@ -313,11 +329,13 @@ export async function submitMutation<T>(
   // connection mid-request is queued after the fact, by which time this tab
   // may have opened another graph, and replay would send it there.
   const graphId = input.graphId === undefined ? currentGraphId() : input.graphId
+  // And the calendars its dates were read with, for the same reason.
+  const calendar = input.calendar === undefined && givesDate(input.body) ? calendarsReadFor(graphId) : input.calendar
 
   const queueWrite = (): OfflineWriteOutcome<T> => {
     // Throws QueueStorageError when the write is not durable; the caller must
     // surface that instead of reporting a queued write.
-    const mutation = enqueueMutation({ ...input, graphId })
+    const mutation = enqueueMutation({ ...input, graphId, ...(calendar === undefined ? {} : { calendar }) })
     options.onQueued?.(mutation)
     const online = checkOnline()
     if (options.notify !== false) {
@@ -442,6 +460,9 @@ function formatRejection(rejected: RejectedMutation): string {
 // Replay
 // ---------------------------------------------------------------------------
 
+/** Why a graph's queued writes wait: what stops this browser's key, or that the graph has other calendars now. */
+type Hold = { for: 'key'; reason: string } | { for: 'calendar' }
+
 /**
  * The deleted graphs whose queued writes wait for a restore, with their names.
  * In memory: a reload, and a connection that returns, ask the server once more.
@@ -477,13 +498,13 @@ export function discardGraphWrites(graphId: string): number {
 }
 
 /**
- * The graphs whose queued writes the server refused to this browser's key (403),
- * with why. For that key only: another may be allowed them. In memory, so a
- * reload asks the server once more.
+ * The graphs whose queued writes the server refused to this browser's key
+ * (403) or for their dates, with why. For that key only: another may be
+ * allowed them. In memory, so a reload asks the server once more.
  */
-const holds: { key: string | null; graphs: Map<string | null | undefined, string> } = { key: null, graphs: new Map() }
+const holds: { key: string | null; graphs: Map<string | null | undefined, Hold> } = { key: null, graphs: new Map() }
 
-function heldGraphs(): Map<string | null | undefined, string> {
+function heldGraphs(): Map<string | null | undefined, Hold> {
   const key = currentApiKey()
   if (holds.key !== key) {
     holds.key = key
@@ -492,8 +513,14 @@ function heldGraphs(): Map<string | null | undefined, string> {
   return holds.graphs
 }
 
-const isHeld = (mutation: QueuedMutation): boolean =>
-  !isUnscoped(mutation) && [...heldGraphs().keys()].some((graphId) => mayBeSameGraph(graphId, mutation.graphId))
+/** What holds a write, the key first: a decision about dates it may not send would come to nothing. */
+function holdOn(mutation: QueuedMutation): Hold['for'] | null {
+  if (isUnscoped(mutation)) return null
+  const on = [...heldGraphs()].filter(([graphId]) => mayBeSameGraph(graphId, mutation.graphId)).map(([, hold]) => hold.for)
+  return on.includes('key') ? 'key' : (on[0] ?? null)
+}
+
+const isHeld = (mutation: QueuedMutation): boolean => holdOn(mutation) !== null
 
 /** Waits for a person's decision about its graph, whatever else is queued. */
 const waits = (mutation: QueuedMutation): boolean => isHeld(mutation) || waitsForRestore(mutation)
@@ -521,9 +548,15 @@ export function retryHeldMutations(): void {
 
 /** The person gave up the held writes. One notice names them. */
 export function discardHeldMutations(): number {
-  const held = getQueuedMutations().filter(isHeld)
+  return discard(getQueuedMutations().filter((mutation) => holdOn(mutation) === 'key'), 'key')
+}
+
+/** Drop held writes and what held them. One notice names them. */
+function discard(held: readonly QueuedMutation[], from: Hold['for']): number {
   for (const mutation of held) removeMutation(mutation.id)
-  heldGraphs().clear()
+  for (const [graphId, hold] of heldGraphs()) {
+    if (hold.for === from && held.some((mutation) => mayBeSameGraph(graphId, mutation.graphId))) heldGraphs().delete(graphId)
+  }
   syncQueueCounts()
   if (held.length > 0) {
     useGlobalStore.getState().addError({
@@ -532,6 +565,70 @@ export function discardHeldMutations(): number {
     })
   }
   return held.length
+}
+
+/** The queued writes of a graph that wait, those that give a date and those that came after one of them. */
+const heldForCalendar = (graphId: string): QueuedMutation[] =>
+  getQueuedMutations().filter((mutation) => holdOn(mutation) === 'calendar' && mayBeSameGraph(mutation.graphId, graphId))
+
+/**
+ * The person said what a graph's held writes keep: `written`, their dates as
+ * they were given, or `moments`, their places on the timeline. They are read
+ * with `calendar`, the one the graph has now, and sent. Answers null, or why
+ * the dates cannot be kept, with nothing changed.
+ */
+export function settleHeldDates(graphId: string, calendar: WorldCalendarSet | null, keep: 'written' | 'moments'): string | null {
+  const dated = datedOf(graphId)
+  const settled: QueuedMutation[] = []
+  for (const mutation of dated) {
+    const next = keep === 'written' ? withDatesIn(mutation, calendar) : { ok: true as const, mutation: withPlaceIn(mutation, calendar) }
+    if (!next.ok) return next.reason
+    settled.push(next.mutation)
+  }
+  replaceMutations(settled)
+  heldGraphs().delete(graphId)
+  retryAttempt = 0
+  cancelScheduledReplay()
+  syncQueueCounts()
+  if (isOnline() && getQueueSize() > 0) void replayQueuedMutations(activeSyncOptions ?? {})
+  return null
+}
+
+/**
+ * The graph whose writes wait for a decision about their dates is not there to
+ * be asked: it was deleted meanwhile. Send them, so that the server says so and
+ * they wait for its restore instead.
+ */
+export function askAgainForDates(graphId: string): void {
+  const held = heldGraphs()
+  if (held.get(graphId)?.for !== 'calendar') return
+  held.delete(graphId)
+  retryAttempt = 0
+  cancelScheduledReplay()
+  syncQueueCounts()
+  if (isOnline()) void (replayInFlight ?? Promise.resolve()).then(() => replayQueuedMutations(activeSyncOptions ?? {}))
+}
+
+/** The held writes that give a date in the graph's old calendars. */
+const datedOf = (graphId: string): QueuedMutation[] => heldForCalendar(graphId).filter((mutation) => mutation.calendar !== undefined)
+
+/** Why the graph's held writes cannot keep their dates as written in `calendar`, or null when they can. */
+export function whyNotAsWritten(graphId: string, calendar: WorldCalendarSet | null): string | null {
+  for (const mutation of datedOf(graphId)) {
+    const next = withDatesIn(mutation, calendar)
+    if (!next.ok) return next.reason
+  }
+  return null
+}
+
+/**
+ * The person gave up a graph's writes that were dated in its old calendars.
+ * The rest waited only for their turn, and is sent.
+ */
+export function discardHeldDates(graphId: string): number {
+  const given = discard(datedOf(graphId), 'calendar')
+  if (isOnline() && getQueueSize() > 0) void replayQueuedMutations(activeSyncOptions ?? {})
+  return given
 }
 
 /**
@@ -547,12 +644,18 @@ function syncQueueCounts(): void {
     .map(([graphId, name]) => ({ graphId, name, count: queue.filter((mutation) => mutation.graphId === graphId).length }))
     .filter(({ count }) => count > 0)
   if (JSON.stringify(waiting) !== JSON.stringify(state.deletedGraphMutations)) state.setDeletedGraphMutations(waiting)
-  const count = queue.filter(isHeld).length
-  const reason = [...new Set(heldGraphs().values())].join(' ')
+  const count = queue.filter((mutation) => holdOn(mutation) === 'key').length
+  const reasons = [...heldGraphs().values()].flatMap((hold) => (hold.for === 'key' ? [hold.reason] : []))
+  const reason = [...new Set(reasons)].join(' ')
   const before = state.heldMutations
   if (count === 0 ? before !== null : before?.count !== count || before.reason !== reason) {
     state.setHeldMutations(count === 0 ? null : { count, reason })
   }
+  const dated = [...heldGraphs()].flatMap(([graphId, hold]) => {
+    const waiting = hold.for === 'calendar' && graphId ? heldForCalendar(graphId).length : 0
+    return waiting > 0 ? [{ graphId: graphId!, count: waiting, dated: datedOf(graphId!).length }] : []
+  })
+  if (JSON.stringify(dated) !== JSON.stringify(state.datedMutations)) state.setDatedMutations(dated)
 }
 
 /**
@@ -695,8 +798,12 @@ export function replayQueuedMutations(options: OfflineSyncOptions = {}): Promise
     onGraphDeleted: ({ graphId, graphName }) => deletedGraphs.set(graphId, graphName),
     heldGraphs: [...heldGraphs().keys()],
     onHeld: ({ graphId }, error) => {
+      if (error instanceof HttpMutationError && error.heldFor === 'calendar') {
+        heldGraphs().set(graphId, { for: 'calendar' })
+        return
+      }
       const reason = error instanceof HttpMutationError ? error.reason : undefined
-      heldGraphs().set(graphId, reason ?? 'The server did not allow this browser’s key to make them.')
+      heldGraphs().set(graphId, { for: 'key', reason: reason ?? 'The server did not allow this browser’s key to make them.' })
     },
     onRejected: (rejected) => {
       // The server answered: refused, not a failed connection.

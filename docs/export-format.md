@@ -61,7 +61,7 @@ Three versions are in play and they mean different things:
 | `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
 | `adjustments` | object? | Present **only** when the graph holds records an import would refuse: what the document changes or leaves out so that it can be imported, with every original. See [What an export settles](#what-an-export-settles). |
-| `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
+| `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. An export of an older version (`version`) has the calendars that version had. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning, in the preview and in the result (the CLI, in `warnings`). So does a document without a `calendar` imported into a graph that has one, unless it writes every date in that graph's notation: its Gregorian dates will be shown as the world's. A document without dates gets no such warning. |
 
 ## `data`
 
@@ -412,7 +412,7 @@ in either mode.
 
 `format` `readable` (Markdown, `.md`) and `html` (a page that prints well)
 write the graph for people: its arcs as sections, one inside another, each
-event with its date (in the graph's own calendar, if it has one) and what
+event with its date (in the calendar the graph had at the version exported) and what
 caused it and what it led to, then its pressures and its sources. It has no
 ids, and text that Markdown or HTML would read as markup is escaped. An event
 in several arcs is told under the first, and the others name it and say where.

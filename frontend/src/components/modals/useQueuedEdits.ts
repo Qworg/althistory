@@ -49,10 +49,11 @@ export function useQueuedEdits(kind: 'event' | 'arc', graphId: string | null, on
   useEffect(
     () =>
       subscribeMutationQueue((queue) => {
-        const queued = new Set(queue.map(({ id }) => id))
+        const queued = new Map(queue.map((edit) => [edit.id, edit]))
         const before = held.current
         sent.current = new Set(before.filter(({ id }) => !queued.has(id) && (sent.current.has(id) || wasSent(id))).map(({ id }) => id))
-        held.current = before.filter(({ id }) => queued.has(id) || sent.current.has(id))
+        // As it is in the queue: its dates may have been settled in a new calendar.
+        held.current = before.filter(({ id }) => queued.has(id) || sent.current.has(id)).map((edit) => queued.get(edit.id) ?? edit)
         setWaiting(held.current.some(({ id }) => queued.has(id)))
         if (held.current.length < before.length) dropped.current()
       }),

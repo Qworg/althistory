@@ -223,6 +223,34 @@ describe('any world calendar', () => {
     )
   })
 
+  it('refuses other text with examples that read back, one with a time (Req 14)', () => {
+    fc.assert(
+      fc.property(compiled, (calendar) => {
+        const refused = parseWorldDate(calendar, 'next Tuesday')
+        expect(refused.ok).toBe(false)
+        if (refused.ok) return
+        const [, day, timed] = /: write one as "(.+)", or with a time "(.+)"$/u.exec(refused.error)!
+        expect(parseWorldDate(calendar, day!), day).toMatchObject({ ok: true, timed: false })
+        expect(parseWorldDate(calendar, timed!), timed).toMatchObject({ ok: true, timed: true })
+      }),
+      arb.runs(500)
+    )
+  })
+
+  it('refuses a time after a space alone, giving the text to write (Req 14)', () => {
+    fc.assert(
+      fc.property(compiled, position, (calendar, p) => {
+        fc.pre(inRange(calendar, p))
+        const d = dateAt(calendar, p)
+        const day = formatWorldFields(calendar, d)
+        const timed = formatWorldFields(calendar, d, 'day', true)
+        const read = parseWorldDate(calendar, day + timed.slice(day.length).replace(/^,/, ''))
+        expect(read).toMatchObject({ ok: false, read: 'fields', error: `a time follows its date after a comma: write "${timed}"` })
+      }),
+      arb.runs(1000)
+    )
+  })
+
   it('refuses a day its month does not have, saying so (Req 14)', () => {
     fc.assert(
       fc.property(compiled, fc.integer({ min: -3000, max: 3000 }), fc.nat(), (calendar, year, seed) => {

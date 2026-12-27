@@ -7,14 +7,28 @@
  * Two versions are compared by their trees, which name each record by the hash
  * of its content: what has one hash is the same, and only the records that
  * differ are read. The cost is two trees and the changes, not two graphs.
+ *
+ * A calendar changed on one side, with the dates kept as they are written,
+ * moved every moment there and no date: the other side's events are compared
+ * at the moments the same changes take them to (`dateMoves.ts`), so that it
+ * reads as no change of the branch's. Every event has then to be read.
  */
 
 import { DataCorruptionError, ValidationError } from '@/utils/errors';
 import { checkpoint } from '@/utils/requestBudget';
-import { type AxisTime, compareInstants, toAxisTime, toInstant } from '@althistory/calendar';
+import {
+  type AxisTime,
+  calendarStamp,
+  compareInstants,
+  storedCalendarSet,
+  toAxisTime,
+  toInstant,
+} from '@althistory/calendar';
 import type { GraphRepository } from '@/repositories/GraphRepository';
 import type { UnreadableRecord, VersionRef } from '@/models/Graph';
 import { withGraphRead } from '@/utils/graphReaders';
+import { type DateMove, movedRecord } from './dateMoves';
+import { dateMovesIn } from './mergeHistory';
 
 type EventRecord = Record<string, unknown>;
 
@@ -44,7 +58,20 @@ const tellsOfAnother = (from: EventRecord, to: EventRecord): boolean =>
   ['description', 'actor', 'target'].some((field) => from[field] !== to[field]) ||
   compareInstants(toInstant(String(from.timestamp)), toInstant(String(to.timestamp))) !== 0;
 
-type Repository = Pick<GraphRepository, 'getLatestVersion' | 'getVersion' | 'getTreeAt' | 'checkoutSelected'>;
+/** The event at the moment its date is at after `moves`; as it is when the calendar there has no such date. */
+function movedEvent(id: string, event: EventRecord | null, moves: readonly DateMove[]): EventRecord | null {
+  if (!event || moves.length === 0) return event;
+  const moved = movedRecord('event', id, event, moves);
+  return moved.ok ? moved.data : event;
+}
+
+type Repository = Pick<
+  GraphRepository,
+  'getLatestVersion' | 'getVersion' | 'getTreeAt' | 'checkoutSelected' | 'findById' | 'getVersionHistory'
+>;
+
+/** Which of the two graphs' calendars the answer's dates are of. */
+export type DivergenceDates = 'branch' | 'parent';
 
 /** Answers kept, by the versions they are of: they do not change. */
 const KEPT = 32;
@@ -53,7 +80,8 @@ const kept = new Map<string, BranchDivergence>();
 /** `branch` and its parent are graphs the caller has found to be there. */
 export async function branchDivergence(
   repository: Repository,
-  branch: { id: string; parentGraphId?: string; branchPoint?: number | null }
+  branch: { id: string; parentGraphId?: string; branchPoint?: number | null },
+  dates: DivergenceDates = 'branch'
 ): Promise<BranchDivergence> {
   const parentId = branch.parentGraphId;
   if (!parentId) throw new ValidationError(`Graph ${branch.id} is not a branch of another graph`, 'id', branch.id);
@@ -71,7 +99,12 @@ export async function branchDivergence(
 
       const point = branch.branchPoint ?? null;
       const asked = point === null ? null : await repository.getVersion(parentId, point);
-      const key = [branch.id, head?.treeHash, parentId, parentHead?.treeHash, asked?.treeHash].join(' ');
+      const [own, others] = await Promise.all([repository.findById(branch.id), repository.findById(parentId)]);
+      const [ownCalendar, othersCalendar] = [own, others].map((graph) => storedCalendarSet(graph?.calendar));
+      const key = [
+        ...[branch.id, head?.treeHash, parentId, parentHead?.treeHash, asked?.treeHash, dates],
+        ...[ownCalendar, othersCalendar].map((calendar) => calendarStamp(calendar)),
+      ].join(' ');
       const known = kept.get(key);
       if (known) {
         kept.delete(key);
@@ -106,24 +139,36 @@ export async function branchDivergence(
       };
       const [from, to] = [await read(parentId, startRef, start), await read(branch.id, head, now)];
 
+      const moves = dateMovesIn(repository);
+      const at = (graphId: string, ref: VersionRef | null) => ({ graphId, version: ref?.version ?? -1 });
+      // Without a calendar of its own a graph's dates are its moments: nothing was kept as written.
+      const toBranch = ownCalendar && changed.size > 0 ? await moves(at(parentId, startRef), at(branch.id, head)) : [];
+
       const skipped = new Set(lost.map(({ id }) => id));
       const unreadable = [...skipped].map((id): UnreadableRecord => ({ type: 'event', id }));
       let first: (EventChange & { at: AxisTime }) | null = null;
       for (const id of changed) {
+        checkpoint();
         if (skipped.has(id)) continue;
-        const [was, is] = [from.get(id) ?? null, to.get(id) ?? null];
+        const [was, is] = [movedEvent(id, from.get(id) ?? null, toBranch), to.get(id) ?? null];
         if (was && is && !tellsOfAnother(was, is)) continue;
         // A moved event is dated where the branch has it, as Compare branches dates it.
-        const at = toAxisTime((is ?? was)?.timestamp);
-        if (at === null) continue;
-        if (!first || at < first.at) first = { from: was, to: is, at };
+        const when = toAxisTime((is ?? was)?.timestamp);
+        if (when === null) continue;
+        if (!first || when < first.at) first = { from: was, to: is, at: when };
       }
+
+      const toAsked =
+        first && dates === 'parent' && ownCalendar && othersCalendar
+          ? await moves(at(branch.id, head), at(parentId, parentHead))
+          : [];
+      const dated = (event: EventRecord | null) => movedEvent(String(event?.id), event, toAsked);
 
       const answer: BranchDivergence = {
         parentGraphId: parentId,
         parentVersion: startRef?.version ?? null,
         version: head?.version ?? null,
-        first: first && { from: first.from, to: first.to },
+        first: first && { from: dated(first.from), to: dated(first.to) },
         onlyInBranch: [...now.keys()].filter((id) => !parentNow.has(id)),
         onlyInParent: [...parentNow.keys()].filter((id) => !now.has(id)),
         unreadable,

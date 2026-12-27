@@ -2,7 +2,6 @@ import {
   type WorldCalendarSet,
   adoptableCalendarSet,
   instantOfAxisTime,
-  sameCalendarSet,
   storedCalendarSet,
   unreadDateReason,
 } from '@althistory/calendar';
@@ -200,14 +199,6 @@ export class GraphImporter {
       ? (storedCalendarSet(existingTarget.calendar) ?? undefined)
       : importedCalendar(metadataObj);
     const warnings: string[] = [];
-    const own = importedCalendar(metadataObj);
-    if (existingTarget && own && !sameCalendarSet(own, calendar ?? null)) {
-      warnings.push(
-        calendar
-          ? "The document's dates are in its own world calendars, which this graph does not keep: they are shown in the graph's calendars instead."
-          : "The document's dates are in its own world calendars, and this graph has none: they are shown as Gregorian dates. Import into a new graph to keep the calendars."
-      );
-    }
     const problems: string[] = [];
     const readTime = (value: unknown, edge: 'start' | 'end', where: string): ImportedTime => {
       const read = typeof value === 'string' ? readImportedTime(value, calendar, edge) : null;
@@ -340,19 +331,13 @@ export class GraphImporter {
     );
     const fragment = parsed.version === undefined;
     // What the server's check warns of, as the daemon reports it in remote
-    // mode -- except what this importer says in words of its own (a calendar
-    // the graph does not keep, links without evidence), and the checksum,
-    // which was checked above on the document as written (`asRead` leaves it
-    // out). A fragment is not an export, so it is not told it lacks what an
+    // mode -- except what this importer says in words of its own (links
+    // without evidence), and the checksum, which was checked above on the
+    // document as written (`asRead` leaves it out). A fragment is not an export, so it is not told it lacks what an
     // export carries: a checksum, provenance, or (when it adds only arcs, say)
     // events.
     for (const warning of validation.warnings) {
-      if (
-        warning.code === 'CALENDAR_MISMATCH' ||
-        warning.code === 'MISSING_EVIDENCE' ||
-        warning.code === 'MISSING_CHECKSUM'
-      )
-        continue;
+      if (warning.code === 'MISSING_EVIDENCE' || warning.code === 'MISSING_CHECKSUM') continue;
       if (fragment && (warning.code === 'MISSING_PROVENANCE' || warning.code === 'EMPTY_COLLECTION')) continue;
       warnings.push(warning.message);
     }
@@ -402,7 +387,7 @@ export class GraphImporter {
       mode: existingTarget ? 'merge' : 'create-new',
     });
     const documentErrors = [
-      ...service.validateTemporalConstraints(readDocument),
+      ...service.validateTemporalConstraints(readDocument, calendar),
       ...(await service.validateCrossGraphReferences(readDocument)),
     ];
     if (documentErrors.length > 0) throw importRefusal(documentErrors);

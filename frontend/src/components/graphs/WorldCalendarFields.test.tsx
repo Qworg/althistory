@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CreateGraphModal } from './CreateGraphModal'
 import { GraphManagerModal } from './GraphManagerModal'
 import { useGraphManagement, useGraphBranches, useGraphHeadVersion } from '@/hooks/useGraphs'
 import type { Graph } from '@/types'
+import { apiClient } from '@/services/api'
 import { VAEL } from '@/test/fixtures/worldCalendars'
 
 vi.mock('@/hooks/useGraphs')
@@ -116,6 +117,20 @@ describe('World calendars section: creating a graph', () => {
     expect(definition.leapRules.map((rule: { part: number }) => rule.part)).toEqual([0, 0, 0])
   })
 
+  it('says which leap rules went with a removed month (#177)', async () => {
+    await openForm()
+    await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
+    const said = () => screen.getByRole('status', { name: 'Leap rules removed' })
+    expect(said()).toBeEmptyDOMElement()
+    // The Gregorian shape's three rules are all February's.
+    await user.click(screen.getByRole('button', { name: 'Remove Feb' }))
+    expect(said()).toHaveTextContent('3 leap rules for Feb were removed with it.')
+    expect(screen.queryByLabelText('Rule 1: every how many years')).toBeNull()
+    // A month without rules says nothing.
+    await user.click(screen.getByRole('button', { name: 'Remove Jan' }))
+    expect(said()).toBeEmptyDOMElement()
+  })
+
   it('refuses what the API would refuse, says why, and sends nothing', async () => {
     const onCreate = await openForm()
     await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
@@ -195,6 +210,15 @@ describe('World calendars section: editing a graph', () => {
 
   beforeEach(() => {
     updateGraph.mockReset()
+    // No date reads differently, so the form does not ask (see GraphManagerModal.calendar.test.tsx).
+    vi.spyOn(apiClient.graphs, 'previewCalendar').mockResolvedValue({
+      dates: 0,
+      changed: 0,
+      events: 0,
+      arcs: 0,
+      examples: [],
+      writtenDates: { possible: true, moved: 0, problemCount: 0, problems: [] },
+    })
     vi.mocked(useGraphManagement).mockReturnValue({
       activeGraphId: 'vael',
       activeGraph: vael,
@@ -234,6 +258,7 @@ describe('World calendars section: editing a graph', () => {
     await user.clear(label)
     await user.type(label, 'NR')
     await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateGraph).toHaveBeenCalled())
     const data = updateGraph.mock.calls[0]![0].data
     expect(data.calendar.version).toBe(2)
     expect(data.calendar.calendars[0].eras).toEqual([{ label: 'NR', from: 1 }])
@@ -244,13 +269,16 @@ describe('World calendars section: editing a graph', () => {
     await user.click(screen.getByRole('button', { name: 'Remove the calendars' }))
     expect(screen.getByText(/Saving removes the calendars/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Save' }))
-    expect(updateGraph).toHaveBeenCalledWith({ id: 'vael', data: expect.objectContaining({ calendar: null }) })
+    await waitFor(() =>
+      expect(updateGraph).toHaveBeenCalledWith({ id: 'vael', data: expect.objectContaining({ calendar: null }) })
+    )
   })
 
   it('adds a calendar to a graph without one', async () => {
     await edit('Earth')
     await user.click(screen.getByRole('button', { name: 'Add a world calendar' }))
     await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updateGraph).toHaveBeenCalled())
     const data = updateGraph.mock.calls[0]![0].data
     expect(data.calendar.calendars).toHaveLength(1)
   })

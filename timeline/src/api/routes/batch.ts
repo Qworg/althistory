@@ -3,7 +3,7 @@
  */
 
 import { type WorldCalendarSet, compareAxisTime, toAxisTime, toInstant } from '@althistory/calendar';
-import { newDateMetadata, readRequestTime } from '../worldDates';
+import { newDateMetadata, readRequestTime, requestCalendar } from '../worldDates';
 import { ValidationError } from '@/utils/errors';
 import { Router, Request, Response, RequestHandler } from 'express';
 import {
@@ -381,7 +381,11 @@ export const batchRoutes = Router();
  */
 async function graphScopedCausalService(req: Request): Promise<CausalService> {
   const store = await req.container.graphContextStore.getStore(requireGraphId(req));
-  return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
+  return new CausalService({
+    graphStore: store,
+    graphId: requireGraphId(req),
+    calendarOf: () => requestCalendar(req),
+  });
 }
 
 // Batch operation types
@@ -1211,7 +1215,11 @@ batchRoutes.post(
             // of order. A cause and its effect that both move later go effect
             // first. (Link creation checks its own step.)
             if (current && typeof dated.timestamp === 'string') {
-              await causalService.assertRetimingKeepsCausalOrder(current, toInstant(dated.timestamp));
+              await causalService.assertRetimingKeepsCausalOrder(
+                current,
+                toInstant(dated.timestamp),
+                dated.metadata as Record<string, unknown> | undefined
+              );
             }
             undo.keepEvent(stored);
             const updatedEvent = await eventRepository.update(eventId, dated);

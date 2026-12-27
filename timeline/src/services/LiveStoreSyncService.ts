@@ -32,7 +32,7 @@ import type { UnreadableRecord } from '@/models/Graph';
 import { createLogger, ILogger } from '@/utils/logger';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import type { LiveRebuildMarkerStore } from './liveRebuildMarkers';
-import { arcSpanProblem } from '@/models/Arc';
+import { arcSpanProblem, isArcLevel } from '@/models/Arc';
 import { AppError, LiveStoreRebuildPendingError } from '@/utils/errors';
 import { withGraphWrite } from '@/utils/graphWriteLock';
 import { detachedFromRequest, rethrowCancellation } from '@/utils/requestBudget';
@@ -200,19 +200,30 @@ function linkProblem(data: Record<string, unknown>, graphId: string, events: Rea
 }
 
 /** How many of a head's entities a rebuild would write to the live store: those it would not skip. */
+function nonBlank(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
 export function liveCountsOf(
   graphId: string,
   head: ResolvedGraphData
 ): { events: number; arcs: number; relationships: number } {
-  const arcs = Object.values(head.arcs).filter(({ name, start_time, end_time }) => {
+  const arcs = Object.values(head.arcs).filter(({ name, start_time, end_time, level }) => {
     const [start, end] = [asDate(start_time), asDate(end_time)];
-    return asString(name) && start && end && arcSpanProblem(compareInstants(start, end)) === null;
+    // As the rebuild hands them to Arc: a missing or non-number level becomes 1.
+    return (
+      nonBlank(name) &&
+      isArcLevel(asNumber(level, 1)) &&
+      start &&
+      end &&
+      arcSpanProblem(compareInstants(start, end)) === null
+    );
   });
   const events = new Set(
     Object.entries(head.events)
       .filter(
         ([, { description, actor, target, timestamp }]) =>
-          asString(description) && asString(actor) && asString(target) && asDate(timestamp)
+          nonBlank(description) && nonBlank(actor) && nonBlank(target) && asDate(timestamp)
       )
       .map(([id]) => id)
   );

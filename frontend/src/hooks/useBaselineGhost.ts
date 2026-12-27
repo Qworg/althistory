@@ -25,17 +25,31 @@
  *     `{ label: '<parent name>', events, divergence }` (Timeline adds "Baseline: "). The caller
  *     filters `events` with the view's active filters so the ghost and the
  *     branch's own marks answer the same question.
+ *  5. The parent and the branch may have different world calendars (one was
+ *     changed since). A date both write the same is the same date, so the
+ *     parent's events are placed where the branch's calendar writes their dates
+ *     when the change kept the dates as written (`utils/sameDates.ts`).
  */
 
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient, type EventPeriods } from '@/services/api'
-import { eventFilterKey, eventFilterOfKey, type ServerEventFilter } from '@/services/eventFilter'
+import { eventFilterKey, eventFilterOfKey, matchesEventFilter, type ServerEventFilter } from '@/services/eventFilter'
 import { queryKeys } from '@/hooks/useAPI'
 import { WHOLE_PERIODS } from '@/hooks/useTimelineEvents'
 import { useActiveGraphId, useGraph } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, PointOfDivergence } from '@/utils/divergenceAnalysis'
-import { branchPointOf, branchStartQuery, divergenceBase, wholeDivergenceQuery, wholePointOfDivergence, type DivergenceState } from './branchStart'
+import { alignCounts, alignDates } from '@/utils/sameDates'
+import {
+  branchPointOf,
+  branchStartQuery,
+  calendarsOf,
+  divergenceBase,
+  wholeDivergenceQuery,
+  wholePointOfDivergence,
+  withStandIns,
+  type DivergenceState,
+} from './branchStart'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
 
@@ -121,35 +135,53 @@ export function useBaselineGhost(
     ...branchStartQuery(parentId ?? '', branchPoint ?? 0),
     enabled: !!parentId && branchPoint !== null && !baselinePending && !partial,
   })
-  const startData = start.data
-  const startFailed = start.isError
-  const { events: base, unreadable } = useMemo(
-    () => divergenceBase(branchPoint, { data: startData, isError: startFailed }, baselineEvents, branchEvents),
-    [branchPoint, startData, startFailed, baselineEvents, branchEvents]
+  const { data: started, isError: startFailed } = start
+  const branchCalendar = useMemo(() => calendarsOf(activeGraph), [activeGraph])
+  const parentCalendar = useMemo(() => calendarsOf(baseline), [baseline])
+  const { base, unreadable } = useMemo(
+    () =>
+      divergenceBase(
+        branchPoint,
+        { data: started, isError: startFailed },
+        baselineEvents && { events: baselineEvents, calendar: parentCalendar }
+      ),
+    [branchPoint, started, startFailed, baselineEvents, parentCalendar]
   )
 
   const pointOfDivergence = useMemo(() => {
     if (partial) return wholeData ? wholePointOfDivergence(wholeData) : null
     if (!parentId || !base) return null
-    return analyzeEventDivergence(base, branchEvents).metrics.pointOfDivergence
-  }, [parentId, base, branchEvents, partial, wholeData])
+    const events = withStandIns(alignDates(base.events, base.calendar, branchEvents, branchCalendar), unreadable, branchEvents)
+    return analyzeEventDivergence(events, branchEvents).metrics.pointOfDivergence
+  }, [parentId, base, unreadable, branchCalendar, branchEvents, partial, wholeData])
+  const placedEvents = useMemo(
+    () => baselineEvents && (alignDates(baselineEvents, parentCalendar, branchEvents, branchCalendar) as Event[]),
+    [baselineEvents, parentCalendar, branchEvents, branchCalendar]
+  )
   const differing = useMemo(
     () => (partial ? { own: new Set(wholeData?.onlyInBranch), dropped: new Set(wholeData?.onlyInParent) } : null),
     [partial, wholeData]
   )
 
+  // The counts are of the parent's moments, as its events are.
+  const placedCounts = useMemo(() => {
+    if (!counts || !baselineEvents || !placedEvents) return null
+    const only = eventFilterOfKey(filterKey)
+    return alignCounts(counts, baselineEvents, placedEvents, parentCalendar, branchCalendar, only ? (event) => matchesEventFilter(event, only) : undefined)
+  }, [counts, baselineEvents, placedEvents, parentCalendar, branchCalendar, filterKey])
+
   const ghost = useMemo<TimelineGhost | undefined>(() => {
-    if (!parentId || !baseline || !baselineEvents) return undefined
+    if (!parentId || !baseline || !placedEvents) return undefined
     return {
       // The bare name: Timeline composes "Baseline: <label>" and "Branch of <label>"
       label: baseline.name,
-      events: baselineEvents,
+      events: placedEvents,
       divergence: pointOfDivergence ? toInstant(pointOfDivergence.timestamp) : null,
       divergenceEventId: pointOfDivergence?.event?.id ?? null,
-      counts: baselineCapped ? counts ?? null : null,
+      counts: baselineCapped ? placedCounts : null,
       differing,
     }
-  }, [parentId, baseline, baselineEvents, pointOfDivergence, baselineCapped, counts, differing])
+  }, [parentId, baseline, placedEvents, pointOfDivergence, baselineCapped, placedCounts, differing])
 
   return {
     branch: activeGraph?.parentGraphId ? activeGraph : null,
@@ -157,7 +189,7 @@ export function useBaselineGhost(
     baselineEvents: baselineEvents ?? [],
     pointOfDivergence,
     divergenceState: !partial || wholeData ? 'known' : whole.isError ? 'failed' : 'loading',
-    unreadableAtStart: partial ? wholeData?.unreadable.length ?? 0 : unreadable,
+    unreadableAtStart: partial ? wholeData?.unreadable.length ?? 0 : unreadable.length,
     ghost,
   }
 }

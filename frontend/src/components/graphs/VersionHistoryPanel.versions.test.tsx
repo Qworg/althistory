@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar'
 import { VersionHistoryPanel } from './VersionHistoryPanel'
 import { APIError, apiClient, type GraphVersionWithEntities } from '@/services/api'
 import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
@@ -190,6 +191,44 @@ describe('viewing a version (#184)', () => {
     // Nothing was restored by looking.
     await user.click(within(dialog).getByRole('button', { name: 'Restore version 3…' }))
     expect(screen.getByRole('dialog', { name: 'Restore version 3?' })).toBeInTheDocument()
+  })
+
+  it('shows each side in the calendar it had, and a date both write the same as no difference (#177)', async () => {
+    const world = (dayLength: number): WorldCalendarSet => ({
+      version: 2,
+      dayLength,
+      primary: 'vael',
+      calendars: [{ id: 'vael', name: 'the Reckoning', parts: ['Lowtide', 'Thaw'].map((name) => ({ name, days: 30 })), epoch: 0, eras: [{ label: 'AR', from: 1 }] }],
+    })
+    const [LONG, SHORT] = [world(108_000), world(86_400)]
+    const at = (set: WorldCalendarSet, date: string) => ({ timestamp: readWorldTimestamp(set, date)!.iso })
+    const age = (set: WorldCalendarSet): Arc => ({ ...arc('The Age of Salt'), start_time: at(set, 'Lowtide 1, 300 AR').timestamp, end_time: at(set, 'Thaw 9, 312 AR').timestamp })
+    contents[3] = {
+      calendar: LONG,
+      events: [event('e1', 'The flood', 1, at(LONG, 'Thaw 4, 312 AR')), event('e2', 'The census', 1, at(LONG, 'Thaw 5, 312 AR')), event('e4', 'The fire', 1, at(LONG, 'Thaw 7, 312 AR'))],
+      arcs: [age(LONG)],
+      relationships: [],
+    }
+    contents[7] = {
+      calendar: SHORT,
+      events: [event('e1', 'The flood', 1, at(SHORT, 'Thaw 4, 312 AR')), event('e2', 'The census', 1, at(SHORT, 'Thaw 6, 312 AR')), event('e3', 'The rise', 1, at(SHORT, 'Thaw 8, 312 AR'))],
+      arcs: [age(SHORT)],
+      relationships: [],
+    }
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'View version 3' }))
+    const dialog = screen.getByRole('dialog')
+    expect(await within(dialog).findByText(/Since version 3: 1 added, 1 changed and 1 deleted\./)).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('The graph has another calendar now.')
+    const text = within(dialog).getAllByRole('listitem').map((row) => row.textContent)
+    expect(text).toEqual([
+      expect.stringMatching(/Changed since.*Thaw 6, 312 AR.*The census.*Thaw 5, 312 AR → Thaw 6, 312 AR/),
+      expect.stringMatching(/Deleted since.*Thaw 7, 312 AR.*The fire/),
+      expect.stringMatching(/Added since.*Thaw 8, 312 AR.*The rise/),
+    ])
+    await user.click(within(dialog).getByRole('button', { name: 'What it holds' }))
+    expect(within(dialog).getByText('Thaw 4, 312 AR')).toBeInTheDocument()
+    expect(within(dialog).getByText('Lowtide 1, 300 AR – Thaw 9, 312 AR')).toBeInTheDocument()
   })
 
   it('shows only what it holds for the current version, which is not restored', async () => {
