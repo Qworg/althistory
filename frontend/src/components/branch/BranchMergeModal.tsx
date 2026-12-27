@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { apiClient } from '@/services/api'
-import { useRollbackGraph, useInvalidateGraphData } from '@/hooks/useGraphs'
+import { describeWriteFailure } from '@/services/failureText'
+import { useRollbackGraph, useInvalidateGraphData, useUpdateGraph } from '@/hooks/useGraphs'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { Waiting } from '@/components/ui/Waiting'
@@ -67,6 +68,19 @@ export interface BranchMergeModalProps {
   readonly cancelLabel?: string
   /** Told when a write starts and ends, so a host dialog can hold Escape meanwhile. */
   readonly onBusyChange?: (writing: boolean) => void
+}
+
+/** A merge refused because a new calendar moved the dates of one graph: what makes it possible. */
+interface CalendarWay {
+  calendarFrom: string
+  giveCalendarTo: string
+  keepDates: 'written' | 'moments'
+}
+
+function calendarWayOf(error: unknown): CalendarWay | null {
+  const { code, details } = (typeof error === 'object' && error !== null ? error : {}) as { code?: unknown; details?: Partial<CalendarWay> }
+  if (code !== 'MERGE_CALENDARS_DIFFER' || !details?.calendarFrom || !details.giveCalendarTo) return null
+  return { calendarFrom: details.calendarFrom, giveCalendarTo: details.giveCalendarTo, keepDates: details.keepDates === 'moments' ? 'moments' : 'written' }
 }
 
 type Phase = 'idle' | 'analyzing' | 'review' | 'committing' | 'done'
@@ -255,6 +269,10 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   const [lateMerge, setLateMerge] = useState(false)
   const [result, setResult] = useState<GraphMergeResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** What to do first, when the calendars stand in the way of the merge; `giving` while it is done. */
+  const [calendarWay, setCalendarWay] = useState<CalendarWay | null>(null)
+  const [giving, setGiving] = useState(false)
+  const updateGraph = useUpdateGraph()
   const [restoreState, setRestoreState] = useState<RestoreState>('idle')
   // The version the rollback was saved as (a rollback commits a new version)
   const [restoredAsVersion, setRestoredAsVersion] = useState<number | null>(null)
@@ -289,6 +307,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       setUnsettled(null)
       setResult(null)
       setError(null)
+      setCalendarWay(null)
       setRestoreState('idle')
       setRestoreError(null)
       setRestoredAsVersion(null)
@@ -352,6 +371,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         : `Nothing was merged: ${quoted(targetGraphName)} or ${quoted(sourceGraphName)} changed since the preview.`
     setPhase('analyzing')
     setError(after ? whatHappened : null)
+    setCalendarWay(null)
 
     try {
       let next: GraphMergeResponse | null = null
@@ -401,8 +421,12 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       // The preview before this one no longer says what a merge would do.
       setPreview(null)
       setSettled(null)
+      const way = calendarWayOf(err)
+      setCalendarWay(way)
       setError(
-        after === 'lost'
+        way
+          ? why
+          : after === 'lost'
           ? `${whatHappened} Looking did not tell either (${why}). Check again before you merge once more.`
           : after
           ? `${whatHappened} The merge as it would be now could not be loaded (${why}).${Object.keys(resolutions).length > 0 ? ' Your choices are kept.' : ''}`
@@ -416,6 +440,27 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     if (!targetGraphId || !sourceGraphId) return
     await takePreview(unsettled)
   }, [targetGraphId, sourceGraphId, takePreview, unsettled])
+
+  /** Give the other graph the calendar that moved this one's dates, and preview again. */
+  const giveCalendar = useCallback(async () => {
+    if (!calendarWay) return
+    setGiving(true)
+    setError(null)
+    try {
+      const { calendar } = await apiClient.graphs.getById(calendarWay.calendarFrom)
+      await updateGraph.mutateAsync({
+        id: calendarWay.giveCalendarTo,
+        data: { calendar: calendar ?? null, ...(calendarWay.keepDates === 'written' ? { keepDates: 'written' as const } : { confirmDateChanges: true }) },
+      })
+      // What the comparison shows of that graph is older than this.
+      onStale?.()
+      await takePreview(null)
+    } catch (err) {
+      setError(describeWriteFailure(err) || 'The calendar was not changed.')
+    } finally {
+      setGiving(false)
+    }
+  }, [calendarWay, updateGraph, takePreview, onStale])
 
   const resolveAll = useCallback(
     (resolution: ManualResolution) => {
@@ -524,8 +569,10 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         await takePreview('lost')
         return
       }
+      const way = calendarWayOf(err)
+      setCalendarWay(way)
       setError(err instanceof Error ? namedIn(err.message, names) : 'The merge failed')
-      setPhase('review')
+      setPhase(way ? 'idle' : 'review')
     }
   }, [targetGraphId, sourceGraphId, targetGraphName, resolutions, unresolvedCount, anomalies, preview, names, takePreview, onMerged, onStale, invalidateGraphData])
 
@@ -587,10 +634,10 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   // The server asks this of a preview too.
   const merging = useKeyAccess('write:graphs')
-  const busy = phase === 'analyzing' || phase === 'committing' || restoreState === 'restoring'
+  const busy = phase === 'analyzing' || phase === 'committing' || restoreState === 'restoring' || giving
   // A preview writes nothing, so it can be walked away from; a merge or a
   // restore in flight cannot, or its outcome would never be shown.
-  const writing = phase === 'committing' || restoreState === 'restoring'
+  const writing = phase === 'committing' || restoreState === 'restoring' || giving
 
   useEffect(() => {
     onBusyChange?.(writing)
@@ -613,8 +660,15 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   const eachInBoth = conflicts.every(conflict => conflict.targetVersion && conflict.sourceVersion)
   const blockedWithoutConflicts = anomalies.length > 0 && conflicts.length === 0
 
+  const given = calendarWay ? (calendarWay.giveCalendarTo === targetGraphId ? target : source) : ''
   let footerPrimary: React.ReactNode = null
-  if (phase === 'idle' || phase === 'analyzing') {
+  if (calendarWay && phase === 'idle') {
+    footerPrimary = (
+      <button ref={previewButtonRef} type="button" onClick={giveCalendar} disabled={busy} className={PRIMARY_BUTTON} {...gated(merging)}>
+        {giving ? 'Changing the calendar…' : 'Change its calendar and preview'}
+      </button>
+    )
+  } else if (phase === 'idle' || phase === 'analyzing') {
     footerPrimary = (
       <button
         ref={previewButtonRef}
@@ -682,7 +736,16 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
           </p>
         )}
 
-        {phase === 'idle' && (
+        {calendarWay && phase === 'idle' && (
+          <p className="text-ink-secondary [overflow-wrap:anywhere]">
+            {calendarWay.keepDates === 'written'
+              ? `You can do that here: ${given} gets the same calendar, its dates read as they do now, and its events move on the timeline.`
+              : `You can do that here: ${given} loses its calendar, and its events stay where they are.`}{' '}
+            It is saved as one version of {given}, which can be restored.
+          </p>
+        )}
+
+        {phase === 'idle' && !calendarWay && (
           <p className="text-ink-secondary">
             Preview the merge to see what it adds, changes and deletes, and where the two histories disagree.
             Nothing is written until you merge, and the merge can be undone afterwards.

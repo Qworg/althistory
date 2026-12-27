@@ -561,7 +561,10 @@ to prevent, and it will pass the startup check if you set the variable.
   server is ready at once. The body's `mode` says whether the server runs on
   files (`local`) or Neo4j and Redis (`cloud`). If the check itself fails, the
   answer is `503` with `status: "unhealthy"` and the error envelope
-  (`HEALTH_CHECK_FAILED`). `services` lists
+  (`HEALTH_CHECK_FAILED`). `liveStore` (cloud mode) reports the startup
+  comparison of Neo4j with the version files: `state` is `checking`, `matches`,
+  `differs` or `unchecked`, with `graphs` (a count, no ids, since `/health`
+  needs no key), `unchecked` when some could not be compared, and the remedy when they differ. `services` lists
   which lazily created singletons exist so far; it is for diagnosis and does
   not affect the status. The compose healthcheck still uses `/` for liveness.
 
@@ -643,7 +646,7 @@ count rather than trusting one written here):
 | `src/tests/integration/cloud-link-migration.test.ts` | The startup migration that names id-less causal links, including 300,000 edges on a 1 GB heap (`LINK_MIGRATION_SINGLES` and `LINK_MIGRATION_PAIRS` shrink it). |
 | `src/tests/integration/cloud-graph-scoped-ids.test.ts` | An id is unique within a graph, so a branch holds its parent's ids. |
 | `src/tests/integration/cloud-graph-id-constraint-migration.test.ts` | The migration that scopes the event and arc id constraints to a graph. |
-| `src/tests/integration/cloud-startup-migration.test.ts` | The same migration, run by the real app's startup on a database an older release created. |
+| `src/tests/integration/cloud-startup-migration.test.ts` | The same migration, run by the real app's startup on a database an older release created; and Neo4j behind, empty or ahead beside a complete version list is said in the log and in `/health`. |
 | `src/tests/integration/cloud-request-timeout.test.ts` | A request answered 408 saved nothing: its Neo4j transaction is rolled back. |
 | `src/tests/integration/cloud-search-views.test.ts` | Search and the several-actor filters, the actor summary, and the causal neighbourhood and overview, within one graph; and each query's plan starts from an index seek. |
 | `src/tests/integration/cloud-restores.test.ts` | A deleted arc or causal link taken back: into Neo4j and the version history alike, once, and in its own graph. |

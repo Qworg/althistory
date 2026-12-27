@@ -124,6 +124,23 @@ describe('a date the calendar does not have', () => {
     expect(parseWorldText(world, 'next Tuesday')).toMatchObject({ ok: false, error: expect.stringContaining('is not a date in the Reckoning of the Rising') })
     expect(parseWorldText(world, 'next Tuesday')).not.toHaveProperty('read')
   })
+
+  it('says how to write a time, and when its hour is past the day (#177)', () => {
+    const problem = (text: string) => {
+      const read = parseWorldText(world, text)
+      return read.ok ? null : read.error
+    }
+    const example = 'write one as "Lowtide 4, 312 AR", or with a time "Lowtide 4, 312 AR, 13:50"'
+    expect(problem('next Tuesday')).toBe(`"next Tuesday" is not a date in the Reckoning of the Rising: ${example}`)
+    expect(problem('20:00')).toContain(example)
+    expect(problem('Thaw 4, 312 AR 19:05')).toBe('a time follows its date after a comma: write "Thaw 4, 312 AR, 19:05"')
+    expect(problem("Midyear's Day, 312 AR 19:05")).toBe('a time follows its date after a comma: write "Midyear\'s Day, 312 AR, 19:05"')
+    expect(problem('Thaw 4, 312 AR 20:00')).toBe('a day has hours 0 to 19')
+    expect(problem('Thaw 4, 312 AR, 20:00')).toBe('a day has hours 0 to 19')
+    expect(problem('Thaw 31, 312 AR 19:05')).toBe('Thaw has 30 days that year, so no day 31')
+    // The app's field says it too, not only that the text is no date.
+    expect(worldDateProblem(world, 'Thaw 4, 312 AR 19:05')).toContain('after a comma')
+  })
 })
 
 describe('a year counted past the next era', () => {

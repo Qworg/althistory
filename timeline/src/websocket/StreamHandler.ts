@@ -95,7 +95,7 @@ import { LINK_EVIDENCE_REQUIRED, readLinkEvidence } from '@/utils/linkEvidence';
 import { LINK_TYPE_MESSAGE, overTextLimits, readLinkType } from '@/utils/inputLimits';
 import { errorBody } from '../api/errorResponse';
 import { type WorldCalendarSet, storedCalendarSet, toInstant } from '@althistory/calendar';
-import { type RequestTime, newDateMetadata, readRequestTime } from '../api/worldDates';
+import { type RequestTime, givesInstants, newDateMetadata, readRequestTime } from '../api/worldDates';
 import type { IncomingMessage, Server as HttpServer } from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -111,10 +111,10 @@ import type { StreamSession, StreamSessionRefusalReason } from './StreamSession'
 import type { CreateEventRequest } from '@/models/Event';
 import type { CreateArcRequest } from '@/models/Arc';
 import { ArcHierarchySession, momentText } from '@/services/ArcHierarchyService';
-import { assertEventPlacement, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
+import { assertEventPlacement, confidenceProblem, isScore, metadataProblem, placedEvent } from '@/services/entityRules';
 import { loadConfig } from '@/utils/config';
-import { GraphBusyError, NotFoundError } from '@/utils/errors';
-import { withGraphWrite } from '@/utils/graphWriteLock';
+import { CalendarChangedError, GraphBusyError, NotFoundError } from '@/utils/errors';
+import { calendarMark, withGraphWrite } from '@/utils/graphWriteLock';
 import type { CausalRelationshipType } from '@/models/relationships';
 import type { StoredCausalRelationship } from '@/services/CausalService';
 import { isRecord, readNonEmptyString } from './StreamProtocol';
@@ -1180,13 +1180,16 @@ export class StreamHandler {
           else if (entityType === 'arc') await this.writeArc(ws, context, data, requestId);
           else await this.writeRelationship(ws, context, data, requestId);
         },
-        { maxWaitMs: loadConfig().performance.graphWriteWaitMs }
+        {
+          maxWaitMs: loadConfig().performance.graphWriteWaitMs,
+          datesReadAt: givesInstants(data) ? calendarMark(context.graphId) : undefined,
+        }
       );
     } catch (error) {
       if (error instanceof NotFoundError && error.resourceType === 'Graph') {
         return this.refuseGoneGraph(ws, context, entityType, requestId);
       }
-      if (!(error instanceof GraphBusyError)) throw error;
+      if (!(error instanceof GraphBusyError || error instanceof CalendarChangedError)) throw error;
       this.send(ws, {
         type: 'ack',
         requestId,
@@ -2033,7 +2036,7 @@ async function toCreateEventRequest(
     return { ok: false, error: time.error };
   }
 
-  const badMetadata = metadataProblem(data.metadata);
+  const badMetadata = metadataProblem(data.metadata) ?? confidenceProblem(data);
   if (badMetadata) {
     return { ok: false, error: badMetadata };
   }
@@ -2073,6 +2076,11 @@ async function toCreateArcRequest(
   const overLimit = overTextLimits(data, ['name', 'description']);
   if (overLimit.length > 0) {
     return { ok: false, error: overLimit.join('; ') };
+  }
+
+  const badConfidence = confidenceProblem(data);
+  if (badConfidence) {
+    return { ok: false, error: badConfidence };
   }
 
   // As POST /api/arcs reads them: an end without a time is the last moment it names.

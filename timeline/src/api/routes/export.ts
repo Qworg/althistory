@@ -33,7 +33,8 @@ import { parseExportDocument } from '../../services/exportDocument';
 import { type ReadableFormat, renderReadable } from '../../services/readableDocument';
 import type { AsyncJob, ExportJobParams } from '../../models/AsyncJob';
 import { ValidationError, NotFoundError } from '../../utils/errors';
-import { requestBound } from '../worldDates';
+import { assertCalendarAsRead, requestBound } from '../worldDates';
+import { hasInstantBound } from '../../utils/rangeBound';
 import { compareInstants } from '@althistory/calendar';
 
 export const exportRoutes = Router();
@@ -708,6 +709,8 @@ async function parseExportBody(req: RequestWithContainer, resolvedGraphId: strin
   }
   if (filters) {
     await validateFilters(req, filters);
+    // A version keeps the calendars it had; the head may have others than its range was read with.
+    if (version === undefined && hasInstantBound(filters)) await assertCalendarAsRead(req);
   }
 
   // `requestedBy` is stripped: it names the API key whose access the job will

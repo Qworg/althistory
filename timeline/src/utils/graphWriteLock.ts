@@ -25,13 +25,17 @@
  * has saved something already (a simulation past its first step): "nothing was
  * saved" would be false, and stopping would leave its work half done.
  *
+ * A change of the graph's calendars is a write like any other, and moves what
+ * its dates mean: a write that read a date into an instant before its turn
+ * says when (`datesReadAt`), and is refused if the calendars changed since.
+ *
  * The lock is per process, as the version store's own is; the
  * deployment is one replica (`CLOUD_SINGLE_REPLICA_STATE`).
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadConfig } from './config';
-import { GraphBusyError } from './errors';
+import { CalendarChangedError, GraphBusyError } from './errors';
 import { assertGraphNotGone } from './graphReaders';
 import { type RequestBudget, checkpoint, currentBudget } from './requestBudget';
 
@@ -50,6 +54,67 @@ const tails = new Map<string, Promise<void>>();
 /** For a test that plays a server killed in the middle of a write: the turns it held end with its process. */
 export function forgetGraphWrites(): void {
   tails.clear();
+}
+
+/** How many times each graph's calendars have changed in this process. */
+const calendarChanges = new Map<string, number>();
+
+/** Where a graph's calendars stand, to tell later whether they changed (`GraphWriteOptions.datesReadAt`). */
+export function calendarMark(graphId: string): number {
+  return calendarChanges.get(graphId) ?? 0;
+}
+
+/** The graph's calendars have changed: what was read with the old ones is refused from here on. */
+export function noteCalendarChange(graphId: string): void {
+  calendarChanges.set(graphId, calendarMark(graphId) + 1);
+}
+
+/** The changes of a graph's calendars under way: each ends when its dates can be read in the new ones. */
+const calendarsChanging = new Map<string, Promise<void>>();
+/** How many of these have begun, in any graph. */
+let changesBegun = 0;
+
+/**
+ * Run the part of a change of calendars in which the graph's record, its head
+ * and its live store do not all have the same ones yet. Within the graph's
+ * turn, so there is one at a time.
+ */
+export async function whileCalendarsChange<T>(graphId: string, change: () => Promise<T>): Promise<T> {
+  let done!: () => void;
+  const ended = new Promise<void>((resolve) => (done = resolve));
+  calendarsChanging.set(graphId, ended);
+  changesBegun++;
+  try {
+    return await change();
+  } finally {
+    if (calendarsChanging.get(graphId) === ended) calendarsChanging.delete(graphId);
+    done();
+  }
+}
+
+/** Whether what is read of the graph now may be dates of one calendar beside another. */
+export function calendarsAreChanging(graphId: string): boolean {
+  return calendarsChanging.has(graphId);
+}
+
+/** To tell later whether a graph read since may have got other calendars: changed when a change begins, in any graph. */
+export function calendarChangesBegun(): number {
+  return changesBegun;
+}
+
+/**
+ * Wait until the graph's dates and its calendars belong together: for what
+ * reads dates outside the graph's turn. A request's time budget stands still.
+ */
+export async function calendarsSettled(graphId: string): Promise<void> {
+  if (!calendarsChanging.has(graphId) || holds(graphId)) return;
+  const budget = currentBudget();
+  budget?.pause();
+  try {
+    for (let change = calendarsChanging.get(graphId); change; change = calendarsChanging.get(graphId)) await change;
+  } finally {
+    budget?.resume();
+  }
 }
 
 function holds(graphId: string): boolean {
@@ -76,6 +141,12 @@ export interface GraphWriteOptions {
   maxWaitMs?: number;
   /** Aborted to give up the wait (a job that was cancelled): rejects with its reason. A turn that has begun is not ended by it. */
   signal?: AbortSignal;
+  /**
+   * The `calendarMark` of the graph when the dates `fn` writes were read.
+   * Where its calendars have changed by the time the turn comes, the write is
+   * refused (`CalendarChangedError`) rather than landing on another date.
+   */
+  datesReadAt?: number;
 }
 
 /** Wait for the writes before this one, within the limits a caller that is waited on has. */
@@ -126,7 +197,14 @@ export async function withGraphWrite<T>(
   fn: () => Promise<T>,
   options: GraphWriteOptions = {}
 ): Promise<T> {
-  if (holds(graphId)) return fn();
+  const refuseOldDates = (): void => {
+    const { datesReadAt } = options;
+    if (datesReadAt !== undefined && datesReadAt !== calendarMark(graphId)) throw new CalendarChangedError(graphId);
+  };
+  if (holds(graphId)) {
+    refuseOldDates();
+    return fn();
+  }
   const previous = tails.get(graphId);
   let release!: () => void;
   const tail = new Promise<void>((resolve) => (release = resolve));
@@ -154,6 +232,7 @@ export async function withGraphWrite<T>(
     checkpoint();
     // Removed for good while this waited: a write would make its files again.
     assertGraphNotGone(graphId);
+    refuseOldDates();
     return await held.run(turn, fn);
   } finally {
     end();

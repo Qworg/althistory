@@ -20,6 +20,7 @@ import { GraphRepository } from '../repositories/GraphRepository';
 import {
   type WorldCalendarSet,
   adoptableCalendarSet,
+  parseWorldText,
   sameCalendarSet,
   storedCalendarSet,
   toInstant,
@@ -35,6 +36,7 @@ import { CommitControl, ResolvedGraphData, EntityChanges } from '../repositories
 import type { AsyncJob } from '../models/AsyncJob';
 import { detachedFromRequest, rethrowPassThrough } from '../utils/requestBudget';
 import { adjustmentWarnings } from './exportable';
+import { isScore } from './entityRules';
 import {
   AlthistoryExport,
   ExportData,
@@ -46,6 +48,8 @@ import {
   CrossGraphRef,
   withCurrentPressures,
 } from './ExportService';
+import { isPressureType } from './keptPressures';
+import { currentDescription } from './pressureDetection';
 import { createLogger, ILogger } from '../utils/logger';
 import * as crypto from 'crypto';
 import { isTemporalInversion } from '@/utils/causalOrder';
@@ -54,7 +58,7 @@ import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import { type ImportWarningGroup, withWarningGroups } from './importWarnings';
-import { withGraphWrite } from '../utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '../utils/graphWriteLock';
 import {
   type ImportGraphState,
   type ImportPlan,
@@ -66,6 +70,8 @@ import {
   planImport,
   planWarnings,
 } from './importPlan';
+import { momentText } from './ArcHierarchyService';
+import { shortName } from '@/utils/shortName';
 
 // ============================================================================
 // Constants
@@ -314,6 +320,8 @@ interface ActiveImport {
   cancel: boolean;
   /** Aborted with `cancel`, so an import still waiting for its graph leaves the queue at once. */
   stopped: AbortController;
+  /** The target's `calendarMark` when the import was asked for. */
+  datesReadAt?: number;
   /** Set when the service itself stopped it (a timeout, a shutdown): the job ends failed, saying so. */
   stoppedBecause?: string;
   /** Past the point of no return: what it writes now counts. */
@@ -892,15 +900,10 @@ export class ImportService {
     // Going into a graph that does not keep the document's calendars, its
     // dates keep their places on the timeline but are shown, and read, in the
     // graph's: worth saying before the import, not after.
-    if (calendar !== undefined && own && !sameCalendarSet(own, calendar)) {
-      warnings.push({
-        path: '$.metadata.calendar',
-        message: calendar
-          ? "The document's dates are in its own world calendars, which the target graph does not keep: they will be shown in the graph's calendars instead."
-          : "The document's dates are in its own world calendars, and the target graph has none: they will be shown as Gregorian dates. Import into a new graph to keep the calendars.",
-        code: 'CALENDAR_MISMATCH',
-      });
-    }
+    // So is a document without calendars going into a world: "44 BCE" is then a
+    // date of that world.
+    const mismatch = calendar === undefined ? null : calendarMismatch(own ?? null, calendar, exportData);
+    if (mismatch) warnings.push({ path: '$.metadata.calendar', message: mismatch, code: 'CALENDAR_MISMATCH' });
     // An export made in cloud mode before links had ids of their own can hold
     // two links under one `cause->effect` id: the later ones are given fresh
     // ids on import, which is said here rather than refused as a duplicate.
@@ -1105,6 +1108,30 @@ export class ImportService {
     });
   }
 
+  /**
+   * An event's or an arc's confidence is `metadata.confidence`, a number from
+   * 0 to 1. One that is not is kept with a warning, not refused: a graph from
+   * before the rule can hold it, and its own export must import.
+   */
+  private warnOfConfidence(kind: 'Event' | 'Arc', entity: object, path: string, warnings: ImportWarning[]): void {
+    const { confidence: misplaced, metadata } = entity as { confidence?: unknown; metadata?: unknown };
+    if (misplaced !== undefined && misplaced !== null) {
+      warnings.push({
+        path: `${path}.confidence`,
+        message: `${kind} confidence is not read here: it belongs in metadata.confidence`,
+        code: 'INVALID_VALUE',
+      });
+    }
+    const confidence = (metadata as { confidence?: unknown } | null | undefined)?.confidence ?? null;
+    if (confidence !== null && !isScore(confidence)) {
+      warnings.push({
+        path: `${path}.metadata.confidence`,
+        message: `${kind} metadata.confidence should be a number from 0 to 1; it is kept as given`,
+        code: 'INVALID_VALUE',
+      });
+    }
+  }
+
   private validateEvents(
     events: unknown,
     errors: ImportError[],
@@ -1209,6 +1236,7 @@ export class ImportService {
       ) {
         errors.push({ path: `${path}.metadata`, message: 'Event metadata must be an object', code: 'INVALID_TYPE' });
       }
+      this.warnOfConfidence('Event', e, path, warnings);
 
       // `sourceRef` is a string in the format; a number or object would be
       // stored under that string-typed field and re-exported unchanged.
@@ -1222,8 +1250,6 @@ export class ImportService {
     });
   }
 
-  // NOTE: `_warnings` is accepted for symmetry with the other validate* helpers;
-  // arc checks currently only ever produce errors.
   private validateArcs(
     arcs: unknown,
     errors: ImportError[],
@@ -1377,6 +1403,8 @@ export class ImportService {
           code: 'INVALID_VALUE',
         });
       }
+
+      this.warnOfConfidence('Arc', a, path, warnings);
 
       // Validate level
       if (!isArcLevel(a.level)) {
@@ -1797,8 +1825,12 @@ export class ImportService {
    * - Arc hierarchy consistency (parent contains child)
    * - NaN date handling (FIX B#20)
    */
-  validateTemporalConstraints(data: AlthistoryExport): ImportError[] {
+  validateTemporalConstraints(data: AlthistoryExport, calendar?: WorldCalendarSet): ImportError[] {
     const errors: ImportError[] = [];
+    // An event by what happened, and dates as the graph writes them (Req 18).
+    const named = momentText(calendar);
+    const when = (text: string | undefined, metadata?: unknown): string =>
+      named(text ? toInstant(text) : undefined, metadata);
     const exportData = data.data;
 
     // Build arc map with parsed dates
@@ -1843,7 +1875,7 @@ export class ImportService {
             const arc = arcMap.get(arcId);
             errors.push({
               path: `$.data.events[${index}]`,
-              message: `Event "${event.id}" (${event.timestamp}) is outside arc "${arc?.name || arcId}" boundaries (${arc?.start_time} to ${arc?.end_time})`,
+              message: `Event "${shortName(event.description || event.id)}" (${when(event.timestamp, event.metadata)}) is outside arc "${shortName(arc?.name || arcId)}" boundaries (${when(arc?.start_time)} to ${when(arc?.end_time)})`,
               code: 'TEMPORAL_VIOLATION',
             });
           }
@@ -1879,7 +1911,7 @@ export class ImportService {
           if (compareInstants(childStart, parentStart) < 0 || compareInstants(childEnd, parentEnd) > 0) {
             errors.push({
               path: `$.data.arcs[${index}]`,
-              message: `Arc "${arc.name}" extends outside parent arc "${parent.name}" boundaries`,
+              message: `Arc "${shortName(arc.name)}" (${when(arc.start_time)} to ${when(arc.end_time)}) extends outside parent arc "${shortName(parent.name)}" boundaries (${when(parent.start_time)} to ${when(parent.end_time)})`,
               code: 'TEMPORAL_VIOLATION',
             });
           }
@@ -2075,7 +2107,7 @@ export class ImportService {
     const document = readImportedDates(local, calendar);
 
     await this.updateJobProgress(jobId, 15, 'Validating temporal constraints...');
-    const temporalErrors = this.validateTemporalConstraints(document);
+    const temporalErrors = this.validateTemporalConstraints(document, calendar);
     if (temporalErrors.length > 0) return refused(temporalErrors);
     this.stopIfAsked(jobId);
 
@@ -2117,7 +2149,10 @@ export class ImportService {
     const otherKindErrors = target ? this.otherKindIdErrors(document, state, options.mode) : [];
     if (otherKindErrors.length > 0) return { ok: false, errors: otherKindErrors, conflicts: [] };
 
-    const conflicts = target ? this.conflictsWith(document, state, options.mode) : [];
+    // Dates are named, here and in what the judgement says, in the graph's world calendars (a new graph's: the document's).
+    const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
+    document = withPressuresIn(calendar, document, state.events);
+    const conflicts = target ? this.conflictsWith(document, state, options.mode, calendar) : [];
     if (options.conflictResolution === 'manual') {
       // FIX #10: every error-level conflict needs a choice.
       const unresolved = conflicts.filter((c) => c.severity === 'error' && !options.manualResolutions?.[c.id]);
@@ -2147,8 +2182,6 @@ export class ImportService {
         throw new Error(`Import conflicts: ${key} has two conflicts; each entity must have one at most`);
       settled.set(key, choice);
     }
-    // Its dates are named, in what the judgement says, in the graph's world calendars (a new graph's: the document's).
-    const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
     const plan = planImport({
       document,
       graph: state,
@@ -2286,11 +2319,26 @@ export class ImportService {
       this.logger.warn('Could not load graph for conflict detection', { graphId: targetGraphId, error });
       return [];
     }
-    return this.conflictsWith(importData, graphData, mode);
+    return this.conflictsWith(
+      importData,
+      graphData,
+      mode,
+      await this.targetCalendar(importData, { graphId: targetGraphId, mode })
+    );
   }
 
   /** The conflicts of a document with a graph already read (see `detectConflicts`). */
-  private conflictsWith(importData: AlthistoryExport, graphData: ImportGraphState, mode: ImportMode): ImportConflict[] {
+  private conflictsWith(
+    importData: AlthistoryExport,
+    graphData: ImportGraphState,
+    mode: ImportMode,
+    calendar?: WorldCalendarSet
+  ): ImportConflict[] {
+    const when = momentText(calendar);
+    const arcText = (raw: unknown, id: string, start: Date, end: Date): string => {
+      const name = (raw as { name?: unknown } | undefined)?.name;
+      return `arc "${shortName(typeof name === 'string' && name.trim() ? name : id)}" (${when(start)} to ${when(end)})`;
+    };
     const conflicts: ImportConflict[] = [];
     const seenConflictKeys = new Set<string>();
 
@@ -2493,7 +2541,7 @@ export class ImportService {
               existingEntity: existingArc.raw,
               incomingEntity: event as unknown as Record<string, unknown>,
               suggestedResolution: 'skip',
-              message: `Temporal violation: event "${event.id}" timestamp falls outside assigned arc "${arcId}" boundaries`,
+              message: `Temporal violation: event "${shortName(event.description || event.id)}" (${when(eventTime, event.metadata)}) falls outside its ${arcText(existingArc.raw, arcId, existingArc.startTime, existingArc.endTime)}`,
             });
             break;
           }
@@ -2540,7 +2588,8 @@ export class ImportService {
           ...(parentId && incomingArcs.has(parentId) ? [incomingArcs.get(parentId)!] : []),
           ...(held ? [{ start: held.startTime, end: held.endTime }] : []),
         ];
-        if (parentId && parentSpans.some((span) => outside(incoming, span))) {
+        const crossed = parentSpans.find((span) => outside(incoming, span));
+        if (parentId && crossed) {
           addConflict({
             id: `conflict-temporal-arc-${arcId}`,
             type: 'temporal-violation',
@@ -2550,7 +2599,7 @@ export class ImportService {
             existingEntity: existingArcsMap.get(parentId)?.raw,
             incomingEntity: incoming.raw as unknown as Record<string, unknown>,
             suggestedResolution: 'skip',
-            message: `Temporal violation: arc "${arcId}" lies outside its parent arc "${parentId}"`,
+            message: `Temporal violation: ${arcText(incoming.raw, arcId, incoming.start, incoming.end)} lies outside its parent ${arcText(incomingArcs.get(parentId)?.raw ?? held?.raw, parentId, crossed.start, crossed.end)}`,
           });
           return;
         }
@@ -2567,7 +2616,7 @@ export class ImportService {
               existingEntity: existingArc.raw,
               incomingEntity: incoming.raw as unknown as Record<string, unknown>,
               suggestedResolution: 'skip',
-              message: `Temporal violation: arc "${arcId}" no longer contains its existing child arc "${existingId}"`,
+              message: `Temporal violation: ${arcText(incoming.raw, arcId, incoming.start, incoming.end)} no longer contains its existing child ${arcText(existingArc.raw, existingId, existingArc.startTime, existingArc.endTime)}`,
             });
             break;
           }
@@ -2654,6 +2703,8 @@ export class ImportService {
     importData: AlthistoryExport,
     options: ImportOptions
   ): Promise<{ jobId: string; done: Promise<void> }> {
+    // What the file was said to do to the graph was said in the calendars it has now.
+    const datesReadAt = options.graphId ? calendarMark(options.graphId) : undefined;
     await this.requireTarget(options);
     const metadata: ImportJobMetadata = {
       mode: options.mode,
@@ -2669,6 +2720,7 @@ export class ImportService {
     const state: ActiveImport = {
       cancel: false,
       stopped: new AbortController(),
+      datesReadAt,
       tooLate: false,
       requestedBy: options.userId,
       done: Promise.resolve(),
@@ -2923,8 +2975,8 @@ export class ImportService {
     // import relies on goes meanwhile.
     const run = () => this.executeImportNow(importData, options, jobId);
     if (!options.graphId || options.mode === 'create-new') return run();
-    const signal = jobId ? this.activeImports.get(jobId)?.stopped.signal : undefined;
-    return withGraphWrite(options.graphId, run, { signal });
+    const { stopped, datesReadAt } = (jobId && this.activeImports.get(jobId)) || {};
+    return withGraphWrite(options.graphId, run, { signal: stopped?.signal, datesReadAt });
   }
 
   private async executeImportNow(
@@ -3259,6 +3311,9 @@ export class ImportService {
       }
       const newId = link.id;
       const sanitizedRel = this.sanitizeObject(link.data);
+      // Not of the format, but a document may give a link metadata: kept, as an event's is.
+      const { metadata: given } = sanitizedRel as { metadata?: unknown };
+      const originalMetadata = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
       const storedCrossRefs = storedCrossRefsFor('relationship', link.originalId);
 
       relationshipsToImport.push({
@@ -3273,7 +3328,7 @@ export class ImportService {
           // An end in another graph (the plan has dropped an id that names the target graph).
           causeGraphId: link.data.causeGraphId,
           effectGraphId: link.data.effectGraphId,
-          ...(storedCrossRefs ? { metadata: { crossGraphRefs: storedCrossRefs } } : {}),
+          ...(storedCrossRefs ? { metadata: { ...originalMetadata, crossGraphRefs: storedCrossRefs } } : {}),
         },
       });
       imported.relationships++;
@@ -3531,6 +3586,69 @@ function readImportedDates(data: AlthistoryExport, calendar: WorldCalendarSet | 
       )
     : data.data?.arcs;
   return { ...data, data: { ...data.data, events, arcs } };
+}
+
+/**
+ * The document's pressures, for a graph with other calendars than its own: the
+ * detection's sentence names the time of its events, so it is said in the
+ * graph's. Otherwise nobody could tell its dates from a person's words there,
+ * and a file from before a change of calendar would differ in it. `held` are
+ * the graph's own events: a merge's pressure may rest on those.
+ */
+function withPressuresIn(
+  calendar: WorldCalendarSet | undefined,
+  document: AlthistoryExport,
+  held: readonly object[]
+): AlthistoryExport {
+  const { data, metadata } = document;
+  const own = readableCalendar(metadata?.calendar);
+  const pressures: unknown = data?.inferredPressures;
+  if (!Array.isArray(pressures) || pressures.length === 0 || sameCalendarSet(own ?? null, calendar ?? null)) {
+    return document;
+  }
+  const dated = new Map(
+    [...(held as ExportedEvent[]), ...(data.events ?? [])]
+      .filter((event) => event && !Number.isNaN(toInstant(event.timestamp).getTime()))
+      .map((event) => [event.id, event])
+  );
+  const inferredPressures = (pressures as ExportedPressure[]).map((pressure) => {
+    const { description, pressure_type: type, evidence_event_ids: named } = pressure ?? {};
+    if (typeof description !== 'string' || !isPressureType(type) || !Array.isArray(named)) return pressure;
+    const rests = named.flatMap((id) => dated.get(id) ?? []);
+    if (rests.length === 0) return pressure;
+    return { ...pressure, description: currentDescription(description, type, rests, calendar, own) };
+  });
+  return { ...document, data: { ...data, inferredPressures } };
+}
+
+/**
+ * What is said of a document whose calendars are not those of the graph it
+ * goes into (the `CALENDAR_MISMATCH` warning), or null when nothing is: they
+ * are the same, neither has any, the document has no dates, or it has no
+ * calendars and writes every date in the graph's own notation.
+ */
+function calendarMismatch(
+  own: WorldCalendarSet | null,
+  target: WorldCalendarSet | null,
+  data: { events?: unknown; arcs?: unknown }
+): string | null {
+  const records = (value: unknown): Array<Record<string, unknown>> =>
+    (Array.isArray(value) ? value : []).filter((entity) => typeof entity === 'object' && entity !== null);
+  const dates = [
+    ...records(data.events).map((event) => event.timestamp),
+    ...records(data.arcs).flatMap((arc) => [arc.start_time, arc.end_time]),
+  ].filter((value): value is string => typeof value === 'string');
+  if (dates.length === 0) return null;
+  if (own) {
+    if (sameCalendarSet(own, target)) return null;
+    return target
+      ? "The document's dates are in its own world calendars, which the target graph does not keep: they will be shown in the graph's calendars instead."
+      : "The document's dates are in its own world calendars, and the target graph has none: they will be shown as Gregorian dates. Import into a new graph to keep the calendars.";
+  }
+  if (!target) return null;
+  if (dates.every((date) => parseWorldText(target, date).ok)) return null;
+  const name = target.calendars.find((calendar) => calendar.id === target.primary)?.name;
+  return `The document has no world calendar, so its dates are Gregorian, and the target graph keeps ${name ? `“${name}”` : 'world calendars'}: they will be shown as dates of that world. Import into a new graph to keep them as they are.`;
 }
 
 /** An imported calendar as a new graph stores it: what still checks out, if its dates read back. */

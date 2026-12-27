@@ -1342,7 +1342,8 @@ describe('ImportService', () => {
 
   it('counts the records of a running import as they are written (#171)', async () => {
     const document = createValidExport();
-    document.data.events = Array.from({ length: 60 }, (_, i) => ({
+    // Many: their files are written 32 at a time, and those of a batch are done almost at once.
+    document.data.events = Array.from({ length: 1200 }, (_, i) => ({
       ...document.data.events[0],
       id: `event-${i + 1}`,
     }));
@@ -1358,7 +1359,7 @@ describe('ImportService', () => {
       const job = await importService.getImportJob(jobId);
       if (job?.records) counts.push(job.records.done);
       if (job?.status === 'processing' && job.records && job.progressMessage === 'Applying import...') {
-        expect(job.records.total).toBeGreaterThanOrEqual(62);
+        expect(job.records.total).toBeGreaterThanOrEqual(1202);
         expect(job.progress).toBe(Math.floor(35 + (55 * job.records.done) / job.records.total));
         seen.add(job.records.done);
       }
@@ -2164,6 +2165,52 @@ describe('ImportService', () => {
       expect(localIds.some((id) => id.startsWith('event-1_imported_'))).toBe(true);
     });
 
+    it('should keep the other metadata of an entity that has references, a link’s too', async () => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      const remote = await repository.create({ name: 'Remote of a link' });
+
+      const document = createExportWithRefs(remote.id, remote.id);
+      const [first] = document.data.events;
+      document.data.events = [
+        { ...first!, metadata: { note: 'Page 5' } },
+        { ...first!, id: 'event-2', timestamp: '2023-02-01T00:00:00Z' },
+      ];
+      document.data.arcs = document.data.arcs.map((arc) => ({ ...arc, metadata: { note: 'Page 6' } }));
+      const link = {
+        cause_event_id: 'event-1',
+        effect_event_id: 'event-2',
+        weight: 0.5,
+        evidence: 'It followed',
+        confidence: 0.7,
+        relationship_type: 'direct' as const,
+      };
+      // The format gives a link no metadata, but a document may, and the import keeps it.
+      document.data.causalRelationships = [
+        { ...link, id: 'link-1', metadata: { note: 'Page 7' } },
+        { ...link, id: 'link-2', metadata: 'Page 8' },
+        { ...link, id: 'link-3' },
+      ] as typeof document.data.causalRelationships;
+      const reference = {
+        referencedGraphId: remote.id,
+        referencedEntityId: 'remote-event',
+        referencedEntityType: 'event' as const,
+      };
+      for (const id of ['link-1', 'link-2', 'link-3'])
+        document.data.crossGraphRefs!.push({ ...reference, localEntityId: id, localEntityType: 'relationship' });
+
+      const result = await importService.executeImport(document, { mode: 'create-new', conflictResolution: 'skip' });
+      expect(result.errors).toEqual([]);
+
+      const data = await repository.checkout(result.graphId);
+      expect(data.events['event-1'].metadata).toMatchObject({ note: 'Page 5', crossGraphRefs: [{}] });
+      expect(data.arcs['arc-1'].metadata).toMatchObject({ note: 'Page 6', crossGraphRefs: [{}] });
+      expect(data.relationships['link-1'].metadata).toEqual({ note: 'Page 7', crossGraphRefs: [reference] });
+      // Text is no metadata: it is not spread into characters.
+      expect(data.relationships['link-2'].metadata).toEqual({ crossGraphRefs: [reference] });
+      expect(data.relationships['link-3'].metadata).toEqual({ crossGraphRefs: [reference] });
+    });
+
     it('should preserve entity sourceRef on import and export', async () => {
       const repository = new GraphRepository({ dataDir: testDataDir });
 
@@ -2714,6 +2761,42 @@ describe('ImportService', () => {
         conflictResolution: 'skip',
       });
       expect(fresh.warnings.map((warning) => warning.code)).not.toContain('CALENDAR_MISMATCH');
+    });
+
+    it('warns when a document without calendars goes into a world, in the preview and the result (#177)', async () => {
+      const repository = new GraphRepository({ dataDir: testDataDir });
+      await repository.initialize();
+      const warned = (result: { warnings: Array<{ code: string; message: string }> }) =>
+        result.warnings.filter((warning) => warning.code === 'CALENDAR_MISMATCH').map((warning) => warning.message);
+      for (const mode of ['merge', 'replace'] as const) {
+        const vael = await repository.create({ name: `Vael ${mode}`, calendar: VAEL as never });
+        const doc = withDates(['1843-11-20T00:00:00.000Z']);
+        const options = { mode, graphId: vael.id, conflictResolution: 'skip' as const };
+        expect(warned(await importService.preview(doc, options))).toEqual([
+          expect.stringContaining('no world calendar, so its dates are Gregorian'),
+        ]);
+        const result = await importService.executeImport(doc, options);
+        expect(result.success).toBe(true);
+        expect(warned(result)).toEqual([expect.stringContaining('Reckoning')]);
+        // Dates written as the world writes them are the world's: nothing to say.
+        const worldly = { ...options, mode: 'merge' as const };
+        expect(warned(await importService.preview(withDates(['Thaw 312 AR']), worldly))).toEqual([]);
+      }
+      // Neither has a calendar.
+      const plain = await repository.create({ name: 'Plain' });
+      const quiet = await importService.preview(withDates(['1843']), {
+        mode: 'merge',
+        graphId: plain.id,
+        conflictResolution: 'skip',
+      });
+      expect(warned(quiet)).toEqual([]);
+      // A document without dates has none that could be of another calendar.
+      const vael = await repository.create({ name: 'Vael', calendar: VAEL as never });
+      const into = { mode: 'merge' as const, graphId: vael.id, conflictResolution: 'skip' as const };
+      expect(warned(await importService.preview(withDates([]), into))).toEqual([]);
+      const other = { ...into, graphId: plain.id };
+      expect(warned(await importService.preview(withDates([], VAEL), other))).toEqual([]);
+      expect(warned(await importService.executeImport(withDates([], VAEL), other))).toEqual([]);
     });
 
     it("reads a document going into an existing graph with that graph's calendars", async () => {

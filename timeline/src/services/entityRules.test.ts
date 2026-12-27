@@ -3,6 +3,7 @@ import {
   MAX_ID_LENGTH,
   arcSpan,
   arcsOf,
+  confidenceProblem,
   distanceOutside,
   isScore,
   metadataProblem,
@@ -52,6 +53,17 @@ describe('the rules of an entity', () => {
       expect(metadataProblem(metadata)).toBeUndefined();
     for (const metadata of ['x', 5, [1], { arcId: 5 }]) expect(metadataProblem(metadata)).toBeDefined();
     expect(metadataProblem({ arcId: 5 }, { arcId: 5 })).toBeUndefined();
+  });
+
+  it('a confidence is a score in the metadata; one already held may stay', () => {
+    for (const metadata of [undefined, null, {}, 'x', { confidence: null }, { confidence: 0 }, { confidence: 1 }])
+      expect(confidenceProblem({ metadata }), JSON.stringify(metadata)).toBeUndefined();
+    for (const confidence of [NaN, 7, '0.5', true, [1]])
+      expect(confidenceProblem({ metadata: { confidence } }), String(confidence)).toMatch(/from 0 to 1/);
+    expect(confidenceProblem({ metadata: { confidence: [7] } }, { confidence: [7] })).toBeUndefined();
+    expect(confidenceProblem({ metadata: { confidence: 8 } }, { confidence: 7 })).toBeDefined();
+    expect(confidenceProblem({ confidence: 0.5 }, { confidence: 0.5 })).toMatch(/belongs in metadata/);
+    expect(confidenceProblem({ confidence: null })).toMatch(/belongs in metadata/);
   });
 
   it('reads the arcs an event names by either key, and takes some out', () => {

@@ -1,6 +1,7 @@
 import React, { memo, useCallback } from 'react'
 import { Event } from '@/types'
 import { formatEventDate } from '@/utils/historicalTime'
+import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import {
   truncateLabel,
   PRIORITY_LABEL_MAX_CHARS,
@@ -127,6 +128,8 @@ export const TimelineEvent = memo(function TimelineEvent({
   onHoverEnter,
   onHoverLeave
 }: TimelineEventProps) {
+  // Its dates are named in the calendar shown, which can change with nothing else.
+  useWorldCalendar()
   // Stable click handler that captures the event
   const handleClick = useCallback(() => {
     onClick?.(event)

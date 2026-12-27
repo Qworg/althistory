@@ -207,6 +207,15 @@ function CalendarEditor({
   }
   const partOrder = calendar.parts.map((_, position) => position)
 
+  /** What removing a month took with it: its leap rules point at nothing without it. */
+  const [rulesRemoved, setRulesRemoved] = useState<string | null>(null)
+  const removePart = (partIndex: number) => {
+    const count = calendar.leapRules.filter((rule) => Number(rule.part) === partIndex).length
+    const name = calendar.parts[partIndex]!.name.trim() || `part ${partIndex + 1}`
+    reorderParts(partOrder.filter((position) => position !== partIndex))
+    setRulesRemoved(count === 0 ? null : `${count === 1 ? '1 leap rule' : `${count} leap rules`} for ${name} ${count === 1 ? 'was' : 'were'} removed with it.`)
+  }
+
   const weekDayNames = calendar.weekDays
     .split(calendar.weekDays.includes('\n') ? '\n' : ',')
     .map((name) => name.trim())
@@ -316,7 +325,7 @@ function CalendarEditor({
                   className={ICON_BUTTON}
                   disabled={calendar.parts.length === 1}
                   aria-label={`Remove ${part.name || `part ${partIndex + 1}`}`}
-                  onClick={() => reorderParts(partOrder.filter((position) => position !== partIndex))}
+                  onClick={() => removePart(partIndex)}
                 >
                   ✕
                 </button>
@@ -325,6 +334,10 @@ function CalendarEditor({
           ))}
         </ul>
         <ListError id={id('parts-error')} error={errors[`${at}.parts`]} />
+        {/* Always there, so that a screen reader announces what appears in it. */}
+        <p role="status" aria-label="Leap rules removed" className="mt-1 text-xs text-ink-secondary empty:hidden">
+          {rulesRemoved}
+        </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"

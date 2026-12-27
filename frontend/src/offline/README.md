@@ -60,6 +60,8 @@ Instead it drops any queue an earlier version of the demo left
 | `queuedEdits.ts` | The unsent edits of one event or arc, laid over the server's copy, so its form opened again shows them, and the timeline draws them where they were put (`hooks/useWithQueuedEdits.ts`). One that is refused or discarded meanwhile, in any tab, becomes an unsaved change of that form (`wasSent` in `mutationQueue.ts` tells the two apart). |
 | `onTheWay.ts` | The edits being sent now, laid over what is drawn like the queued ones, and one that was just saved until the records are read again. Writes to one event or arc are sent in turn, each after the answer to the one before it. Moves made quickly after each other are merged by `hooks/moveRuns.ts` into one change to undo and few writes; what it has not sent when the page closes goes to the queue. |
 | `HeldPrompt.tsx` | Asks what to do with writes the key may not send (403). |
+| `CalendarHeldPrompt.tsx` | Asks what to do with writes that give a date in calendars the graph no longer has (409 `CALENDAR_CHANGED`). |
+| `queuedDates.ts` | A queued write's dates moved to the graph's new calendars, or kept in their place. |
 | `OfflineIndicator.tsx` | Renders connectivity and queue depth. Mounted from `main.tsx`. |
 | `registerServiceWorker.ts` + `public/sw.js` | App-shell caching (the shell document and the build assets it references). |
 
@@ -71,6 +73,7 @@ Instead it drops any queue an earlier version of the demo left
 | 5xx, 401, 408, 429 | Same as above: keeps the write. 401 is retryable because an expired token is likely after time offline and the same write succeeds once signed in. |
 | 404 because the write's graph was deleted, and can be restored | Stays queued, with every later write to that graph, in order. Not retried: `DeletedGraphPrompt.tsx` says so and offers to restore the graph or discard them. Restoring the graph, or deleting it permanently, here or by anyone else (the live feed says so), starts a pass, as does a returning connection or a reload; after a permanent deletion they are reported as lost. Writes to other graphs go on being sent. |
 | 403 (the key lacks a permission, or may not open the graph) | Stays queued, with every later write to the same graph, in order. Not retried: `HeldPrompt.tsx` says why and offers another key, another try, or discarding them. Another key (`rememberApiKey`, `forgetApiKey`, in any tab) starts a pass. Writes to other graphs go on being sent. |
+| 409 `CALENDAR_CHANGED` (the graph has other world calendars than the write's date was read with) | Stays queued, with every later write to the same graph, in order. Not retried: `CalendarHeldPrompt.tsx` asks whether to send the dates as they were written, the place on the timeline (alone, when the new calendars lack one of the dates), or to discard the writes that give a date; the others are sent. |
 | Other 4xx (400, 404, 409, 410, 422, …) | Permanent for that payload: removed from the queue and surfaced through `addError` / NotificationCenter. |
 | Sent, but removal from storage failed | Not counted as synced; stays queued (it may be sent again) and the storage error is surfaced. The pass stops. |
 | A dependent write after a permanent rejection | Skipped and surfaced, when both carry the same `entityKey`. |
@@ -78,6 +81,9 @@ Instead it drops any queue an earlier version of the demo left
 Each queued write records the graph that was open when it was made (`graphId`)
 and replay sends it as `X-Graph-Id`, with the same `X-API-Key` the API client
 uses, so a write lands in its own graph even if another is open at replay time.
+A write that gives a date also records the calendars that date was read with
+(`calendar`), and replay sends their stamp as `X-Graph-Calendar`: without it a
+change of calendar made meanwhile would silently move the edit to another date.
 Replay also sends the API client's `X-Althistory-Client` and `X-Client-Id`, so
 the live feed knows a replayed edit as this tab's own, and after a pass that
 sent something it refreshes the event, arc, link, inference and graph queries

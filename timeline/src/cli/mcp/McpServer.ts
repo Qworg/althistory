@@ -219,15 +219,21 @@ export class McpServer {
 
         case 'althistory_set_calendar': {
           const calendar = calendarFrom(args);
-          if (args.clear === true && calendar) {
-            throw new Error('Give either clear or a calendar, not both');
+          const fromGraphId = optionalString(args.fromGraphId);
+          if ([args.clear === true, calendar, fromGraphId].filter(Boolean).length > 1) {
+            throw new Error('Give either clear, fromGraphId or a calendar, not both');
           }
-          if (args.clear !== true && !calendar) {
+          if (args.clear !== true && !calendar && !fromGraphId) {
             throw new Error(
-              'Give calendar (calendars of any shape), or epochYear (with eraLabel, calendarName and monthNames if wanted), or clear: true'
+              'Give calendar (calendars of any shape), or epochYear (with eraLabel, calendarName and monthNames if wanted), or fromGraphId, or clear: true'
             );
           }
-          toolOutput = await this.engine.setGraphCalendar(String(args.graphId), calendar ?? null);
+          const given = fromGraphId ? (await this.engine.getGraph(fromGraphId)).calendar : calendar;
+          toolOutput = await this.engine.setGraphCalendar(String(args.graphId), given ?? null, {
+            ...(args.dryRun === true ? { dryRun: true } : {}),
+            ...(args.keepDates === undefined ? {} : { keepDates: args.keepDates as 'moments' | 'written' }),
+            ...(args.confirmDateChanges === true ? { confirmDateChanges: true } : {}),
+          });
           break;
         }
 
@@ -414,8 +420,12 @@ export class McpServer {
         }
 
         case 'althistory_unlink_events': {
-          await this.engine.deleteCausalLink(String(args.graphId), String(args.causeId), String(args.effectId));
-          toolOutput = { success: true, unlinked: { cause: args.causeId, effect: args.effectId } };
+          const [cause, effect, id] = [args.causeId, args.effectId, args.linkId].map(optionalString);
+          if (!(cause && effect) && !(id && !cause && !effect)) {
+            throw new ValidationErrorCLI('Name the link by causeId and effectId, by linkId, or by all three');
+          }
+          await this.engine.deleteCausalLink(String(args.graphId), cause, effect, id);
+          toolOutput = { success: true, unlinked: { cause, effect, id } };
           break;
         }
 

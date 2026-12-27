@@ -1,4 +1,6 @@
+import type { WorldCalendarSet } from '@althistory/calendar'
 import { DEMO_MODE } from '@/demo/flag'
+import { CalendarOutdatedError, calendarsReadFor, readWithOthers } from '@/services/graphCalendar'
 import { enqueueMutation, type MutationRequest } from '@/offline/mutationQueue'
 import { replayQueuedMutations } from '@/offline/offlineSync'
 import { hasGoneOut, layEdit, type Laid, type LaidEdit } from '@/offline/onTheWay'
@@ -13,6 +15,11 @@ import { hasGoneOut, layEdit, type Laid, type LaidEdit } from '@/offline/onTheWa
  * Where a write in the middle fails, the last place is still sent; only when
  * that fails too does the mark go back to the last place saved, and the
  * failure is said, once.
+ *
+ * Its places are moments read in the calendars the graph had as it began. When
+ * the graph gets others, what was not sent is refused, as the server refuses a
+ * single move (409 `CALENDAR_CHANGED`): sent afterwards it would pass for a
+ * date of the new ones.
  */
 
 /** How long the moves must pause before what they came to is saved. */
@@ -47,6 +54,8 @@ export interface MoveSteps<V> {
 
 interface Run<V = unknown> {
   steps: MoveSteps<V>
+  /** The calendars its places were read with; undefined when not known. */
+  calendar: WorldCalendarSet | null | undefined
   /** Where the run has been: a read that finds it elsewhere is of someone else's change. */
   places: V[]
   saved: V
@@ -75,10 +84,14 @@ export function moveInRun<V>(steps: MoveSteps<V>, from: V, to: V): Promise<void>
   const key = keyOf(steps.graphId, steps.entityKey)
   let run = runs.get(key) as Run<V> | undefined
   const now = Date.now()
+  if (run && isOutdated(run)) {
+    pump(key, run)
+    run = undefined
+  }
   if (run && !run.sending && run.steps.same(run.wanted, run.saved) && now - run.movedAt > RUN_GAP_MS) run = undefined
   if (!run) {
     run = {
-      steps, places: [from], saved: from, wanted: from, sending: null, laid: null, part: null, sentAt: 0, movedAt: now,
+      steps, calendar: calendarsReadFor(steps.graphId), places: [from], saved: from, wanted: from, sending: null, laid: null, part: null, sentAt: 0, movedAt: now,
       hurry: false, savedAny: false, failed: false, timer: null, over: false, settled: Promise.resolve(), settle: () => {},
     }
     runs.set(key, run as unknown as Run)
@@ -98,6 +111,9 @@ export function moveInRun<V>(steps: MoveSteps<V>, from: V, to: V): Promise<void>
   return settled
 }
 
+/** Whether the graph has other calendars than those the run's places were read with. */
+const isOutdated = <V>(run: Run<V>): boolean => readWithOthers(run.steps.graphId, run.calendar)
+
 const isSettled = <V>(run: Run<V>): boolean => run.laid === null && run.sending === null
 
 /** Saves what is to be saved now, or sets when to look again. */
@@ -109,13 +125,19 @@ function pump<V>(key: string, run: Run<V>): void {
     run.timer = setTimeout(() => pump(key, run), ms)
   }
   const now = Date.now()
+  const outdated = isOutdated(run)
+  if (outdated && !run.steps.same(run.wanted, run.saved)) {
+    run.failed = true
+    run.wanted = run.saved
+    run.steps.failed(new CalendarOutdatedError())
+  }
   if (run.steps.same(run.wanted, run.saved)) {
     run.laid?.drop()
     run.laid = null
     run.settle()
     // Kept a little for the next press; the test for a run that is over is in moveInRun too, as timers are late.
     const left = run.movedAt + RUN_GAP_MS - now
-    if (run.hurry || left <= 0) {
+    if (run.hurry || outdated || left <= 0) {
       if (runs.get(key) === (run as unknown as Run)) runs.delete(key)
     } else again(left)
     return
@@ -144,6 +166,12 @@ async function save<V>(key: string, run: Run<V>): Promise<void> {
     run.savedAny = true
     run.failed = false
     const queued = isQueued(outcome)
+    // What was done before the calendar changed cannot be undone after it (`useWorldCalendarSync`).
+    if (isOutdated(run)) {
+      run.sending = null
+      pump(key, run)
+      return
+    }
     const goesOn = run.part !== null && !queued && !run.part.queued
     const part = goesOn ? run.part! : { from, record: undefined as unknown, queued }
     part.record = steps.saved({ from: part.from, to, outcome }, part.record)
@@ -190,7 +218,7 @@ function keepUnsent(): void {
     const { sending, saved, wanted, steps } = run
     if (isSettled(run) || (sending && steps.same(sending.to, wanted) && hasGoneOut(steps.graphId, steps.entityKey))) continue
     try {
-      enqueueMutation(steps.request(saved, wanted))
+      enqueueMutation({ ...steps.request(saved, wanted), ...(run.calendar === undefined ? {} : { calendar: run.calendar }) })
     } catch {
       continue // No storage: there is nowhere to keep it.
     }

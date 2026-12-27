@@ -200,6 +200,7 @@ describe('moving a graph out and in', () => {
     expect(summary).toEqual({
       graphId,
       graphName: 'Engines',
+      calendar: null,
       scope: 'filtered',
       format: 'json',
       filters: { actors: ['Ada'] },

@@ -61,7 +61,7 @@ Three versions are in play and they mean different things:
 | `checksum` | string | Lowercase hex SHA-256 of the `data` section. See below. Import verifies it when present; a document without one is imported with a `MISSING_CHECKSUM` warning, since nothing could be verified. |
 | `filters` | object? | Present **only** when `scope=filtered`; records the filters that were applied, so a reader can tell a partial export from a full one. |
 | `adjustments` | object? | Present **only** when the graph holds records an import would refuse: what the document changes or leaves out so that it can be imported, with every original. See [What an export settles](#what-an-export-settles). |
-| `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning (the CLI, in `warnings`). |
+| `calendar` | object? | The graph's world calendars, when it has them: a calendar set, `{ version: 2, dayLength, calendars, primary }`, in the shape [docs/specs/world-calendars.md](specs/world-calendars.md) defines. An export of an older version (`version`) has the calendars that version had. They name the dates; the dates in `data` are positions on the timeline, as every graph stores them. Import restores the set on a new graph: a calendar in it that no longer checks out is left out rather than failing the import, and a file written before calendar sets (`epochYear`, `eraLabel`, `name`, `monthNames`) is read as the set it stands for. Imported into a graph that already exists, the dates keep their places but are shown in that graph's calendars; when those are not the document's, the import says so with a `CALENDAR_MISMATCH` warning, in the preview and in the result (the CLI, in `warnings`). So does a document without a `calendar` imported into a graph that has one, unless it writes every date in that graph's notation: its Gregorian dates will be shown as the world's. A document without dates gets no such warning. |
 
 ## `data`
 
@@ -101,7 +101,7 @@ starts without any.
 | `actor` | string | yes | Who acted. |
 | `target` | string | yes | Who or what was acted on. |
 | `timestamp` | string (ISO 8601) | yes | When. Comparisons are by instant. An import reads it as the API reads a date ([the spec](specs/world-calendars.md), Req 16): ISO 8601, or year-first text without a world (`"1871-03"`, `"44 BCE"`), or in a graph with world calendars the world's notation, with the target graph's calendars; a month or a year records its `datePrecision` unless `metadata` states one. |
-| `metadata` | object? | no | Free-form. `arcId` records the arc the event belongs to — that is where the association lives, not in a column of its own. `datePrecision` (`"month"` or `"year"`) says the source stated only that much of the date: "March 1871" is stored as `1871-03-01` with `datePrecision: "month"`, and the UI shows it as "Mar 1871". Absent means a full date. |
+| `metadata` | object? | no | Free-form. `arcId` records the arc the event belongs to — that is where the association lives, not in a column of its own. `datePrecision` (`"month"` or `"year"`) says the source stated only that much of the date: "March 1871" is stored as `1871-03-01` with `datePrecision: "month"`, and the UI shows it as "Mar 1871". Absent means a full date. `confidence`, a number from 0 to 1, says how sure the record is; another value is kept, with a warning. |
 | `sourceRef` | string? | no | Where the event came from, when it was ingested. |
 
 ### `data.arcs[]`
@@ -115,7 +115,7 @@ starts without any.
 | `end_time` | string (ISO 8601) | yes | Inclusive end; must be after `start_time`. |
 | `level` | number | yes | Depth in the arc hierarchy: `0` is the outermost. |
 | `parent_arc_id` | string \| null | yes | The containing arc, or `null` at the top. Must name an arc in the same document. |
-| `metadata` | object? | no | Free-form. |
+| `metadata` | object? | no | Free-form; `confidence` as an event's. |
 | `sourceRef` | string? | no | Provenance. |
 
 ### `data.causalRelationships[]`
@@ -403,7 +403,7 @@ in either mode.
 
 `format` `readable` (Markdown, `.md`) and `html` (a page that prints well)
 write the graph for people: its arcs as sections, one inside another, each
-event with its date (in the graph's own calendar, if it has one) and what
+event with its date (in the calendar the graph had at the version exported) and what
 caused it and what it led to, then its pressures and its sources. It has no
 ids, and text that Markdown or HTML would read as markup is escaped. An event
 in several arcs is told under the first, and the others name it and say where.

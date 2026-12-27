@@ -9,15 +9,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, within, waitFor } from '@testing-library/react'
+import { act, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { renderWithProviders } from '@/test/utils'
 import { IngestionWizard } from './IngestionWizard'
 import { APIError as apiErrorClass, apiClient } from '@/services/api'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
-import type { ApproveIngestionRequest, ImportResult, IngestResponse } from '@/types'
+import type { ApproveIngestionRequest, ExtractedEvent, ImportResult, IngestResponse } from '@/types'
 import { VAEL } from '@/test/fixtures/worldCalendars'
+import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar'
 
 // The active graph, which the wizard imports into when it is given no target.
 // Left undefined, as in most tests, the real hook would ask the mocked client.
@@ -38,6 +39,7 @@ vi.mock('@/services/api', () => ({
       url: vi.fn(),
       wikidata: vi.fn(),
       approve: vi.fn(),
+      preview: vi.fn(),
       deleteJob: vi.fn(),
     },
     system: { health: vi.fn(async () => ({})) },
@@ -817,6 +819,40 @@ describe('IngestionWizard', () => {
       await user.type(within(panel).getByLabelText(/Person Wikidata ID/), 'Q42')
       await user.click(screen.getByRole('button', { name: /Extract events/ }))
       await waitFor(() => expect(mockedWikidata).toHaveBeenCalledWith(expect.objectContaining({ targetGraphId: 'vael' })))
+    })
+
+    it('shows the dates of the text in a calendar the graph was given during the review, and keeps typed ones (#177, M2)', async () => {
+      const user = userEvent.setup()
+      const { setCalendar } = useWorldCalendarStore.getState()
+      setCalendar(VAEL, 'vael')
+      const dated = (set: WorldCalendarSet, first: string | null): IngestResponse => {
+        const preview = makePreview()
+        const at = (text: string) => readWorldTimestamp(set, text)!.iso
+        const [one, two] = preview.extraction.events as [ExtractedEvent, ExtractedEvent]
+        preview.extraction.events = [
+          { ...one, timestamp: first === null ? '' : at(first), selected: first !== null },
+          { ...two, timestamp: at('Gale 2, 312 AR') },
+        ]
+        preview.extraction.arcs = []
+        return preview
+      }
+      mockedText.mockResolvedValue(dated(VAEL, 'Thaw 4, 312 AR'))
+      renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} targetGraphId="vael" />)
+      await extractFromText(user)
+      expect(screen.getByLabelText(/^Date.*evt-1/i)).toHaveValue('Thaw 4, 312 AR')
+
+      const shorter = { ...VAEL, dayLength: 24 * 3600 }
+      const again = dated(shorter, 'Thaw 4, 312 AR')
+      vi.mocked(apiClient.ingest.preview).mockResolvedValue(again)
+      const second = screen.getByLabelText(/^Date.*evt-2/i)
+      await user.clear(second)
+      await user.type(second, 'Gale 9, 312 AR')
+      act(() => setCalendar(shorter, 'vael'))
+
+      expect(await screen.findByText(/The dates below are the ones the text gives, read in it/)).toBeInTheDocument()
+      expect(apiClient.ingest.preview).toHaveBeenCalledWith('job-1', 'vael')
+      await waitFor(() => expect(screen.getByLabelText(/^Date.*evt-1/i)).toHaveValue('Thaw 4, 312 AR'))
+      expect(screen.getByLabelText(/^Date.*evt-2/i)).toHaveValue('Gale 9, 312 AR')
     })
 
     it('falls back to the active graph when it is given no target', async () => {

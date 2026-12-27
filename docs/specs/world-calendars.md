@@ -142,7 +142,10 @@ each precision, a time, years before and in each era) is written and read
 back, and a set whose text reads as another date, or that another of its
 calendars' notations also matches (the same shape, whichever date it would
 name there), is refused with the text that collides. Text that names a
-day, month or year that does not exist is refused, with the reason.
+day, month or year that does not exist is refused, with the reason; so is an
+hour past the day's, and a time that follows its date without a comma, with
+the text to write. Other text is refused with an example of a date and of a
+date with its time.
 Structured input (`{ calendar, era, year, month, day, hour, minute, second }`)
 is accepted by the API's event, arc and batch routes, under the same rules as
 text (a year past the next era's start is that era's, and is refused); the
@@ -186,7 +189,11 @@ calendar's round units: years in steps of 1, 2 or 5 × 10ⁿ, months, days,
 hours, minutes and seconds, and below a second milliseconds counted from the
 second's start, so a domain however narrow has a tick. The ticks lie inside
 the domain, in order, and are labelled in the calendar's notation, with every
-label distinct; a tick in seconds writes its seconds even where the notation's
+label distinct. Hours, minutes and seconds step by a number that divides the
+calendar's own where it has such (20 hours by 5 or 10, not 12), so the ticks are even across
+midnight. A day's first moment is labelled by its date and the ticks after it
+by their time alone, which may repeat on another day: a time belongs to the
+dated tick before it. A tick in seconds writes its seconds even where the notation's
 time leaves them out ("14h30:05"), and one in milliseconds adds those into
 the second: as a decimal of it where a second is 1,000 ms ("14:30:05.250"),
 and otherwise said as milliseconds, since ".250" of a 1,250 ms second would
@@ -201,4 +208,48 @@ named under the axis in the calendar's notation.
 
 **Req 18. Everywhere.** Every surface that shows or accepts a date in a world
 graph uses the graph's calendar set: the app, the API, the CLI and MCP tools,
-exports and imports, and what a language model is told.
+exports and imports, and what a language model is told. A refusal about a
+date or an order (a cause after its effect, an arc outside its parent) names
+the events by what happened and the dates in the calendar's notation, without
+the instant beside them; the last moment of a day is written as that day. An
+import whose dates would read as another world's, or a document without
+calendars whose dates would go into a world, is allowed with a warning
+(`CALENDAR_MISMATCH`), in the preview and in the result.
+
+**Req 19. Another calendar.** Changing, giving or removing the calendars of a
+graph that has dates never re-dates it silently. The server counts the stored
+dates that would read differently and says so, with examples of each before
+and after; without the author's word it changes nothing. The author chooses
+what stays: the moments, whose dates then read differently, or the dates as
+written, whose moments then move. A written date is kept as the same year of
+the same era, the month of the same name, the day and the time; a month or a
+year stays one, of the calendar it was given in where the new set still has
+it; the last moment of a day stays its last. That is refused, with the
+reasons, when the new calendars have no such date, or when a cause would come
+after its effect, an arc would end before it starts, or an event or an arc
+would leave the arc it is in. Order within one calendar is kept by
+construction. Dates of a graph without a world are Gregorian, and are never
+kept as a world's, nor a world's as Gregorian. The change is one version, which
+records the calendars before and after it: restoring a version brings back the
+calendars it had, and a version looked at, compared or exported has its dates
+in them. Where the app itself put dates into words, in the sentence of a kept
+pressure, it writes them again in the new calendar; a person's words stay.
+
+Nor does a date read with the old calendars land on another date afterwards.
+The change holds the graph until it is done; an edit sent meanwhile waits, and
+one whose date was read before the change is refused rather than guessed at.
+In the app the edits made before the change can no longer be undone one by one
+(the version before it can be restored), in every tab, and it says so. Edits
+with dates that were waiting for a connection are held until the person chooses
+again: the dates as written, the place on the timeline, or neither. A generated
+branch or expansion whose dates were read before the change is refused. A form left
+open keeps the text typed into it, which is read in the new calendar.
+
+Where the dates were kept as written, the moments of a version from before the
+change, or of a branch that did not make it, are other dates now. So an event
+whose deletion is undone comes back at the date it had, not the moment, and is
+refused where the calendar no longer has that date; a review extracted before
+the change is dated in the new calendar in the same way; and two graphs of which
+one has moved its dates since they were the same are not merged until both have
+the same calendar. A change of names or of the notation alone moves nothing and
+stops nothing.

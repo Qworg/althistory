@@ -154,6 +154,50 @@ export class GraphBeingCopiedError extends AppError {
   }
 }
 
+/**
+ * A change of a graph's calendar that needs the caller to choose (#177):
+ * `CALENDAR_CHANGES_DATES`, dates would read differently and that was not
+ * confirmed; or `CALENDAR_DATES_NOT_KEPT`, the dates were to be kept as
+ * written and the new calendar cannot. Nothing was changed. `report` is what
+ * a dry run answers (`CalendarChangeReport`).
+ */
+export class CalendarChangeError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+
+  constructor(
+    public readonly code: 'CALENDAR_CHANGES_DATES' | 'CALENDAR_DATES_NOT_KEPT',
+    message: string,
+    public readonly report: object
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * A merge of two graphs of which one has moved its dates with its calendar
+ * since they were the same: a moment of one is another date in the other. The
+ * details name the graph to give the other's calendar to first.
+ */
+export class MergeCalendarError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+  readonly code = 'MERGE_CALENDARS_DIFFER';
+
+  constructor(
+    message: string,
+    public readonly report: {
+      moved: Array<'target' | 'source'>;
+      calendarFrom: string;
+      giveCalendarTo: string;
+      /** What that change is to keep. */
+      keepDates: 'written' | 'moments';
+    }
+  ) {
+    super(message);
+  }
+}
+
 /** An `Idempotency-Key` that was sent before, with another request or for a branch that has been deleted since. */
 export class IdempotencyKeyReusedError extends AppError {
   readonly statusCode = 409;
@@ -275,6 +319,31 @@ export class GraphBusyError extends AppError {
     public readonly retryAfterSeconds: number
   ) {
     super('The graph is busy with another change. Nothing was saved. Try again in a few seconds.');
+  }
+}
+
+/**
+ * A write gives a date as an instant (ISO 8601) that was read with calendars
+ * the graph no longer has (#177): in the calendars it has now, the instant may
+ * be another date than the person meant. Nothing was saved.
+ */
+export class CalendarChangedError extends AppError {
+  readonly statusCode = 409;
+  readonly isOperational = true;
+  readonly code = 'CALENDAR_CHANGED';
+  readonly passThrough = true;
+
+  constructor(
+    public readonly graphId: string,
+    message?: string,
+    /** The dates that cannot be read in the graph's calendars, when it is known which. */
+    public readonly dates?: readonly object[]
+  ) {
+    super(
+      message ??
+        "The graph's calendar has changed since this date was read, so it could now name another day. " +
+          'Nothing was saved. Check the date and try again.'
+    );
   }
 }
 
@@ -503,6 +572,23 @@ export class DataCorruptionError extends AppError {
   }
 }
 
+/** A file that is there and could not be read: the file system's code, and the file inside the data directory. */
+export interface FailedRead {
+  code: string;
+  file: string;
+}
+
+/**
+ * What to do about damaged records of a graph as it is now, which are in the
+ * way of something else.
+ */
+export function wayPastDamage(records: ReadonlyArray<{ type: string }>): string {
+  const link = records.some(({ type }) => type === 'relationship')
+    ? ' A link that the graph no longer shows is deleted by its id.'
+    : '';
+  return `Edit or delete ${records.length === 1 ? 'that record' : 'each of them'} on its own first: either writes past the damage.${link}`;
+}
+
 /** How many records an `UnreadableRecordsError` names. */
 const NAMED_RECORDS = 20;
 
@@ -521,11 +607,14 @@ export class UnreadableRecordsError extends DataCorruptionError {
     {
       wayOut,
       passing = false,
+      failure,
     }: {
       /** What gets the graph out of it, as a sentence. */
       wayOut?: string;
-      /** Reading failed for a reason that may pass (too many open files): nothing says that a file is damaged. */
+      /** Reading failed, for a reason that may pass (too many open files) or `failure`: nothing says that a file is damaged. */
       passing?: boolean;
+      /** What failed, when it will not pass by itself (permissions, the disk). */
+      failure?: FailedRead;
     } = {}
   ) {
     const [first] = records;
@@ -533,9 +622,13 @@ export class UnreadableRecordsError extends DataCorruptionError {
     const which = one
       ? `A record of the graph cannot be read: ${first.type} ${first.id}.`
       : `${records.length} records of the graph cannot be read (the first is ${first.type} ${first.id}).`;
-    const why = passing
-      ? `${one ? 'Its file' : 'A file of theirs'} could not be read just now: try again.`
-      : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
+    const file = one ? 'Its file' : 'A file of theirs';
+    const why = failure
+      ? `${file} could not be read (${failure.code}: ${failure.file}), though it may be whole: ` +
+        `see to its permissions or the disk and try again. Deleting ${one ? 'the record' : 'each record'} on its own works without it.`
+      : passing
+        ? `${file} could not be read just now: try again.`
+        : `${one ? 'Its file is' : 'Their files are'} missing or damaged.`;
     super([which, why, ...(wayOut ? [wayOut] : [])].join(' '));
     this.passing = passing;
   }
@@ -701,6 +794,8 @@ export class ErrorHandler {
       details.graphId = error.graphId;
       details.records = error.records.slice(0, NAMED_RECORDS);
       details.count = error.records.length;
+    } else if (error instanceof CalendarChangeError || error instanceof MergeCalendarError) {
+      Object.assign(details, error.report);
     } else if (error instanceof NotImplementedError) {
       details.feature = error.feature;
     } else if (error instanceof SimulationRecordError) {
@@ -715,6 +810,9 @@ export class ErrorHandler {
     } else if (error instanceof GraphRepairFailedError) {
       details.code = error.code;
       details.graphId = error.graphId;
+    } else if (error instanceof CalendarChangedError) {
+      details.graphId = error.graphId;
+      if (error.dates) details.dates = error.dates;
     } else if (error instanceof GraphBusyError) {
       details.graphId = error.graphId;
       details.retryAfterSeconds = error.retryAfterSeconds;

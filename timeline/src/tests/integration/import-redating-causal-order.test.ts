@@ -165,7 +165,9 @@ describe('an overwriting import keeps the graph’s causal links in order (#59)'
           strategy: 'overwrite',
           graphId,
         })
-      ).rejects.toThrow(/Causal paradox: cause event \(P1\) occurs after effect event \(P2\)/);
+      ).rejects.toThrow(
+        /Causal paradox: cause event "P1 moved" \(1700-01-01\) occurs after effect event "P2 moved" \(1601-01-01\)/
+      );
 
       expect(await timesIn(graphId)).toEqual({ P1: P1_AT, P2: P2_AT });
       expect(await exportErrors(graphId)).toEqual([]);

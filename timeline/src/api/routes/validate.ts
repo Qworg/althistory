@@ -35,6 +35,7 @@ import {
   type ArcSpan,
   arcSpan,
   distanceOutside,
+  confidenceProblem,
   isScore,
   metadataProblem,
   placedEvent,
@@ -136,7 +137,7 @@ function fieldProblems(
     ],
     writeOnly: [
       ...overTextLimits(fields, limited),
-      ...texts(isObject ? metadata : undefined, idIsText ? idProblem : undefined),
+      ...texts(isObject ? metadata : undefined, confidenceProblem(entity), idIsText ? idProblem : undefined),
     ],
   };
 }

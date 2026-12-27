@@ -6,6 +6,7 @@
  */
 
 import { storedCalendarSet } from '@althistory/calendar';
+import { stampDatedRead } from '../datedReads';
 import { bodyInstant } from '../worldDates';
 import { Router, Request, Response, NextFunction, RequestHandler } from 'express';
 import {
@@ -32,6 +33,9 @@ import { NotFoundError, ValidationError } from '../../utils/errors';
 import type { RequestContainer } from '../../container';
 import type { GraphStatus, IGraph } from '../../models/Graph';
 import { sendError } from '../errorResponse';
+import { loadConfig } from '../../utils/config';
+import { calendarChangesBegun, calendarMark, calendarsSettled } from '../../utils/graphWriteLock';
+import { currentBudget } from '../../utils/requestBudget';
 
 export const graphRoutes = Router();
 
@@ -418,6 +422,8 @@ graphRoutes.post(
       }
 
       // A copy is the same world, so it keeps the source's calendar.
+      await calendarsSettled(sourceGraphId);
+      const datesReadAt = calendarMark(sourceGraphId);
       const sourceGraph = await graphService.getGraph(sourceGraphId);
 
       // A time range is read before anything is made (a refused one leaves no
@@ -455,6 +461,7 @@ graphRoutes.post(
         sourceGraphId,
         sourceName: sourceGraph.name,
         target: targetGraph,
+        datesReadAt,
         copyType,
         range,
         filter,
@@ -680,7 +687,26 @@ graphRoutes.put('/:id', ...writeGraphAuth, async (req: RequestWithContainer, res
   try {
     const service = req.container.graphService;
 
-    const request: UpdateGraphRequest = req.body;
+    const { dryRun, ...request }: UpdateGraphRequest & { dryRun?: unknown } = req.body;
+    if (dryRun !== undefined && typeof dryRun !== 'boolean') {
+      throw new ValidationError('dryRun must be true or false', 'dryRun', dryRun);
+    }
+    if (request.calendar !== undefined) {
+      // Every date of the graph is read, and perhaps moved: more than a change of a name is given.
+      currentBudget()?.extendTo(loadConfig().performance.calendarTimeoutMs ?? 60000);
+    }
+    if (dryRun) {
+      const calendarChange = await service.previewCalendarChange(req.params.id, request);
+      res.json({
+        success: true,
+        data: await withHeadVersion(req.container, await service.getGraph(req.params.id)),
+        dryRun: true,
+        calendarChange,
+        message: 'Nothing was changed: this is what the new calendar would do',
+        requestId: req.requestId,
+      });
+      return;
+    }
     const graph = await service.updateGraph(req.params.id, request);
 
     res.json({
@@ -896,6 +922,9 @@ graphRoutes.post(
       const service = req.container.graphService;
 
       const version = parseVersion(req.params.version);
+
+      // It may move every date of the graph back, as a change of calendar moves them.
+      currentBudget()?.extendTo(loadConfig().performance.calendarTimeoutMs ?? 60000);
 
       // A report a rebuild left that nobody collected is not this rollback's.
       req.container.liveStoreSyncService?.takeReport?.(req.params.id);
@@ -1138,7 +1167,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
     const { version } = req.query;
     const parsedVersion = version === undefined ? undefined : parseVersion(version);
 
-    const data = await service.getGraphData(req.params.id, parsedVersion);
+    const { data, calendar } = await service.getDatedGraphData(req.params.id, parsedVersion);
 
     res.json({
       success: true,
@@ -1147,6 +1176,7 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
         arcs: Object.values(data.arcs),
         relationships: Object.values(data.relationships),
         pressures: Object.values(data.pressures),
+        calendar,
       },
       counts: {
         events: Object.keys(data.events).length,
@@ -1166,7 +1196,8 @@ graphRoutes.get('/:id/data', ...readGraphAuth, async (req: RequestWithContainer,
 /**
  * GET /graphs/:id/divergence - Where a branch departs from the graph it was made from.
  *
- * It tells of the parent as well, so the key must be allowed both.
+ * It tells of the parent as well, so the key must be allowed both. Its dates
+ * are in the calendars of one of them, as `X-Graph-Calendar` says.
  */
 graphRoutes.get(
   '/:id/divergence',
@@ -1182,7 +1213,17 @@ graphRoutes.get(
   authorizeGraphAccess((req) => req.res?.locals.parentGraphId as string | undefined) as RequestHandler,
   async (req: RequestWithContainer, res: Response, next: NextFunction) => {
     try {
-      const data = await req.container.graphService.getBranchDivergence(req.params.id);
+      const { dates = 'branch' } = req.query;
+      if (dates !== 'branch' && dates !== 'parent') {
+        throw new ValidationError("dates must be 'branch' or 'parent'", 'dates', dates);
+      }
+      const { graphService } = req.container;
+      const dated = dates === 'parent' ? (res.locals.parentGraphId as string | undefined) : req.params.id;
+      if (dated) {
+        const begun = calendarChangesBegun();
+        await stampDatedRead(req, res, await graphService.getGraph(dated), begun, () => graphService.getGraph(dated));
+      }
+      const data = await graphService.getBranchDivergence(req.params.id, dates);
       res.json({ success: true, data, requestId: req.requestId });
     } catch (error) {
       next(error);

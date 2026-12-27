@@ -584,6 +584,19 @@ describe('Graph routes (request-level)', () => {
           endTime: '1150-01-01T00:00:00Z',
           parentArcId: age.id,
         });
+
+        // The same choices over HTTP as in process (#177).
+        await expect(engine.setGraphCalendar(made.id, calendar)).rejects.toMatchObject({
+          code: 'CALENDAR_CHANGES_DATES',
+          details: { dates: 4, changed: 4 },
+        });
+        const dry = await engine.setGraphCalendar(made.id, calendar, { dryRun: true });
+        expect(dry).toMatchObject({ dryRun: true, calendarChange: { changed: 4, arcs: 2 } });
+        expect(dry.calendar).toBeUndefined();
+        expect((await engine.setGraphCalendar(made.id, calendar, { confirmDateChanges: true })).calendar).toEqual(
+          legacyCalendarSet(calendar)
+        );
+        await engine.setGraphCalendar(made.id, null, { confirmDateChanges: true });
         const decade = await engine.createArc(made.id, {
           name: 'Decade',
           startTime: '1100-01-01T00:00:00Z',
@@ -698,7 +711,8 @@ describe('Graph routes (request-level)', () => {
     const settled = async (copyId: string) => {
       for (let i = 0; i < 200; i++) {
         const res = await request(app).get(`/api/graphs/copy/${copyId}`).set('X-API-Key', statusKey);
-        if (res.body.data?.status !== 'in_progress') return res;
+        // On a busy machine a poll can run out of its time (408): ask again.
+        if (res.status !== 408 && res.body.data?.status !== 'in_progress') return res;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       throw new Error(`copy ${copyId} did not finish`);

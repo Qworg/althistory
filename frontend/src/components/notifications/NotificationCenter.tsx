@@ -1,6 +1,7 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { useEffect, useRef, useState } from 'react'
 import { ErrorState } from '@/types'
+import { CalendarHeldPrompt } from '@/offline/CalendarHeldPrompt'
 import { NOT_IN_DEMO_TITLE } from '@/demo/flag'
 import { DeletedGraphPrompt } from '@/offline/DeletedGraphPrompt'
 import { HeldPrompt } from '@/offline/HeldPrompt'
@@ -124,6 +125,7 @@ export function NotificationCenter() {
       <UnscopedPrompt />
       <DeletedGraphPrompt />
       <HeldPrompt />
+      <CalendarHeldPrompt />
       <OfflineIndicator />
 
       {loadingOperations.size > 0 && (

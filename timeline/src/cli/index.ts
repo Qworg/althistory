@@ -34,8 +34,29 @@ function withCalendarFile<T extends { calendarFile?: unknown }>(cmdOpts: T): T &
   if (typeof cmdOpts.calendarFile !== 'string') return cmdOpts;
   return { ...cmdOpts, calendar: readUserFileSync(cmdOpts.calendarFile) };
 }
+
+/** The refusal of a calendar that changes dates, with the flags that answer it in place of the API's fields. */
+function withCalendarFlags(error: unknown): unknown {
+  const refused = asCLIError(error);
+  if (refused.code !== 'CALENDAR_CHANGES_DATES') return error;
+  const report = refused.details as CalendarChangeReport | undefined;
+  if (!report?.writtenDates) return error;
+  return new CLIError(
+    refused.message.replace(/(?<=Nothing was changed\.).*$/s, '') +
+      ` ${howToAnswer(report, 'Give --confirm-date-changes', '--keep-written-dates')} --dry-run shows what would change.`,
+    refused.exitCode,
+    refused.code,
+    refused.details
+  );
+}
+import { type CalendarChangeReport, howToAnswer } from '../services/calendarChange';
 import { formatSuccessJson } from './formatters/jsonFormatter';
 import { type WorldCalendarSet, storedCalendarSet } from '@althistory/calendar';
+
+/** What an edit has to say, on stderr too: the answer on stdout has it in its `warnings`. */
+function noticeEditWarnings({ warnings }: { warnings?: string[] }): void {
+  for (const warning of warnings ?? []) process.stderr.write(`Warning: ${warning}\n`);
+}
 
 /** The world calendars a result carries itself (a generated world's), if any. */
 function worldOf(result: unknown): WorldCalendarSet | undefined {
@@ -381,7 +402,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
   graphCmd
     .command('calendar <id>')
     .description(
-      "Give a graph an invented world's calendar, which relabels its years (and, with --month-names, its months) when they are shown (the stored dates do not change), or remove it. It replaces the whole calendar, so give every flag to keep"
+      "Give a graph an invented world's calendar, or remove it. It replaces the whole calendar, so give every flag to keep. Where the graph's dates would read differently it asks for --confirm-date-changes or --keep-written-dates; --dry-run shows them"
     )
     .option('--epoch-year <year>', "The stored year that is the world's year 1 (e.g. 1000)")
     .option('--era-label <label>', 'Written after a world year, as in "312 AR"; without one a year reads "Year 312"')
@@ -394,7 +415,17 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       '--calendar-file <path>',
       "An invented world's calendars of any shape, as a JSON file ({ version: 2, dayLength, calendars, primary }; see docs/specs/world-calendars.md), instead of the simple flags"
     )
+    .option('--from-graph <id>', 'Give it the calendar another graph has, instead of the flags above')
     .option('--clear', 'Remove the calendar, so years show as stored')
+    .option('--dry-run', 'Show how many dates would read differently, with examples, and change nothing')
+    .option(
+      '--confirm-date-changes',
+      'Keep every event where it is on the timeline, though its date reads differently in the new calendar'
+    )
+    .option(
+      '--keep-written-dates',
+      'Keep the dates as they are written, moving the events to where the new calendar puts them'
+    )
     .action(
       async (
         id: string,
@@ -404,7 +435,11 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           calendarName?: string;
           monthNames?: string;
           calendarFile?: string;
+          fromGraph?: string;
           clear?: boolean;
+          dryRun?: boolean;
+          confirmDateChanges?: boolean;
+          keepWrittenDates?: boolean;
         }
       ) => {
         const opts = program.opts<GlobalCLIOptions>();
@@ -412,16 +447,29 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         const start = Date.now();
         try {
           const calendar = calendarFrom(withCalendarFile(cmdOpts));
-          if (cmdOpts.clear && calendar) {
-            throw new ValidationErrorCLI('Give either --clear or a calendar, not both');
+          if ([cmdOpts.clear, calendar, cmdOpts.fromGraph !== undefined].filter(Boolean).length > 1) {
+            throw new ValidationErrorCLI('Give either --clear, --from-graph or a calendar, not both');
           }
-          if (!cmdOpts.clear && !calendar) {
+          if (!cmdOpts.clear && !calendar && cmdOpts.fromGraph === undefined) {
             throw new ValidationErrorCLI(
-              'Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, or --clear'
+              'Give --epoch-year (with --era-label, --calendar-name and --month-names if wanted), --calendar-file, --from-graph, or --clear'
             );
           }
+          if (cmdOpts.confirmDateChanges && cmdOpts.keepWrittenDates) {
+            throw new ValidationErrorCLI('Give either --confirm-date-changes or --keep-written-dates, not both');
+          }
           const engine = await ctx.getEngine();
-          const graph = await engine.setGraphCalendar(id, cmdOpts.clear ? null : (calendar ?? null));
+          const given =
+            cmdOpts.fromGraph === undefined ? calendar : (await engine.getGraph(cmdOpts.fromGraph)).calendar;
+          const graph = await engine
+            .setGraphCalendar(id, given ?? null, {
+              ...(cmdOpts.dryRun ? { dryRun: true } : {}),
+              ...(cmdOpts.keepWrittenDates ? { keepDates: 'written' as const } : {}),
+              ...(cmdOpts.confirmDateChanges ? { confirmDateChanges: true } : {}),
+            })
+            .catch((error) => {
+              throw withCalendarFlags(error);
+            });
           const output = formatOutput(graph, getFormat(opts), engine.mode, {
             durationMs: Date.now() - start,
             graphId: graph.id,
@@ -629,6 +677,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
           actor: cmdOpts?.actor as string | undefined,
           target: cmdOpts?.target as string | undefined,
         });
+        noticeEditWarnings(updated);
         const output = formatOutput(updated, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: String(cmdOpts?.graphId),
@@ -779,6 +828,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
         }
         const engine = await ctx.getEngine();
         const arc = await engine.updateArc(String(cmdOpts.graphId), id, data);
+        noticeEditWarnings(arc);
         const output = formatOutput(arc, getFormat(opts), engine.mode, {
           durationMs: Date.now() - start,
           graphId: String(cmdOpts.graphId),
@@ -823,6 +873,7 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
       try {
         const engine = await ctx.getEngine();
         const event = await engine.assignEventToArc(String(cmdOpts?.graphId), eventId, String(cmdOpts?.arc));
+        noticeEditWarnings(event);
         const output = formatOutput(
           { success: true, event, arcId: String(cmdOpts?.arc) },
           getFormat(opts),
@@ -885,26 +936,26 @@ export function createProgram(cliOptions: CLIOptions = {}): Command {
 
   causalCmd
     .command('unlink')
-    .description('Remove a causal link between two events')
+    .description('Remove a causal link, named by its two events, by its id, or by both')
     .requiredOption('-g, --graph-id <id>', 'Target graph ID')
-    .requiredOption('-c, --cause <eventId>', 'Cause event ID')
-    .requiredOption('-e, --effect <eventId>', 'Effect event ID')
+    .option('-c, --cause <eventId>', 'Cause event ID')
+    .option('-e, --effect <eventId>', 'Effect event ID')
+    .option('--id <linkId>', 'The id of the link; without it, the oldest link between the two events is removed')
     .action(async (cmdOpts?: Record<string, unknown>) => {
       const opts = program.opts<GlobalCLIOptions>();
       const ctx = context(opts);
       const start = Date.now();
       try {
+        const { cause, effect, id } = (cmdOpts ?? {}) as Record<'cause' | 'effect' | 'id', string | undefined>;
+        if (!(cause && effect) && !(id && !cause && !effect)) {
+          throw new ValidationErrorCLI('Name the link by --cause and --effect, by --id, or by all three');
+        }
         const engine = await ctx.getEngine();
-        await engine.deleteCausalLink(String(cmdOpts?.graphId), String(cmdOpts?.cause), String(cmdOpts?.effect));
-        const output = formatOutput(
-          { success: true, unlinked: { cause: cmdOpts?.cause, effect: cmdOpts?.effect } },
-          getFormat(opts),
-          engine.mode,
-          {
-            durationMs: Date.now() - start,
-            graphId: String(cmdOpts?.graphId),
-          }
-        );
+        await engine.deleteCausalLink(String(cmdOpts?.graphId), cause, effect, id);
+        const output = formatOutput({ success: true, unlinked: { cause, effect, id } }, getFormat(opts), engine.mode, {
+          durationMs: Date.now() - start,
+          graphId: String(cmdOpts?.graphId),
+        });
         process.stdout.write(output + '\n');
       } finally {
         await ctx.shutdown();

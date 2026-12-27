@@ -5,6 +5,7 @@ import type { UnreadText } from '@/services/ingestion/unread';
 
 import type { SimulationDomain } from '@/services/SimulationService';
 import type { WorldCalendarSet } from '@althistory/calendar';
+import type { CalendarChangeReport } from '@/services/calendarChange';
 import type { DroppedRows } from '@/services/ingestion/types';
 import type { ExportAdjustments } from '@/services/exportable';
 
@@ -69,6 +70,19 @@ export interface GraphSummaryDto {
   calendar?: WorldCalendarSet;
 }
 
+/** What to do with the dates of a graph given another calendar (docs/specs/world-calendars.md, Req 19). */
+export interface CalendarChangeOptions {
+  /** Say which dates would read differently, and change nothing. */
+  dryRun?: boolean;
+  /** Keep the dates as written, moving the events, rather than the moments. */
+  keepDates?: 'moments' | 'written';
+  /** That dates may read differently; without it such a change is refused. */
+  confirmDateChanges?: boolean;
+}
+
+/** A graph given a calendar; or, of a dry run, the graph as it is and what the calendar would do. */
+export type CalendarChangeDto = GraphSummaryDto & { dryRun?: true; calendarChange?: CalendarChangeReport };
+
 export interface VersionDto {
   /** As `graph rollback` takes it: "v3". */
   version: string;
@@ -122,6 +136,8 @@ export interface EventDto {
   metadata?: Record<string, unknown>;
   createdAt?: string;
   updatedAt?: string;
+  /** What an edit has to say: its stored record was damaged, and what may be lost with it. */
+  warnings?: string[];
 }
 
 export interface ArcDto {
@@ -134,6 +150,8 @@ export interface ArcDto {
   parentArcId?: string;
   level?: number;
   eventIds?: string[];
+  /** As an event's. */
+  warnings?: string[];
 }
 
 export interface CausalRelationshipDto {

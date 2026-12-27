@@ -812,10 +812,16 @@ describe('axisTicks near a Date\'s lower bound', () => {
       }
     })
 
-    it('leaves a world calendar\'s ticks alone, whatever Gregorian year they fall in', () => {
-      const ticks = [0, 50, 100].map((x, i) => ({ date: new Date(`-000043-03-0${i + 1}T00:00:00Z`), x, label: 'Greywater 4, 312 AR' }))
-      expect(fitAxis(ticks, VAEL, room(100), [ticks[0]!.date, ticks[2]!.date], CHAR_PX)).toMatchObject({ ticks: ticks.map((tick) => ({ ...tick, anchor: 'middle' })), fitted: false })
-    })
+    it('fits a world calendar\'s ticks the same way, whatever Gregorian year they fall in (#177)', () => {
+      const [from, to] = [new Date('-000043-03-01T00:00:00Z'), new Date('-000042-06-01T00:00:00Z')]
+      const at = (width: number) => axisTicks([from, to], 8, VAEL).map((tick) => ({ ...tick, x: ((+tick.date - +from) / (+to - +from)) * width }))
+      expect(overlaps(at(500).map((tick) => ({ ...tick, anchor: 'middle' as const })))).toBe(true)
+      const { ticks: kept, fitted } = fitAxis(at(500), VAEL, room(500), [from, to], CHAR_PX)
+      expect(fitted).toBe(true)
+      expect(kept.length).toBeGreaterThan(1)
+      expect(overlaps(kept)).toBe(false)
+      // Where they all fit, all are kept.
+      expect(fitAxis(at(3000), VAEL, room(3000), [from, to], CHAR_PX).ticks).toHaveLength(at(3000).length)    })
 
     // The last label ran off the SVG's right edge ("2000" read "200").
     it('draws an end label of an axis after 1 CE whole, and never over the one beside it', () => {

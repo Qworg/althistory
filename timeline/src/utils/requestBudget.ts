@@ -65,7 +65,7 @@ export class RequestBudget {
    * @param onOverrun called when a committed request has run past several budgets
    */
   constructor(
-    private readonly ms: number,
+    private ms: number,
     private readonly onExpire: () => void,
     private readonly answered: () => boolean = () => false,
     private readonly onOverrun: (budgets: number) => void = () => undefined
@@ -82,6 +82,25 @@ export class RequestBudget {
 
   start(): void {
     this.arm();
+  }
+
+  /** The budget, in milliseconds. */
+  get limitMs(): number {
+    return this.ms;
+  }
+
+  /**
+   * Give the request a longer budget, counted from its start, once its body
+   * says that it is more work than most of its route (a graph's calendar
+   * changed, where the rest of a `PUT /graphs/:id` is one small file). Never a
+   * shorter one, and never one for a request already out of time.
+   */
+  extendTo(ms: number): void {
+    const more = ms - this.ms;
+    if (this.done || this.controller.signal.aborted || !(more > 0)) return;
+    this.ms = ms;
+    if (this.left !== undefined) this.left += more;
+    else if (this.timer) this.arm(Math.max(1, this.armedFor - (Date.now() - this.armedAt)) + more);
   }
 
   /** The request has been answered; nothing more to cancel. */

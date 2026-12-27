@@ -474,6 +474,8 @@ export interface Graph {
 
 /** A graph's events, arcs and causal links, all of them. */
 export interface GraphContents {
+  /** The calendars its dates are in: the graph's at that version, which it may have changed since. Undefined from an older server. */
+  calendar?: WorldCalendarSet | null
   events: Event[]
   arcs: Arc[]
   relationships: CausalRelationship[]
@@ -532,6 +534,32 @@ export interface UpdateGraphRequest {
   status?: GraphStatus
   /** An object sets the calendar, `null` removes it, omitted keeps it. */
   calendar?: GraphCalendar | null
+  /** With `calendar`: keep the moments (the default), or the dates as they are written. */
+  keepDates?: 'moments' | 'written'
+  /** With `calendar`: that dates may read differently; without it the server refuses. */
+  confirmDateChanges?: boolean
+}
+
+/** What a new calendar would do to a graph's dates (`CalendarChange` in the API's schema). */
+export interface CalendarChangeReport {
+  dates: number
+  changed: number
+  events: number
+  arcs: number
+  examples: {
+    type: 'event' | 'arc'
+    id: string
+    name: string
+    field: 'timestamp' | 'start_time' | 'end_time'
+    before: string
+    after: string
+  }[]
+  writtenDates: {
+    possible: boolean
+    moved: number
+    problemCount: number
+    problems: { type: 'event' | 'arc' | 'link'; id: string; message: string }[]
+  }
 }
 
 export interface BranchGraphRequest {
@@ -723,6 +751,8 @@ export interface ExportJob {
       scope?: 'full' | 'filtered'
       format?: ExportFormat
       filters?: ExportFilters
+      /** The calendars of the file's dates, with `filters`; null for none. */
+      calendar?: GraphCalendar | null
       counts?: ExportCounts
       /** In bytes. */
       size?: number

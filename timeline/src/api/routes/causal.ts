@@ -5,7 +5,7 @@ import { requireGraphId, resolveGraphContext } from '@/api/middleware';
 import { entityPermission, mountEntityAccessGuard, mountEntityGraphAccess } from '@/api/entityAuth';
 import { EventRepository } from '@/repositories/EventRepository';
 import { CausalService, type StoredCausalRelationship } from '@/services/CausalService';
-import { linkOnlyInHead } from '@/services/GraphWriteVersioningService';
+import { linkToDelete, readLinkName } from '@/services/GraphWriteVersioningService';
 import { restoreDeletedLink } from '@/services/restoreDeletedLink';
 import { createLogger } from '@/utils/logger';
 import { graphWrite } from '@/api/entityWrites';
@@ -70,7 +70,11 @@ async function graphScopedEventRepository(req: Request): Promise<EventRepository
  */
 async function graphScopedCausalService(req: Request): Promise<CausalService> {
   const store = await req.container.graphContextStore.getStore(requireGraphId(req));
-  return new CausalService({ graphStore: store, graphId: requireGraphId(req) });
+  return new CausalService({
+    graphStore: store,
+    graphId: requireGraphId(req),
+    calendarOf: () => requestCalendar(req),
+  });
 }
 
 /**
@@ -1018,11 +1022,11 @@ causalRoutes.delete(
   ...entityPermission('write:relationships'),
   graphWrite(async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { causeEventId, effectEventId } = req.body;
-      const linkId = readLinkId(req.body.id);
+      const { causeEventId: cause, effectEventId: effect } = req.body;
+      const byId = !cause && !effect && (req.body.id ?? undefined) !== undefined;
 
-      // Validate required fields
-      if (!causeEventId || !effectEventId) {
+      // Validate required fields: the two events, unless the link's id is given alone.
+      if (!byId && (!cause || !effect)) {
         throw new ValidationError(
           'Missing required fields: causeEventId and effectEventId are required',
           undefined,
@@ -1030,29 +1034,31 @@ causalRoutes.delete(
           ['causeEventId', 'effectEventId'].filter((field) => !req.body[field])
         );
       }
-
-      // Get events from the request's graph to verify they exist.
-      const eventRepository = await graphScopedEventRepository(req);
-      const causeEvent = await eventRepository.findById(causeEventId);
-      const effectEvent = await eventRepository.findById(effectEventId);
+      const named = readLinkName(cause, effect, req.body.id);
 
       // A link one of whose events is gone, or whose record was damaged when
       // the live store was last rebuilt, is in the version head alone (and the
       // first in an export): it is removed from there, rather than not at all.
       const causalService = await graphScopedCausalService(req);
       const versioning = req.container.graphWriteVersioningService;
-      const pair = { cause_event_id: causeEventId, effect_event_id: effectEventId };
-      const headOnly = await linkOnlyInHead(versioning, causalService, requireGraphId(req), pair, linkId);
-      if (headOnly !== undefined) {
-        await versioning.recordDeletion(requireGraphId(req), 'relationship', headOnly);
+      const link = await linkToDelete(versioning, causalService, requireGraphId(req), named);
+      const pair = named.pair ?? link.pair;
+
+      // Get events from the request's graph to verify they exist.
+      const eventRepository = await graphScopedEventRepository(req);
+      const causeEvent = pair ? await eventRepository.findById(pair.cause_event_id) : null;
+      const effectEvent = pair ? await eventRepository.findById(pair.effect_event_id) : null;
+      if (link.headOnly !== undefined) {
+        await versioning.recordDeletion(requireGraphId(req), 'relationship', link.headOnly);
         res.json({
           success: true,
           message: 'Causal link removed successfully',
-          data: { id: headOnly, cause: causeEvent?.toJSON() ?? null, effect: effectEvent?.toJSON() ?? null },
+          data: { id: link.headOnly, cause: causeEvent?.toJSON() ?? null, effect: effectEvent?.toJSON() ?? null },
           requestId: req.requestId,
         });
         return;
       }
+      const { cause_event_id: causeEventId, effect_event_id: effectEventId } = link.pair;
       if (!causeEvent) {
         throw new NotFoundError(`Cause event with ID ${causeEventId} not found`, 'Event', causeEventId);
       }
@@ -1062,7 +1068,7 @@ causalRoutes.delete(
 
       // Delete the causal link from the request's graph.
       await versioning.requireHead(requireGraphId(req));
-      const deletedRelationshipId = await causalService.deleteCausalLink(causeEventId, effectEventId, linkId);
+      const deletedRelationshipId = await causalService.deleteCausalLink(causeEventId, effectEventId, named.linkId);
 
       await versioning.recordDeletion(requireGraphId(req), 'relationship', deletedRelationshipId);
 

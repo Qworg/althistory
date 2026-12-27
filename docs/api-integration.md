@@ -341,7 +341,10 @@ branch tells otherwise (another description, actor, target or time), as it was
 (`from`, null when the branch added it) and as the branch has it (`to`, null
 when it removed it), or is null when nothing differs. `onlyInBranch` and
 `onlyInParent` are the ids only one of the two has now, and `unreadable` names
-those that differ but cannot be read, as `GET /api/graphs/:id/data` does. The key must be allowed both graphs. A graph
+those that differ but cannot be read, as `GET /api/graphs/:id/data` does. A
+change of calendar that kept the dates as written is no difference. The dates
+are in the branch's calendar, or with `?dates=parent` in the parent's;
+`X-Graph-Calendar` names it. The key must be allowed both graphs. A graph
 that is not a branch answers `400`; a deleted parent answers `404`.
 
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
@@ -561,6 +564,65 @@ timeline as ISO 8601; the query-string filters (`startTime`, `endTime`) and
 the temporal and inference routes take those, a date alone, and in a graph with
 world calendars a date in the world's notation.
 
+**Changing a graph's calendar** (`PUT /api/graphs/:id` with `calendar`, or
+`null` to remove it). A stored date is a moment, so another calendar writes
+the same moments as other dates. With `"dryRun": true` nothing is changed and
+the answer's `calendarChange` says how many of the graph's dates would read
+differently (`changed`, of `dates`), up to five `examples` (`before`,
+`after`), and whether the dates could be kept as written instead
+(`writtenDates`: `possible`, and the `problems` if not). Then choose:
+
+- `"confirmDateChanges": true` keeps the moments: events stay where they are
+  on the timeline and their dates read as the examples say;
+- `"keepDates": "written"` keeps the dates: events and arcs move to where the
+  new calendar puts them, a month or a year to its first moment. It is refused
+  when the new calendar lacks a date (a month of another name, an hour past
+  the day), or when a cause would come after its effect, an arc would end
+  before it starts, or an event or an arc would leave its arc.
+
+Without either, a change under which any date would read differently is a `409`
+(`CALENDAR_CHANGES_DATES`) with the same report in `error.details`; dates that
+cannot be kept are a `409` too (`CALENDAR_DATES_NOT_KEPT`). The change is one
+version of the graph (`calendarChange` in its version says the calendars
+before and after), and rolling back to a version from before it restores the
+calendar with the dates. A graph without dates takes any calendar at once.
+
+The change holds the graph from the first date it reads to the last it writes,
+so edits sent meanwhile wait their turn (see `GRAPH_BUSY` below). An edit that
+waited is made in the graph's new calendars: a date in the world's notation is
+read with them, but one given as an instant (ISO 8601) was read off the old
+ones, so it is refused with `409` `CALENDAR_CHANGED`. Read the graph again and
+send the date it has now. A client that keeps dates longer than a request (a
+form left open, a queue) can have the same check made: send `X-Graph-Calendar`
+with the write, the `calendarStamp` of the calendars it read the dates with
+([`calendar/`](../calendar/README.md); `gregorian` for a graph without any).
+The header is optional, and says nothing about a write that gives no instant.
+A change of names or of the notation alone moves no date, so what was read
+before it is still taken.
+
+A `GET` scoped to a graph answers with the same header: `X-Graph-Calendar` is
+the stamp of the calendars the instants in it are of. A client that writes them
+out in a calendar compares it with the stamp of the one it has, and where they
+differ reads the graph (`GET /api/graphs/:id`) again first. A read sent during a
+change waits until the dates have moved; one that was under way says `changing`,
+and is to be sent again.
+
+What is asked for now and done later is held to the same: an export job whose
+range has an instant, an import into a graph, or a generated branch fails with
+"calendar has changed" and changes nothing when the graph's calendars changed
+before its turn. Ask for it again.
+
+Restoring a deleted event or arc puts it back at the dates it had, in the
+calendar the graph has now; where that calendar lacks the date it is refused
+(`CALENDAR_DATES_NOT_KEPT`). An extraction approved after the change has its
+dates read again in the new calendar ([ingestion](ingestion.md)).
+
+An older version keeps the calendars it had: `GET /api/graphs/:id/data?version=`
+answers its `calendar` beside its contents, and an export of a version names its
+dates with that version's. A branch made from a `version` has that version's
+calendar as it has its dates. A deleted graph keeps its calendar, and is
+restored with it.
+
 **A time range is spelled one way.** In a body it is an object with
 `startTime` and `endTime` (`start` and `end` are read as the same thing), as
 `timeRange` on `POST /api/inference/analyze-clusters` and `/detect-patterns`;
@@ -606,6 +668,11 @@ its limit, an event in an arc that is not there -- is among its `warnings`.)
 - **An `id` a client gives is usable text**: not empty, no space at its ends, at
   most 200 characters, no slash, backslash or control character. `metadata`, if
   given, is an object.
+- **An event's or an arc's confidence is `metadata.confidence`**, a number from 0
+  to 1 (or `null` for none). Anything else is a `400`, and so is a `confidence`
+  beside the other fields, where only a link has one. A value from before this
+  rule loads, exports and stays through an edit that does not change it, and an
+  import keeps it with a warning.
 
 - **Text has a length limit**, in characters: an event's `description` 50,000,
   its `actor` and `target` 1,000 each; an arc's `name` 1,000 and `description`
@@ -934,16 +1001,18 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `GENERATION_LIMITED` | `429` | The key (or the server) already runs as many generations as it may; `retryAfter` says when to try again. |
 | `MERGE_CONFLICTS` | `409` | A merge was refused; `conflicts` and `anomalies` beside `error` say why. |
 | `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
+| `MERGE_CALENDARS_DIFFER` | `409` | One of the graphs moved its dates with a new calendar since the two were the same, and the other has another calendar. Nothing was merged; `details` names the graph to give the calendar to ([more](branch-merge-resolver.md#graphs-with-different-world-calendars)). |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
 | `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole, or its unused files are being removed. Nothing was removed. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
+| `CALENDAR_CHANGED` | `409` | A date in the request, or in the review to approve, was read with other world calendars than the graph has now. Nothing was saved; read the graph again ([above](#dates)). |
 | `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
 | `COLLECTION_IN_PROGRESS` | `503` | The collection asked for with `POST /api/graphs/:id/gc` takes longer than a minute, and goes on; the graph can be used meanwhile. Send the request again after `Retry-After` to wait for its result. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
-| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. When `message` says that a file could not be read just now, send the request again. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing); if something only the history held of it may be lost, the answer's `warnings` (a list of sentences, absent when there is nothing to say) says what. Its deletion takes it out, also when the event, arc or link itself answers `404` because the graph was rebuilt without it (name such a link by its `id` as well as its two events). Then ask again. |
+| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. When `message` says that a file could not be read just now, send the request again; when it names a file and the system's code (`EACCES`, `EIO`), that has to be seen to first, though the record can be deleted without it. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing); if something only the history held of it may be lost, the answer's `warnings` (a list of sentences, absent when there is nothing to say) says what. Its deletion takes it out, also when the event, arc or link itself answers `404` because the graph was rebuilt without it (name such a link by its `id`). Then ask again. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
 | `INTERNAL_ERROR` | `500` | The server failed. |
@@ -963,8 +1032,8 @@ still gets a `requestId`.
 | `401` | No key (`API_KEY_REQUIRED`), or one the server refused (`KEY_INVALID`). |
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
-| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, or because a graph changed since its preview, the restore of an event, an arc, a link or a graph that is not deleted, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, and what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, because a graph changed since its preview, or because one of the two moved its dates with a new calendar (`MERGE_CALENDARS_DIFFER`), the restore of an event, an arc, a link or a graph that is not deleted, a date read with calendars the graph no longer has, or an import already running for that graph (or an idempotency key reused). |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), and a change of calendar have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
@@ -1606,7 +1675,10 @@ made (`data.relationship.id`).
 to `causeEventId` and `effectEventId`). With it, exactly that link is changed or
 removed, and a link that is not between those two events in this graph is a
 `404`. Without it they act on the oldest link of the pair. `DELETE` answers with
-the id it removed (`data.id`).
+the id it removed (`data.id`), and takes the `id` alone too, without the events.
+So does the `delete_relationship` step of `POST /api/batch/transaction`: its
+`data` is `cause_event_id` and `effect_event_id`, or `id`, or all three. Its
+result then carries that `id`.
 
 In cloud mode, links stored before ids existed are named once, when the server
 starts (never by a read): for each pair of events the oldest such edge takes

@@ -337,7 +337,7 @@ Removes the event and every link to or from it. Destructive.
 
 #### `althistory_unlink_events`
 Removes a causal link; both events stay. Destructive.
-- `graphId`, `causeId`, `effectId` *(required)*.
+- `graphId` *(required)*, and `causeId` with `effectId` (the oldest link between them), or `linkId`, or all three.
 
 #### `althistory_delete_arc`
 Its events stay, in no arc; child arcs move up. Destructive.
@@ -363,11 +363,13 @@ Brings what one graph changed (usually a branch) into another. Without `apply` i
 - `expectedTargetVersion`, `expectedSourceVersion`: the `targetVersion` and `sourceVersion` of the preview the author saw (`"v3"`, or `"none"`). A graph that has changed since stops the merge.
 - `allowUnrelated`: `true` to merge graphs with no version in common.
 - `allowIncompleteHistory`: `true` to merge although versions of the history are missing.
+- When one of the graphs was given a new calendar with its dates kept as written, the merge is refused (`MERGE_CALENDARS_DIFFER`) until the other has that calendar too; the refusal names the `althistory_set_calendar` call.
 
 #### `althistory_set_calendar`
 Give a graph a world calendar, change it, or remove it.
 - `graphId` *(required)*
-- `epochYear`, `eraLabel`, `calendarName`, `monthNames`; or `calendar` (a calendar set of any shape); or `clear` set to `true` to remove it. The fields given replace the whole calendar, so a field left out is removed.
+- `epochYear`, `eraLabel`, `calendarName`, `monthNames`; or `calendar` (a calendar set of any shape); or `fromGraphId`, to give it the calendars another graph has; or `clear` set to `true` to remove it. The fields given replace the whole calendar, so a field left out is removed.
+- In a graph that has events, a calendar that makes any date read differently is refused with how many and examples. `dryRun` asks for the same without trying. Then `confirmDateChanges` set to `true` leaves the events where they are on the timeline, and `keepDates` set to `"written"` keeps their dates and moves them (refused, with the reasons, where the new calendar has no such date or an order would break). Show the author the examples and ask which. A rollback to the version before restores the calendar too.
 
 #### `althistory_create_arc`
 An age, era, reign or campaign that holds events.

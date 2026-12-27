@@ -1,4 +1,7 @@
+import type { WorldCalendarSet } from '@althistory/calendar'
+import { CalendarOutdatedError, calendarsReadFor, givesDate, readWithOthers } from '@/services/graphCalendar'
 import { applyMetadataPatch, type MetadataPatch } from './metadataPatch'
+import { withDatesIn } from './queuedDates'
 
 /**
  * The edits of events and arcs that are on their way to the server, or have
@@ -14,6 +17,8 @@ export interface LaidEdit {
   graphId: string | null
   body?: unknown
   metadataPatch?: MetadataPatch
+  /** The calendars its dates were read with (`layEdit` and `sendInTurn` fill it in). */
+  calendar?: WorldCalendarSet | null
 }
 
 export interface EditOnTheWay extends LaidEdit {
@@ -49,14 +54,21 @@ export interface Laid {
   drop: () => void
 }
 
+/** The edit with the calendars it gives a date in: those the app has now, unless it says. */
+function dated<T extends LaidEdit>(edit: T): T {
+  if (edit.calendar !== undefined || !givesDate(edit.body)) return edit
+  const calendar = calendarsReadFor(edit.graphId)
+  return calendar === undefined ? edit : { ...edit, calendar }
+}
+
 export function layEdit(edit: LaidEdit): Laid {
-  let mine: EditOnTheWay = { ...edit }
+  let mine: EditOnTheWay = dated({ ...edit })
   const without = () => laid.filter((other) => other !== mine)
   set([...laid, mine])
   return {
     replace: (next) => {
       const rest = without()
-      mine = { ...next }
+      mine = dated({ ...next })
       set([...rest, mine])
     },
     answered: () => {
@@ -75,9 +87,26 @@ export function layEdit(edit: LaidEdit): Laid {
   }
 }
 
+type Laying = Partial<LaidEdit>
+
+/**
+ * An edit as it reads in the graph's calendars now. Where they have changed
+ * since it was made, it has the date the person gave, not the moment that was:
+ * one on its way is refused or was moved with the rest, and one that waits is
+ * shown so until they say which of the two it keeps (`CalendarHeldPrompt`), and
+ * a save of the form does not say it for them.
+ */
+function asWritten(edit: Laying): Laying {
+  const { calendar, graphId } = edit
+  const now = calendar === undefined ? undefined : calendarsReadFor(graphId)
+  if (now === undefined) return edit
+  const there = withDatesIn(edit, now)
+  return there.ok ? there.mutation : edit
+}
+
 /** `record` with `edits` laid over it, oldest first. */
-export function withEdits<T extends { metadata?: unknown }>(record: T, edits: readonly Pick<LaidEdit, 'body' | 'metadataPatch'>[]): T {
-  return edits.reduce<T>((shown, { body, metadataPatch }) => {
+export function withEdits<T extends { metadata?: unknown }>(record: T, edits: readonly Laying[]): T {
+  return edits.map(asWritten).reduce<T>((shown, { body, metadataPatch }) => {
     const next = { ...shown, ...(typeof body === 'object' ? body : null) }
     if (metadataPatch) next.metadata = applyMetadataPatch(next.metadata, metadataPatch)
     return next
@@ -101,19 +130,27 @@ export function hasGoneOut(graphId: string | null, entityKey: string): boolean {
  * never before an earlier one to the same entity has been answered, so that
  * the last one made is the last one the server gets. One that goes to the
  * offline queue instead is shown by that. `send` calls `goesOut` as the write
- * itself is made, after anything it has to read for it.
+ * itself is made, after anything it has to read for it. A date read with
+ * calendars the graph no longer has by then is refused there, as the server
+ * would have refused it.
  */
-export async function sendInTurn<T extends { delivery: 'sent' | 'queued' }>(edit: LaidEdit, send: (goesOut: () => void) => Promise<T>): Promise<T> {
+export async function sendInTurn<T extends { delivery: 'sent' | 'queued' }>(
+  given: LaidEdit,
+  send: (goesOut: () => void, calendar: WorldCalendarSet | null | undefined) => Promise<T>
+): Promise<T> {
+  const edit = dated(given)
+  const { calendar } = edit
   const key = turnOf(edit.graphId, edit.entityKey)
   const shown = layEdit(edit)
   // It may go out before there is a promise of its answer to note it by.
   const turn: { out: boolean; write?: Promise<T> } = { out: false }
   const goesOut = () => {
+    if (readWithOthers(edit.graphId, calendar)) throw new CalendarOutdatedError()
     turn.out = true
     if (turn.write) gone.add(turn.write)
   }
   const before = last.get(key)
-  const write = before ? before.then(() => send(goesOut), () => send(goesOut)) : send(goesOut)
+  const write = before ? before.then(() => send(goesOut, calendar), () => send(goesOut, calendar)) : send(goesOut, calendar)
   turn.write = write
   if (turn.out) gone.add(write)
   last.set(key, write)

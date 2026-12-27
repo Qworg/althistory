@@ -9,7 +9,8 @@
  *   - an id a client gives is text that can be used in a URL ({@link suppliedIdProblem});
  *   - `metadata` is an object, and the arc it names is named by text
  *     ({@link metadataProblem});
- *   - a weight and a confidence are numbers from 0 to 1 ({@link isScore});
+ *   - a weight and a confidence are numbers from 0 to 1 ({@link isScore}), an
+ *     event's and an arc's in their metadata ({@link confidenceProblem});
  *   - an event placed in an arc names an arc of the graph and is dated within
  *     its span ({@link placementProblems}), so an arc cannot be moved or
  *     shrunk away from the events in it either (`ArcHierarchySession.preflight`).
@@ -22,6 +23,7 @@
  * makes worse ({@link placementProblems}, `before`). Validation reports them.
  */
 
+import { shortName } from '@/utils/shortName';
 import { type AxisTime, toAxisTime, toInstant } from '@althistory/calendar';
 import { TemporalConstraintError, ValidationError } from '@/utils/errors';
 
@@ -75,8 +77,34 @@ export function metadataProblem(metadata: unknown, existing?: Record<string, unk
 }
 
 /**
- * Refuse a request's new entity (`isNew`) or edit whose id or metadata cannot
- * be stored: a 400, before anything reads them.
+ * Why the confidence an event or an arc is given cannot be stored, or
+ * undefined. It is `metadata.confidence`, a number from 0 to 1, or null for
+ * none; one the entity already holds (`existing`, its metadata) may stay as it
+ * is. A `confidence` beside the other fields, where a link has its own, was
+ * dropped without a word: it is refused, saying where it belongs.
+ */
+export function confidenceProblem(data: object, existing?: Record<string, unknown>): string | undefined {
+  const { confidence: misplaced, metadata } = data as { confidence?: unknown; metadata?: unknown };
+  if (misplaced !== undefined)
+    return 'confidence belongs in metadata: give it as metadata.confidence, a number from 0 to 1';
+  const confidence = isRecord(metadata) ? metadata.confidence : undefined;
+  if (confidence === undefined || confidence === null || isScore(confidence)) return undefined;
+  if (existing && 'confidence' in existing && sameValue(confidence, existing.confidence)) return undefined;
+  return 'metadata.confidence must be a number from 0 to 1 (or null for none)';
+}
+
+/** Refuse an event or an arc with a confidence that cannot be stored ({@link confidenceProblem}). */
+export function assertConfidence(data: object, existing?: Record<string, unknown>): void {
+  const problem = confidenceProblem(data, existing);
+  if (!problem) return;
+  const { confidence, metadata } = data as { confidence?: unknown; metadata?: { confidence?: unknown } };
+  if (confidence !== undefined) throw new ValidationError(problem, 'confidence', confidence);
+  throw new ValidationError(problem, 'metadata.confidence', metadata?.confidence);
+}
+
+/**
+ * Refuse a request's new entity (`isNew`) or edit whose id, metadata or
+ * confidence cannot be stored: a 400, before anything reads them.
  */
 export function assertEntityFields(
   data: { id?: unknown; metadata?: unknown },
@@ -86,6 +114,7 @@ export function assertEntityFields(
   if (problem) throw new ValidationError(problem, 'id', data.id);
   const inMetadata = metadataProblem(data.metadata, existing);
   if (inMetadata) throw new ValidationError(inMetadata, 'metadata', data.metadata);
+  assertConfidence(data, existing);
 }
 
 /** The arcs an event's metadata places it in: `arcId`, and the older `arc_ids`. */
@@ -132,6 +161,8 @@ export interface PlacedEvent {
   readonly id: string;
   readonly description?: string;
   readonly time?: Date;
+  /** Its metadata, for how much of its date is known. */
+  readonly metadata?: unknown;
   readonly arcs: readonly string[];
 }
 
@@ -148,6 +179,7 @@ export function placedEvent(event: {
     id: event.id ?? '',
     description: event.description,
     time: moment(event.timestamp),
+    metadata: event.metadata,
     arcs: arcsOf(event.metadata),
   };
 }
@@ -213,19 +245,18 @@ export function placementProblems(
 }
 
 /** How a message names a moment (`momentText` of the arc hierarchy). */
-type When = (date: Date | undefined) => string;
+type When = (date: Date | undefined, metadata?: unknown) => string;
 
 /** How a message names an event: by its description, shortened, else its id. */
 function nameOf(event: PlacedEvent): string {
-  const text = event.description?.trim() || event.id;
-  return text.length > 80 ? `${text.slice(0, 77)}...` : text;
+  return shortName(event.description?.trim() || event.id);
 }
 
 /** What one placement problem says. */
 export function placementMessage(problem: PlacementProblem, when: When): string {
   const { event, arc } = problem;
   if (!arc) return `Event "${nameOf(event)}" is placed in arc "${problem.arcId}", which is not an arc of this graph`;
-  return `Event "${nameOf(event)}" (${when(event.time)}) falls outside arc "${arc.name}" (${when(arc.start)} to ${when(arc.end)})`;
+  return `Event "${nameOf(event)}" (${when(event.time, event.metadata)}) falls outside arc "${shortName(arc.name)}" (${when(arc.start)} to ${when(arc.end)})`;
 }
 
 /** Refuse a write that leaves an event where it does not fit, saying what to do about it. */
@@ -255,10 +286,12 @@ export function refuseArcSpan(problems: readonly PlacementProblem[], when: When)
   if (!first?.arc) return refusePlacement(problems, when);
   const arc = first.arc;
   const left = problems.filter((problem) => problem.arcId === first.arcId);
-  const named = left.slice(0, NAMED_EVENTS).map(({ event }) => `"${nameOf(event)}" (${when(event.time)})`);
+  const named = left
+    .slice(0, NAMED_EVENTS)
+    .map(({ event }) => `"${nameOf(event)}" (${when(event.time, event.metadata)})`);
   const more = left.length - named.length;
   throw new TemporalConstraintError(
-    `Arc "${arc.name}" cannot run from ${when(arc.start)} to ${when(arc.end)}: ` +
+    `Arc "${shortName(arc.name)}" cannot run from ${when(arc.start)} to ${when(arc.end)}: ` +
       `${left.length === 1 ? '1 event in it would fall' : `${left.length} events in it would fall`} outside: ` +
       `${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}. ` +
       `Choose dates that include ${left.length === 1 ? 'it' : 'them'}, or first move ${left.length === 1 ? 'it' : 'them'} or take ${left.length === 1 ? 'it' : 'them'} out of the arc.`,

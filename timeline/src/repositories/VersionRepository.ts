@@ -14,9 +14,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { promisify } from 'util';
 import { syncDirectory, writeFileAtomically } from '@/utils/atomicWrite';
-import { DataCorruptionError, NotFoundError, UnreadableRecordsError } from '@/utils/errors';
+import { DataCorruptionError, type FailedRead, NotFoundError, UnreadableRecordsError } from '@/utils/errors';
 import { withWholeReadSlot } from '@/utils/wholeReads';
 import {
+  CalendarChange,
   ContentObject,
   TreeObject,
   VersionRef,
@@ -94,6 +95,8 @@ export interface TreeSelection {
  * leaves the graph exactly as it was.
  */
 export interface CommitControl {
+  /** The change of the graph's calendars that the version is part of, recorded with it. */
+  calendarChange?: CalendarChange;
   /** Called as each change is written, before the version is recorded. */
   onProgress?(done: number, total: number): void;
   /**
@@ -154,6 +157,9 @@ const KINDS = ['events', 'arcs', 'relationships', 'pressures'] as const;
 const KIND_TYPES = { events: 'event', arcs: 'arc', relationships: 'relationship', pressures: 'pressure' } as const;
 
 const MAX_KEPT_TREES = 8;
+
+/** How many object files a commit writes, and flushes to disk, at once. */
+const OBJECT_WRITES_AT_ONCE = 32;
 
 /** Of so many records that cannot be read, it is looked at why (`unreadable`). */
 const REASONS_LOOKED_AT = 20;
@@ -370,6 +376,14 @@ function isBusy(error: unknown): boolean {
   );
 }
 
+/**
+ * How many other states of a lost record are looked at for the one it was put
+ * together from, and how many versions are gone through for them, once the
+ * newest that can be read is known (`findOlderRecords`).
+ */
+const OLDER_STATES_COMPARED = 50;
+const OLDER_VERSIONS_COMPARED = 2000;
+
 /** The hash a record's object is stored under: it tells whether data put together again is what a lost object held. */
 export function hashOfRecord(type: EntityType, data: Record<string, unknown>): string {
   return hashOf(JSON.stringify({ type, data } satisfies ContentObject));
@@ -379,7 +393,7 @@ export function hashOfRecord(type: EntityType, data: Record<string, unknown>): s
 export interface LostRecord {
   /** The hash of the lost object (`hashOfRecord`). */
   hash: string;
-  /** The newest other state of the record that can be read, with the version that wrote it. */
+  /** The newest other state of the record that can be read, or an older one that `matches`, with the version that wrote it. */
   older?: { version: number; data: Record<string, unknown> };
 }
 
@@ -499,6 +513,8 @@ export class VersionRepository {
   private failedReads = 0;
   /** How many of these because the machine was short of something (`isBusy`). */
   private busyReads = 0;
+  /** The pack of each graph that last could not be read, though it is there. */
+  private readonly failedPacks = new Map<string, FailedRead>();
 
   /**
    * The pack files found damaged, by graph and file, with the file's stamp:
@@ -727,13 +743,15 @@ export class VersionRepository {
     const total = changes.added.length + changes.modified.length + changes.deleted.length;
     let written = 0;
 
+    // Their objects first, several files at a time: each is flushed to disk,
+    // which takes far longer than writing it.
+    const toStore = [...changes.added, ...changes.modified];
+    if (toStore.length > 0) control?.onProgress?.(0, total);
+    const hashes = await this.storeObjects(graphId, toStore, () => control?.onProgress?.(++written, total));
+
     // Handle added entities
-    for (const entity of changes.added) {
-      control?.onProgress?.(written++, total);
-      const hash = await this.storeObject(graphId, {
-        type: entity.type,
-        data: entity.data,
-      });
+    for (const [index, entity] of changes.added.entries()) {
+      const hash = hashes[index]!;
       this.setEntityHash(newTree, entity.type, entity.id, hash);
       versionChanges.added.push({
         type: entity.type,
@@ -743,13 +761,9 @@ export class VersionRepository {
     }
 
     // Handle modified entities
-    for (const entity of changes.modified) {
-      control?.onProgress?.(written++, total);
+    for (const [index, entity] of changes.modified.entries()) {
       const prevHash = this.getEntityHash(currentTree, entity.type, entity.id);
-      const hash = await this.storeObject(graphId, {
-        type: entity.type,
-        data: entity.data,
-      });
+      const hash = hashes[changes.added.length + index]!;
       this.setEntityHash(newTree, entity.type, entity.id, hash);
       versionChanges.modified.push({
         type: entity.type,
@@ -793,6 +807,8 @@ export class VersionRepository {
     if (restoredVersion !== undefined) {
       versionRef.restoredVersion = restoredVersion;
     }
+
+    if (control?.calendarChange) versionRef.calendarChange = control.calendarChange;
 
     // The last point at which a timed-out request can still be refused (the
     // objects and tree written above are content-addressed and unreferenced
@@ -1052,7 +1068,12 @@ export class VersionRepository {
   /**
    * Rollback to a specific version
    */
-  async rollback(graphId: string, targetVersion: number, userId?: string): Promise<VersionRef> {
+  async rollback(
+    graphId: string,
+    targetVersion: number,
+    userId?: string,
+    control?: CommitControl
+  ): Promise<VersionRef> {
     const targetVersionRef = await this.findVersionRef(graphId, targetVersion);
 
     // Read whole and strictly, before anything is written: what cannot be read
@@ -1075,7 +1096,7 @@ export class VersionRepository {
       userId,
       undefined,
       undefined,
-      undefined,
+      control,
       targetVersion
     );
   }
@@ -1122,31 +1143,62 @@ export class VersionRepository {
    * been found; no tree and no other object is read. An id the head does not
    * name is absent. Throws when the machine was too busy to read something: an
    * older state than there is must not be taken for the newest.
+   *
+   * The newest is not always what the lost one came from: after a rollback it
+   * is of the state rolled back. `matches` tells whether a state accounts for
+   * the lost hash; while none has, older ones are looked at too (up to a
+   * bound), and one that does is taken instead. A deletion ends the search for
+   * its record: what was there before it is another record under the same id.
    */
-  async findOlderRecords(graphId: string, type: EntityType, ids: string[]): Promise<Map<string, LostRecord>> {
+  async findOlderRecords(
+    graphId: string,
+    type: EntityType,
+    ids: string[],
+    matches: (data: Record<string, unknown>, lostHash: string) => boolean = () => true
+  ): Promise<Map<string, LostRecord>> {
     const found = new Map<string, LostRecord>();
     const treeHash = await this.getCurrentTree(graphId, { orCurrent: true });
     if (!treeHash || ids.length === 0) return found;
     const named = (await this.getTree(graphId, treeHash))[KIND_OF[type]];
-    /** The hashes of each that cannot be read. */
-    const lost = new Map<string, Set<string>>();
+    /** The hashes of each still looked for that need no (further) look: they cannot be read, or do not match. */
+    const seen = new Map<string, Set<string>>();
+    const versionsLeft = new Map<string, number>();
     for (const id of ids) {
       if (!Object.prototype.hasOwnProperty.call(named, id)) continue;
       found.set(id, { hash: named[id]! });
-      lost.set(id, new Set([named[id]!]));
+      seen.set(id, new Set([named[id]!]));
+      // The bound counts every version gone through, including versions that
+      // never touch the record: a record whose only state is the lost head
+      // must not make the scan walk the whole history.
+      versionsLeft.set(id, OLDER_VERSIONS_COMPARED);
     }
     const busyReads = this.busyReads;
     for await (const { version, changes } of this.versionsNewestFirst(graphId)) {
       for (const { type: kind, id, hash } of [...changes.modified, ...changes.added]) {
-        const known = kind === type ? lost.get(id) : undefined;
+        const known = kind === type ? seen.get(id) : undefined;
         if (!known || known.has(hash)) continue;
+        known.add(hash);
         const object = await this.getObject(graphId, hash);
-        if (object) {
-          found.get(id)!.older = { version, data: object.data };
-          lost.delete(id);
-        } else known.add(hash);
+        if (!object) continue;
+        const record = found.get(id)!;
+        const matching = matches(object.data, record.hash);
+        if (matching || !record.older) record.older = { version, data: object.data };
+        if (matching || known.size > OLDER_STATES_COMPARED) seen.delete(id);
       }
-      if (lost.size === 0) break;
+      for (const { type: kind, id } of changes.deleted) if (kind === type) seen.delete(id);
+      for (const [id, left] of versionsLeft) {
+        if (!seen.has(id)) {
+          versionsLeft.delete(id);
+          continue;
+        }
+        if (left <= 1) {
+          seen.delete(id);
+          versionsLeft.delete(id);
+        } else {
+          versionsLeft.set(id, left - 1);
+        }
+      }
+      if (seen.size === 0) break;
     }
     if (this.busyReads !== busyReads)
       throw new UnreadableRecordsError(
@@ -1205,6 +1257,42 @@ export class VersionRepository {
     const hash = hashOf(content);
     await this.storeContent(this.getObjectPath(graphId, hash), content);
     return hash;
+  }
+
+  /**
+   * Store an object for each entity, several at a time, and return their
+   * hashes in order. `onEach` runs once each is stored; an error it throws (a
+   * cancelled job), and a request's time running out, stop the rest. What is
+   * stored by then is named by nothing.
+   */
+  private async storeObjects(
+    graphId: string,
+    entities: ReadonlyArray<Pick<ContentObject, 'type' | 'data'>>,
+    onEach: () => void
+  ): Promise<string[]> {
+    const hashes = new Array<string>(entities.length);
+    let next = 0;
+    let stopped = false;
+    const store = async (): Promise<void> => {
+      while (!stopped && next < entities.length) {
+        const index = next++;
+        const { type, data } = entities[index]!;
+        try {
+          checkpoint();
+          hashes[index] = await this.storeObject(graphId, { type, data });
+          if (!stopped) onEach();
+        } catch (error) {
+          stopped = true;
+          throw error;
+        }
+      }
+    };
+    // Every write has ended before this returns or throws, so none lands after the graph's turn.
+    const ended = await Promise.allSettled(
+      Array.from({ length: Math.min(OBJECT_WRITES_AT_ONCE, entities.length) }, store)
+    );
+    for (const end of ended) if (end.status === 'rejected') throw end.reason;
+    return hashes;
   }
 
   /**
@@ -1273,10 +1361,22 @@ export class VersionRepository {
 
   /** Whether an object the head names is gone or damaged wherever it was, rather than unreadable just now. */
   private async isLost(graphId: string, hash: string): Promise<boolean> {
+    return (await this.whyUnread(graphId, hash)) === 'lost';
+  }
+
+  /** Why an object could not be read: it is lost, or a file it is or may be in was not read; undefined when it can be now. */
+  private async whyUnread(graphId: string, hash: string): Promise<'lost' | FailedRead | undefined> {
     const failedReads = this.failedReads;
     const own = await this.readOwnObject(graphId, hash).catch((error: unknown) => error as Error);
-    if (!(own instanceof Error) || isFailedRead(own)) return false;
-    return !(await this.getObjectsFromPacks(graphId, [hash])).has(hash) && this.failedReads === failedReads;
+    if (!(own instanceof Error)) return undefined;
+    if (isFailedRead(own)) return this.failedRead(own, this.getObjectPath(graphId, hash));
+    if ((await this.getObjectsFromPacks(graphId, [hash])).has(hash)) return undefined;
+    return this.failedReads === failedReads ? 'lost' : this.failedPacks.get(graphId);
+  }
+
+  private failedRead(error: unknown, file: string): FailedRead {
+    const { code = 'unknown', path: at = file } = error as NodeJS.ErrnoException;
+    return { code, file: path.relative(this.dataDir, at) };
   }
 
   /** The error for records of `tree` that cannot be read: damaged ones, or a reading to try again. */
@@ -1286,9 +1386,15 @@ export class VersionRepository {
     tree: TreeObject
   ): Promise<UnreadableRecordsError> {
     let passing = false;
-    for (const { type, id } of records.slice(0, REASONS_LOOKED_AT))
-      passing ||= !(await this.isLost(graphId, tree[KIND_OF[type]][id]!));
-    return new UnreadableRecordsError(graphId, records, { passing });
+    let failure: FailedRead | undefined;
+    for (const { type, id } of records.slice(0, REASONS_LOOKED_AT)) {
+      const why = await this.whyUnread(graphId, tree[KIND_OF[type]][id]!);
+      if (why === 'lost') continue;
+      passing = true;
+      // One that stays until somebody sees to it is named: to try again is no advice for it.
+      if (why && !isBusy(why)) failure ??= why;
+    }
+    return new UnreadableRecordsError(graphId, records, { passing, failure });
   }
 
   /**
@@ -2487,6 +2593,7 @@ export class VersionRepository {
       this.reportPack(graphId, packFile, error);
       if (isFailedRead(error)) {
         this.failedReads++;
+        this.failedPacks.set(graphId, this.failedRead(error, packPath));
         if (isBusy(error)) this.busyReads++;
       } else if (stat) {
         const damaged = this.damagedPacks.get(graphId) ?? new Map<string, { stamp: string; whole: boolean }>();
