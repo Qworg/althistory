@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { ActorTimeline } from '@/components/timeline/ActorTimeline'
 import { ActorSelector } from '@/components/actor/ActorSelector'
@@ -10,6 +10,7 @@ import { EmptyGraphState } from './EmptyGraphState'
 import { eventYear } from '@/components/causal-graph/causalGraphPresentation'
 import { useArcs } from '@/hooks/useArcs'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useKeyHint, useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useShallow } from 'zustand/react/shallow'
 import { filterArcs, filterEvents, hasActiveFilters } from '@/components/filters/filterUtils'
 import { Event, Arc } from '@/types'
@@ -18,6 +19,11 @@ import { compareInstants, toAxisTime, toInstant } from '@althistory/calendar'
 import { useActorEntry, useActorEvents, useActorSummary, ACTOR_SUMMARY_LIMIT } from '@/hooks/useActorEvents'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
+import { focusWasLost } from '@/components/a11y/lostFocus'
+import { useFocusRevealed } from '@/components/a11y/useFocusRevealed'
+import { useAnnounceSettled, announce } from '@/components/a11y/announcer'
+import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { scrollBehavior } from '@/utils/motion'
 import { useUpdateEvent } from '@/hooks/useAPI'
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { useActiveGraphId } from '@/hooks/useGraphs'
@@ -76,6 +82,8 @@ function partialNote(loaded: number, total: number, entry: 'listed' | 'loading' 
 }
 
 export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewProps) {
+  const singleKeys = useSingleKeyShortcuts()
+  const keyHint = useKeyHint()
   // The toolbar creates events and arcs over this view too.
   const editHistory = useGraphEditHistory()
   const eventsQuery = useEvents({ limit: VIEW_EVENT_LIMIT })
@@ -413,11 +421,55 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
   const [listOpen, setListOpen] = useState(false)
   const [listed, setListed] = useState(EVENT_LIST_STEP)
+  const { list: eventList, reveal: revealEvents } = useFocusRevealed<HTMLOListElement>()
   useEffect(() => setListed(EVENT_LIST_STEP), [selectedActor])
 
   // The header's count: past a page, the actor's events (or matches) by the server's count.
   const headerCount = actorPartial ? actorTotal : actorStats.eventCount
   const hiddenByFilters = filtersActive && !actorPartial && unfilteredCount !== null && unfilteredCount > headerCount
+
+  // The actor chosen, said once its events are read; a filter's effect on them
+  // likewise. (The list before an actor is chosen is not filtered.)
+  const isReading = eventsLoading || arcsLoading || actorLoading
+  const count = `${headerCount.toLocaleString('en')} ${headerCount === 1 ? 'event' : 'events'}`
+  useAnnounceSettled(
+    selectedActor,
+    isReading ? null : selectedActor ? (nothingShown && unfilteredCount === 0 ? `No one is called “${selectedActor}”` : `Showing ${selectedActor}, ${count}`) : `No actor chosen: ${actorCount.toLocaleString('en')} listed`,
+    300
+  )
+  useAnnounceFilterResult(activeFilters, {
+    shown: headerCount,
+    total: unfilteredCount,
+    pending: isReading || (capped && selectedActor !== '' && actorPagesQuery.isFetching),
+    saidByView: selectedActor === '',
+  })
+
+  // A name chosen from the list goes with the list, and one in the selected
+  // event's panel with the panel, and focus with it: it moves to the heading
+  // of what the choice opened, once that is there.
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  // (And "Load later events", which goes with the notice once all are read.)
+  const placeKey = `${selectedActor}\n${actorPartial}`
+  const placeShown = useRef(placeKey)
+  useEffect(() => {
+    if (placeShown.current === placeKey || isReading) return
+    placeShown.current = placeKey
+    if (!selectedActor || !focusWasLost()) return
+    headingRef.current?.focus({ preventScroll: true })
+    headingRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [placeKey, selectedActor, isReading])
+
+  // The statistics are under the timeline, mostly past the fold: switched on,
+  // they are brought into view, so that the button is seen to do something.
+  const statsRef = useRef<HTMLDivElement>(null)
+  const statsShown = useRef(showStats)
+  useEffect(() => {
+    if (statsShown.current === showStats) return
+    statsShown.current = showStats
+    if (!selectedActor) return
+    announce(showStats ? 'Statistics shown, under the timeline' : 'Statistics hidden')
+    if (showStats) statsRef.current?.scrollIntoView?.({ block: 'nearest', behavior: scrollBehavior() })
+  }, [showStats, selectedActor])
 
   const handleActorSelect = useCallback((actor: string) => {
     // Choosing the actor that is already selected is not a switch: the
@@ -513,7 +565,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
             {/* One line, for the input in use; the keys are in Help (?). */}
             <p className="text-xs text-ink-muted">
               Pick an actor, then select a mark to inspect it
-              <span className="[@media(pointer:coarse)]:hidden"> · C and T switch the layout, S the statistics</span>
+              {singleKeys && <span className="[@media(pointer:coarse)]:hidden"> · C and T switch the layout, S the statistics</span>}
             </p>
           </div>
           
@@ -527,8 +579,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   type="button"
                   onClick={() => handleLayoutModeChange('chronological')}
                   aria-pressed={layoutMode === 'chronological'}
-                  aria-keyshortcuts="C"
-                  title="Chronological layout (C)"
+                  aria-keyshortcuts={singleKeys ? 'C' : undefined}
+                  title={keyHint('Chronological layout (C)')}
                   className={`px-3 py-1 min-h-9 text-sm rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${
                     layoutMode === 'chronological'
                       ? 'bg-card text-ink shadow-sm'
@@ -541,8 +593,8 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   type="button"
                   onClick={() => handleLayoutModeChange('thematic')}
                   aria-pressed={layoutMode === 'thematic'}
-                  aria-keyshortcuts="T"
-                  title="Thematic layout (T)"
+                  aria-keyshortcuts={singleKeys ? 'T' : undefined}
+                  title={keyHint('Thematic layout (T)')}
                   className={`px-3 py-1 min-h-9 text-sm rounded-md transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-selected ${
                     layoutMode === 'thematic'
                       ? 'bg-card text-ink shadow-sm'
@@ -589,7 +641,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       {selectedActor && actorEvents.length > 0 && (
         <div ref={setTimelineContainer} className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <div className="flex flex-wrap justify-between items-baseline gap-x-4 gap-y-1 mb-4">
-            <h3 className="font-display text-xl font-semibold text-ink">
+            <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink">
               Timeline for {selectedActor}
             </h3>
             {/* The figures that matter at a glance, in one line; the full
@@ -622,9 +674,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
               </p>
               <button
                 type="button"
-                onClick={() => void actorPagesQuery.fetchNextPage()}
-                disabled={actorPagesQuery.isFetchingNextPage}
-                className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+                // Not disabled: the focus would go with it.
+                onClick={() => {
+                  if (!actorPagesQuery.isFetchingNextPage) void actorPagesQuery.fetchNextPage()
+                }}
+                aria-disabled={actorPagesQuery.isFetchingNextPage || undefined}
+                className="rounded-md border border-line bg-card px-2.5 py-1 font-medium text-ink-secondary hover:bg-subtle hover:text-ink aria-disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
               >
                 {actorPagesQuery.isFetchingNextPage
                   ? 'Loading…'
@@ -702,12 +757,12 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
           {/* The same history to read in order, each title in full. */}
           <details className="mt-4 text-sm" open={listOpen} onToggle={(toggled) => setListOpen(toggled.currentTarget.open)}>
-            <summary className="cursor-pointer rounded-sm font-medium text-ink-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-selected">
+            <summary className="cursor-pointer rounded-sm [@media(pointer:coarse)]:py-3 font-medium text-ink-secondary hover:text-ink focus-visible:outline-2 focus-visible:outline-selected">
               Read the events in order
             </summary>
             {listOpen && (
               <>
-                <ol className="mt-2 divide-y divide-line" aria-label={`${selectedActor}’s events in order`}>
+                <ol ref={eventList} className="mt-2 divide-y divide-line" aria-label={`${selectedActor}’s events in order`}>
                   {actorEvents.slice(0, listed).map((event) => (
                     <li key={event.id}>
                       <button
@@ -723,7 +778,14 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   ))}
                 </ol>
                 {actorEvents.length > listed && (
-                  <button type="button" onClick={() => setListed((shown) => shown + EVENT_LIST_STEP)} className={`mt-2 ${PANEL_BUTTON}`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revealEvents(listed)
+                      setListed(listed + EVENT_LIST_STEP)
+                    }}
+                    className={`mt-2 ${PANEL_BUTTON}`}
+                  >
                     Show more of the {actorEvents.length.toLocaleString()}
                   </button>
                 )}
@@ -735,7 +797,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
 
       {/* Actor statistics, after the actor's timeline (S shows or hides them) */}
       {selectedActor && showStats && !nothingShown && (
-        <div className="bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
+        <div ref={statsRef} className="scroll-mb-20 bg-card border border-line rounded-lg shadow-sm p-4 sm:p-6">
           <ActorStats actor={selectedActor} stats={actorStats} />
         </div>
       )}
@@ -751,10 +813,10 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
       {nothingShown && (
         <div className="bg-card border border-line rounded-lg shadow-sm p-6">
           {filtersActive && unfilteredCount !== 0 ? (
-            <EmptyGraphState kind="filtered" noun={`events of ${selectedActor}`} onClearFilters={clearFilters} />
+            <EmptyGraphState kind="filtered" noun={`events of ${selectedActor}`} onClearFilters={clearFilters} headingRef={headingRef} />
           ) : (
             <div className="mx-auto max-w-prose py-12 text-center" data-testid="unknown-actor">
-              <h3 className="font-display text-xl font-semibold text-ink">No one is called “{selectedActor}”</h3>
+              <h3 ref={headingRef} tabIndex={-1} className="font-display text-xl font-semibold text-ink">No one is called “{selectedActor}”</h3>
               <p className="mt-2 text-sm text-ink-secondary">
                 {variantsOf(selectedActor).length > 0 ? (
                   <>

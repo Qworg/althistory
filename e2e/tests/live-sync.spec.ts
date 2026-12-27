@@ -94,7 +94,9 @@ test.describe('live sync badge', () => {
     revoked = true
     stream.sockets[0]!.send(JSON.stringify({ type: 'unsubscribed', graphId: 'graph-main', reason: 'access_revoked' }))
     await expect(badge(page, 'Live sync: not watching this graph')).toBeVisible()
-    await expect(page.getByText('Live sync stopped for this graph: this key may no longer read it.')).toBeVisible()
+    await expect(
+      page.getByTestId('live-change-notice').filter({ hasText: 'Live sync stopped for this graph: this key may no longer read it.' }),
+    ).toBeVisible()
     await stream.sockets[0]!.close()
 
     // It reconnects, for the graph list alone.

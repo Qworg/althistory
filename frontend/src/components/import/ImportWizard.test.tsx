@@ -17,6 +17,7 @@ import type {
   ExecuteImportOptions,
 } from '@/hooks/useImport'
 import { apiClient, APIError } from '@/services/api'
+import { currentAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 import { ImportValidationResult, ImportPreview, ImportResult, AlthistoryExport } from '@/types'
 
@@ -591,6 +592,25 @@ describe('ImportWizard', () => {
       await waitFor(() => expect(mockValidateMutation.mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'merge' })))
     }
 
+    it('gives a step’s button its focus back when the check it asked for fails', async () => {
+      vi.mocked(mockPreviewMutation.mutateAsync).mockRejectedValue(new Error('The server is busy'))
+      await checkMerge()
+      const toPreview = screen.getByRole('button', { name: 'Continue to Preview' })
+      await waitFor(() => expect(toPreview).toBeEnabled())
+      toPreview.focus()
+      const pending = (isPending: boolean) => {
+        Object.assign(mockPreviewMutation, { isPending })
+        fireEvent.click(screen.getByRole('radio', { name: isPending ? 'As a new graph' : 'Merged into this graph' }))
+      }
+      pending(true)
+      await waitFor(() => expect(toPreview).toBeDisabled())
+      // As a browser does with a focused control that is disabled.
+      toPreview.blur()
+      pending(false)
+      await waitFor(() => expect(toPreview).toBeEnabled())
+      expect(toPreview).toHaveFocus()
+    })
+
     it('is not blocked at Validate, and is imported with Overwrite All', async () => {
       vi.mocked(mockPreviewMutation.mutateAsync).mockResolvedValue(conflictOnE)
       await checkMerge()
@@ -942,6 +962,9 @@ describe('ImportWizard', () => {
             await screen.findByText('Too late to cancel: the import is being saved and will finish.')
           ).toBeInTheDocument()
           expect(screen.queryByRole('button', { name: 'Cancel Import' })).not.toBeInTheDocument()
+          // The button went with the focus on it.
+          expect(screen.getByRole('heading', { name: 'Importing...' })).toHaveFocus()
+          expect(currentAnnouncements().map((line) => line.text)).toContain('Too late to cancel: the import is being saved and will finish.')
           expect(useGlobalStore.getState().errors).toEqual([])
           getJob.mockResolvedValue({ id: 'job-1', status: 'completed', progress: 100, result: successfulImportResult } as never)
           expect(await screen.findByText('Import Complete')).toBeInTheDocument()

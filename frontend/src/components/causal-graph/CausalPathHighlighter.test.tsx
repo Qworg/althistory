@@ -106,8 +106,8 @@ describe('CausalPathHighlighter (a real, headless Cytoscape)', () => {
       cy.viewport({ zoom: 0.78, pan: { x: 12, y: 34 } })
       vi.spyOn(cy, 'animate').mockReturnValue(cy)
     })
-    const Highlighter = (props: { shown: CausalPath | null; step?: number }) => (
-      <CausalPathHighlighter cytoscapeInstance={cy} highlightedPath={props.shown} currentStepIndex={props.step ?? 0} covered={covered} />
+    const Highlighter = (props: { shown: CausalPath | null; step?: number; over?: () => { top?: number; right: number; bottom: number } }) => (
+      <CausalPathHighlighter cytoscapeInstance={cy} highlightedPath={props.shown} currentStepIndex={props.step ?? 0} covered={props.over ?? covered} />
     )
     const allInSight = () => {
       for (const id of ['a', 'b', 'c']) {
@@ -164,6 +164,20 @@ describe('CausalPathHighlighter (a real, headless Cytoscape)', () => {
       settle()
       rerender(<Highlighter shown={null} />)
       expect(vi.mocked(cy.animate).mock.lastCall?.[0]).toEqual({ zoom: 0.3, pan: { x: 7, y: 8 } })
+    })
+
+    // On a phone the sheet leaves a strip: fitted into it, a long path was a row of dots.
+    it('follows the steps of a path too long for the strip a sheet leaves', () => {
+      const over = () => ({ top: 100, right: 0, bottom: 300 })
+      const { rerender } = render(<Highlighter shown={path} over={over} />)
+      const at = (id: string) => (settle(), cy.getElementById(id).renderedPosition())
+      expect(at('a')).toEqual({ x: 500, y: 200 })
+      expect(cy.zoom()).toBe(0.5)
+      act(() => { vi.advanceTimersByTime(600) })
+      for (const [step, id] of [[1, 'b'], [2, 'c']] as const) {
+        rerender(<Highlighter shown={path} step={step} over={over} />)
+        expect(at(id)).toEqual({ x: 500, y: 200 })
+      }
     })
 
     it('brings the path back when a step is out of sight', () => {

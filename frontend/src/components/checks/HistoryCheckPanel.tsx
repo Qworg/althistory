@@ -4,6 +4,7 @@ import { apiClient } from '@/services/api'
 import { describeLoadFailure } from '@/services/failureText'
 import { refusalMessage } from '@/services/keyRefusals'
 import { useWorldCalendar } from '@/stores/worldCalendarStore'
+import { useFocusRevealed } from '@/components/a11y/useFocusRevealed'
 import { SECONDARY_BUTTON, countNoun, joinList } from '@/components/branch/branchUi'
 import type { Finding, FindingItem, FindingRef, HistoryCheck } from '@/types/historyCheck'
 import { LEVELS, itemText, notJudgedText, refDate, refName, wordsFor } from './findingText'
@@ -37,7 +38,7 @@ export function HistoryCheckPanel({ graphId, graphName, onLeave }: HistoryCheckP
   const { data, error, isFetching, refetch } = check
 
   const goTo = (ref: FindingRef) => {
-    show(ref)
+    show({ ...ref, name: refName(ref) })
     onLeave()
   }
 
@@ -47,7 +48,8 @@ export function HistoryCheckPanel({ graphId, graphName, onLeave }: HistoryCheckP
         <p role="status" className="min-w-0 flex-1 text-ink-secondary">
           {isFetching ? <>Checking <span className="font-semibold text-ink">{graphName}</span>…</> : data ? <Summary check={data} graphName={graphName} /> : null}
         </p>
-        <button type="button" onClick={() => void refetch()} disabled={isFetching} className={SECONDARY_BUTTON}>
+        {/* Not `disabled`: the focus would go with it. */}
+        <button type="button" onClick={() => !isFetching && void refetch()} aria-disabled={isFetching || undefined} className={SECONDARY_BUTTON}>
           Check again
         </button>
       </div>
@@ -114,6 +116,7 @@ function FindingGroup({ finding, onGoTo }: { finding: Finding; onGoTo: (ref: Fin
   const words = wordsFor(kind)
   const [all, setAll] = useState(false)
   const headingId = useId()
+  const { list, reveal } = useFocusRevealed<HTMLUListElement>()
   const shown = all ? items : items.slice(0, FIRST_SHOWN)
   const unlisted = total - items.length
 
@@ -124,7 +127,7 @@ function FindingGroup({ finding, onGoTo }: { finding: Finding; onGoTo: (ref: Fin
         <span className="font-mono-code text-xs font-normal text-ink-secondary">{total.toLocaleString()}</span>
       </h4>
       {words.about && <p className="mt-0.5 text-xs text-ink-secondary">{words.about}</p>}
-      <ul className="mt-2 space-y-2">
+      <ul ref={list} className="mt-2 space-y-2">
         {shown.map((item, index) => (
           <FoundItem key={index} kind={kind} item={item} roles={words.roles} onGoTo={onGoTo} />
         ))}
@@ -132,7 +135,10 @@ function FindingGroup({ finding, onGoTo }: { finding: Finding; onGoTo: (ref: Fin
       {items.length > shown.length && (
         <button
           type="button"
-          onClick={() => setAll(true)}
+          onClick={() => {
+            reveal(shown.length)
+            setAll(true)
+          }}
           className="mt-2 min-h-11 text-sm font-medium text-baseline underline hover:no-underline lg:min-h-0"
         >
           Show {items.length - shown.length} more

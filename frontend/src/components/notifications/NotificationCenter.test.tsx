@@ -1,7 +1,9 @@
 import { render, screen, fireEvent, act } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NotificationCenter, PASSING_NOTICE_MS } from './NotificationCenter'
+import { ANNOUNCEMENT_MS, currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
+import { stubPhone } from '@/test/touchScreen'
 
 describe('NotificationCenter', () => {
   beforeEach(() => {
@@ -11,7 +13,7 @@ describe('NotificationCenter', () => {
   it('renders no alerts when the store is clean', () => {
     render(<NotificationCenter />)
 
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByTestId(/^notification-/)).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
@@ -22,7 +24,6 @@ describe('NotificationCenter', () => {
       useGlobalStore.getState().addError({ message: 'Failed to load events', type: 'network' })
     })
 
-    expect(screen.getByRole('alert')).toBeInTheDocument()
     expect(screen.getByText('Failed to load events')).toBeInTheDocument()
     expect(screen.getByTestId('notification-network')).toBeInTheDocument()
   })
@@ -44,7 +45,7 @@ describe('NotificationCenter', () => {
         useGlobalStore.getState().addError({ message: 'Created the graph “A”.', type: 'info', passing: true })
         useGlobalStore.getState().addError({ message: 'The tab switched graphs.', type: 'info' })
       })
-      const notice = screen.getByText('Created the graph “A”.').closest('[role="status"]')!
+      const notice = screen.getByText('Created the graph “A”.').closest('[data-testid="notification-info"]')!
       fireEvent.mouseEnter(notice)
       act(() => { vi.advanceTimersByTime(PASSING_NOTICE_MS * 2) })
       expect(screen.getByText('Created the graph “A”.')).toBeInTheDocument()
@@ -55,6 +56,34 @@ describe('NotificationCenter', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  // #183: a role="status" notice inside a polite region was read twice.
+  it('shows a quiet notice, whose news is said elsewhere, without a word', () => {
+    resetAnnouncements()
+    render(<NotificationCenter />)
+    act(() => useGlobalStore.getState().addError({ message: 'Saved on this device.', type: 'info', passing: true, quiet: true }))
+    expect(screen.getByText('Saved on this device.')).toBeInTheDocument()
+    expect(currentAnnouncements()).toEqual([])
+  })
+
+  it('says each notice once, through the announcer, a failure over what is being read', () => {
+    resetAnnouncements()
+    render(<NotificationCenter />)
+    act(() => {
+      useGlobalStore.getState().addError({ message: 'The tab switched graphs.', type: 'info' })
+      useGlobalStore.getState().addError({ message: 'Failed to load events', type: 'network' })
+    })
+    const stack = screen.getByRole('region', { name: 'Notifications' })
+    expect(stack).not.toHaveAttribute('aria-live')
+    for (const id of ['notification-info', 'notification-network']) {
+      expect(screen.getByTestId(id).parentElement?.closest('[aria-live], [role="status"], [role="alert"]')).toBeNull()
+    }
+    for (const id of ['notification-info', 'notification-network']) expect(screen.getByTestId(id)).not.toHaveAttribute('role')
+    expect(currentAnnouncements().map(({ text, urgent }) => ({ text, urgent }))).toEqual([
+      { text: 'The tab switched graphs.', urgent: false },
+      { text: 'Network error: Failed to load events', urgent: true },
+    ])
   })
 
   it('dismisses a single error entry', () => {
@@ -78,12 +107,56 @@ describe('NotificationCenter', () => {
       useGlobalStore.getState().addError({ message: 'Second failure', type: 'general' })
     })
 
-    expect(screen.getAllByRole('alert')).toHaveLength(2)
+    expect(screen.getAllByTestId(/^notification-/)).toHaveLength(2)
 
     fireEvent.click(screen.getByRole('button', { name: /dismiss all/i }))
 
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByTestId(/^notification-/)).not.toBeInTheDocument()
     expect(useGlobalStore.getState().errors).toHaveLength(0)
+  })
+
+  describe('on a phone (#182)', () => {
+    beforeEach(() => {
+      stubPhone()
+      resetAnnouncements()
+    })
+    afterEach(() => vi.unstubAllGlobals())
+    const add = (message: string, type: 'info' | 'network') => act(() => void useGlobalStore.getState().addError({ message, type }))
+
+    it('shows the newest failure and counts the rest, and still says each notice', () => {
+      render(<NotificationCenter />)
+      add('Could not load the arcs', 'network')
+      add('Could not save the event', 'network')
+      add('Bob added an event', 'info')
+      expect(screen.getAllByTestId(/^notification-/)).toHaveLength(1)
+      expect(screen.getByText('Could not save the event')).toBeInTheDocument()
+      expect(screen.queryByText('Bob added an event')).not.toBeInTheDocument()
+      const said = ['Network error: Could not load the arcs', 'Network error: Could not save the event', 'Bob added an event']
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(said)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show 2 more' }))
+      expect(screen.getByText('Could not load the arcs')).toBeInTheDocument()
+      expect(screen.getByText('Bob added an event')).toBeInTheDocument()
+      // Seen, not said again: not by the announcer, nor as alerts put on the page.
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(said)
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Show one' }))
+      expect(screen.queryByText('Could not load the arcs')).not.toBeInTheDocument()
+    })
+
+    it('keeps its buttons out of what scrolls, so a long failure does not push them out of view', () => {
+      render(<NotificationCenter />)
+      add('Could not load the arcs', 'network')
+      add('Could not save the event. '.repeat(20), 'network')
+      const scrolls = screen.getByTestId('notification-network').closest('.overflow-y-auto')
+      expect(scrolls).not.toBeNull()
+      for (const name of ['Show 1 more', 'Dismiss all']) expect(scrolls).not.toContainElement(screen.getByRole('button', { name }))
+    })
+
+    it('stands above the inspector’s sheet, whose Edit button it covered', () => {
+      render(<NotificationCenter />)
+      expect(screen.getByLabelText('Notifications').className).toMatch(/max-lg:bottom-\[calc\(4rem[^\]]*--inspector-sheet-h/)
+    })
   })
 
   it('surfaces in-flight loading operations', () => {
@@ -101,7 +174,7 @@ describe('NotificationCenter', () => {
     render(<NotificationCenter />)
     const stack = screen.getByLabelText('Notifications')
     expect(stack.className).toContain('max-h-[calc(100dvh-var(--app-header-h')
-    expect(stack.className).toContain('overflow-y-auto')
+    expect(stack.firstElementChild).toHaveClass('min-h-0', 'overflow-y-auto')
   })
 
   describe('a rate-limit notice', () => {
@@ -117,6 +190,17 @@ describe('NotificationCenter', () => {
         refusal: 'Switching graphs was refused because too many requests were sent.',
         retryAt,
       })
+
+    it('says the wait with the refusal, once, and again only when it is refused again', () => {
+      resetAnnouncements()
+      render(<NotificationCenter />)
+      act(() => addRefusal(Date.now() + 5000))
+      act(() => void vi.advanceTimersByTime(3000))
+      const said = () => currentAnnouncements().map((line) => line.text)
+      expect(said()).toEqual(['Error: Switching graphs was refused because too many requests were sent. Try again in about 5 seconds.'])
+      act(() => useGlobalStore.getState().updateError(useGlobalStore.getState().errors[0]!.id, { retryAt: Date.now() + 9000 }))
+      expect(said()).toHaveLength(2)
+    })
 
     it('counts the wait down live, then says it can be tried again', () => {
       render(<NotificationCenter />)
@@ -157,7 +241,8 @@ describe('NotificationCenter', () => {
       expect(status()?.textContent).toBe('You can try again now.')
       // The earlier spoken sentence is gone, not left to be re-read.
       expect(spoken()).toBe('')
-      // Nothing left ticking once it has run out.
+      // Nothing left ticking once it has run out (the announcer's own line goes in its time).
+      act(() => void vi.advanceTimersByTime(ANNOUNCEMENT_MS))
       expect(vi.getTimerCount()).toBe(0)
     })
 

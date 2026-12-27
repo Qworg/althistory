@@ -72,7 +72,7 @@ describe('generation runs', () => {
     expect(notices()).toEqual([])
   })
 
-  it('tells the undo history of events added to a graph, once and of a cancelled run too, and not of a new graph', async () => {
+  it('tells the undo history of events added to a graph, once, silently (the end is said already), and of a cancelled run too, and not of a new graph', async () => {
     const heard = vi.fn()
     const listen = (event: Event) => heard((event as CustomEvent).detail)
     window.addEventListener(BULK_WRITE_EVENT, listen)
@@ -89,7 +89,7 @@ describe('generation runs', () => {
       }
       for (const status of ['completed', 'cancelled'] as const) {
         await follow(job({ ...expand, status, written }))
-        expect(heard).toHaveBeenCalledExactlyOnceWith({ what: 'Added the generated events', graphId: 'graph_1', added: true })
+        expect(heard).toHaveBeenCalledExactlyOnceWith({ what: 'Added the generated events', graphId: 'graph_1', added: true, saidThere: true })
       }
       await follow(job({ ...expand, status: 'cancelled' }))
       expect(heard).not.toHaveBeenCalled()

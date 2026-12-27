@@ -341,6 +341,8 @@ export interface ErrorState {
    * away a little after it.
    */
   retryAt?: number
+  /** Not said aloud: what raised it is already said by another line (a queued change's own). */
+  quiet?: true
   /**
    * Set on a notice that only confirms something the page also shows ("Created
    * the graph"): it goes away by itself, so it does not stay over the page.
@@ -365,6 +367,8 @@ export interface UserPreferences {
     highContrast: boolean
     reducedMotion: boolean
     screenReaderOptimized: boolean
+    /** Shortcuts of one character (E, F, Shift+R, ?). Absent in older saved preferences: on. */
+    singleKeyShortcuts?: boolean
   }
   /** The sidebar is collapsed to its icon rail. Absent in older saved preferences. */
   sidebarCollapsed?: boolean

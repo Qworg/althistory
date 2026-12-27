@@ -32,7 +32,8 @@ by default; turning it off stops the live updates, not your own saves, and
 *Retry* brings it back after a dropped connection. The **?** button
 beside the graph selector (or the `?` key) opens *Help & reference*: every
 keyboard shortcut, grouped by the view it works in, and a glossary of the
-terms used here.
+terms used here. Shortcuts of a single key can be switched off in *Settings*,
+under Accessibility, which helps with dictation.
 
 ## 2. The timeline
 

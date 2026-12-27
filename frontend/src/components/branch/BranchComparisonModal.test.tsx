@@ -242,6 +242,10 @@ describe('BranchComparisonModal', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Differences' }))
 
     expect(screen.getByRole('group', { name: 'Show events' })).toBeInTheDocument()
+    // The list scrolls, and holds nothing to focus: it is a Tab stop itself (#183).
+    const list = screen.getByRole('region', { name: 'Differences, event by event' })
+    expect(list).toHaveAttribute('tabindex', '0')
+    expect(list).toContainElement(screen.getByRole('table'))
     // It opens on the changes; the shared history is one click away.
     expect(screen.getByRole('button', { name: /^Changes/ })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('Halifax Appointed Prime Minister')).toBeInTheDocument()

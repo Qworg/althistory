@@ -24,7 +24,10 @@ import { ApiKeyRequired } from '@/components/graphs/ApiKeyRequired'
 import { BrowserKeyDialog } from '@/components/api-keys/BrowserKeyDialog'
 import { useBrowserKeySync } from '@/hooks/useBrowserKeySync'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
+import { useSystemAsksForContrast } from '@/hooks/useMediaQuery'
 import { useWorldCalendarSync } from '@/hooks/useWorldCalendar'
+import { useDocumentTitle, viewNameForPath } from '@/hooks/useDocumentTitle'
+import { useKeepPlace } from '@/components/a11y/useKeepPlace'
 import { WorldCalendarBoundary } from './WorldCalendarBoundary'
 
 interface MainLayoutProps {
@@ -70,6 +73,9 @@ export function MainLayout({ children }: MainLayoutProps) {
   const { pathname } = useLocation()
   const activeGraphId = useActiveGraphId()
   const viewBoundaryKey = `${pathname}|${activeGraphId ?? ''}`
+  const viewName = viewNameForPath(pathname)
+  useDocumentTitle(pathname)
+  useKeepPlace(MAIN_VIEW_ID, viewBoundaryKey, viewName)
 
   // Dates are shown in the open graph's world calendar, when it has one
   useWorldCalendarSync()
@@ -81,11 +87,13 @@ export function MainLayout({ children }: MainLayoutProps) {
   // the command line, a generation job) appear as they are made
   useLiveChanges()
 
-  // Sync high contrast accessibility preference to the root document element
+  // Sync high contrast to the root document element: the Settings switch, or
+  // the system asking for it.
+  const systemContrast = useSystemAsksForContrast()
   useEffect(() => {
-    const highContrast = Boolean(userPreferences.accessibility?.highContrast)
+    const highContrast = systemContrast || Boolean(userPreferences.accessibility?.highContrast)
     document.documentElement.classList.toggle('high-contrast', highContrast)
-  }, [userPreferences.accessibility?.highContrast])
+  }, [systemContrast, userPreferences.accessibility?.highContrast])
 
   // Sync theme preference ('light' | 'dark' | 'system') to the root document element
   // 'system' follows the OS live, so switching the OS appearance while the
@@ -154,12 +162,16 @@ export function MainLayout({ children }: MainLayoutProps) {
           a scroll container, and the sidebar would stick inside it instead
           of under the header. */}
       <div className="flex flex-1 overflow-clip">
+        {/* Right after its button in the tab order; drawn at the right (lg:order-last). */}
+        {uiState.filterPanelOpen && <FilterPanelContainer />}
+
         {showSidebar && <Sidebar />}
 
         <main
           id={MAIN_VIEW_ID}
-          className={`flex-1 min-w-0 overflow-auto focus:outline-none ${isMobile ? 'pb-14' : ''}`}
+          className={`flex-1 min-w-0 overflow-x-clip focus:outline-none ${isMobile ? 'pb-[calc(3.5rem+var(--notices-h,0px))]' : ''}`}
           role="main"
+          aria-label={viewName}
           tabIndex={-1}
         >
           <div className="h-full">
@@ -183,8 +195,6 @@ export function MainLayout({ children }: MainLayoutProps) {
             </div>
           </div>
         </main>
-
-        {uiState.filterPanelOpen && <FilterPanelContainer />}
       </div>
 
       {isMobile && <MobileBottomBar />}

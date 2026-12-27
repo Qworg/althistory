@@ -165,10 +165,11 @@ export const EventArcAssignment: React.FC<EventArcAssignmentProps> = ({
         {/* Incompatible arcs (shown but disabled) */}
         {incompatibleArcs.length > 0 && (
           <div>
-            <h3 className="text-base font-semibold text-ink mb-2">
+            <h3 id="incompatible-arcs" className="text-base font-semibold text-ink mb-2">
               Incompatible Arcs (Event outside time range)
             </h3>
-            <div className="space-y-2 max-h-32 overflow-y-auto">
+            {/* Nothing in it can take the focus: a Tab stop, so that the keyboard can scroll it. */}
+            <div role="group" aria-labelledby="incompatible-arcs" tabIndex={0} className="space-y-2 max-h-32 overflow-y-auto rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected">
               {incompatibleArcs.map(arc => (
                 <div key={arc.id} className="flex items-start opacity-50">
                   <input

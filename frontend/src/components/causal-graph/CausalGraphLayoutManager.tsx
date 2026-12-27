@@ -3,6 +3,8 @@ import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { Keycap } from '@/components/help/Keycap'
 import type { Core, Layouts, NodeSingular } from 'cytoscape'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
+import { useTouchScreen } from '@/hooks/useMediaQuery'
 import { useShallow } from 'zustand/react/shallow'
 import { eventPositions } from './causalGraphSync'
 import { NO_GRAPH_KEY, layoutNameOf, withPositions, withSavedLayout } from './causalGraphSavedLayouts'
@@ -383,6 +385,12 @@ export function CausalGraphLayoutManager({
     return () => document.removeEventListener('keydown', handleKeyPress)
   }, [cytoscapeInstance, applyLayout])
 
+  // No keys are offered while single-key shortcuts are off, nor to a finger.
+  const singleKeys = useSingleKeyShortcuts()
+  const touch = useTouchScreen()
+  const showKeys = singleKeys && !touch
+  const withKey = (text: string, key: string) => (showKeys ? `${text} (${key})` : text)
+
   const renderOption = (layout: LayoutConfig) => {
     const isActive = currentLayout === layout.name
     const isPreviewing = previewLayout === layout.name
@@ -400,7 +408,7 @@ export function CausalGraphLayoutManager({
         type="button"
         aria-pressed={isActive}
         aria-disabled={busy || undefined}
-        aria-keyshortcuts={shortcut ?? undefined}
+        aria-keyshortcuts={(singleKeys && shortcut) || undefined}
         onClick={() => applyLayout(layout.name)}
         onMouseEnter={() => showLayoutPreview && previewLayoutChange(layout.name)}
         onMouseLeave={() => showLayoutPreview && cancelPreview()}
@@ -413,7 +421,7 @@ export function CausalGraphLayoutManager({
                 ? 'bg-subtle text-ink'
                 : 'text-ink-secondary hover:bg-subtle hover:text-ink'
         }`}
-        title={`${layout.description}${shortcut ? ` (${shortcut})` : ''}`}
+        title={shortcut ? withKey(layout.description, shortcut) : layout.description}
       >
         <span
           className={`flex h-3.5 w-3.5 flex-shrink-0 items-center justify-center rounded-full border-2 ${
@@ -458,7 +466,7 @@ export function CausalGraphLayoutManager({
       {/* The keys, said once as keys: a digit (even in a keycap) at the end
           of each option read as a count of something. Each option's tooltip
           still names its own key. */}
-      {primaryLayouts.some(layout => getShortcutForLayout(layout.name)) && (
+      {showKeys && primaryLayouts.some(layout => getShortcutForLayout(layout.name)) && (
         <p className="flex flex-wrap items-center gap-1 text-xs text-ink-muted">
           <span>Switch with the keys</span>
           {primaryLayouts.map(layout => {
@@ -511,11 +519,11 @@ export function CausalGraphLayoutManager({
         <button
           type="button"
           onClick={() => cytoscapeInstance?.fit(undefined, FIT_PADDING)}
-          aria-keyshortcuts="F"
+          aria-keyshortcuts={singleKeys ? 'F' : undefined}
           className="flex-1 rounded-md border border-line px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-          title="Fit the whole graph in view (F)"
+          title={withKey('Fit the whole graph in view', 'F')}
         >
-          Fit (F)
+          {withKey('Fit', 'F')}
         </button>
         <button
           type="button"
@@ -523,11 +531,11 @@ export function CausalGraphLayoutManager({
             cytoscapeInstance?.zoom(DEFAULT_ZOOM)
             cytoscapeInstance?.center()
           }}
-          aria-keyshortcuts="R"
+          aria-keyshortcuts={singleKeys ? 'R' : undefined}
           className="flex-1 rounded-md border border-line px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-subtle hover:text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
-          title="Reset zoom to 100% (R)"
+          title={withKey('Reset zoom to 100%', 'R')}
         >
-          Reset (R)
+          {withKey('Reset', 'R')}
         </button>
       </div>
     </section>

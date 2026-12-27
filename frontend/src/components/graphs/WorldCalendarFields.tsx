@@ -23,6 +23,7 @@ import {
   type WorldCalendarSet,
   readWorldDraft,
 } from '@althistory/calendar'
+import { announce, useAnnounceSettled } from '@/components/a11y/announcer'
 import type { CalendarDraftState } from './useCalendarDraft'
 
 interface WorldCalendarFieldsProps {
@@ -39,11 +40,14 @@ interface WorldCalendarFieldsProps {
 }
 
 const INPUT_CLASS =
-  'w-full min-w-0 px-2 py-1.5 border rounded-md bg-card text-ink text-sm placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-selected disabled:opacity-50'
+  'w-full min-w-0 px-2 py-1.5 border rounded-md bg-card text-ink text-sm placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-selected disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'
 const SELECT_CLASS =
-  'min-w-0 max-w-full px-2 py-1.5 border border-line rounded-md bg-card text-ink text-sm focus:outline-none focus:ring-2 focus:ring-selected disabled:opacity-50'
+  'min-w-0 max-w-full px-2 py-1.5 border border-line rounded-md bg-card text-ink text-sm focus:outline-none focus:ring-2 focus:ring-selected disabled:opacity-50 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'
 const SMALL_BUTTON = 'rounded border border-line px-2 py-1 text-xs text-ink hover:bg-subtle disabled:opacity-40'
-const ICON_BUTTON = 'rounded px-1.5 py-1 text-xs text-ink-secondary hover:bg-subtle hover:text-ink disabled:opacity-30'
+const ICON_BUTTON = 'min-h-6 min-w-6 rounded px-1.5 py-1 text-xs text-ink-secondary hover:bg-subtle hover:text-ink disabled:opacity-30'
+
+/** Around a box or a radio: what a finger, or a mouse, presses. */
+const TOUCH_LABEL = 'min-h-6 max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'
 
 const NOTATION_FIELDS: Array<{ key: keyof NotationDraft; label: string }> = [
   { key: 'date', label: 'A day' },
@@ -133,9 +137,9 @@ function Field({
 
 /** A problem with a whole list (months, leap rules, eras), shown under it. */
 function ListError({ id, error }: { id: string; error?: string }) {
-  if (!error) return null
+  // Always there, so that a screen reader announces what appears in it.
   return (
-    <p id={id} className="mt-1 text-xs text-red-700 dark:text-red-300" role="status">
+    <p id={id} className={error ? 'mt-1 text-xs text-red-700 dark:text-red-300' : 'sr-only'} role="status">
       {error}
     </p>
   )
@@ -147,23 +151,54 @@ function ListError({ id, error }: { id: string; error?: string }) {
  */
 function Preview({ draft, index, samplePosition }: { draft: WorldDraft; index: number; samplePosition?: AxisTime }) {
   const read = readWorldDraft(draft)
-  if (!read.ok) return <p className="text-xs text-ink-muted">The preview shows once every field above checks out.</p>
-  const calendar = calendarIn(read.set, read.set.calendars[index]!.id)
-  const first = calendar.definition.epoch * calendar.dayMs
-  const sample = samplePosition ?? first + 100 * calendar.dayMs
-  const line = (position: AxisTime | number) => formatWorldFields(calendar, dateAt(calendar, position), 'day', true)
+  const calendar = read.ok ? calendarIn(read.set, read.set.calendars[index]!.id) : null
+  let lines: { first: string; sample: string; month: string } | null = null
+  if (calendar) {
+    const first = calendar.definition.epoch * calendar.dayMs
+    const sample = samplePosition ?? first + 100 * calendar.dayMs
+    const line = (position: AxisTime | number) => formatWorldFields(calendar, dateAt(calendar, position), 'day', true)
+    lines = { first: line(first), sample: line(sample), month: formatWorldFields(calendar, dateAt(calendar, sample), 'month') }
+  }
+  const sampleIs = samplePosition === undefined ? 'A hundred days later is' : 'The history begins on'
+  const said = lines && `Year 1 begins on ${lines.first}. ${sampleIs} ${lines.sample}, in the month ${lines.month}.`
+  // Once the typing pauses, not on every letter; not of a calendar that is folded away.
+  const root = useRef<HTMLDivElement>(null)
+  const folded = () => root.current?.closest('details')?.open === false
+  useAnnounceSettled(said ?? '', said, undefined, false, folded)
+  if (!lines) return <p className="text-xs text-ink-muted">The preview shows once every field above checks out.</p>
   return (
-    <div className="text-xs text-ink-secondary space-y-0.5">
+    <div ref={root} className="text-xs text-ink-secondary space-y-0.5">
       <p>
-        Year 1 begins on <span className="font-medium text-ink">{line(first)}</span>.
+        Year 1 begins on <span className="font-medium text-ink">{lines.first}</span>.
       </p>
       <p>
-        {samplePosition === undefined ? 'A hundred days later is' : 'The history begins on'}{' '}
-        <span className="font-medium text-ink">{line(sample)}</span>, in the month{' '}
-        <span className="font-medium text-ink">{formatWorldFields(calendar, dateAt(calendar, sample), 'month')}</span>.
+        {sampleIs} <span className="font-medium text-ink">{lines.sample}</span>, in the month{' '}
+        <span className="font-medium text-ink">{lines.month}</span>.
       </p>
     </div>
   )
+}
+
+/**
+ * Focus for a list whose buttons take away or move the row they are in: after
+ * the change it goes to the first of the controls (by `data-control`) named to
+ * `focusNext` that is there and can have it.
+ */
+function useFocusNext<T extends HTMLElement>() {
+  const root = useRef<T>(null)
+  const next = useRef<string[]>([])
+  useEffect(() => {
+    const names = next.current
+    next.current = []
+    for (const name of names) {
+      const control = root.current?.querySelector<HTMLElement>(`[data-control="${name}"]:not(:disabled)`)
+      if (control) return control.focus()
+    }
+  })
+  const focusNext = (...names: string[]) => {
+    next.current = names
+  }
+  return { root, focusNext }
 }
 
 function CalendarEditor({
@@ -206,6 +241,16 @@ function CalendarEditor({
     change({ parts, leapRules })
   }
   const partOrder = calendar.parts.map((_, position) => position)
+  const { root, focusNext } = useFocusNext<HTMLDivElement>()
+  /** The focus goes with the month, to go on moving it; at the end of the list, to the way back. */
+  const movePart = (from: number, way: 'earlier' | 'later') => {
+    const to = way === 'earlier' ? from - 1 : from + 1
+    reorderParts(move(partOrder, from, to))
+    focusNext(`part${to}-${way}`, `part${to}-${way === 'earlier' ? 'later' : 'earlier'}`)
+  }
+  /** After a row is removed: the button of the one now in its place, or of the last. */
+  const afterRemoving = (row: string, removed: number, count: number, add: string) =>
+    focusNext(...(count > 1 ? [`${row}${Math.min(removed, count - 2)}-remove`] : []), add)
 
   /** What removing a month took with it: its leap rules point at nothing without it. */
   const [rulesRemoved, setRulesRemoved] = useState<string | null>(null)
@@ -213,6 +258,7 @@ function CalendarEditor({
     const count = calendar.leapRules.filter((rule) => Number(rule.part) === partIndex).length
     const name = calendar.parts[partIndex]!.name.trim() || `part ${partIndex + 1}`
     reorderParts(partOrder.filter((position) => position !== partIndex))
+    afterRemoving('part', partIndex, calendar.parts.length, 'add-part')
     setRulesRemoved(count === 0 ? null : `${count === 1 ? '1 leap rule' : `${count} leap rules`} for ${name} ${count === 1 ? 'was' : 'were'} removed with it.`)
   }
 
@@ -222,7 +268,7 @@ function CalendarEditor({
     .filter(Boolean)
 
   return (
-    <div className="space-y-4">
+    <div ref={root} className="space-y-4">
       <Field
         id={id('name')}
         label="Calendar name"
@@ -240,7 +286,7 @@ function CalendarEditor({
           <legend className="text-xs font-medium text-ink-secondary">Start from</legend>
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
             {SHAPES.map(({ shape, label }) => (
-              <label key={shape} className="flex items-center gap-1.5 py-1 text-sm text-ink">
+              <label key={shape} className={`flex items-center gap-1.5 py-1 text-sm text-ink ${TOUCH_LABEL}`}>
                 <input
                   type="radio"
                   name={id('shape')}
@@ -292,7 +338,7 @@ function CalendarEditor({
                   mono
                 />
               </div>
-              <label className="flex shrink-0 items-center gap-1 py-1.5 text-xs text-ink-secondary">
+              <label className={`flex shrink-0 items-center gap-1 py-1.5 text-xs text-ink-secondary ${TOUCH_LABEL}`}>
                 <input
                   type="checkbox"
                   checked={part.festival}
@@ -304,24 +350,27 @@ function CalendarEditor({
               <span className="flex shrink-0">
                 <button
                   type="button"
+                  data-control={`part${partIndex}-earlier`}
                   className={ICON_BUTTON}
                   disabled={partIndex === 0}
                   aria-label={`Move ${part.name || `part ${partIndex + 1}`} earlier`}
-                  onClick={() => reorderParts(move(partOrder, partIndex, partIndex - 1))}
+                  onClick={() => movePart(partIndex, 'earlier')}
                 >
                   ↑
                 </button>
                 <button
                   type="button"
+                  data-control={`part${partIndex}-later`}
                   className={ICON_BUTTON}
                   disabled={partIndex === calendar.parts.length - 1}
                   aria-label={`Move ${part.name || `part ${partIndex + 1}`} later`}
-                  onClick={() => reorderParts(move(partOrder, partIndex, partIndex + 1))}
+                  onClick={() => movePart(partIndex, 'later')}
                 >
                   ↓
                 </button>
                 <button
                   type="button"
+                  data-control={`part${partIndex}-remove`}
                   className={ICON_BUTTON}
                   disabled={calendar.parts.length === 1}
                   aria-label={`Remove ${part.name || `part ${partIndex + 1}`}`}
@@ -335,15 +384,19 @@ function CalendarEditor({
         </ul>
         <ListError id={id('parts-error')} error={errors[`${at}.parts`]} />
         {/* Always there, so that a screen reader announces what appears in it. */}
-        <p role="status" aria-label="Leap rules removed" className="mt-1 text-xs text-ink-secondary empty:hidden">
+        <p role="status" aria-label="Leap rules removed" className="mt-1 text-xs text-ink-secondary empty:sr-only">
           {rulesRemoved}
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button
             type="button"
+            data-control="add-part"
             className={SMALL_BUTTON}
             disabled={calendar.parts.length >= LIMITS.parts}
-            onClick={() => change({ parts: [...calendar.parts, { name: '', days: '30', festival: false }] })}
+            onClick={() => {
+              change({ parts: [...calendar.parts, { name: '', days: '30', festival: false }] })
+              announce(`Month ${calendar.parts.length + 1} added.`)
+            }}
           >
             Add a month
           </button>
@@ -351,7 +404,10 @@ function CalendarEditor({
             type="button"
             className={SMALL_BUTTON}
             disabled={calendar.parts.length >= LIMITS.parts}
-            onClick={() => change({ parts: [...calendar.parts, { name: '', days: '1', festival: true }] })}
+            onClick={() => {
+              change({ parts: [...calendar.parts, { name: '', days: '1', festival: true }] })
+              announce(`Festival ${calendar.parts.length + 1} added.`)
+            }}
           >
             Add festival days
           </button>
@@ -431,9 +487,13 @@ function CalendarEditor({
               <span>more days</span>
               <button
                 type="button"
+                data-control={`rule${ruleIndex}-remove`}
                 className={ICON_BUTTON}
                 aria-label={`Remove leap rule ${ruleIndex + 1}`}
-                onClick={() => change({ leapRules: calendar.leapRules.filter((_, position) => position !== ruleIndex) })}
+                onClick={() => {
+                  change({ leapRules: calendar.leapRules.filter((_, position) => position !== ruleIndex) })
+                  afterRemoving('rule', ruleIndex, calendar.leapRules.length, 'add-rule')
+                }}
               >
                 ✕
               </button>
@@ -443,9 +503,13 @@ function CalendarEditor({
         <ListError id={id('leap-error')} error={errors[`${at}.leapRules`]} />
         <button
           type="button"
+          data-control="add-rule"
           className={`${SMALL_BUTTON} mt-2`}
           disabled={calendar.leapRules.length >= LIMITS.leapRules}
-          onClick={() => change({ leapRules: [...calendar.leapRules, { every: '4', offset: '', part: '0', days: '1' }] })}
+          onClick={() => {
+            change({ leapRules: [...calendar.leapRules, { every: '4', offset: '', part: '0', days: '1' }] })
+            announce(`Rule ${calendar.leapRules.length + 1} added.`)
+          }}
         >
           Add a leap rule
         </button>
@@ -498,9 +562,13 @@ function CalendarEditor({
               </div>
               <button
                 type="button"
+                data-control={`era${eraIndex}-remove`}
                 className={`${ICON_BUTTON} self-end mb-1`}
                 aria-label={`Remove era ${era.label || eraIndex + 1}`}
-                onClick={() => change({ eras: calendar.eras.filter((_, position) => position !== eraIndex) })}
+                onClick={() => {
+                  change({ eras: calendar.eras.filter((_, position) => position !== eraIndex) })
+                  afterRemoving('era', eraIndex, calendar.eras.length, 'add-era')
+                }}
               >
                 ✕
               </button>
@@ -510,9 +578,13 @@ function CalendarEditor({
         <ListError id={id('eras-error')} error={errors[`${at}.eras`]} />
         <button
           type="button"
+          data-control="add-era"
           className={SMALL_BUTTON}
           disabled={calendar.eras.length >= LIMITS.eras}
-          onClick={() => change({ eras: [...calendar.eras, { label: '', from: calendar.eras.length === 0 ? '1' : '' }] })}
+          onClick={() => {
+            change({ eras: [...calendar.eras, { label: '', from: calendar.eras.length === 0 ? '1' : '' }] })
+            announce(`Era ${calendar.eras.length + 1} added.`)
+          }}
         >
           Add an era
         </button>
@@ -563,7 +635,7 @@ function CalendarEditor({
                 ))}
               </select>
             </label>
-            <label className="flex items-center gap-1.5 text-xs text-ink-secondary">
+            <label className={`flex items-center gap-1.5 text-xs text-ink-secondary ${TOUCH_LABEL}`}>
               <input
                 type="checkbox"
                 checked={calendar.skipsIntercalary}
@@ -624,7 +696,7 @@ function CalendarEditor({
         </div>
       </section>
 
-      <div className="rounded-md bg-subtle px-3 py-2" aria-live="polite">
+      <div className="rounded-md bg-subtle px-3 py-2">
         <Preview draft={draft} index={index} samplePosition={samplePosition} />
       </div>
     </div>
@@ -717,10 +789,23 @@ export function WorldCalendarFields({ state, idPrefix, samplePosition, disabled 
     moveFocus.current = false
   }, [enabled])
 
+  // A save that was refused leads to the first field that stands in its way.
+  const { root, focusNext } = useFocusNext<HTMLFieldSetElement>()
+  const { refused } = state
+  const seenRefused = useRef(refused)
+  useEffect(() => {
+    if (seenRefused.current === refused) return
+    seenRefused.current = refused
+    const wrong = root.current?.querySelector<HTMLElement>('[aria-invalid="true"]')
+    const folded = wrong?.closest('details')
+    if (folded) folded.open = true
+    wrong?.focus()
+  }, [refused, root])
+
   const several = draft.calendars.length > 1
 
   return (
-    <fieldset className="rounded-lg border border-line p-3 min-w-0" disabled={disabled}>
+    <fieldset ref={root} className="rounded-lg border border-line p-3 min-w-0" disabled={disabled}>
       <legend className="px-1 text-sm font-medium text-ink-secondary">
         World calendars <span className="font-normal text-ink-muted">(optional)</span>
       </legend>
@@ -796,7 +881,7 @@ export function WorldCalendarFields({ state, idPrefix, samplePosition, disabled 
           ) : (
             draft.calendars.map((calendar, index) => (
               <details key={calendar.id} open={!several || index === 0} className="rounded-md border border-line p-2">
-                <summary className="cursor-pointer text-sm font-medium text-ink">
+                <summary className="cursor-pointer py-0.5 max-lg:py-3 [@media(pointer:coarse)]:py-3 text-sm font-medium text-ink">
                   {calendar.name || `Calendar ${index + 1}`}
                   {draft.primary === calendar.id && several ? <span className="ml-1 text-xs text-ink-muted">(shown)</span> : null}
                   {draftErrorAt(errors, `calendars.${index}`) && (
@@ -816,13 +901,14 @@ export function WorldCalendarFields({ state, idPrefix, samplePosition, disabled 
                     <button
                       type="button"
                       className={`${SMALL_BUTTON} mt-3`}
-                      onClick={() =>
+                      onClick={() => {
                         state.update((current) => {
                           const calendars = current.calendars.filter((_, position) => position !== index)
                           const primary = calendars.some((candidate) => candidate.id === current.primary) ? current.primary : calendars[0]!.id
                           return { ...current, calendars, primary }
                         })
-                      }
+                        focusNext('add-calendar')
+                      }}
                     >
                       Remove {calendar.name || 'this calendar'}
                     </button>
@@ -837,14 +923,16 @@ export function WorldCalendarFields({ state, idPrefix, samplePosition, disabled 
             {!asJson && (
               <button
                 type="button"
+                data-control="add-calendar"
                 className={SMALL_BUTTON}
                 disabled={draft.calendars.length >= LIMITS.calendars}
-                onClick={() =>
+                onClick={() => {
                   state.update((current) => ({
                     ...current,
                     calendars: [...current.calendars, newCalendarDraft(current, `Calendar ${current.calendars.length + 1}`)],
                   }))
-                }
+                  announce(`Calendar ${draft.calendars.length + 1} added.`)
+                }}
               >
                 Add another calendar
               </button>

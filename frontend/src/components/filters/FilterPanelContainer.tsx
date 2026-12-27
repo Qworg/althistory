@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { FilterPanel } from './FilterPanel'
 import type { FilterState as PanelFilterState } from './FilterPanel'
 import { SearchInterface } from './SearchInterface'
@@ -27,6 +27,7 @@ import { useWorldCalendar } from '@/stores/worldCalendarStore'
 import { type AxisTime, compareInstants, toInstant, compareAxisTime, isoOfAxisTime, toAxisTime } from '@althistory/calendar'
 import { eventConfidence } from '@/components/timeline/eventInspectorUtils'
 import { dateFieldValue } from '@/utils/dateField'
+import { focusedOpener, restoreFocus } from '@/components/modals/useDialog'
 
 function unique(values: string[]): string[] {
   return Array.from(new Set(values))
@@ -202,13 +203,29 @@ export function FilterPanelContainer() {
 
   const handleClose = useCallback(() => setFilterPanelOpen?.(false), [setFilterPanelOpen])
 
+  // Opened, the panel takes the focus: to the search box, or on a touch screen
+  // to its heading, where the box would bring up the keyboard over the panel.
+  // Closed from inside, it gives it back to the button that opened it.
+  const panelRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const opener = focusedOpener()
+    const panel = panelRef.current
+    const touch = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)')?.matches
+    const start = panel?.querySelector<HTMLElement>(touch ? '[data-filter-heading]' : '[role="combobox"]')
+    start?.focus({ preventScroll: true })
+    return () => {
+      if (!focusedOpener() || panel?.contains(document.activeElement)) restoreFocus(opener)
+    }
+  }, [])
+
   // One dismiss control at every breakpoint: the panel header's Close button
   // flips the same `uiState.filterPanelOpen` flag as the toolbar's
   // Hide/Show Filters toggle, and MainLayout unmounts the panel when it is off,
   // so closing on desktop gives the column back to the view.
   return (
     <aside
-      className="fixed inset-y-0 right-0 z-40 w-80 max-w-full shrink-0 overflow-y-auto border-l border-line bg-card text-ink shadow-xl lg:static lg:z-auto lg:shadow-none"
+      ref={panelRef}
+      className="fixed inset-y-0 right-0 z-40 w-80 max-w-full shrink-0 overflow-y-auto border-l border-line bg-card text-ink shadow-xl lg:order-last lg:static lg:z-auto lg:shadow-none"
       aria-label="Filter panel"
     >
       <FilterPanel

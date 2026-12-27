@@ -204,6 +204,8 @@ export function ActorSelector({
               id={listId}
               role="listbox"
               aria-labelledby={labelId}
+              // What scrolls is a Tab stop of its own in Chromium: Tab goes past the list.
+              tabIndex={-1}
               className="max-h-48 overflow-y-auto"
             >
               {filteredActors.map((actor, index) => (

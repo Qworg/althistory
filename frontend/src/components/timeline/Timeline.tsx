@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback, useId, memo } from 'react'
 import * as d3 from 'd3'
 import { instantScale, type InstantScale } from '@/utils/timeScale'
-import { allowedX, canGlide, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
+import { allowedX, glideTo, plotXOf, rangeShown, setZoomQuietly, zoomTransformAt } from './plotZoom'
 import { Event, Arc, TimeRange } from '@/types'
 import { PressureWithContext } from '@/types/pressure'
 import { type ArcWithUIState, calculateArcHierarchy, processArcsWithUIState } from './arcHierarchyUtils'
@@ -62,6 +62,7 @@ import {
   computeReach,
   reachRadius,
   restingLinkOpacity,
+  RIPPLE_OPACITY,
   linkPath,
   linkStrokeWidth,
   linkSpansInBands,
@@ -88,6 +89,8 @@ import {
 } from './timelineNavigation'
 import { type DatePrecision, type AxisTime, datePrecisionOf, addInstantMs, axisOf, compareInstants, instantOfAxisTime, msApart, toAxisTime, toInstant } from '@althistory/calendar'
 import { restartTouch, type TouchPoint } from './touchRestart'
+import { useNearTap } from './nearTap'
+import { CANVAS_TOUCH_ACTION, scrollPageOnSteepSwipe } from './pageScroll'
 
 /**
  * A branch's baseline, drawn as a ghosted lane under the active events.
@@ -305,11 +308,9 @@ function nearlySameRange(a: TimeRange, b: TimeRange): boolean {
   return Math.abs(msApart(a.start, b.start)) <= slack && Math.abs(msApart(a.end, b.end)) <= slack
 }
 
-/** Glides (or, from very far in, jumps) back to the whole extent. */
+/** Back to the whole extent. */
 function zoomToWhole(svgEl: SVGSVGElement, zoom: d3.ZoomBehavior<SVGSVGElement, unknown>): void {
-  const svg = d3.select(svgEl)
-  if (canGlide(d3.zoomTransform(svgEl), d3.zoomIdentity)) svg.transition().duration(300).call(zoom.transform, d3.zoomIdentity)
-  else svg.call(zoom.transform, d3.zoomIdentity)
+  glideTo(svgEl, zoom, d3.zoomIdentity)
 }
 
 /**
@@ -1330,6 +1331,9 @@ const Timeline = memo(function Timeline({
     setSelectedArcIds(prev => (prev.size === 1 && prev.has(selectedArcId) ? prev : new Set([selectedArcId])))
   }, [selectedArcId, arcs])
 
+  // The bar with its name, which are one target (35 px tall); a dot.
+  useNearTap(svgRef, '.arc-main, .event-hit-area', '[data-timeline-mark], [data-pressure-id]')
+
   // Arc selection also feeds the selectedElements set consumed by
   // processArcsWithUIState (the arc highlight), not just the outward callback.
   const handleArcClickWithSelection = useCallback((arc: ArcWithUIState) => {
@@ -1876,6 +1880,7 @@ const Timeline = memo(function Timeline({
 
     zoomRef.current = zoom
     svg.call(zoom)
+    const stopPageScroll = svgRef.current ? scrollPageOnSteepSwipe(svgRef.current) : () => {}
     // Double-click is reserved for event creation, so drop d3's double-click zoom.
     svg.on('dblclick.zoom', null)
 
@@ -1918,6 +1923,7 @@ const Timeline = memo(function Timeline({
 
     return () => {
       svg.on('.zoom', null)
+      stopPageScroll()
     }
   }, [originalExtent, innerWidth, marginLeft, svgHeight, domainEventCount, divergenceTime, widthMeasured, maxZoom, viewKey, fullOnAnyCanvas])
 
@@ -1937,11 +1943,9 @@ const Timeline = memo(function Timeline({
     const zoom = zoomRef.current
     const view = viewOf(range, originalExtent, innerWidth, maxZoomRef.current)
     if (!svgRef.current || !zoom || !view) return
-    const svg = d3.select(svgRef.current)
     const transform = view.k === 1 ? d3.zoomIdentity : zoomTransformAt(view.x, view.k, marginLeft)
-    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-    if (animate && !reduce && canGlide(d3.zoomTransform(svgRef.current), transform)) svg.transition().duration(300).call(zoom.transform, transform)
-    else svg.call(zoom.transform, transform)
+    if (animate) glideTo(svgRef.current, zoom, transform)
+    else d3.select(svgRef.current).call(zoom.transform, transform)
   }
   showRangeRef.current = showRange
 
@@ -2503,10 +2507,11 @@ const Timeline = memo(function Timeline({
         onMouseDown={handleSvgMouseDown}
         // Chrome colours are theme tokens so the canvas follows html.dark. No
         // inline outline: the global :focus-visible ring (index.css) marks
-        // keyboard focus on the canvas itself. Every touch gesture on the
-        // canvas is the timeline's (d3 pans and pinches, a hold drags), so the
-        // browser keeps its own panning, callout and text selection out.
-        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: 'none', WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
+        // keyboard focus on the canvas itself. A finger's gestures on the
+        // canvas are the timeline's (d3 pans and pinches, a hold drags), but
+        // for a swipe up or down, which scrolls the page (pageScroll.ts), so
+        // the browser keeps its callout and text selection out.
+        style={{ border: '1px solid var(--border-subtle)', borderRadius: 4, background: 'var(--surface-card)', touchAction: CANVAS_TOUCH_ACTION, WebkitTouchCallout: 'none', WebkitUserSelect: 'none', userSelect: 'none' }}
       >
         {/* Clip path to constrain content to inner area */}
         <defs>
@@ -2755,7 +2760,7 @@ const Timeline = memo(function Timeline({
                     : role === 'cause'
                       ? 0.85
                       : typeof role === 'number'
-                        ? [1, 0.72, 0.5][role - 1] ?? 0.5
+                        ? RIPPLE_OPACITY[role - 1] ?? RIPPLE_OPACITY[RIPPLE_OPACITY.length - 1]
                         : 0.08
                   return (
                     <path

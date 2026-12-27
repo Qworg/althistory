@@ -2,6 +2,7 @@ import { setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { axe } from 'vitest-axe'
 import { ImportValidationStep } from './ImportValidationStep'
 import { ImportValidationResult } from '@/types'
 
@@ -321,5 +322,14 @@ describe('ImportValidationStep', () => {
       expect(screen.getByText('Actors (7)')).toBeInTheDocument()
       expect(screen.getByText(/and 2 more/)).toBeInTheDocument()
     })
+  })
+})
+
+describe('its markup (#183)', () => {
+  it('keeps every term of the summary in a list', async () => {
+    const { container } = render(<ImportValidationStep validation={{ ...validValidation, warnings: invalidValidation.warnings }} onContinue={vi.fn()} onBack={vi.fn()} />)
+    for (const term of container.querySelectorAll('dt')) expect(term.closest('dl')).not.toBeNull()
+    expect(screen.getByText('Time Range')).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
   })
 })

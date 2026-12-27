@@ -579,6 +579,8 @@ describe('VersionHistoryPanel', () => {
       })
       expect(vi.mocked(useRollbackGraph).mock.results[0]?.value.mutateAsync).toHaveBeenCalledWith({ id: 'graph1', version: 2 })
       expect(screen.getByRole('status')).toHaveTextContent('Restored version 2. Saved as version 12, now the current version.')
+      // Not to the row's button, which goes with the old list, nor the page (#170).
+      expect(screen.getByRole('group', { name: 'Version history' })).toHaveFocus()
     })
 
     it('restores the graph the question was asked about, whatever the tab opens meanwhile (#156)', async () => {

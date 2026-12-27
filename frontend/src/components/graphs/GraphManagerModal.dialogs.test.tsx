@@ -93,6 +93,14 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     vi.mocked(useGraphHeadVersion).mockReturnValue(null)
   })
 
+  it('has no height of its own on a phone, where it left the foot of the screen blank (#182)', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open it' }))
+    const body = screen.getByRole('tablist', { name: 'Graph Manager sections' }).parentElement!
+    expect(body.className.split(/\s+/).filter((name) => name.includes('max-h'))).toEqual(['lg:max-h-[70vh]'])
+  })
+
   it('Create branch: focus in, trapped, Escape closes it and not the manager, focus restored', async () => {
     const user = userEvent.setup()
     render(<Harness />)
@@ -221,7 +229,8 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(screen.getByLabelText('Graph name')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Saving…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: 'Saving…' })).toHaveFocus()
     resolve(graphs[1]!)
     await waitFor(() => expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument())
     expect(updateGraph).toHaveBeenCalledTimes(1)

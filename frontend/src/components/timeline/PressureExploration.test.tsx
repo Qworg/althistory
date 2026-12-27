@@ -6,10 +6,11 @@
  * the timeline it annotates.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { PressureExploration } from './PressureExploration'
 import { usePressures } from '@/hooks/usePressures'
+import type { Event } from '@/types'
 import type { PressureWithContext } from '@/types/pressure'
 import { formatHistoricalRange } from '@/utils/historicalTime'
 
@@ -221,6 +222,55 @@ describe('PressureExploration', () => {
     mockPressures([kept, { ...chosen, id: 'p1_2' }], { selected: chosen, open: true })
     render(<PressureExploration defaultExpanded />)
     expect(within(screen.getByRole('dialog')).getByTestId('pressure-status')).toHaveTextContent('Suggested, tentative')
+  })
+
+  it('goes from an event it was found in to that event on the timeline: the dialog closes, and the focus follows', async () => {
+    const found = { id: 'e7', description: 'Tariffs are raised', actor: 'A', target: 'B', timestamp: '1843-01-01T00:00:00.000Z' } as Event
+    mockPressures([], { selected: { ...pressure('p1', 'economic', 0.9), evidenceEvents: [found] }, open: true })
+    actions.hideEvidenceModal.mockImplementationOnce(() => mockPressures([]))
+    const onEventSelect = vi.fn()
+    const { rerender } = render(<PressureExploration onEventSelect={onEventSelect} />)
+    const canvas = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    canvas.setAttribute('data-timeline-canvas', '')
+    canvas.innerHTML = '<g data-mark-key="event:e7" tabindex="-1"></g>'
+    document.body.append(canvas)
+    const row = within(screen.getByRole('dialog')).getByRole('button', { name: /^Tariffs are raised/ })
+    row.focus()
+    await userEvent.setup().keyboard('{Enter}')
+    expect(actions.hideEvidenceModal).toHaveBeenCalledTimes(1)
+    expect(onEventSelect).toHaveBeenCalledWith(found)
+    rerender(<PressureExploration onEventSelect={onEventSelect} className="closed" />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(canvas.firstElementChild).toHaveFocus())
+    canvas.remove()
+  })
+
+  // Removed from its dialog, whose focus had gone back to the row (or the mark).
+  it('takes the focus on when the row it was on goes, or the mark on the timeline', () => {
+    const [one, two, three] = [pressure('p1', 'economic', 0.9), pressure('p2', 'social', 0.8), pressure('p3', 'political', 0.7)]
+    const { rerender } = render(<PressureExploration defaultExpanded />)
+    const now = (...left: PressureWithContext[]) => {
+      mockPressures(left)
+      rerender(<PressureExploration defaultExpanded className={String(left.length)} />)
+    }
+    screen.getByRole('button', { name: /Political pressure/ }).focus()
+    now(one, two)
+    expect(screen.getByRole('button', { name: /Social pressure/ })).toHaveFocus()
+    now()
+    expect(screen.getByRole('button', { name: 'Pressure Analysis' })).toHaveFocus()
+
+    now(one, two, three)
+    const canvas = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    canvas.innerHTML = '<g class="pressure-indicator" tabindex="-1"></g>'
+    canvas.setAttribute('data-timeline-canvas', '')
+    canvas.setAttribute('tabindex', '0')
+    document.body.append(canvas)
+    const mark = canvas.firstElementChild as SVGElement
+    mark.focus()
+    mark.remove()
+    now(one, two)
+    expect(canvas).toHaveFocus()
+    canvas.remove()
   })
 
   it('does not nest cards inside the view card', () => {

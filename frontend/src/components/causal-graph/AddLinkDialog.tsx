@@ -189,7 +189,9 @@ export function AddLinkDialog({ event, direction, events, relationships, searchS
         className="mt-1 block w-full rounded-md border border-line bg-card px-3 py-2 text-ink shadow-sm focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected"
       />
       {listed.length > 0 && (
-        <ul ref={listRef} id={listId} role="listbox" aria-label={`Events that can be its ${noun}`} className="mt-3 max-h-72 divide-y divide-line overflow-y-auto rounded-md border border-line">
+        // What scrolls is a Tab stop of its own in Chromium: Tab goes past the
+        // list. And a press leaves the field its focus.
+        <ul ref={listRef} id={listId} role="listbox" tabIndex={-1} onMouseDown={(press) => press.preventDefault()} aria-label={`Events that can be its ${noun}`} className="mt-3 max-h-72 divide-y divide-line overflow-y-auto rounded-md border border-line">
           {listed.map((other, index) => (
             <li
               key={other.id}

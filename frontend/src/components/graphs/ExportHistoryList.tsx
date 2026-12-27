@@ -5,7 +5,8 @@
  * and action buttons for each job.
  */
 
-import { memo, useCallback, useState } from 'react'
+import { memo, useCallback, useId, useState } from 'react'
+import { useFocusRevealed } from '@/components/a11y/useFocusRevealed'
 import { ExportJob, ExportJobStatus, Graph } from '@/types'
 import { countNoun, quoted } from '@/components/branch/branchUi'
 import { gated, type KeyAccess } from '@/hooks/useKeyAccess'
@@ -118,6 +119,8 @@ export const ExportHistoryList = memo(function ExportHistoryList({
   maxItems,
 }: ExportHistoryListProps) {
   const [showAll, setShowAll] = useState(false)
+  const { list, reveal } = useFocusRevealed<HTMLUListElement>()
+  const listId = useId()
   const displayedJobs = maxItems && !showAll ? jobs.slice(0, maxItems) : jobs
 
   const handleDownload = useCallback((jobId: string) => {
@@ -148,6 +151,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
 
   return (
     <div className={`space-y-2 ${className}`}>
+      <ul ref={list} className="space-y-2">
       {displayedJobs.map(job => {
         const status = statusConfig[job.status]
         const isActive = job.status === 'pending' || job.status === 'processing'
@@ -163,7 +167,7 @@ export const ExportHistoryList = memo(function ExportHistoryList({
             : 'Everything'
 
         return (
-          <div
+          <li
             key={job.id}
             className={`
               border rounded-lg p-3 transition-all
@@ -179,10 +183,10 @@ export const ExportHistoryList = memo(function ExportHistoryList({
                 </span>
                 
                 <div className="min-w-0">
-                  <div className="text-sm font-medium text-ink break-words">{name}</div>
+                  <div id={`${listId}-${job.id}`} className="text-sm font-medium text-ink break-words">{name}</div>
                   {since && <div className="text-xs text-ink-muted break-words">{since}</div>}
                   <div className="text-xs text-ink-muted">
-                    <time dateTime={job.completedAt ?? job.createdAt}>
+                    <time id={`${listId}-${job.id}-at`} dateTime={job.completedAt ?? job.createdAt}>
                       {new Date(job.completedAt ?? job.createdAt).toLocaleString()}
                     </time>
                   </div>
@@ -256,8 +260,11 @@ export const ExportHistoryList = memo(function ExportHistoryList({
               {/* Download button for completed jobs */}
               {job.status === 'completed' && onDownload && (
                 <button
-                  onClick={() => handleDownload(job.id)}
-                  disabled={isDownloading}
+                  type="button"
+                  // Not `disabled`: the focus would go with it.
+                  onClick={() => !isDownloading && handleDownload(job.id)}
+                  aria-disabled={isDownloading || undefined}
+                  aria-describedby={`${listId}-${job.id} ${listId}-${job.id}-at`}
                   className="px-3 py-1.5 text-xs border border-line bg-card text-ink rounded hover:bg-subtle disabled:opacity-50 aria-disabled:opacity-50 transition-colors flex items-center gap-1"
                   {...gated(access)}
                 >
@@ -305,14 +312,18 @@ export const ExportHistoryList = memo(function ExportHistoryList({
                 </button>
               )}
             </div>
-          </div>
+          </li>
         )
       })}
+      </ul>
 
       {maxItems && jobs.length > maxItems && (
         <button
           type="button"
-          onClick={() => setShowAll(!showAll)}
+          onClick={() => {
+            if (!showAll) reveal(maxItems)
+            setShowAll(!showAll)
+          }}
           aria-expanded={showAll}
           className="w-full rounded py-2 text-center text-xs text-baseline hover:underline"
         >

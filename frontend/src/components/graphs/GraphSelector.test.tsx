@@ -366,6 +366,17 @@ describe('GraphSelector', () => {
       expect(mockGraphManagement.switchGraph).toHaveBeenCalledWith('graph2')
     })
 
+    it('gives its button the focus before the Graph Manager opens, which gives it back there', async () => {
+      const user = userEvent.setup()
+      const focused: Array<Element | null> = []
+      const onOpenManager = vi.fn(() => void focused.push(document.activeElement))
+      render(<GraphSelector onOpenManager={onOpenManager} />)
+      const button = screen.getByRole('button', { name: /Main Timeline/ })
+      await user.click(button)
+      await user.click(screen.getByRole('button', { name: 'Manage' }))
+      expect(focused).toEqual([button])
+    })
+
     it('should not call switchGraph when clicking the already active graph', async () => {
       render(<GraphSelector />)
       
@@ -404,9 +415,14 @@ describe('GraphSelector', () => {
       
       render(<GraphSelector />)
       
+      // aria-disabled, not disabled: a switch ends in a load, and the button
+      // holds the focus through both (#170).
       const button = screen.getByRole('button')
-      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
       expect(button).toHaveClass('cursor-not-allowed')
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
     })
 
     it('says it is loading, not "Select a graph", while the list loads', () => {
@@ -438,8 +454,12 @@ describe('GraphSelector', () => {
       
       render(<GraphSelector />)
       
+      // aria-disabled, not disabled: the button holds the focus meanwhile (#170).
       const button = screen.getByRole('button')
-      expect(button).toBeDisabled()
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).not.toBeDisabled()
+      fireEvent.click(button)
+      expect(button).toHaveAttribute('aria-expanded', 'false')
     })
   })
 

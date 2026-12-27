@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
 import { describeWriteFailure, failureKind } from '@/services/failureText'
@@ -82,6 +82,9 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
   const suggestedBranch = branchSource.data ? suggestName(graphName, branchSource.data.description) : ''
   const branchName = draft.branchName ?? suggestedBranch
 
+  const form = useRef<HTMLFormElement>(null)
+  const focusForm = useCallback(() => form.current?.querySelector<HTMLElement>('input:checked')?.focus(), [])
+
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (starting) return
@@ -107,9 +110,9 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
 
   return (
     <div className="space-y-5 text-sm text-ink">
-      <RunList focusId={startedId} onLeave={onLeave} />
+      <RunList focusId={startedId} onLeave={onLeave} onEmpty={focusForm} />
 
-      <form onSubmit={(event) => void submit(event)} noValidate className="space-y-4" aria-label="Generate">
+      <form ref={form} onSubmit={(event) => void submit(event)} noValidate className="space-y-4" aria-label="Generate">
         <fieldset>
           <legend className="font-semibold text-ink">What to make</legend>
           <div className="mt-1 divide-y divide-line rounded-md border border-line">
@@ -147,7 +150,8 @@ export function GeneratePanel({ graphId, graphName, onLeave }: GeneratePanelProp
         )}
         {!access.allowed && <p className="text-ink-secondary">{access.reason}</p>}
         <div className="flex justify-end">
-          <button type="submit" disabled={starting} className={`${PRIMARY_BUTTON} w-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto`} {...gated(access)}>
+          {/* Not `disabled` while it starts: a refusal would find the focus gone. */}
+          <button type="submit" aria-disabled={starting || undefined} className={`${PRIMARY_BUTTON} w-full sm:w-auto`} {...gated(access)}>
             {starting ? 'Starting…' : draft.kind === 'timeline' ? 'Generate the history' : draft.kind === 'branch' ? 'Generate the branch' : 'Add the events'}
           </button>
         </div>
@@ -287,7 +291,7 @@ function TimelineFields({ draft, calendar, modelConfigured }: { draft: GenerateD
             )}
           </Field>
           {calendar ? (
-            <label className="flex items-start gap-2">
+            <label className="flex min-h-11 cursor-pointer items-start gap-2 py-1">
               <input type="checkbox" checked={draft.useOpenCalendar} onChange={(e) => editDraft({ useOpenCalendar: e.target.checked })} className="mt-0.5" />
               <span>
                 Use the open graph’s calendar

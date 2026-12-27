@@ -355,6 +355,32 @@ describe('IngestionWizard', () => {
     expect(screen.queryByTestId('dropped-rows-notice')).not.toBeInTheDocument()
   })
 
+  it('takes the focus to each step as it comes, and back to the button when a request fails (#170)', async () => {
+    const user = userEvent.setup()
+    mockedText.mockRejectedValueOnce(new Error('No answer'))
+    mockedText.mockResolvedValue(makePreview())
+    mockedApprove.mockResolvedValue(makeImportResult())
+    renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
+    await user.click(screen.getByRole('tab', { name: 'Text' }))
+    await user.type(within(screen.getByRole('tabpanel')).getByLabelText(/Text to extract/), 'Hastings was fought in 1066.')
+    const extract = screen.getByRole('button', { name: /Extract events/ })
+    await user.click(extract)
+    await screen.findByRole('alert')
+    await waitFor(() => expect(extract).toHaveFocus())
+
+    await user.click(extract)
+    expect(await screen.findByRole('heading', { name: 'Review 2 events and 1 arc' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByRole('tab', { name: 'Text' })).toHaveFocus()
+    await user.type(within(screen.getByRole('tabpanel')).getByLabelText(/Text to extract/), 'Hastings was fought in 1066.')
+    await user.click(screen.getByRole('button', { name: /Extract events/ }))
+    await screen.findByRole('heading', { name: 'Review 2 events and 1 arc' })
+    await user.click(screen.getByRole('button', { name: /Import selected|Add \d/ }))
+    const done = await screen.findByRole('heading', { name: 'Import complete' })
+    expect(done).toHaveFocus()
+    expect(done).toHaveAccessibleDescription(/^Imported \d+ events/)
+  })
+
   it("says the language model was not used, and why, when the extraction carries the model's error (#61)", async () => {
     const user = userEvent.setup()
     const preview = makePreview()

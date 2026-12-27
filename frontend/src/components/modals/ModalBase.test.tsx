@@ -149,6 +149,18 @@ describe('ModalBase layout', () => {
     expect(footer).toHaveTextContent('Save')
   })
 
+  // A visually hidden label is placed absolutely: by the overlay, it gave the
+  // overlay hundreds of blank pixels to scroll.
+  it('places what is inside its scrolling part by that part', () => {
+    render(
+      <>
+        <ModalBase isOpen onClose={() => {}} title="A form"><span className="sr-only">In the form</span></ModalBase>
+        <PanelBase isOpen onClose={() => {}} title="A panel"><span className="sr-only">In the panel</span></PanelBase>
+      </>
+    )
+    for (const text of ['In the form', 'In the panel']) expect(screen.getByText(text).closest('.overflow-y-auto')).toHaveClass('relative')
+  })
+
   it('gives the close button a 44px target on a phone', () => {
     render(<ModalBase isOpen onClose={vi.fn()} title="Sheet"><p>Body</p></ModalBase>)
 

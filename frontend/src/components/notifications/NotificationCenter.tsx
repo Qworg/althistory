@@ -1,5 +1,7 @@
 import { useGlobalStore } from '@/stores/globalStore'
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
+import { usePhoneLayout } from '@/hooks/useMediaQuery'
 import { ErrorState } from '@/types'
 import { CalendarHeldPrompt } from '@/offline/CalendarHeldPrompt'
 import { NOT_IN_DEMO_TITLE } from '@/demo/flag'
@@ -8,6 +10,7 @@ import { HeldPrompt } from '@/offline/HeldPrompt'
 import { UnscopedPrompt } from '@/offline/UnscopedPrompt'
 import { OfflineIndicator } from '@/offline/OfflineIndicator'
 import { RetryCountdown } from './RetryCountdown'
+import { spokenRetryWait } from './retryWait'
 
 type ErrorType = ErrorState['type']
 
@@ -79,7 +82,26 @@ function errorIcon(className: string) {
   )
 }
 
-/**
+const STACK_BUTTON =
+  'pointer-events-auto rounded-md border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-secondary shadow-sm hover:bg-subtle hover:text-ink focus:outline-none focus:ring-2 focus:ring-selected'
+
+/** Publishes the stack's height, so that the page below `lg` keeps room to scroll its last controls clear of it. */
+function useNoticesHeight() {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const stack = ref.current
+    if (!stack || typeof ResizeObserver === 'undefined') return
+    const root = document.documentElement
+    const observer = new ResizeObserver(() => root.style.setProperty('--notices-h', `${stack.offsetHeight}px`))
+    observer.observe(stack)
+    return () => {
+      observer.disconnect()
+      root.style.removeProperty('--notices-h')
+    }
+  }, [])
+  return ref
+}
+
 /** How long a passing notice stays: time to read a sentence or two. */
 export const PASSING_NOTICE_MS = 8000
 
@@ -93,6 +115,14 @@ function PassingTimer({ onDone, held }: { onDone: () => void; held: boolean }) {
     return () => clearTimeout(timer)
   }, [held])
   return null
+}
+
+/** Says a failure with its kind and, for a refusal, its wait: again only if it is refused again. */
+function SayFailure({ error }: { error: ErrorState }) {
+  const { message, retryAt } = error
+  const refused = error.refusal !== undefined
+  const wait = useMemo(() => (refused ? ` ${spokenRetryWait(retryAt)}` : ''), [refused, retryAt])
+  return <SayOnce text={`${STYLES[error.type].label}: ${message}${wait}`} urgent />
 }
 
 /**
@@ -113,19 +143,42 @@ export function NotificationCenter() {
   // The notice under the pointer or holding focus: its time does not run.
   const [heldId, setHeldId] = useState<string | null>(null)
 
+  // A phone has room for one notice over the page: the newest failure, or else
+  // the newest of all. The others wait behind a button that counts them, and
+  // are still said when they come.
+  const phone = usePhoneLayout()
+  const [showAll, setShowAll] = useState(false)
+  if (showAll && errors.length <= 1) setShowAll(false)
+  const newest = [...errors].reverse()
+  const first = newest.find((error) => error.type !== 'info') ?? newest[0]
+  const folded = phone && !showAll
+  const shown = folded ? errors.filter((error) => error === first || error.id === heldId) : errors
+
+  const stackRef = useNoticesHeight()
+
   return (
     <div
-      aria-live="polite"
+      ref={stackRef}
+      role="region"
       aria-label="Notifications"
       // Bottom right, not top right: up there a notice covered the header's
       // graph selector, often the very control it was about. On a phone it
-      // sits above the bottom navigation bar.
-      className="pointer-events-none fixed bottom-4 right-4 z-[var(--z-notices)] flex w-full max-w-md flex-col gap-2 max-lg:inset-x-4 max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] max-lg:w-auto max-h-[calc(100dvh-var(--app-header-h,7rem)-5rem)] overflow-y-auto max-lg:max-h-[calc(100dvh-var(--app-header-h,7rem)-7rem-env(safe-area-inset-bottom,0px))]"
+      // sits above the bottom navigation bar, and above the inspector's sheet
+      // where one is up: it covered the sheet's Edit button. Beside a docked
+      // inspector it keeps to the canvas's side.
+      className="pointer-events-none fixed bottom-4 right-4 z-[var(--z-notices)] flex w-full max-w-md flex-col gap-2 max-lg:inset-x-4 docked:right-[18.5rem] max-lg:bottom-[calc(4rem+env(safe-area-inset-bottom,0px)+var(--inspector-sheet-h,0px))] max-lg:w-auto max-h-[calc(100dvh-var(--app-header-h,7rem)-5rem)] max-lg:max-h-[max(6rem,calc(100dvh-var(--app-header-h,7rem)-5rem-env(safe-area-inset-bottom,0px)-var(--inspector-sheet-h,0px)))]"
     >
-      <UnscopedPrompt />
-      <DeletedGraphPrompt />
-      <HeldPrompt />
-      <CalendarHeldPrompt />
+      {/* The notices scroll where there is little room (a phone with a sheet
+          up); the buttons under them stay in view. */}
+      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
+      {/* Always on the page, so what appears in it is said. Not around the
+          notices below, which are each said by themselves. */}
+      <div aria-live="polite" className="flex flex-col gap-2">
+        <UnscopedPrompt />
+        <DeletedGraphPrompt />
+        <HeldPrompt />
+        <CalendarHeldPrompt />
+      </div>
       <OfflineIndicator />
 
       {loadingOperations.size > 0 && (
@@ -146,24 +199,32 @@ export function NotificationCenter() {
         </div>
       )}
 
-      {errors.map((error) => {
+      {/* Folded or not, a notice is said when it comes, once, and passes in its
+          time. Said here and not by what is drawn below, which comes and goes. */}
+      {errors.map((error) => (
+        <Fragment key={error.id}>
+          {error.quiet ? null : error.type === 'info' ? <SayOnce text={error.message} /> : <SayFailure error={error} />}
+          {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
+        </Fragment>
+      ))}
+
+      {shown.map((error) => {
         const style = STYLES[error.type]
         return (
           <div
             key={error.id}
-            role={error.type === 'info' ? 'status' : 'alert'}
             data-testid={`notification-${error.type}`}
             onMouseEnter={() => setHeldId(error.id)}
             onMouseLeave={() => setHeldId(null)}
             onFocus={() => setHeldId(error.id)}
             onBlur={() => setHeldId(null)}
-            className={`pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 shadow-lg ${style.container}`}
+            className={`pointer-events-auto flex items-start gap-3 rounded-lg border px-4 py-3 max-lg:px-3 max-lg:py-2 shadow-lg ${style.container}`}
           >
-            {error.passing && <PassingTimer held={heldId === error.id} onDone={() => removeError(error.id)} />}
             {errorIcon(style.icon)}
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-semibold">{style.label}</p>
-              <p className="mt-0.5 text-sm break-words">{error.message}</p>
+              {/* A phone's notice is short: what kind it is, only of a failure. */}
+              <p className={`text-sm font-semibold ${error.type === 'info' ? 'max-lg:sr-only' : ''}`}>{style.label}</p>
+              <p className="mt-0.5 text-sm max-lg:text-xs break-words">{error.message}</p>
               {error.refusal !== undefined && (
                 <RetryCountdown retryAt={error.retryAt} className="text-sm" />
               )}
@@ -188,14 +249,19 @@ export function NotificationCenter() {
         )
       })}
 
+      </div>
+
       {errors.length > 1 && (
-        <button
-          type="button"
-          onClick={clearErrors}
-          className="pointer-events-auto self-end rounded-md border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-secondary shadow-sm hover:bg-subtle hover:text-ink focus:outline-none focus:ring-2 focus:ring-selected"
-        >
-          Dismiss all
-        </button>
+        <div className="flex shrink-0 justify-end gap-2">
+          {phone && (
+            <button type="button" onClick={() => setShowAll((all) => !all)} aria-expanded={showAll} className={STACK_BUTTON}>
+              {showAll ? 'Show one' : `Show ${errors.length - shown.length} more`}
+            </button>
+          )}
+          <button type="button" onClick={clearErrors} className={STACK_BUTTON}>
+            Dismiss all
+          </button>
+        </div>
       )}
     </div>
   )

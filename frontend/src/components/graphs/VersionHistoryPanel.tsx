@@ -78,6 +78,13 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   const [branchTarget, setBranchTarget] = useState<VersionTarget | null>(null)
   const [restoreError, setRestoreError] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<RestoreOutcome | null>(null)
+  // The Restore button pressed goes with the list it was in, and took the focus
+  // out of the drawer with it (#170). The status line says the outcome, so the
+  // panel is focused by name only.
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (outcome) panelRef.current?.focus({ preventScroll: true })
+  }, [outcome])
   const [query, setQuery] = useState('')
   const [openSessions, setOpenSessions] = useState<Set<string>>(() => new Set())
   const filterId = useId()
@@ -211,7 +218,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
   }
 
   return (
-    <div className={`${hideHeader ? '' : 'bg-card border border-line rounded-lg'} overflow-hidden ${className}`}>
+    <div ref={panelRef} role="group" aria-label="Version history" tabIndex={-1} className={`${hideHeader ? '' : 'bg-card border border-line rounded-lg'} overflow-hidden focus:outline-none ${className}`}>
       {/* Header */}
       {hideHeader ? (
         headVersion !== null && (
@@ -292,7 +299,7 @@ export const VersionHistoryPanel = memo(function VersionHistoryPanel({
                   placeholder="Find a version: a name, an event, 12…"
                   className="w-full rounded-md border border-line bg-card px-3 py-1.5 text-sm text-ink placeholder:text-ink-placeholder focus:border-selected focus:outline-none focus:ring-2 focus:ring-selected/30"
                 />
-                <p aria-live="polite" className="mt-2 text-xs text-ink-muted empty:hidden">
+                <p aria-live="polite" className="mt-2 text-xs text-ink-muted empty:sr-only">
                   {isSearching
                     ? `Searching all ${count(history.total)} versions…`
                     : history.hasNextPage && !needle && `Newest ${count(versions.length)} of ${count(history.total)}`}
@@ -500,7 +507,7 @@ function RestoreVersionDialog({
             ))}
           </ul>
         )}
-        <p role="status" className="empty:hidden">
+        <p role="status" className="empty:sr-only">
           {counting === 'running' && 'Adding up what this brings back and removes…'}
           {counting === 'failed' && 'What this brings back and removes could not be added up. You can restore the version all the same.'}
         </p>

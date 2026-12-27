@@ -1,6 +1,6 @@
 import { act, render } from '@testing-library/react'
 import { useEffect } from 'react'
-import { MemoryRouter, useLocation, useNavigate, type NavigateFunction } from 'react-router'
+import { MemoryRouter, NavigationType, Router, useLocation, useNavigate, type NavigateFunction, type Navigator, type To } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
@@ -126,6 +126,33 @@ describe('the filters in the address, with the panel shut', () => {
     expect(params.get('startDate')).toBe('400 AR')
     expect(params.has('endDate')).toBe(false)
     act(() => useWorldCalendarStore.getState().setCalendar(null, null))
+  })
+
+  it('keep a letter typed while the address is still a letter behind (#170)', () => {
+    // The browser's address, moved by hand: the router follows a write later.
+    const writes: string[] = []
+    const later = (to: To) => void writes.push(typeof to === 'string' ? to : (to.search ?? ''))
+    const navigator = { push: later, replace: later, go: () => {}, createHref: String } as unknown as Navigator
+    const at = (search: string) => (
+      <Router location={{ pathname: '/timeline', search }} navigationType={NavigationType.Replace} navigator={navigator}>
+        <Layout />
+      </Router>
+    )
+    const type = (searchQuery: string) => act(() => useGlobalStore.getState().setFilters({ ...filters(), searchQuery }))
+
+    const { rerender } = render(at(''))
+    type('c')
+    type('cl')
+    expect(writes).toEqual(['?search=c', '?search=cl'])
+    rerender(at('?search=c'))
+    expect(filters().searchQuery).toBe('cl')
+    type('cle')
+    rerender(at('?search=cl'))
+    rerender(at('?search=cle'))
+    expect(filters().searchQuery).toBe('cle')
+    // Seen and gone by: the same address again is a link followed.
+    rerender(at('?search=c'))
+    expect(filters().searchQuery).toBe('c')
   })
 
   it('writes nothing when there is nothing to say', () => {

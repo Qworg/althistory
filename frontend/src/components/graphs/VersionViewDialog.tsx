@@ -1,8 +1,10 @@
-import { useDeferredValue, useId, useMemo, useState, type ReactNode } from 'react'
+import { useDeferredValue, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { SETTLE_MS } from '@/components/a11y/announcer'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { LoadFailed } from '@/components/ui/LoadFailed'
 import { countNoun, joinList, PRIMARY_BUTTON, quoted, SECONDARY_BUTTON } from '@/components/branch/branchUi'
 import { describeChanges, describeOtherDifferences, describeUnreadable, namesOf, withoutRecords } from '@/components/branch/differences'
+import { useDebounce } from '@/hooks/useDebounce'
 import { useGraphContents } from '@/hooks/useGraphs'
 import { gated, useKeyAccess, useNewGraphAccess, versionAccess } from '@/hooks/useKeyAccess'
 import {
@@ -155,9 +157,15 @@ function linkRows(contents: GraphContents): Row[] {
 function RowList({ rows, label }: { rows: Row[]; label: string }) {
   const [limit, setLimit] = useState(PAGE)
   const left = rows.length - limit
+  const list = useRef<HTMLUListElement>(null)
+  const showMore = () => {
+    // The last page takes the button, and the focus on it, away.
+    if (left <= PAGE) list.current?.focus({ preventScroll: true })
+    setLimit((shown) => shown + PAGE)
+  }
   return (
     <>
-      <ul aria-label={label} className="divide-y divide-line border-y border-line">
+      <ul ref={list} tabIndex={-1} aria-label={label} className="focus:outline-none divide-y divide-line border-y border-line">
         {rows.slice(0, limit).map((row) => (
           <li key={row.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-1 py-2">
             {row.status && (
@@ -174,7 +182,7 @@ function RowList({ rows, label }: { rows: Row[]; label: string }) {
         ))}
       </ul>
       {left > 0 && (
-        <button type="button" onClick={() => setLimit((shown) => shown + PAGE)} className={`${SECONDARY_BUTTON} mt-3`}>
+        <button type="button" onClick={showMore} className={`${SECONDARY_BUTTON} mt-3`}>
           Show {Math.min(PAGE, left)} more of {rows.length}
         </button>
       )}
@@ -268,6 +276,14 @@ export function VersionViewDialog({
   const damagedNow = (!isCurrent && now.data?.unreadable) || []
   const names = useMemo(() => namesOf(...[then.data, now.data].filter((side) => side !== undefined)), [then.data, now.data])
   const matching = (rows: Row[]): Row[] => (needle ? rows.filter((row) => rowText(row).includes(needle)) : rows)
+
+  // What the filter found, said once typing stops: the rows only change on screen.
+  const searched = view === 'differences' ? differences : contents && [contents.events, contents.arcs, contents.links, contents.pressures].flat()
+  const found = needle && searched ? matching(searched).length : null
+  const foundLine = useDebounce(
+    found === null || !searched ? '' : found === 0 ? `Nothing matches “${query.trim()}”.` : `${found} of ${countNoun(searched.length, 'row')} ${found === 1 ? 'matches' : 'match'}.`,
+    SETTLE_MS
+  )
 
   const failed = then.error ? then : view === 'differences' && now.error ? now : null
   const loading = (
@@ -401,6 +417,9 @@ export function VersionViewDialog({
             />
           </div>
         </div>
+        <p role="status" className="sr-only">
+          {foundLine}
+        </p>
         {newCalendar && (
           <p className="text-ink-secondary">
             The graph has another calendar now. Each side’s dates are shown in its own, and restoring the version brings its calendar back.

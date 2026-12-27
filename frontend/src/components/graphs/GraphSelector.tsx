@@ -8,6 +8,7 @@
 import { gated, useEmptyGraphAccess } from '@/hooks/useKeyAccess'
 import React, { useState, useCallback, memo, useRef, useEffect, useMemo, useId, type ReactNode } from 'react'
 import { useStackedDialogKeys } from '@/components/modals/useStackedDialogKeys'
+import { announceInside } from '@/components/a11y/announcer'
 import {
   useApiAccess,
   useGraphManagement,
@@ -44,6 +45,8 @@ function GraphSheet({ onClose, children }: { onClose: () => void; children: Reac
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   useStackedDialogKeys(panelRef, true, onClose)
+  // What the app says meanwhile is said in the sheet (see announcer.ts).
+  useEffect(() => (panelRef.current ? announceInside(panelRef.current) : undefined), [])
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
@@ -105,6 +108,7 @@ export const GraphSelector = memo(function GraphSelector({
   
   const dropdownRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
 
   const {
     activeGraphId,
@@ -123,6 +127,8 @@ export const GraphSelector = memo(function GraphSelector({
     switchTargetId,
     clearSwitchError,
   } = useGraphManagement({ quiet: true })
+  // Opening a graph is a switch, then the load of what it is: one wait for the button.
+  const isBusy = isSwitching || isLoading
   const headVersion = useGraphHeadVersion(activeGraphId, activeGraph?.version)
   const accessProblem = useApiAccess()
   const making = useEmptyGraphAccess()
@@ -175,7 +181,7 @@ export const GraphSelector = memo(function GraphSelector({
       event.preventDefault()
       setIsOpen(false)
       setIsCreating(false)
-      dropdownRef.current?.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')?.focus()
+      triggerRef.current?.focus()
     }
     // Capture phase, and the key is marked handled, so the view's own Escape
     // (which clears the selection) does not also fire for the same press.
@@ -190,21 +196,27 @@ export const GraphSelector = memo(function GraphSelector({
     }
   }, [isCreating])
 
+  /** For the dialog opened from the panel: the button takes the focus first, and so has it back when the dialog closes. */
   const closePanel = useCallback(() => {
+    triggerRef.current?.focus()
     setIsOpen(false)
     setIsCreating(false)
   }, [])
 
   const handleToggle = useCallback(() => {
+    if (isBusy) return
     setIsOpen(prev => !prev)
     setIsCreating(false)
-  }, [])
+  }, [isBusy])
 
   const handleSelectGraph = useCallback((graphId: string) => {
     if (graphId !== activeGraphId) {
       switchGraph(graphId)
     }
     setIsOpen(false)
+    // The row chosen goes with the panel: focus goes back to the button, which
+    // then names the graph. (The switch itself is said by useSwitchGraph.)
+    triggerRef.current?.focus()
   }, [activeGraphId, switchGraph])
 
   const handleStartCreate = useCallback(() => {
@@ -231,6 +243,7 @@ export const GraphSelector = memo(function GraphSelector({
       setIsCreating(false)
       setNewGraphName('')
       setIsOpen(false)
+      triggerRef.current?.focus()
     } catch (error) {
       // The name stays in the field, to try again.
       reportApiError('Failed to create graph', error)
@@ -271,7 +284,7 @@ export const GraphSelector = memo(function GraphSelector({
           ? 'Graph list unavailable'
           : 'Offline: graph list unavailable'
         : 'Select a graph')
-  const isDisabled = isLoading || isSwitching || Boolean(accessProblem)
+  const isDisabled = Boolean(accessProblem)
 
   const panelBody = (
     <>
@@ -474,7 +487,7 @@ export const GraphSelector = memo(function GraphSelector({
                 {onOpenManager && (
                   <button
                     onClick={() => {
-                      setIsOpen(false)
+                      closePanel()
                       onOpenManager()
                     }}
                     className="flex items-center gap-2 px-3 py-2 text-sm text-ink-secondary hover:bg-subtle rounded transition-colors"
@@ -498,11 +511,14 @@ export const GraphSelector = memo(function GraphSelector({
     <div ref={dropdownRef} className={`relative ${className}`}>
       {/* Main Button */}
       <button
+        ref={triggerRef}
         onClick={handleToggle}
         disabled={isDisabled}
+        // Not `disabled`: it holds the focus while the graph opens.
+        aria-disabled={isBusy || undefined}
         className={`
           flex items-center gap-2 px-3 py-2 rounded-lg border border-line
-          ${isDisabled 
+          ${isDisabled || isBusy
             ? 'bg-subtle text-ink-muted cursor-not-allowed'
             : 'bg-card hover:bg-subtle text-ink cursor-pointer'}
           transition-colors min-w-[200px]

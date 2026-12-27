@@ -5,7 +5,7 @@
  * first thousand do not hold, and says when it shows only some of them.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { ActorPerspectiveView, type ActorEventData } from './ActorPerspectiveView'
@@ -112,6 +112,27 @@ describe('ActorPerspectiveView on a graph past a thousand events (#106)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Load later events' }))
     await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent).toContain('ev4199'))
     expect(screen.queryByTestId('actor-partial-notice')).toBeNull()
+  })
+
+  // Each button goes with the last of what it shows, or is past all it has shown.
+  it('takes the keyboard to what more was shown, and to the heading once all is loaded', async () => {
+    renderView('/actors?actor=Late%20Comer')
+    const load = await screen.findByRole('button', { name: 'Load later events' })
+    load.focus()
+    fireEvent.click(load)
+    await waitFor(() => expect(screen.getByTestId('actor-timeline').textContent!.split(',')).toHaveLength(1000))
+    expect(load).toHaveFocus()
+    fireEvent.click(load)
+    await waitFor(() => expect(screen.queryByTestId('actor-partial-notice')).toBeNull())
+    await waitFor(() => expect(screen.getByRole('heading', { name: /Late Comer/ })).toHaveFocus())
+
+    const details = screen.getByText('Read the events in order').closest('details')!
+    details.open = true
+    fireEvent(details, new Event('toggle'))
+    fireEvent.click(await screen.findByRole('button', { name: /^Show more of the/ }))
+    const items = within(screen.getByRole('list', { name: 'Late Comer’s events in order' })).getAllByRole('button')
+    expect(items).toHaveLength(200)
+    expect(items[100]).toHaveFocus()
   })
 
   it('asks the server for the actor’s events under the filters', async () => {

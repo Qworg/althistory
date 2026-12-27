@@ -233,6 +233,35 @@ describe('SearchInterface', () => {
     })
   })
 
+  // #170: the options had no ids, so nothing said which one the arrows were on.
+  it('names the option the arrow keys are on, while focus stays in the field', async () => {
+    render(<SearchInterface {...mockProps} value="england" />)
+    const input = screen.getByRole('combobox')
+    expect(input).not.toHaveAttribute('aria-controls')
+    fireEvent.focus(input)
+    const list = await screen.findByRole('listbox')
+    expect(input).toHaveAttribute('aria-controls', list.id)
+    // The list scrolls, not a box around it, so an option is brought into its view.
+    expect(list).toHaveClass('max-h-60', 'overflow-auto')
+    expect(input).not.toHaveAttribute('aria-activedescendant')
+    const options = screen.getAllByRole('option')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(options[1]).toHaveAttribute('aria-selected', 'true')
+    expect(options[1]?.id).toBeTruthy()
+    expect(input).toHaveAttribute('aria-activedescendant', options[1]?.id)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    expect(input).not.toHaveAttribute('aria-activedescendant')
+  })
+
+  it('is not expanded while no suggestion matches', () => {
+    render(<SearchInterface {...mockProps} value="zzzz" />)
+    const input = screen.getByRole('combobox')
+    fireEvent.focus(input)
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+  })
+
   it('does not show suggestions when showSuggestions is false', async () => {
     render(<SearchInterface {...mockProps} value="battle" showSuggestions={false} />)
     

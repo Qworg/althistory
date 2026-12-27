@@ -337,6 +337,17 @@ describe('MainLayout', () => {
     expect(screen.queryByLabelText('Filter panel')).not.toBeInTheDocument()
   })
 
+  it('turns high contrast on when the system asks for more contrast (#170)', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('prefers-contrast: more'), media: query, addEventListener() {}, removeEventListener() {} }))
+    try {
+      renderWithProviders(<MainLayout><div>Test Content</div></MainLayout>)
+      expect(document.documentElement).toHaveClass('high-contrast')
+    } finally {
+      vi.unstubAllGlobals()
+      document.documentElement.classList.remove('high-contrast')
+    }
+  })
+
   describe('theme sync', () => {
     // A controllable stand-in for the OS appearance query
     const installColorScheme = (initiallyDark: boolean) => {

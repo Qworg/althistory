@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { announce } from '@/components/a11y/announcer'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { keyAccess, sayWhyNot, useKeyAccess, type KeyAccess } from '@/hooks/useKeyAccess'
 import { useBrowserKeyStore } from '@/stores/browserKeyStore'
@@ -67,6 +68,8 @@ interface HistoryState {
   future: EditHistoryEntry[]
   /** The latest edit, undo or redo, written out when it is shown, or a line said as it is. */
   message: { entry: EditHistoryEntry; step: 'Undone' | 'Redone' | null; queued?: QueuedWrite } | { text: string | (() => string | null) } | null
+  /** The line said last: a queued change's line reads otherwise once it is sent, or never will be. */
+  said: string | null
   /** An undo or redo is under way (one at a time, whichever component holds the history). */
   busy: boolean
   /** The undos and redos asked for while one is under way, run after it in turn. */
@@ -119,11 +122,20 @@ function settle(held: HistoryState): void {
   held.past = [...held.past, ...standing].sort((a, b) => (madeAs.get(a) ?? 0) - (madeAs.get(b) ?? 0))
 }
 
+/**
+ * Says the latest line, here and not where it is drawn: the status line is
+ * mounted anew by each view, and again when it moves into a phone's sheet.
+ */
+function say(held: HistoryState): void {
+  held.said = messageOf(held.message)
+  if (held.said) announce(held.said.charAt(0).toUpperCase() + held.said.slice(1))
+}
+
 /** The history kept under `name` for `key`, or a new one (kept, when named, in its place). */
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
   if (held && Object.is(held.key, key)) return held
-  const fresh: HistoryState = { key, past: [], future: [], message: null, busy: false, running: null, waiting: [], finishing: false, epoch: 0, views: new Set() }
+  const fresh: HistoryState = { key, past: [], future: [], message: null, said: null, busy: false, running: null, waiting: [], finishing: false, epoch: 0, views: new Set() }
   if (name) kept.set(name, fresh)
   return fresh
 }
@@ -146,6 +158,7 @@ export function clearEditHistories(key: unknown, because: string): void {
   for (const history of kept.values()) {
     if (!Object.is(history.key, key) || history.past.length + history.future.length === 0) continue
     forget(history, because)
+    if (history.views.size > 0) say(history)
     for (const view of history.views) view()
   }
 }
@@ -204,7 +217,7 @@ export interface EditHistory {
   /** A one-line account of the latest edit, undo or redo, for a status line, written as it is read. */
   lastMessage: string | null
   /** Forget everything, and say why when given a line (a function is read each time it is shown; null for none left to say): a change that cannot be undone here was made after it. `madeIn` as for {@link record}. */
-  clear: (because?: string | (() => string | null), madeIn?: unknown) => void
+  clear: (because?: string | (() => string | null), madeIn?: unknown, options?: { saidElsewhere?: boolean }) => void
 }
 
 /** Whether there is a step to take, now or once those asked for are done. */
@@ -266,15 +279,22 @@ export function useEditHistory({
   useEffect(
     () =>
       subscribeMutationQueue(() => {
-        settle(history.current)
+        const held = history.current
+        settle(held)
+        const { message } = held
+        const settled = message && 'entry' in message && message.queued && !message.queued.waits()
+        // Said when it was made; that it was sent, the connection's line says for all of them.
+        if (settled && message.queued?.dropped() && messageOf(message) !== held.said) say(held)
         rerender()
       }),
     [rerender]
   )
 
-  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown) => {
+  const clear = useCallback((because?: string | (() => string | null), madeIn?: unknown, options?: { saidElsewhere?: boolean }) => {
     if (madeIn !== undefined && !Object.is(madeIn, history.current.key)) return
     forget(history.current, because)
+    if (options?.saidElsewhere) history.current.said = messageOf(history.current.message)
+    else say(history.current)
     rerender()
   }, [rerender])
 
@@ -296,6 +316,7 @@ export function useEditHistory({
     // What was asked for before this change was made does not mean this change.
     if (!history.current.finishing) history.current.waiting = []
     history.current.message = { entry, step: null, queued: entry.queued }
+    say(history.current)
     rerender()
   }, [limit, rerender])
 
@@ -339,9 +360,11 @@ export function useEditHistory({
         }
       }
       for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
+        const shown = held.message
         held.running = next
         redraw()
         if (!(await runStep(held, next))) held.waiting = []
+        if (history.current === held && held.message !== shown) say(held)
         redraw()
       }
     } finally {

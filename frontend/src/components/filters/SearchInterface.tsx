@@ -333,6 +333,8 @@ export function SearchInterface({
           ref={popoverRef}
           onBlur={handleInputBlur}
           data-overlay-open
+          // What scrolls is a Tab stop of its own in Chromium: Tab goes past it.
+          tabIndex={-1}
           className="absolute z-50 w-full mt-1 bg-card border border-line rounded-md shadow-lg max-h-72 overflow-auto"
         >
           {notSearched && (
@@ -357,8 +359,12 @@ export function SearchInterface({
             ref={listRef}
             id={listId}
             role="listbox"
+            // What scrolls is a Tab stop of its own in Chromium: Tab goes past
+            // the list. And a press leaves the field its focus.
+            tabIndex={-1}
+            onMouseDown={(event) => event.preventDefault()}
             aria-label={matches ? `Search suggestions, ${matches}` : 'Search suggestions'}
-            className="py-1"
+            className="max-h-60 overflow-auto py-1"
           >
             {filteredSuggestions.map((suggestion, index) => (
               <li

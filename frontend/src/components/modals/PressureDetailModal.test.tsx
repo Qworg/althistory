@@ -233,7 +233,8 @@ describe('PressureDetailModal', () => {
     const onEvidenceEventClick = vi.fn()
     render(<PressureDetailModal {...defaultProps} onEvidenceEventClick={onEvidenceEventClick} />)
     
-    const eventElement = screen.getByText('Economic sanctions imposed')
+    // A button, which the keyboard reaches too.
+    const eventElement = screen.getByRole('button', { name: /^Economic sanctions imposed/ })
     fireEvent.click(eventElement)
     
     expect(onEvidenceEventClick).toHaveBeenCalledWith(mockEvents[0])

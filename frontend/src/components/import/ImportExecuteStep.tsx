@@ -5,6 +5,9 @@
  */
 
 // React import not needed with new JSX transform
+import { useEffect, useRef } from 'react'
+import { announce } from '@/components/a11y/announcer'
+import { focusWasLost } from '@/components/a11y/lostFocus'
 import { ImportResult, EntityCounts, ImportPreview } from '@/types'
 import { CountRows } from './CountRows'
 import { listed } from './importCounts'
@@ -67,6 +70,8 @@ function ReplaceWarning({ graphName, deletes, currentVersion }: NonNullable<Impo
   )
 }
 
+const TOO_LATE = 'Too late to cancel: the import is being saved and will finish.'
+
 export function ImportExecuteStep({
   isExecuting,
   progress,
@@ -93,12 +98,19 @@ export function ImportExecuteStep({
   const isSuccess = result?.success === true
   const isFailed = result?.success === false || error !== null
   const opens = isSuccess && newGraph !== null && onOpenGraph !== undefined
+  // Its Cancel button goes, and the focus with it.
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!isExecuting || !isTooLateToCancel) return
+    announce(TOO_LATE)
+    if (focusWasLost()) heading.current?.focus()
+  }, [isExecuting, isTooLateToCancel])
   const target = targetName ? `“${targetName}”` : 'the open graph'
 
   return (
     <div className="space-y-6">
       <div className="text-center">
-        <h3 className="text-lg font-medium text-ink">
+        <h3 ref={heading} tabIndex={-1} className="text-lg font-medium text-ink">
           {!hasStarted &&
             (isCancelled ? 'Import Cancelled' : replaces ? `Replace “${replaces.graphName}”?` : 'Ready to Import')}
           {isExecuting && 'Importing...'}
@@ -151,18 +163,19 @@ export function ImportExecuteStep({
                 {isCancelling
                   ? 'Cancelling import...'
                   : isTooLateToCancel
-                  ? 'Too late to cancel: the import is being saved and will finish.'
+                  ? TOO_LATE
                   : records
                   ? `${records.done.toLocaleString('en-US')} of ${records.total.toLocaleString('en-US')} records`
                   : (doing ?? 'Processing entities...')}
               </p>
               {/* FIX #17: Cancel button for async imports */}
-              {onCancel && !isCancelling && !isTooLateToCancel && (
+              {onCancel && !isTooLateToCancel && (
                 <div className="flex justify-center mt-2">
                   <button
                     type="button"
-                    onClick={onCancel}
-                    className="inline-flex items-center px-3 py-1 border border-red-300 text-sm font-medium rounded-md text-red-700 bg-card hover:bg-red-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger"
+                    onClick={() => !isCancelling && onCancel()}
+                    aria-disabled={isCancelling || undefined}
+                    className="inline-flex items-center px-3 py-1 border border-red-300 text-sm font-medium rounded-md text-red-700 bg-card hover:bg-red-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-danger"
                   >
                     Cancel Import
                   </button>

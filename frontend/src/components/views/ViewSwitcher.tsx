@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react'
 import { useNavigate, useLocation } from 'react-router'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, FilterState, SessionData } from '@/types'
 import { ActorViewIcon, CausalGraphViewIcon, TimelineViewIcon } from '@/components/layout/viewIcons'
@@ -105,6 +106,7 @@ export function ViewSwitcher({
   }, [viewMode, selectedEvents, selectedArcs, activeFilters, updateSessionData])
 
   // Handle view switching with state preservation
+  const singleKeys = useSingleKeyShortcuts()
   const handleViewSwitch = useCallback((targetMode: ViewMode, targetPath: string) => {
     if (targetMode === currentViewMode) return
 
@@ -153,7 +155,7 @@ export function ViewSwitcher({
             role="tab"
             aria-selected={isActive}
             aria-controls={`${config.mode}-panel`}
-            title={`${config.description} (Shift+${config.shortcut})`}
+            title={`${config.description} (${singleKeys ? 'Shift' : 'Alt'}+${config.shortcut})`}
           >
             <span aria-hidden="true" className={`${showLabels && orientation === 'horizontal' ? 'mr-2' : ''}`}>
               {config.icon}
@@ -172,7 +174,7 @@ export function ViewSwitcher({
                 transition-opacity duration-200
                 ${orientation === 'horizontal' ? 'ml-2' : ''}
               `}>
-                Shift+{config.shortcut}
+                {singleKeys ? 'Shift' : 'Alt'}+{config.shortcut}
               </span>
             )}
 

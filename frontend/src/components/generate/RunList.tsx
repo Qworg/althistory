@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { announce } from '@/components/a11y/announcer'
+import { focusWasLost } from '@/components/a11y/lostFocus'
+import { useFocusRevealed } from '@/components/a11y/useFocusRevealed'
 import { useGraphs, useSwitchGraph } from '@/hooks/useGraphs'
 import { getTabGraphId } from '@/services/activeGraph'
 import { useShowInTimeline } from '@/components/checks/useShowInTimeline'
@@ -7,19 +10,50 @@ import { cancelRun, dismissRun, isOver, useRuns, type Run } from './generationJo
 import { forgottenText, goingBackText, outcomeText, runTitle, shortened, sourceText } from './generationText'
 
 /** The runs under way and just ended: progress, Cancel, and a way to what they made. */
-export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave: () => void }) {
+export function RunList({ focusId, onLeave, onEmpty }: { focusId: string | null; onLeave: () => void; onEmpty: () => void }) {
   const runs = useRuns((state) => state.runs)
   const [all, setAll] = useState(false)
+  const { list, reveal } = useFocusRevealed<HTMLDivElement>()
+  // Dismiss goes with its card, and the focus with it: to the card that takes
+  // its place, or the form once there is none.
+  const dismissedAt = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const at = dismissedAt.current
+    if (at === null) return
+    dismissedAt.current = null
+    const cards = list.current?.children
+    const next = cards?.[Math.min(at, cards.length - 1)]?.querySelector<HTMLElement>('h3')
+    if (next) next.focus()
+    else onEmpty()
+  }, [runs, list, onEmpty])
   if (runs.length === 0) return null
   // The form is under these: what ended is folded past the first two.
   const shown = all ? runs : runs.filter((run, index) => index < 2 || !isOver(run.job))
   return (
     <section aria-label="Runs" className="space-y-3">
-      {shown.map((run) => (
-        <RunCard key={run.job.id} run={run} focus={run.job.id === focusId} onLeave={onLeave} />
-      ))}
+      <div ref={list} className="space-y-3">
+        {shown.map((run, index) => (
+          <RunCard
+            key={run.job.id}
+            run={run}
+            focus={run.job.id === focusId}
+            onLeave={onLeave}
+            onDismiss={() => {
+              dismissedAt.current = index
+              dismissRun(run.job.id)
+            }}
+          />
+        ))}
+      </div>
       {runs.length > shown.length && (
-        <button type="button" onClick={() => setAll(true)} className={QUIET_BUTTON}>
+        <button
+          type="button"
+          onClick={() => {
+            reveal(runs.findIndex((run) => !shown.includes(run)))
+            setAll(true)
+          }}
+          className={QUIET_BUTTON}
+        >
           Show {runs.length - shown.length} earlier
         </button>
       )}
@@ -27,7 +61,7 @@ export function RunList({ focusId, onLeave }: { focusId: string | null; onLeave:
   )
 }
 
-function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: () => void }) {
+function RunCard({ run, focus, onLeave, onDismiss }: { run: Run; focus: boolean; onLeave: () => void; onDismiss: () => void }) {
   const { job, contact } = run
   const running = !isOver(job) && (contact === 'ok' || contact === 'unreachable')
   // Taken by the server, but the run has not stopped yet.
@@ -39,10 +73,23 @@ function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: (
     heading.current?.focus()
     heading.current?.scrollIntoView?.({ block: 'nearest' })
   }, [focus])
+  // It ended while it was shown: said once, and Cancel, which goes, leaves its
+  // place to the heading.
+  const wasRunning = useRef(running)
+  const { title, outcome, failed } = { title: runTitle(run), outcome: endText(run), failed: job.status === 'failed' }
+  useEffect(() => {
+    const ended = wasRunning.current && !running
+    wasRunning.current = running
+    if (!ended) return
+    // Focus on the heading reads the title.
+    const lost = focusWasLost()
+    if (lost) heading.current?.focus()
+    announce(lost ? outcome : `${title}: ${outcome}`, { urgent: failed })
+  }, [running, title, outcome, failed])
 
   return (
     <article className="rounded-md border border-line bg-subtle p-3">
-      <h3 ref={heading} tabIndex={-1} className="break-words font-semibold text-ink focus:outline-none">
+      <h3 ref={heading} tabIndex={-1} className="break-words rounded-sm font-semibold text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected">
         {runTitle(run)}
       </h3>
       {running ? (
@@ -71,31 +118,31 @@ function RunCard({ run, focus, onLeave }: { run: Run; focus: boolean; onLeave: (
                 ? 'It stops once the step it is on has ended, such as the language model’s answer. Until then it counts as one of your runs.'
                 : 'You can close this panel: the run goes on.'}
             </p>
-            <button type="button" onClick={() => void cancelRun(job.id)} disabled={cancelling} className={SECONDARY_BUTTON}>
+            <button type="button" onClick={() => !cancelling && void cancelRun(job.id)} aria-disabled={cancelling || undefined} className={SECONDARY_BUTTON}>
               Cancel<span className="sr-only"> {runTitle(run)}</span>
             </button>
           </div>
         </>
       ) : (
-        <Ended run={run} onLeave={onLeave} />
+        <Ended run={run} onLeave={onLeave} onDismiss={onDismiss} />
       )}
       {run.cancelFailed && <p role="alert" className="mt-2 text-red-700 dark:text-red-300">{run.cancelFailed}</p>}
     </article>
   )
 }
 
-function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
-  const { job, contact } = run
+/** How a run that is over, or out of reach for good, came out. */
+function endText(run: Run): string {
+  if (isOver(run.job)) return outcomeText(run)
+  return run.contact === 'lost' ? forgottenText(run) : 'This browser’s key may no longer read this run, so how it went isn’t known here.'
+}
+
+function Ended({ run, onLeave, onDismiss }: { run: Run; onLeave: () => void; onDismiss: () => void }) {
+  const { job } = run
   const switchGraph = useSwitchGraph()
   const show = useShowInTimeline()
   const [failed, setFailed] = useState<string | null>(null)
   const source = sourceText(run)
-
-  const outcome = isOver(job)
-    ? outcomeText(run)
-    : contact === 'lost'
-      ? forgottenText(run)
-      : 'This browser’s key may no longer read this run, so how it went isn’t known here.'
 
   const newArc = job.kind === 'expand' ? job.result?.arcs[0] : undefined
   const isOpen = job.graphId === getTabGraphId()
@@ -113,7 +160,7 @@ function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
     setFailed(null)
     try {
       if (!isOpen) await switchGraph.mutateAsync(job.graphId!)
-      if (newArc) show({ type: 'arc', id: newArc.id })
+      if (newArc) show({ type: 'arc', id: newArc.id, name: newArc.name })
       onLeave()
     } catch (error) {
       setFailed(`It couldn’t be opened. ${error instanceof Error ? error.message : 'The server didn’t answer.'}`)
@@ -122,17 +169,15 @@ function Ended({ run, onLeave }: { run: Run; onLeave: () => void }) {
 
   return (
     <>
-      <p role={job.status === 'failed' ? 'alert' : 'status'} className="mt-1 break-words text-ink-secondary">
-        {outcome}
-      </p>
+      <p className="mt-1 break-words text-ink-secondary">{endText(run)}</p>
       {source && <p className="mt-1 text-ink-secondary">{source}</p>}
       {goingBack && <p className="mt-1 text-ink-secondary">{goingBack}</p>}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" onClick={() => dismissRun(job.id)} className={QUIET_BUTTON}>
+        <button type="button" onClick={onDismiss} className={QUIET_BUTTON}>
           Dismiss<span className="sr-only"> {runTitle(run)}</span>
         </button>
         {canOpen && (
-          <button type="button" onClick={() => void open()} disabled={switchGraph.isPending} className={PRIMARY_BUTTON}>
+          <button type="button" onClick={() => !switchGraph.isPending && void open()} aria-disabled={switchGraph.isPending || undefined} className={PRIMARY_BUTTON}>
             {switchGraph.isPending ? 'Opening…' : newArc ? `Show on the timeline${inWhich}` : job.kind === 'expand' ? `Open ${graphName ? quoted(shortened(graphName, 40)) : 'the graph'}` : job.kind === 'branch' ? 'Open the branch' : 'Open the history'}
           </button>
         )}

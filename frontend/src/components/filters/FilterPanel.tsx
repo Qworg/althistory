@@ -123,7 +123,7 @@ export function FilterPanel({
       <div className="p-4 border-b border-line">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-2">
-            <h3 className="font-display text-xl font-semibold text-ink">Filters</h3>
+            <h3 tabIndex={-1} data-filter-heading className="font-display text-xl font-semibold text-ink focus:outline-none">Filters</h3>
             {activeFilterCount > 0 && (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
                 {activeFilterCount}

@@ -1,4 +1,5 @@
 import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
 import { formatEventDate, formatHistoricalRange } from '@/utils/historicalTime'
@@ -174,7 +175,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     const end_time = end.now
     if (switched.redated) {
       setElsewhere((before) => withoutFields(before, [FIELD_NAMES.start_time!, FIELD_NAMES.end_time!]))
-      if (start_time || end_time) setCalendarNote(newCalendarNote(!stored || start_time !== start.first || end_time !== end.first))
+      if (start_time || end_time) setCalendarNote(newCalendarNote(!stored || start_time !== start.first || end_time !== end.first, true))
     }
     dateTexts.current = { start: start_time, end: end_time }
     formNow.current = { ...formNow.current, start_time, end_time }
@@ -531,7 +532,10 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             <QueuedEditNotice what="arc" waiting={editsWaiting} lost={editsLost} />
             <ChangedElsewhereNotice what="arc" change={change} />
             {calendarNote && (
-              <p role="status" className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">{calendarNote.replace('The date is', 'The dates are')}</p>
+              <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
+                <SayOnce text={calendarNote} />
+                {calendarNote}
+              </p>
             )}
             {/* General Error */}
             {errors.general && (
@@ -589,7 +593,8 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             <div className="space-y-4">
               <h3 className="text-base font-semibold text-ink">Time Range</h3>
             
-              <div className="grid grid-cols-2 gap-4">
+              {/* One column on a phone: half of one cut a date to its year. */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="arc-start-time" className="block text-sm font-medium text-ink-secondary mb-1">
                     Start Time <span className="text-red-500">*</span>
@@ -703,12 +708,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             {/* Contained Events - only show in edit mode */}
             {!isCreateMode && (
               <div className="space-y-4">
-                <h3 className="text-base font-semibold text-ink">
+                <h3 id="arc-contained-events" className="text-base font-semibold text-ink">
                   Contained Events ({containedEvents.length})
                 </h3>
 
                 {containedEvents.length > 0 ? (
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                  // It scrolls and holds nothing to focus: a Tab stop, so that the keyboard can scroll it.
+                  <div role="group" aria-labelledby="arc-contained-events" tabIndex={0} className="space-y-2 max-h-48 overflow-y-auto rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected">
                     {containedEvents.map(event => (
                       <div key={event.id} className="bg-subtle rounded-md p-3">
                         <p className="text-sm font-medium text-ink">{event.description}</p>

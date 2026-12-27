@@ -32,6 +32,7 @@ function PromptBody({ graphId, name, count }: { graphId: string; name: string; c
   const quiet = `${button} border border-line text-ink hover:bg-subtle`
 
   const handleRestore = async () => {
+    if (restore.isPending) return
     setFailure(null)
     try {
       await restore.mutateAsync(graphId)
@@ -57,7 +58,8 @@ function PromptBody({ graphId, name, count }: { graphId: string; name: string; c
         until you restore the graph or discard {one ? 'it' : 'them'}.
       </p>
       {failure && (
-        <p role="alert" className="mt-2">
+        // Said by the live region around the prompts.
+        <p data-testid="deleted-graph-problem" className="mt-2">
           Couldn’t restore it: {failure}
         </p>
       )}
@@ -82,9 +84,10 @@ function PromptBody({ graphId, name, count }: { graphId: string; name: string; c
           <>
             <button
               type="button"
-              disabled={restore.isPending}
+              // Not `disabled`: it holds the focus, and keeps it if that fails.
+              aria-disabled={restore.isPending || undefined}
               onClick={() => void handleRestore()}
-              className={`${button} bg-ink text-canvas hover:opacity-90`}
+              className={`${button} bg-ink text-canvas hover:opacity-90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
               {...gated(changing)}
             >
               {restore.isPending ? 'Restoring…' : 'Restore the graph'}

@@ -476,6 +476,15 @@ export function formatCombo(combo: KeyCombo): string {
   return combo.join('+')
 }
 
+/** Scopes whose keys work only while one control has the focus: they stay with single-key shortcuts off. */
+const FOCUSED_SCOPES: ReadonlySet<ShortcutScope> = new Set(['timeline-canvas', 'causal-canvas', 'dialogs'])
+
+/** Whether Settings can switch the combo off: a character, alone or with Shift, that works anywhere in the view. */
+export function isSingleKeyCombo(scope: ShortcutScope, combo: KeyCombo): boolean {
+  const key = combo[combo.length - 1]
+  return !FOCUSED_SCOPES.has(scope) && key?.length === 1 && combo.slice(0, -1).every((modifier) => modifier === 'Shift')
+}
+
 export function shortcutsForScope(scope: ShortcutScope): Shortcut[] {
   return SHORTCUTS.filter((shortcut) => shortcut.scope === scope)
 }

@@ -183,6 +183,8 @@ describe('viewing a version (#184)', () => {
 
     await user.type(within(dialog).getByRole('searchbox'), 'cancelled')
     await waitFor(() => expect(within(dialog).getAllByRole('listitem')).toHaveLength(2))
+    // Said once typing stops, inside the dialog (#170).
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('2 of 5 rows match.'), { timeout: 3000 })
     await user.clear(within(dialog).getByRole('searchbox'))
 
     await user.click(within(dialog).getByRole('button', { name: 'What it holds' }))
@@ -191,6 +193,16 @@ describe('viewing a version (#184)', () => {
     // Nothing was restored by looking.
     await user.click(within(dialog).getByRole('button', { name: 'Restore version 3…' }))
     expect(screen.getByRole('dialog', { name: 'Restore version 3?' })).toBeInTheDocument()
+  })
+
+  it('keeps the focus in the list when the last page of rows takes "Show more" away (#170)', async () => {
+    contents[7] = { ...NOW, events: Array.from({ length: 201 }, (_, i) => event(`many-${i}`, `Event ${i}`, 1800)) }
+    const user = open()
+    await user.click(await screen.findByRole('button', { name: 'View version 7' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Version 7' }))
+    await user.click(await dialog.findByRole('button', { name: 'Show 1 more of 201' }))
+    expect(dialog.queryByRole('button', { name: /^Show/ })).not.toBeInTheDocument()
+    expect(dialog.getByRole('list', { name: 'Events' })).toHaveFocus()
   })
 
   it('shows each side in the calendar it had, and a date both write the same as no difference (#177)', async () => {
