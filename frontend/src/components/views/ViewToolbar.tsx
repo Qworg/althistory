@@ -398,7 +398,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           </svg>
         ),
         onClick: () => setShowCopyModal(true),
-        tooltip: 'Fork a what-if branch, or make a plain copy (Shift+B)',
+        tooltip: 'Fork a branch, or make a plain copy (Shift+B)',
         shortcut: 'Shift+B'
       },
       {
@@ -422,7 +422,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
           </svg>
         ),
         onClick: () => setShowComparisonModal(true),
-        tooltip: 'Compare this graph with a counterfactual branch: where they diverge and what changed'
+        tooltip: 'Compare this graph with a branch: where they diverge and what changed'
       },
       {
         id: 'import-data',

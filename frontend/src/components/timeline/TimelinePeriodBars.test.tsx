@@ -307,6 +307,6 @@ describe('the baseline of a branch among bars', () => {
     expect(marks()).toEqual(['new'])
     const band = [...document.querySelectorAll('.timeline-ghost-period')]
     expect(band.reduce((sum, bar) => sum + Number(bar.getAttribute('data-count')), 0)).toBe(3000)
-    expect(canvas().getAttribute('aria-label')).toContain("the baseline's 3000 events are drawn")
+    expect(canvas().getAttribute('aria-label')).toContain("the original's 3000 events are drawn")
   })
 })

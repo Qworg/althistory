@@ -195,7 +195,7 @@ describe('GraphCopyModal', () => {
     )
 
     expect(screen.getByText(/2 events, 1 arc\)/)).toBeInTheDocument()
-    expect(screen.getByText(/keeps The Engine Age as its baseline/)).toBeInTheDocument()
+    expect(screen.getByText(/keeps The Engine Age as its original/)).toBeInTheDocument()
   })
 
   it("counts the whole graph from its metadata, not the store's empty lists or a capped page", () => {
@@ -252,7 +252,7 @@ describe('GraphCopyModal', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The Engine Age is unchanged')
     expect(mockOnClose).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole('button', { name: 'Switch to branch' }))
+    await user.click(screen.getByRole('button', { name: 'Open branch' }))
     expect(switchMutate).toHaveBeenCalledWith('graph-branch')
     expect(mockOnClose).toHaveBeenCalled()
   })
@@ -316,9 +316,9 @@ describe('GraphCopyModal', () => {
     await user.click(timeRangeRadio)
 
     expect(screen.getByRole('group', { name: 'Time range' })).toBeInTheDocument()
-    // TimeRangeSelector uses "Start Date & Time" and "End Date & Time" labels
-    expect(screen.getByLabelText(/Start Date/)).toBeInTheDocument()
-    expect(screen.getByLabelText(/End Date/)).toBeInTheDocument()
+    // TimeRangeSelector uses "Start" and "End" labels
+    expect(screen.getByLabelText(/^Start/)).toBeInTheDocument()
+    expect(screen.getByLabelText(/^End/)).toBeInTheDocument()
   })
 
   it('draws the time range presets from the graph\'s events (#95)', async () => {

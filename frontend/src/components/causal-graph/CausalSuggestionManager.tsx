@@ -223,7 +223,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
                   <div className="flex-grow">
                     <div className="flex items-center space-x-2 mb-1">
                       <span className="text-sm font-medium text-ink">
-                        Suggested Causal Link
+                        Suggested link
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">

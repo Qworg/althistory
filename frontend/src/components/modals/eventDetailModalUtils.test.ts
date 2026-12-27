@@ -58,7 +58,7 @@ describe('Event Detail Modal Utilities', () => {
     it('returns error for missing timestamp', () => {
       const formData = { ...validFormData, timestamp: '' }
       const errors = validateEventForm(formData)
-      expect(errors.timestamp).toBe('Timestamp is required')
+      expect(errors.timestamp).toBe('Date is required')
     })
 
     it('returns error for invalid timestamp format', () => {

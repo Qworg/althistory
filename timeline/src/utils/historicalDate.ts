@@ -4,7 +4,7 @@
  *
  * It is the web app's `formatHistoricalDate` (`@althistory/calendar`): a
  * short month, the day and the year, in UTC, because the API stores a date as
- * its UTC midnight, with the era before 1 CE ("Mar 15, 44 BC"). The locale is
+ * its UTC midnight, with the era before 1 CE ("Mar 15, 44 BCE"). The locale is
  * fixed so the stored text does not depend on the machine that wrote it.
  */
 
@@ -31,8 +31,8 @@ export function formatHistoricalDate(value: Date | string | number, calendar?: W
   return formatInLocale(date, 'en-US', calendar ?? null);
 }
 
-/** "May 31, 1847", "Mar 15, 44 BC": what `formatHistoricalDate` writes where there is no world. */
-const PLAIN_DATE = /^[A-Z][a-z]{2} \d{1,2}, [\d,]*\d(?: BC)?$/;
+/** "May 31, 1847", "Mar 15, 44 BCE": what `formatHistoricalDate` writes where there is no world (and older "BC"). */
+const PLAIN_DATE = /^[A-Z][a-z]{2} \d{1,2}, [\d,]*\d(?: BCE| BC)?$/;
 
 /** Whether a text is a date as `formatHistoricalDate` writes it, and no more than that. */
 export function isFormattedDate(text: string, calendar?: WorldCalendarSet): boolean {

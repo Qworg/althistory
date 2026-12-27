@@ -725,7 +725,7 @@ export function ActorPerspectiveView({ className = '' }: ActorPerspectiveViewPro
                   <dd className="text-ink">{selectedEvent.target === selectedActor ? selectedEvent.target : <ActorLink name={selectedEvent.target} />}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs font-medium text-ink-muted">Timestamp</dt>
+                  <dt className="text-xs font-medium text-ink-muted">Date</dt>
                   <dd className="font-mono-code text-ink">{formatEventDate(selectedEvent)}</dd>
                 </div>
                 <div>

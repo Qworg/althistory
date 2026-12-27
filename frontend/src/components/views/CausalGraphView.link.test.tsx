@@ -117,7 +117,7 @@ describe('Causal graph view acts on the link the user picked', () => {
     rerender(tree())
     expect(await screen.findByTestId('changed-elsewhere-notice')).toHaveTextContent('This link was deleted elsewhere')
     expect(screen.getByText('Save Changes')).toBeDisabled()
-    expect(screen.queryByText('Delete Relationship')).not.toBeInTheDocument()
+    expect(screen.queryByText('Delete link')).not.toBeInTheDocument()
     expect(screen.getByLabelText(/^Evidence/)).toHaveValue('mine')
   })
 
@@ -125,11 +125,11 @@ describe('Causal graph view acts on the link the user picked', () => {
     renderView()
     fireEvent.click(screen.getByTestId('ctx-link_new'))
     fireEvent.click(screen.getByText('Edit'))
-    fireEvent.click(await screen.findByText('Delete Relationship'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Delete link' }))
+    fireEvent.click(await screen.findByText('Delete link'))
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete link' }))
     await waitFor(() => expect(apiClient.causal.deleteLink).toHaveBeenCalledTimes(1))
     expect(apiClient.causal.deleteLink).toHaveBeenCalledWith('e1', 'e2', 'link_new')
-    await waitFor(() => expect(screen.queryByText('Delete Relationship')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText('Delete link')).not.toBeInTheDocument())
     expect(deleteMutate).not.toHaveBeenCalled()
   })
 

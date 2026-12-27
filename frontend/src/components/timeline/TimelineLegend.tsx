@@ -279,7 +279,7 @@ export const TimelineLegend = memo(function TimelineLegend({
                 {label}
               </li>
             ))}
-            <li>thicker = stronger</li>
+            <li>thicker = higher weight</li>
           </ul>
         )}
         <ul className="flex flex-wrap items-center gap-x-3 gap-y-1" aria-label="Event confidence">

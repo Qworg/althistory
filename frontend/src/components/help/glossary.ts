@@ -24,7 +24,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     id: 'event',
     term: 'Event',
     definition:
-      'A dated occurrence: a description, a timestamp, a confidence score, and who acted (the actor) on whom (the target).',
+      'A dated occurrence: a description, a date, a confidence score, and who acted (the actor) on whom (the target).',
   },
   {
     id: 'arc',
@@ -45,7 +45,21 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     term: 'Causal link',
     aliases: ['relationship', 'edge', 'link'],
     definition:
-      'A directed relationship from a cause event to an effect event. Each link has a type (direct, indirect or contributory), a weight and a confidence.',
+      'A directed link from a cause event to an effect event. Each link has a type (direct, indirect or contributory), a weight and a confidence.',
+  },
+  {
+    id: 'explore-paths',
+    term: 'Explore Paths',
+    aliases: ['explore paths', 'causal chain', 'path exploration'],
+    definition:
+      'A Causal Graph tool that steps along the chains leading from the selected event, strongest first. It shows one step at a time, with the path number and depth, and closes back to the view you had.',
+  },
+  {
+    id: 'suggested-links',
+    term: 'Suggest Links',
+    aliases: ['suggest links', 'suggested links', 'suggestions'],
+    definition:
+      'A Causal Graph tool that asks the server for likely cause-and-effect links from the selected event to its neighbours. Proposals are drawn dashed; accept or reject each one, and nothing is saved until you accept it.',
   },
   {
     id: 'direct',
@@ -66,7 +80,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
     id: 'weight',
     term: 'Weight',
     aliases: ['strength'],
-    definition: 'How strongly a cause influences its effect, from 0 (negligible) to 1 (decisive).',
+    definition: 'How much a cause influences its effect, from 0 (negligible) to 1 (decisive).',
   },
   {
     id: 'confidence',
@@ -111,30 +125,38 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'Extending a graph past its last event, in steps, driven by the pressures inferred from its history. What it adds is generated, not recorded: read it as a hypothesis.',
   },
   {
-    id: 'counterfactual',
-    term: 'Counterfactual',
-    aliases: ['alternate history', 'what if'],
+    id: 'thematic-layout',
+    term: 'Thematic layout',
+    aliases: ['thematic', 'chronological', 'actor layout'],
     definition:
-      'A history that did not happen but could have: what follows if one event had gone another way. Here it is a branch, set beside the baseline it departs from.',
+      'An Actor Perspective arrangement that groups the actor’s events by role, against the Chronological layout that places them by date. Switch with the Layout control in the view, or the C and T keys.',
+  },
+  {
+    id: 'settings',
+    term: 'Settings',
+    aliases: ['theme', 'dark mode', 'high contrast', 'layout', 'api keys'],
+    definition:
+      'The gear menu in the header. It holds the sidebar or top-bar layout, the light, dark or system theme, High contrast, and links to the API Keys manager and this browser’s key. Preferences are saved in this browser.',
   },
   {
     id: 'point-of-divergence',
     term: 'Point of divergence',
     aliases: ['PoD', 'divergence'],
     definition:
-      'The earliest moment at which a counterfactual branch differs from its baseline. History before it is shared; after it the two may differ.',
+      'The earliest moment at which a branch differs from its original. History before it is shared; after it the two may differ.',
   },
   {
     id: 'baseline',
-    term: 'Baseline',
+    term: 'Original',
+    aliases: ['baseline'],
     definition: 'The graph a branch was forked from, which the branch is compared against.',
   },
   {
     id: 'branch',
     term: 'Branch',
-    aliases: ['fork'],
+    aliases: ['fork', 'counterfactual', 'what-if', 'what if', 'alternate history'],
     definition:
-      'A fork of a graph made to explore a counterfactual. It starts as a full copy and remembers the graph it came from (its baseline), so the two can be compared and merged. Changing a branch never changes its baseline.',
+      'A fork of a graph made to explore what could have happened. It starts as a full copy and remembers the graph it came from (its original), so the two can be compared and merged. Changing a branch never changes its original.',
   },
   {
     id: 'copy',

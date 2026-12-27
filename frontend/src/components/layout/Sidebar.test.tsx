@@ -22,7 +22,7 @@ describe('Sidebar', () => {
     renderWithProviders(<Sidebar />)
 
     expect(screen.getByText('View events chronologically')).toBeInTheDocument()
-    expect(screen.getByText('Explore cause-effect relationships')).toBeInTheDocument()
+    expect(screen.getByText('Explore cause-and-effect links')).toBeInTheDocument()
     expect(screen.getByText('Focus on specific actors')).toBeInTheDocument()
   })
 

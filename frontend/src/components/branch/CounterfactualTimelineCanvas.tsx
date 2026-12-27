@@ -130,7 +130,7 @@ const STATUS_TEXT: Record<MarkStatus, string> = {
   shared: 'In both histories',
   divergent_added: 'Added in branch',
   modified: 'Changed in branch',
-  baseline_only: 'Only in baseline',
+  baseline_only: 'Only in original',
 }
 
 /**
@@ -599,7 +599,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
           className="block select-none"
           // Not an image: its marks are buttons, which an image would hide.
           role="group"
-          aria-label={`Timelines of ${baselineName} (baseline) and ${counterfactualName} (branch), aligned at the point of divergence`}
+          aria-label={`Timelines of ${baselineName} (original) and ${counterfactualName} (branch), aligned at the point of divergence`}
         >
           <defs>
             <clipPath id="dual-lane-clip">

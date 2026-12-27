@@ -79,7 +79,7 @@ describe('CounterfactualTimelineCanvas', () => {
       'In both histories',
       'Added in branch',
       'Changed in branch',
-      'Only in baseline',
+      'Only in original',
       expect.stringMatching(/^Point of divergence, May (9|10), 1940$/),
     ])
   })

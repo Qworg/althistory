@@ -240,7 +240,7 @@ describe("SimulationService steps in the graph's own calendar (#93)", () => {
         'Economic pressure detected in cluster on Thaw 4, 312 AR'
       );
     }
-    expect(await run(null, new Date('-000043-03-15T00:00:00Z'), {})).toContain('in cluster on Mar 15, 44 BC');
+    expect(await run(null, new Date('-000043-03-15T00:00:00Z'), {})).toContain('in cluster on Mar 15, 44 BCE');
   });
 
   it("steps the world's months, past its festival days, keeping the day", async () => {

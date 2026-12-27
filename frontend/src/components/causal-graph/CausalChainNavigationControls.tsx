@@ -182,8 +182,8 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
                   {currentPath.events.length} events, {currentPath.relationships.length} {currentPath.relationships.length === 1 ? 'link' : 'links'}
                 </span>
                 {/* What the paths are ordered by, so a longer chain never reads as stronger than it is. */}
-                <span title="The weight times the confidence of every link on the path. The strongest path comes first.">
-                  cumulative strength {calculateCumulativeStrength(currentPath.relationships).toFixed(2)}
+                <span title="The weight times the confidence of every link on the path. The highest-weight path comes first.">
+                  combined weight {calculateCumulativeStrength(currentPath.relationships).toFixed(2)}
                 </span>
               </div>
             </div>

@@ -40,8 +40,8 @@ describe('ArcDetailPanel', () => {
 
     it('gives each date the full width of a phone (#182)', () => {
       renderWithProviders(<ArcDetailPanel {...defaultProps} isOpen={true} arc={null} />)
-      const row = screen.getByLabelText(/^Start Time/).closest('.grid')
-      expect(row).toContainElement(screen.getByLabelText(/^End Time/))
+      const row = screen.getByLabelText(/^Start/).closest('.grid')
+      expect(row).toContainElement(screen.getByLabelText(/^End/))
       expect(row).toHaveClass('grid-cols-1', 'sm:grid-cols-2')
     })
 
@@ -273,7 +273,7 @@ describe('ArcDetailPanel', () => {
       await user.click(saveButton)
 
       await waitFor(() => {
-        expect(screen.getByText('End time must be after start time')).toBeInTheDocument()
+        expect(screen.getByText('End must be after Start')).toBeInTheDocument()
       })
     })
 
@@ -607,8 +607,8 @@ describe('ArcDetailPanel', () => {
 
       expect(screen.getByLabelText(/name/i)).toBeInTheDocument()
       expect(screen.getByLabelText(/description/i)).toBeInTheDocument()
-      expect(screen.getByLabelText(/start time/i)).toBeInTheDocument()
-      expect(screen.getByLabelText(/end time/i)).toBeInTheDocument()
+      expect(screen.getByLabelText(/^Start/i)).toBeInTheDocument()
+      expect(screen.getByLabelText(/^End/i)).toBeInTheDocument()
     })
 
     it('marks required fields with aria-required', () => {

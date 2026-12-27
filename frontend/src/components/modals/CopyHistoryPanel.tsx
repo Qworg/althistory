@@ -335,7 +335,7 @@ export const CopyHistoryPanel: React.FC<CopyHistoryPanelProps> = ({
                           type="button"
                           onClick={() => onSwitchToGraph(operation.id)}
                           className={`${linkButton} text-baseline`}
-                          title="Switch to this graph"
+                          title="Open this graph"
                         >
                           Open
                         </button>

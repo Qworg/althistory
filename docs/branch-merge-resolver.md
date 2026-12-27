@@ -1,7 +1,7 @@
 # Comparing and merging branches
 
 A merge brings one graph's changes (the *source*, usually a branch) into
-another (the *target*, usually the baseline it was made from). It is done by
+another (the *target*, usually the original it was made from). It is done by
 the server, `POST /api/graphs/:id/merge` with the target as `:id`; the app's
 *Compare branches* dialog, the CLI's `althistory graph merge` and the MCP tool
 `althistory_merge_graphs` are ways to ask for it.

@@ -388,7 +388,7 @@ describe('GraphManagerModal', () => {
       const graphCard = screen.getByText('Alternative Branch').closest('[data-graph-row]')
       await user.click(graphCard!)
       
-      expect(screen.getByRole('button', { name: /Switch to Graph/i })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Open/i })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Edit/i })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: /Delete/i })).toBeInTheDocument()
     })
@@ -406,7 +406,7 @@ describe('GraphManagerModal', () => {
       }
       await user.click(graphCard)
       
-      expect(screen.queryByRole('button', { name: /Switch to Graph/i })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Open/i })).not.toBeInTheDocument()
     })
 
     it('should call switchGraph and close modal when Switch is clicked', async () => {
@@ -419,7 +419,7 @@ describe('GraphManagerModal', () => {
       await user.click(graphCard!)
       
       // Click Switch
-      await user.click(screen.getByRole('button', { name: /Switch to Graph/i }))
+      await user.click(screen.getByRole('button', { name: /Open/i }))
       
       expect(mockGraphManagement.switchGraphAsync).toHaveBeenCalledWith('graph2')
       await waitFor(() => expect(mockOnClose).toHaveBeenCalled())

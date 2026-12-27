@@ -29,7 +29,7 @@ const GROUPS: ReadonlyArray<{ title: string; gestures: readonly Gesture[] }> = [
     gestures: [
       { does: 'See an event and its links', how: 'Click it' },
       { does: 'Edit an event or a link', how: 'Right-click it', writes: true },
-      { does: 'See how strong a link is', how: 'Rest the pointer on it' },
+      { does: 'See a link’s weight', how: 'Rest the pointer on it' },
     ],
   },
 ]

@@ -37,7 +37,7 @@ function defaultBranchName(graphName: string, event: Event): string {
  */
 function defaultBranchDescription(event: Event): string {
   return (
-    `Counterfactual branch diverging at “${event.description.trim()}” ` +
+    `Branch diverging at “${event.description.trim()}” ` +
     `(${formatEventDate(event)}).`
   )
 }
@@ -129,7 +129,7 @@ function BranchFromEventForm({ event, onClose }: { event: Event; onClose: () => 
         Stay on {graphName}
       </button>
       <button type="button" onClick={() => openBranch(created.id)} className={primaryButton}>
-        Switch to branch
+        Open branch
       </button>
     </div>
   ) : (

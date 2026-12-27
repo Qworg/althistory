@@ -63,7 +63,7 @@ describe('Arc Detail Panel Utilities', () => {
         end_time: '2023-01-02T00:00:00Z'
       }
       const errors = validateArcForm(formData)
-      expect(errors.start_time).toBe('Start time is required')
+      expect(errors.start_time).toBe('Start is required')
     })
 
     it('returns error for missing end time', () => {
@@ -73,7 +73,7 @@ describe('Arc Detail Panel Utilities', () => {
         start_time: '2023-01-01T00:00:00Z'
       }
       const errors = validateArcForm(formData)
-      expect(errors.end_time).toBe('End time is required')
+      expect(errors.end_time).toBe('End is required')
     })
 
     it('returns error when end time is before start time', () => {
@@ -84,7 +84,7 @@ describe('Arc Detail Panel Utilities', () => {
         end_time: '2023-01-01T00:00:00Z'
       }
       const errors = validateArcForm(formData)
-      expect(errors.end_time).toBe('End time must be after start time')
+      expect(errors.end_time).toBe('End must be after Start')
     })
 
     it('returns error when end time equals start time', () => {
@@ -95,7 +95,7 @@ describe('Arc Detail Panel Utilities', () => {
         end_time: '2023-01-01T12:00:00Z'
       }
       const errors = validateArcForm(formData)
-      expect(errors.end_time).toBe('End time must be after start time')
+      expect(errors.end_time).toBe('End must be after Start')
     })
 
     it('warns about events outside new time range', () => {
@@ -189,8 +189,8 @@ describe('Arc Detail Panel Utilities', () => {
       const errors = validateArcForm(formData)
       expect(errors.name).toBe('Name is required')
       expect(errors.description).toBe('Description is required')
-      expect(errors.start_time).toBe('Start time is required')
-      expect(errors.end_time).toBe('End time is required')
+      expect(errors.start_time).toBe('Start is required')
+      expect(errors.end_time).toBe('End is required')
     })
   })
 
@@ -330,7 +330,7 @@ describe('arc form checks past 285,000 years, where a double cannot tell millise
 
   it('flags an end one millisecond before the start', () => {
     const errors = validateArcForm({ ...base, start_time: '+300000-01-01T00:00:00.001Z', end_time: '+300000-01-01T00:00:00.000Z' })
-    expect(errors.end_time).toBe('End time must be after start time')
+    expect(errors.end_time).toBe('End must be after Start')
   })
 
   it('flags an event one millisecond outside the arc, and none that sit on its edges', () => {

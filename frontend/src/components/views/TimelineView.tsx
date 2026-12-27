@@ -1620,7 +1620,7 @@ export function TimelineView() {
                 <dd className="text-ink"><ActorLink name={inspectedEvent.target} /></dd>
               </div>
               <div>
-                <dt className="text-xs font-medium text-ink-muted">Timestamp</dt>
+                <dt className="text-xs font-medium text-ink-muted">Date</dt>
                 <dd className="font-mono-code text-ink">{formatEventDate(inspectedEvent)}</dd>
               </div>
               {inspector.confidence !== null && (

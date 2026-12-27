@@ -252,7 +252,7 @@ describe('showing an instant beyond a Date, without a world (Req 12)', () => {
       arb.runs(300)
     )
     expect(formatHistoricalDate(toInstant('+300000-03-15'), 'en-US', null)).toBe('Mar 15, 300000')
-    expect(formatHistoricalDate(toInstant('-300000-03-15'), 'en-US', null)).toBe('Mar 15, 300001 BC')
+    expect(formatHistoricalDate(toInstant('-300000-03-15'), 'en-US', null)).toBe('Mar 15, 300001 BCE')
     expect(formatHistoricalTimestamp(toInstant('+300000-03-15T14:30:00Z'), 'en-US', null)).toBe('Mar 15, 300000, 14:30 UTC')
   })
 })

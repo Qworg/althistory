@@ -64,12 +64,12 @@ type WizardStep = 'source' | 'review' | 'complete'
 type CollectionKey = 'events' | 'arcs' | 'relationships'
 
 /** The visible progress of an ingestion, one entry per stage. */
-const PROGRESS_STEPS = ['Source', 'Extract', 'Review', 'Commit'] as const
+const PROGRESS_STEPS = ['Source', 'Extract', 'Review', 'Add'] as const
 
 const ENTITY_TYPE_LABELS: Record<IngestionValidationIssue['entityType'], string> = {
   event: 'Event',
   arc: 'Arc',
-  relationship: 'Relationship',
+  relationship: 'Link',
 }
 
 /** Whether the rows came from pattern rules alone, which a reviewer should know before trusting them. */

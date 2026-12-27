@@ -161,10 +161,10 @@ describe('GraphSelector when a switch is refused with 429', () => {
     const { useGlobalStore } = await import('@/stores/globalStore')
     useGlobalStore.setState({ errors: [] })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    // What the Graph Manager's "Switch to Graph" runs: the same hook, not quiet.
+    // What the Graph Manager's "Open" runs: the same hook, not quiet.
     function ManagerButton() {
       const { switchGraph } = useGraphManagement()
-      return <button onClick={() => switchGraph('g2')}>Switch to Graph</button>
+      return <button onClick={() => switchGraph('g2')}>Open</button>
     }
     render(
       <QueryClientProvider client={client}>
@@ -172,7 +172,7 @@ describe('GraphSelector when a switch is refused with 429', () => {
         <NotificationCenter />
       </QueryClientProvider>
     )
-    await userEvent.setup().click(screen.getByRole('button', { name: 'Switch to Graph' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Open' }))
     expect(await screen.findByText(/Switching graphs was refused/)).toBeInTheDocument()
     expect(screen.getByTestId('retry-countdown')).toHaveTextContent('Try again in 12 seconds.')
     expect(localStorage.getItem('active_graph_id')).toBe('g1')

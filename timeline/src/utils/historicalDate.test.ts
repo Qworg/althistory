@@ -48,6 +48,12 @@ describe('formatHistoricalDate', () => {
   it('names an unparseable date rather than printing "Invalid Date"', () => {
     expect(formatHistoricalDate('not a date')).toBe('an unknown date');
   });
+
+  it('writes the era before 1 CE as BCE, and still reads an older sentence that says BC', () => {
+    expect(formatHistoricalDate('-000043-03-15T00:00:00.000Z')).toBe('Mar 15, 44 BCE');
+    expect(isFormattedSpan('on Mar 15, 44 BC')).toBe(true);
+    expect(isFormattedSpan('on Mar 15, 44 BCE')).toBe(true);
+  });
 });
 
 describe('formatHistoricalSpan', () => {

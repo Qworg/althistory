@@ -173,12 +173,12 @@ function reasonText({ reason, dependents = [] }: MergeConflict): string | null {
       return 'Added in both, with differences.'
     case 'source-deleted':
       return built
-        ? `Deleted in the branch, but the baseline has since given it ${built}.`
-        : 'Deleted in the branch, but changed in the baseline since they last matched.'
+        ? `Deleted in the branch, but the original has since given it ${built}.`
+        : 'Deleted in the branch, but changed in the original since they last matched.'
     case 'target-deleted':
       return built
-        ? `Deleted in the baseline, but the branch has since given it ${built}.`
-        : 'Deleted in the baseline, but changed in the branch since they last matched.'
+        ? `Deleted in the original, but the branch has since given it ${built}.`
+        : 'Deleted in the original, but changed in the branch since they last matched.'
     case 'differs':
       return 'Not the same in both.'
     default:
@@ -189,12 +189,12 @@ function reasonText({ reason, dependents = [] }: MergeConflict): string | null {
 /** What each side means for this record. */
 function sideLabels({ targetVersion, sourceVersion }: MergeConflict): [target: string, source: string] {
   if (!targetVersion) return ['Leave it deleted', 'Bring it back from the branch']
-  if (!sourceVersion) return ['Keep baseline', 'Delete it, as the branch did']
-  return ['Keep baseline', 'Use branch']
+  if (!sourceVersion) return ['Keep original', 'Delete it, as the branch did']
+  return ['Keep original', 'Use branch']
 }
 
 /**
- * Merge a counterfactual branch into its baseline graph, in plain terms.
+ * Merge a branch into its original graph, in plain terms.
  *
  * The flow is two calls to `POST /graphs/:id/merge`:
  *   1. a preview (`dryRun: true`) that reports what the merge changes, its
@@ -731,7 +731,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
       <div className="space-y-4 text-sm text-ink">
         <p className="text-ink-secondary">
           From <span className="font-semibold text-ink">{source}</span> (branch) into{' '}
-          <span className="font-semibold text-ink">{target}</span> (baseline).
+          <span className="font-semibold text-ink">{target}</span> (original).
         </p>
 
         {error && (
@@ -907,7 +907,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
                       onClick={() => resolveAll('keep-target')}
                       className="text-xs px-2.5 py-1 rounded-full font-medium border border-line bg-card text-ink hover:bg-subtle"
                     >
-                      Keep baseline for all
+                      Keep original for all
                     </button>
                     <button
                       type="button"

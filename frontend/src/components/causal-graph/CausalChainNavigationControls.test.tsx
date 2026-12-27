@@ -66,10 +66,10 @@ describe('CausalChainNavigationControls', () => {
     const relationship = { weight: 0.8, evidence: 'e', confidence: 0.9, relationship_type: 'direct' as const }
     const longer: CausalPath = { ...path, events: ['a', 'b', 'c'], relationships: [relationship, relationship], total_strength: 0.8, depth: 2 }
     const { unmount } = renderControls({ availablePaths: [path, longer] })
-    expect(screen.getByText('cumulative strength 0.72')).toBeInTheDocument()
+    expect(screen.getByText('combined weight 0.72')).toBeInTheDocument()
     unmount()
     renderControls({ availablePaths: [path, longer], currentPathIndex: 1, currentStepIndex: 1 })
-    expect(screen.getByText('cumulative strength 0.52')).toBeInTheDocument()
+    expect(screen.getByText('combined weight 0.52')).toBeInTheDocument()
     expect(screen.getByText('weight 0.80')).toBeInTheDocument()
     expect(screen.getByText('confidence 0.90')).toBeInTheDocument()
   })

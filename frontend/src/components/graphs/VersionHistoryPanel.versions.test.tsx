@@ -373,9 +373,9 @@ describe('branching from a version (#184)', () => {
     }
     // With the key that makes sending it again safe (#171).
     expect(send).toHaveBeenCalledWith('engine', asked, expect.any(String))
-    await user.click(await within(dialog).findByRole('button', { name: 'Switch to branch' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Open branch' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Couldn’t switch to “What if”: The server is busy.')
-    await user.click(within(dialog).getByRole('button', { name: 'Switch to branch' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Open branch' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(getTabGraphId()).toBe('b1')
   })

@@ -2471,7 +2471,7 @@ const Timeline = memo(function Timeline({
     if (ghostLabel === undefined || !ghostEvents) return base
     const divergenceAt = divergenceTime !== null ? instantOfAxisTime(divergenceTime) : null
     const diverges = divergenceAt ? `, diverging ${formatHistoricalTimestamp(divergenceAt)}` : ''
-    return `${base}. Branch of ${ghostLabel}${diverges}; the baseline's ${ghostCounts?.total ?? ghostEvents.length} events are drawn faintly beneath for comparison`
+    return `${base}. Branch of ${ghostLabel}${diverges}; the original's ${ghostCounts?.total ?? ghostEvents.length} events are drawn faintly beneath for comparison`
   }, [events.length, periods, drawnAs, arcs.length, ghostLabel, ghostEvents, ghostCounts, divergenceTime])
 
   return (
@@ -2677,7 +2677,7 @@ const Timeline = memo(function Timeline({
                   strokeLinejoin="round"
                   paintOrder="stroke"
                 >
-                  Baseline: {ghost.label}
+                  Original: {ghost.label}
                 </text>
                 <g aria-hidden="true" className="opacity-50 [.high-contrast_&]:opacity-90">
                   {/* Too many for a mark each, or not loaded: a band, as strong as the stretch is full. */}

@@ -110,9 +110,14 @@ function plainOptions(date: Date, options: Intl.DateTimeFormatOptions): Intl.Dat
   return date.getUTCFullYear() <= 0 ? { ...options, era: 'short' } : options
 }
 
+/** English Intl writes the era before 1 CE as "BC"; the app writes it as "BCE". */
+function bce(text: string): string {
+  return text.replace(/\bBC\b/g, 'BCE')
+}
+
 /**
  * "Nov 20, 1843" (in the locale), never shifted by the host's time zone; "Mar
- * 15, 44 BC" before 1 CE. In a world, the date in its notation ("Greywater 4,
+ * 15, 44 BCE" before 1 CE. In a world, the date in its notation ("Greywater 4,
  * 312 AR"), without its time.
  */
 export function formatHistoricalDate(value: DateInput, locale: string | undefined, calendar: WorldCalendarSet | null): string {
@@ -122,7 +127,7 @@ export function formatHistoricalDate(value: DateInput, locale: string | undefine
     const primary = calendarIn(calendar)
     return formatWorldFields(primary, dateAt(primary, toAxisTime(date)!), 'day')
   }
-  return intlDate(date, locale, plainOptions(date, DATE_OPTIONS))
+  return bce(intlDate(date, locale, plainOptions(date, DATE_OPTIONS)))
 }
 
 /**
@@ -205,7 +210,7 @@ export function formatHistoricalDateAt(
     precision === 'month'
       ? { timeZone: 'UTC', year: 'numeric', month: 'short', calendar: 'gregory' }
       : { timeZone: 'UTC', year: 'numeric', calendar: 'gregory' }
-  return intlDate(date, locale, plainOptions(date, options))
+  return bce(intlDate(date, locale, plainOptions(date, options)))
 }
 
 /** An event's date, at the precision its source gave. */

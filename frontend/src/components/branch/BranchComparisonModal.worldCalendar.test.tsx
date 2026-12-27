@@ -89,7 +89,7 @@ describe('BranchComparisonModal in world calendars', () => {
     open('vael', 'earth-2')
     await waitFor(() => expect(screen.getByText(/count years differently/)).toBeInTheDocument())
     fireEvent.click(screen.getByRole('tab', { name: 'Differences' }))
-    // Only in the baseline (Vael): its years. (It is also the point of divergence.)
+    // Only in the original (Vael): its years. (It is also the point of divergence.)
     expect(screen.getAllByText('Nov 20, 844 AR').length).toBeGreaterThan(0)
     // Only in the branch (Earth): stored years.
     expect(screen.getByText('Feb 1, 1844')).toBeInTheDocument()

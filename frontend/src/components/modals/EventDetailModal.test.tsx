@@ -562,7 +562,7 @@ describe('EventDetailModal', () => {
         />
       )
 
-      expect(screen.getByText('Causal Relationships')).toBeInTheDocument()
+      expect(screen.getByText('Links')).toBeInTheDocument()
       expect(screen.getByText(/direct.*weight.*0.8/i)).toBeInTheDocument()
     })
 

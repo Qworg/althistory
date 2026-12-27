@@ -447,7 +447,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
       rel.cause_event_id === causeEvent.id && rel.effect_event_id === effectEvent.id
     )
     if (existingRelationship) {
-      return 'Causal relationship already exists between these events'
+      return 'A causal link already exists between these events'
     }
     return null
   }, [validateTemporalOrdering, causalRelationships])
@@ -1829,7 +1829,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
           data-graph-canvas
           tabIndex={0}
           role="application"
-          aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal relationships`}
+          aria-label={`Causal graph with ${events.length} events and ${causalRelationships.length} causal links`}
           aria-describedby={hoveredNode ? `${keysHintId} ${nodeTooltipId}` : keysHintId}
           onKeyDown={handleGraphKeyDown}
           onMouseLeave={clearHover}
@@ -2058,7 +2058,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
                 </li>
               )
             })}
-            <li>thicker = stronger</li>
+            <li>thicker = higher weight</li>
             {divergenceEventIds && divergenceEventIds.length > 0 && (
               <li className="flex items-center gap-1.5">
                 <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="flex-shrink-0">
@@ -2151,7 +2151,7 @@ export const CausalGraphComponent: React.FC<CausalGraphComponentProps> = ({
             className="absolute z-50 bg-card border border-line rounded-lg shadow-lg p-3 text-sm text-ink max-w-xs pointer-events-none"
             style={hoverReadoutPlacement(tooltipPosition, canvasSize())}
           >
-            <div className="font-semibold text-ink mb-2">Causal Relationship</div>
+            <div className="font-semibold text-ink mb-2">Causal link</div>
             {Boolean(hoveredRelationship.isCrossGraph || hoveredRelationship.effectGraphId || hoveredRelationship.causeGraphId) && (
               <div className="mb-2 px-2 py-0.5 rounded text-xs bg-purple-100 text-purple-800 font-medium inline-block">
                 ⚡ Cross-Graph Reference {hoveredRelationship.effectGraphId ? `(${hoveredRelationship.effectGraphId.slice(0, 8)})` : ''}

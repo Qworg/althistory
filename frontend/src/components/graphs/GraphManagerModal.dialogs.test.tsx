@@ -146,7 +146,7 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     rowButton.focus()
     await user.keyboard('{Enter}')
     expect(rowButton).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByRole('button', { name: 'Switch to Graph' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument()
   })
 
   it('labels the edit form fields (#102) and keeps the form open when the save fails (#100)', async () => {

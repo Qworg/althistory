@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { CausalRelationshipModal } from './CausalRelationshipModal'
 import { DEFAULT_LINK_WEIGHT } from '@/utils/linkDefaults'
@@ -91,7 +91,7 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
-    expect(screen.queryByText('Edit Causal Relationship')).not.toBeInTheDocument()
+    expect(screen.queryByText('Edit causal link')).not.toBeInTheDocument()
   })
 
   it('should not render when relationship is null', () => {
@@ -104,7 +104,7 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
-    expect(screen.queryByText('Edit Causal Relationship')).not.toBeInTheDocument()
+    expect(screen.queryByText('Edit causal link')).not.toBeInTheDocument()
   })
 
   it('should render modal with relationship data when open', () => {
@@ -117,11 +117,11 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
-    expect(screen.getByText('Edit Causal Relationship')).toBeInTheDocument()
+    expect(screen.getByText('Edit causal link')).toBeInTheDocument()
     expect(screen.getByText(/ · Actor A → Target A$/)).toBeInTheDocument()
     expect(screen.getByText(/ · Actor B → Target B$/)).toBeInTheDocument()
     expect(screen.getByDisplayValue('Strong evidence for this relationship')).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: /relationship type/i })).toHaveValue('direct')
+    expect(screen.getByRole('combobox', { name: /link type/i })).toHaveValue('direct')
   })
 
   it('resolves create-mode events from the eventPool it is given', () => {
@@ -162,7 +162,7 @@ describe('CausalRelationshipModal', () => {
     )
     const weight = screen.getByRole('slider', { name: /^Weight/ })
     expect(weight).toHaveValue(String(DEFAULT_LINK_WEIGHT))
-    expect(weight).toHaveAccessibleDescription(/How strongly a cause influences its effect/)
+    expect(weight).toHaveAccessibleDescription(/How much a cause influences its effect/)
     expect(screen.getByRole('slider', { name: /^Confidence/ })).toHaveAccessibleDescription('How sure the record is, from 0 to 1.')
   })
 
@@ -227,7 +227,7 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
-    const typeSelect = screen.getByRole('combobox', { name: /relationship type/i })
+    const typeSelect = screen.getByRole('combobox', { name: /link type/i })
     await user.selectOptions(typeSelect, 'indirect')
     
     expect(typeSelect).toHaveValue('indirect')
@@ -340,7 +340,7 @@ describe('CausalRelationshipModal', () => {
         const onCreate = createMode()
         if (typed) fireEvent.change(screen.getByRole('textbox', { name: /evidence/i }), { target: { value: typed } })
 
-        await user.click(screen.getByText('Create Relationship'))
+        await user.click(screen.getByText('Create link'))
 
         const alert = await screen.findByRole('alert')
         expect(alert).toHaveTextContent(/evidence is required/i)
@@ -357,13 +357,13 @@ describe('CausalRelationshipModal', () => {
 
     it('clears the error once evidence is typed, and creates the link with it trimmed', async () => {
       const onCreate = createMode()
-      await user.click(screen.getByText('Create Relationship'))
+      await user.click(screen.getByText('Create link'))
       expect(await screen.findByRole('alert')).toBeInTheDocument()
 
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), '  A contemporary letter  ')
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
-      await user.click(screen.getByText('Create Relationship'))
+      await user.click(screen.getByText('Create link'))
       await waitFor(() => {
         expect(onCreate).toHaveBeenCalledWith(
           'event1',
@@ -439,7 +439,7 @@ describe('CausalRelationshipModal', () => {
     )
     
     // An edit: a save with nothing changed sends nothing.
-    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
+    fireEvent.change(screen.getByRole('combobox', { name: /link type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
@@ -462,10 +462,10 @@ describe('CausalRelationshipModal', () => {
       />
     )
 
-    const deleteButton = screen.getByText('Delete Relationship')
+    const deleteButton = screen.getByText('Delete link')
     await user.click(deleteButton)
     expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
-    await user.click(screen.getByRole('button', { name: 'Delete link' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete link' }))
     expect(confirmSpy).not.toHaveBeenCalled()
     confirmSpy.mockRestore()
 
@@ -488,13 +488,13 @@ describe('CausalRelationshipModal', () => {
       />
     )
     
-    const deleteButton = screen.getByText('Delete Relationship')
+    const deleteButton = screen.getByText('Delete link')
     await user.click(deleteButton)
     // Escape closes only the confirmation; the form stays.
     await user.keyboard('{Escape}')
 
-    expect(screen.queryByRole('button', { name: 'Delete link' })).not.toBeInTheDocument()
-    expect(screen.getByText('Delete Relationship')).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Delete link' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete link' })).toBeInTheDocument()
     expect(apiClient.causal.deleteLink).not.toHaveBeenCalled()
     expect(mockOnDelete).not.toHaveBeenCalled()
     expect(mockOnClose).not.toHaveBeenCalled()
@@ -512,9 +512,9 @@ describe('CausalRelationshipModal', () => {
       />
     )
 
-    const deleteButton = screen.getByText('Delete Relationship')
+    const deleteButton = screen.getByText('Delete link')
     await user.click(deleteButton)
-    await user.click(screen.getByRole('button', { name: 'Delete link' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Delete link' })).getByRole('button', { name: 'Delete link' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('The link could not be removed: The server didn’t answer.')
     expect(mockGlobalStore.addError).not.toHaveBeenCalled()
@@ -536,7 +536,7 @@ describe('CausalRelationshipModal', () => {
     )
     
     // An edit: a save with nothing changed sends nothing.
-    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
+    fireEvent.change(screen.getByRole('combobox', { name: /link type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
@@ -564,14 +564,14 @@ describe('CausalRelationshipModal', () => {
     )
     
     // An edit: a save with nothing changed sends nothing.
-    fireEvent.change(screen.getByRole('combobox', { name: /relationship type/i }), { target: { value: 'indirect' } })
+    fireEvent.change(screen.getByRole('combobox', { name: /link type/i }), { target: { value: 'indirect' } })
     const saveButton = screen.getByText('Save Changes')
     await user.click(saveButton)
     
     // Check that form controls are disabled
     const weightSlider = screen.getByDisplayValue('0.8')
     const confidenceSlider = screen.getByDisplayValue('0.9')
-    const typeSelect = screen.getByRole('combobox', { name: /relationship type/i })
+    const typeSelect = screen.getByRole('combobox', { name: /link type/i })
     const evidenceTextarea = screen.getByDisplayValue('Strong evidence for this relationship')
     
     expect(weightSlider).toBeDisabled()
@@ -702,26 +702,26 @@ describe('CausalRelationshipModal', () => {
           {...createProps}
           onCreate={vi.fn()}
           eventPool={mockEvents}
-          cannotCreateReason="Causal relationship already exists between these events"
+          cannotCreateReason="A causal link already exists between these events"
         />
       )
 
-      const button = screen.getByRole('button', { name: 'Create Relationship' })
+      const button = screen.getByRole('button', { name: 'Create link' })
       expect(button).toBeDisabled()
       const reason = screen.getByRole('alert')
-      expect(reason).toHaveTextContent('Causal relationship already exists between these events')
+      expect(reason).toHaveTextContent('A causal link already exists between these events')
       expect(button).toHaveAttribute('aria-describedby', reason.id)
     })
 
     it.each([
-      [409, 'Causal relationship already exists between these events'],
+      [409, 'A causal link already exists between these events'],
       [400, 'Evidence is too long'],
     ] as const)('says why the server refused a new link (%i), not that the network failed', async (status, reason) => {
       const onCreate = vi.fn().mockRejectedValue(Object.assign(new Error(reason), { status }))
       render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
-      await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
+      await user.click(screen.getByRole('button', { name: 'Create link' }))
 
       expect(await screen.findByRole('alert')).toHaveTextContent(`The link could not be made: ${reason}.`)
       expect(mockGlobalStore.addError).not.toHaveBeenCalled()
@@ -729,12 +729,12 @@ describe('CausalRelationshipModal', () => {
     })
 
     it('says once that the pair is linked already when the button and a refused save both know it', async () => {
-      const reason = 'Causal relationship already exists between these events'
+      const reason = 'A causal link already exists between these events'
       const onCreate = vi.fn().mockRejectedValue(Object.assign(new Error(reason), { status: 409 }))
       const { rerender } = render(<CausalRelationshipModal {...createProps} onCreate={onCreate} eventPool={mockEvents} />)
       await user.type(screen.getByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
 
-      await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
+      await user.click(screen.getByRole('button', { name: 'Create link' }))
 
       await screen.findByRole('alert')
       // The links are read again, and hold the pair.

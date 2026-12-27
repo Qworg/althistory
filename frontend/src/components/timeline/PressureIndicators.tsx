@@ -351,7 +351,7 @@ export const PressureIndicators: React.FC<PressureIndicatorsProps> = ({
               </div>
             )}
             <div><strong>Affected Arcs:</strong> <span className="font-mono-code">{tooltipData.pressure.affectedArcs.length}</span></div>
-            <div className="mt-2 italic text-[#94a3b8]">Click or press Enter to explore evidence and relationships</div>
+            <div className="mt-2 italic text-[#94a3b8]">Click or press Enter to explore evidence and links</div>
           </div>
         </div>,
         tooltip.container

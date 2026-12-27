@@ -167,7 +167,7 @@ describe('BranchMergeModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
     await screen.findByTestId('merge-conflict-event:e1')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Keep baseline for all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep original for all' }))
     const commitButton = screen.getByRole('button', { name: 'Merge branch' })
     await waitFor(() => expect(commitButton).toBeEnabled())
     fireEvent.click(commitButton)
@@ -254,7 +254,7 @@ describe('BranchMergeModal', () => {
 
     // Nothing to pick, so no conflict instructions or controls.
     expect(screen.queryByText(/to resolve/)).not.toBeInTheDocument()
-    expect(screen.queryByLabelText('Keep baseline')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Keep original')).not.toBeInTheDocument()
   })
 
   it('offers no merge when the baseline has it all already', async () => {
@@ -311,7 +311,7 @@ describe('BranchMergeModal', () => {
     const arc = within(screen.getByTestId('merge-conflict-arc:a1'))
     expect(arc.getByLabelText('Use branch')).not.toBeChecked()
 
-    fireEvent.click(arc.getByLabelText('Keep baseline'))
+    fireEvent.click(arc.getByLabelText('Keep original'))
     fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
     await screen.findByRole('heading', { name: 'Merged' })
     expect(mergeDetailedMock.mock.calls[3]![1]).toMatchObject({ expectedTargetVersion: 5, expectedSourceVersion: 3 })
@@ -327,7 +327,7 @@ describe('BranchMergeModal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
     const event = within(await screen.findByTestId('merge-conflict-event:e1'))
     fireEvent.click(event.getByLabelText('Use branch'))
-    fireEvent.click(within(screen.getByTestId('merge-conflict-arc:a1')).getByLabelText('Keep baseline'))
+    fireEvent.click(within(screen.getByTestId('merge-conflict-arc:a1')).getByLabelText('Keep original'))
     await waitFor(() =>
       expect(screen.getByTestId('merge-summary')).toHaveTextContent('With your choices, merging changes 1 event in “Prime Timeline”.')
     )
@@ -336,7 +336,7 @@ describe('BranchMergeModal', () => {
       manualResolutions: { 'event:e1': 'keep-source', 'arc:a1': 'keep-target' },
     })
     expect(screen.queryByText('Counting your choices…')).not.toBeInTheDocument()
-    fireEvent.click(event.getByLabelText('Keep baseline'))
+    fireEvent.click(event.getByLabelText('Keep original'))
     expect(screen.getByTestId('merge-summary')).not.toHaveTextContent('With your choices')
     expect(screen.getByText('Counting your choices…')).toBeInTheDocument()
   })
@@ -483,7 +483,7 @@ describe('BranchMergeModal', () => {
     renderWithProviders(<BranchMergeModal {...defaultProps} />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
     await screen.findByText(/Causal cycle detected/)
-    fireEvent.click(screen.getByRole('button', { name: 'Keep baseline for all' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Keep original for all' }))
     expect(screen.queryByText(/Causal cycle detected/)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Merge branch' })).toBeEnabled()
   })
@@ -508,11 +508,11 @@ describe('BranchMergeModal', () => {
     renderWithProviders(<BranchMergeModal {...defaultProps} />)
     fireEvent.click(screen.getByRole('button', { name: 'Preview merge' }))
     const first = within(await screen.findByTestId('merge-conflict-event:e1'))
-    expect(first.getByText('Deleted in the branch, but changed in the baseline since they last matched.')).toBeInTheDocument()
+    expect(first.getByText('Deleted in the branch, but changed in the original since they last matched.')).toBeInTheDocument()
     expect(first.getAllByRole('radio')).toHaveLength(2)
     expect(first.getByLabelText('Delete it, as the branch did')).toBeInTheDocument()
     const second = within(screen.getByTestId('merge-conflict-event:e7'))
-    expect(second.getByText('Deleted in the baseline, but the branch has since given it 1 causal link.')).toBeInTheDocument()
+    expect(second.getByText('Deleted in the original, but the branch has since given it 1 causal link.')).toBeInTheDocument()
     expect(second.getByLabelText('Bring it back from the branch')).toBeInTheDocument()
   })
 
@@ -569,7 +569,7 @@ describe('BranchMergeModal', () => {
 
     // The month reads as a month, not as its first day.
     expect(screen.getByRole('button', { name: 'Branch: Jul 1944' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: 'Baseline: Allied Command' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Original: Allied Command' })).toHaveAttribute('aria-pressed', 'true')
     const merge = screen.getByRole('button', { name: 'Merge branch' })
     expect(merge).toBeEnabled()
 
@@ -581,7 +581,7 @@ describe('BranchMergeModal', () => {
     fireEvent.change(screen.getByLabelText('Custom value for actor'), { target: { value: '  ' } })
     expect(screen.getByText('The actor can’t be blank.')).toBeInTheDocument()
     expect(merge).toBeDisabled()
-    fireEvent.click(screen.getByRole('button', { name: 'Baseline: Allied Command' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Original: Allied Command' }))
     fireEvent.click(merge)
 
     await screen.findByRole('heading', { name: 'Merged' })
@@ -865,7 +865,7 @@ describe('BranchMergeModal', () => {
 
     // Field-level picker appears
     expect(screen.getByRole('heading', { name: 'Choose each field' })).toBeInTheDocument()
-    const baselineBtn = screen.getByRole('button', { name: /Baseline: Target version of the landing/ })
+    const baselineBtn = screen.getByRole('button', { name: /Original: Target version of the landing/ })
     fireEvent.click(baselineBtn)
 
     fireEvent.click(screen.getByRole('button', { name: 'Merge branch' }))
@@ -957,7 +957,7 @@ describe('BranchMergeModal', () => {
     expect(screen.getByText(/This merge would leave the history inconsistent \(1\)/)).toBeInTheDocument()
     expect(screen.getByText(/Causal cycle detected: e1 -> e2 -> e1/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByLabelText('Keep baseline'))
+    fireEvent.click(screen.getByLabelText('Keep original'))
 
     // Changing an answer invalidates the analysis that produced the
     // anomalies, so they are cleared and the commit can be attempted again.

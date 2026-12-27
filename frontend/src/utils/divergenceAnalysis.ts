@@ -230,7 +230,7 @@ export function findPointOfDivergence(
       event,
       type: 'event_added',
       description: event
-        ? `First new counterfactual event: "${event.description}" (${formatDivergenceDate({ timestamp, event }, comparisonCalendar('counterfactual', calendars))})`
+        ? `First new event on the branch: "${event.description}" (${formatDivergenceDate({ timestamp, event }, comparisonCalendar('counterfactual', calendars))})`
         : `New event introduced at ${formatDivergenceDate({ timestamp, event }, comparisonCalendar('counterfactual', calendars))}`,
     }
   }
@@ -254,8 +254,8 @@ export function findPointOfDivergence(
     event,
     type: 'event_removed',
     description: event
-      ? `Prevented/omitted event: "${event.description}" (${formatDivergenceDate({ timestamp, event }, comparisonCalendar('baseline', calendars))})`
-      : `Event prevented at ${formatDivergenceDate({ timestamp, event }, comparisonCalendar('baseline', calendars))}`,
+      ? `Dropped by the branch: "${event.description}" (${formatDivergenceDate({ timestamp, event }, comparisonCalendar('baseline', calendars))})`
+      : `Event dropped at ${formatDivergenceDate({ timestamp, event }, comparisonCalendar('baseline', calendars))}`,
   }
 }
 
@@ -296,7 +296,7 @@ export function analyzeEventDivergence(
         status: 'divergent_added',
         timestamp: cfEvent.timestamp,
         ...placed(cfEvent),
-        diffSummary: `Added in counterfactual: "${cfEvent.description}"`,
+        diffSummary: `Added on the branch: "${cfEvent.description}"`,
       })
     } else {
       // Event exists in both: check for attribute modifications
@@ -337,7 +337,7 @@ export function analyzeEventDivergence(
         baselineEvent: baseEvent,
         status: 'baseline_only',
         timestamp: baseEvent.timestamp,
-        diffSummary: `Absent from counterfactual: "${baseEvent.description}"`,
+        diffSummary: `Absent from the branch: "${baseEvent.description}"`,
       })
     }
   })

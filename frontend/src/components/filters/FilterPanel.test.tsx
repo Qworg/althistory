@@ -80,7 +80,7 @@ describe('FilterPanel', () => {
   it('calls onFiltersChange when date range changes', () => {
     renderWithRouter(<FilterPanel {...mockProps} />)
     
-    const startDateInput = screen.getByLabelText('Start date')
+    const startDateInput = screen.getByLabelText('Start')
     fireEvent.change(startDateInput, { target: { value: '2022-01-01' } })
     
     expect(mockProps.onFiltersChange).toHaveBeenCalledWith({
@@ -109,17 +109,17 @@ describe('FilterPanel', () => {
       const onChange = vi.fn()
       renderWithRouter(<Stateful onChange={onChange} />)
 
-      fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '1843' } })
+      fireEvent.change(screen.getByLabelText('Start'), { target: { value: '1843' } })
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: { start: '1843', end: '' } }))
 
-      fireEvent.change(screen.getByLabelText('End date'), { target: { value: '1870-3' } })
+      fireEvent.change(screen.getByLabelText('End'), { target: { value: '1870-3' } })
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: { start: '1843', end: '1870-03' } }))
     })
 
     it('reads BCE and ISO 8601\'s signed year, shows how it read them, and refuses a minus sign that names two years', () => {
       const onChange = vi.fn()
       renderWithRouter(<Stateful onChange={onChange} />)
-      const start = screen.getByLabelText('Start date')
+      const start = screen.getByLabelText('Start')
 
       fireEvent.change(start, { target: { value: '-000043' } })
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: { start: '44 BCE', end: '' } }))
@@ -141,7 +141,7 @@ describe('FilterPanel', () => {
     it('keeps a half-typed date as a draft, and explains an unreadable one when the field is left', () => {
       const onChange = vi.fn()
       renderWithRouter(<Stateful onChange={onChange} />)
-      const start = screen.getByLabelText('Start date')
+      const start = screen.getByLabelText('Start')
 
       fireEvent.change(start, { target: { value: '11/20/1843' } })
       expect(onChange).not.toHaveBeenCalled()
@@ -155,7 +155,7 @@ describe('FilterPanel', () => {
 
     it('names the impossible dates', () => {
       renderWithRouter(<Stateful />)
-      const start = screen.getByLabelText('Start date')
+      const start = screen.getByLabelText('Start')
 
       fireEvent.change(start, { target: { value: '0' } })
       fireEvent.blur(start)
@@ -171,18 +171,18 @@ describe('FilterPanel', () => {
       const onChange = vi.fn()
       renderWithRouter(<Stateful initial={{ ...mockFilters, dateRange: { start: '1843', end: '' } }} onChange={onChange} />)
 
-      fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '' } })
+      fireEvent.change(screen.getByLabelText('Start'), { target: { value: '' } })
       expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ dateRange: null }))
     })
 
     it('empties the fields when the filters are cleared from outside', () => {
       renderWithRouter(<Stateful initial={{ ...mockFilters, dateRange: { start: '1843', end: '1870' } }} />)
-      expect(screen.getByLabelText('Start date')).toHaveValue('1843')
+      expect(screen.getByLabelText('Start')).toHaveValue('1843')
 
       fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
 
-      expect(screen.getByLabelText('Start date')).toHaveValue('')
-      expect(screen.getByLabelText('End date')).toHaveValue('')
+      expect(screen.getByLabelText('Start')).toHaveValue('')
+      expect(screen.getByLabelText('End')).toHaveValue('')
     })
 
     it('says when the start is after the end', () => {
@@ -201,7 +201,7 @@ describe('FilterPanel', () => {
 
     it('has no axe violations with an unreadable date', async () => {
       const { container } = renderWithRouter(<Stateful />)
-      const start = screen.getByLabelText('Start date')
+      const start = screen.getByLabelText('Start')
       fireEvent.change(start, { target: { value: 'soon' } })
       fireEvent.blur(start)
 
@@ -265,7 +265,7 @@ describe('FilterPanel', () => {
     renderWithRouter(<FilterPanel {...mockProps} />)
     
     // One "at least this strong" slider for link strength.
-    const minWeightSlider = screen.getByRole('slider', { name: /Links at least this strong/ })
+    const minWeightSlider = screen.getByRole('slider', { name: /Links with weight at least/ })
     fireEvent.change(minWeightSlider, { target: { value: '0.2' } })
     
     expect(mockProps.onFiltersChange).toHaveBeenCalledWith({
@@ -358,7 +358,7 @@ describe('FilterPanel', () => {
     
     // Typed, not a native date picker: the picker shows the locale's order
     // (mm/dd/yyyy in the US) and cannot reach BCE.
-    const startDateInput = screen.getByLabelText('Start date')
+    const startDateInput = screen.getByLabelText('Start')
     expect(startDateInput).toHaveAttribute('type', 'text')
     const hint = document.getElementById(startDateInput.getAttribute('aria-describedby')!)
     expect(hint).toHaveTextContent(/1843, 1843-11 or 1843-11-20/)

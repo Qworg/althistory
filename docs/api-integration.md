@@ -121,19 +121,8 @@ curl -X POST http://localhost:3000/api/keys \
 The response contains the full key **once**. Only a hash and a prefix are
 stored; there is no way to read it again.
 
-In the app, the profile menu's **API Keys** does the same with an `admin` key:
-it creates a key (name, permissions, the graphs it may use, request limits and
-an expiry, which is sent as the UTC instant of the local time entered) and
-edits those of an active key through `PUT /api/keys/:id`, sending only the
-fields that changed; an emptied expiry is taken away. The one time a new key is
-shown, closing asks first, and the key can be put to use in that browser at
-once. The list shows each key's graphs, limits, expiry and maker, and marks the
-key this browser uses. None of its
-permission presets includes `admin` ("Full access, without admin" is
-everything else); admin is chosen under Custom. Before it saves a change that takes `admin` from the
-key the browser itself is using, narrows the graphs that key may use or makes
-it expire sooner, it says so and asks again. The server's own key (`ADMIN_API_KEY`) is exempt from
-rate limits, and its form says so.
+In the app, **Settings, API Keys** does the same; see
+[The API Keys screen](#the-api-keys-screen).
 
 **The last admin key is kept.** A key cannot revoke or delete itself (`400`).
 An update, revoke or delete that would leave no active key with `admin` that
@@ -210,6 +199,46 @@ permissions, graphs, limits and expiry. Any key may ask, and only about itself.
 `GET /api/keys/:id/usage` returns how much of its rate limits it has spent, and
 `history`: its requests in each clock hour (UTC) of the last 24, oldest first,
 kept with the rate-limit counters (the dashboard draws it as a bar per hour).
+
+### The API Keys screen
+
+**Settings** (at the foot of the sidebar, or in the top bar), **API Keys**. It
+needs a browser key with `admin`; with any other key the entry is disabled and
+says so. A browser key limited to certain graphs sees only the keys within
+those graphs, and can give no more than it has.
+
+**The list** shows each key's name, first characters, state (Active, Expired,
+Revoked), permissions, graphs, limits, dates and the key it was made with. "This
+browser's key" marks the one this browser sends, and "Server's own key" the one
+set as `ADMIN_API_KEY`, which has no rate limits. For each key:
+
+- **Usage**: what it has used of its minute, hour and day, and its requests in
+  each of the last 24 hours. Requests with the server's own key are not counted.
+- **Edit** (not on a revoked key): name, permissions, graphs, limits and expiry.
+  Only the fields that changed are sent, to `PUT /api/keys/:id`, and an emptied
+  expiry is taken away.
+- **Revoke**: the key is refused from then on and stays in the list with its
+  history. It cannot be undone.
+- **Delete**: the key and its history are gone.
+
+**Create New Key** asks for:
+
+| Field | |
+| --- | --- |
+| Key name | To know it by in the list. |
+| Permission set | *Read only* (the `read:*` permissions and `export`), *Read & write* (also `write:*` and `import`), *Full access, without admin* (also `ingest` and `generate`), or *Custom*. No preset holds `admin`: choose *Custom* and tick it. |
+| Graphs this key can use | All, or only the ones ticked. |
+| Rate limits | Requests a minute, an hour and a day. Empty takes the server's default (60, 1,000 and 10,000). Opening the app takes about 16 requests, so give a key a person will browse with 600 a minute or more, and raise the other two with it. |
+| Expiration | In your own time zone; it is sent as the UTC instant. Empty for none. |
+
+The whole key is shown **once**, on the next page. *Copy* it, or choose *Use it
+in this browser…* to put it to work here at once, in place of the key this
+browser used. Closing the page asks whether you have saved it.
+
+The screen asks again before a change that would take `admin` from this
+browser's own key, narrow its graphs, or make it expire sooner. The server
+refuses to revoke or delete the key that asks, and to leave no lasting admin key
+(see *The last admin key is kept*, above).
 
 ### Getting a key into the bundled UI
 
@@ -1714,6 +1743,50 @@ The feedback stays with the graph's files (`suggestion-feedback/` under the
 data directory). A branch and a full copy of the graph take it with them,
 because their events keep their ids. A partial copy, an export and an import
 do not. Deleting the graph for good removes it.
+
+## Confidence, and pressures
+
+Three numbers from 0 to 1 are easily taken for one another.
+
+| Number | Where | Says |
+| --- | --- | --- |
+| An event's confidence | `metadata.confidence` | How sure the record is. The app draws an event as firm from 0.75, probable from 0.4 and speculative below; one with none recorded is drawn as firm. A `confidence` beside `description` is not read, and the value is stored as it is sent, so check the range yourself. |
+| A link's confidence | `relationship.confidence` | How sure it is that the one caused the other. Its `weight` says how much (`strength` is an older name for it). |
+| A pressure's confidence | `confidence_score` | For a suggested pressure, how strongly the words of its events point one way. It is no probability that the pressure was real. For one you keep in your own words, whatever you say it is. |
+
+**How pressures are found.** `GET /api/inference/pressures` reads the graph's
+events with a rule, not a model, and stores nothing. For each kind (economic,
+social, political, environmental) it has a list of English words, and looks for
+whole words in the description, the actor and the target. Text in another
+language gives none. It looks at the events near each other in time: within four
+times the usual gap between two events of the graph, so hours in a crisis and
+decades in a kingdom's history. Two events with words of one kind are the least
+it needs. The score starts at 0.3, gains up to 0.4 for the share of the events
+in that time that use such words, and 0.05 for each event after the first, up to
+four; it never passes 0.9. Suggestions change as the events do.
+
+**Keeping one** makes it a record of the graph: it is versioned, exported,
+copied and merged like an event.
+
+```bash
+# What the events suggest (status "suggested") and what the graph keeps ("kept")
+curl -s http://localhost:3000/api/inference/pressures -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH"
+
+# Keep one: a suggestion sent back as it came, or your own words
+curl -s -X POST http://localhost:3000/api/inference/pressures \
+  -H "X-API-Key: $KEY" -H "X-Graph-Id: $GRAPH" -H 'Content-Type: application/json' \
+  -d '{"description":"Bread prices drove people out","confidence_score":0.4,"pressure_type":"social","evidence_event_ids":["evt-1"]}'
+```
+
+- `?status=kept` or `suggested`, `?type=` and `?minConfidence=` narrow the list.
+  Without `minConfidence`, every kept pressure is given, however low its score.
+- `tentative` is true for every suggestion, and for a kept pressure that scores
+  below 0.5 or has none of its events left.
+- While a kept pressure shares at least half of a suggestion's events and is of
+  the same kind, that suggestion is not made again.
+- Keeping one that is kept already is a `409`. `DELETE
+  /api/inference/pressures/:id` takes it out, and `POST …/:id/restore` puts it
+  back under the same id.
 
 ## What this API does not offer
 

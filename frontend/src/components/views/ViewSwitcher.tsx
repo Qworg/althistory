@@ -54,7 +54,7 @@ const viewConfigs: ViewConfig[] = [
     path: '/causal-graph',
     label: 'Causal Graph',
     icon: <CausalGraphViewIcon />,
-    description: 'Network view of causal relationships',
+    description: 'Network view of causal links',
     shortcut: '2'
   },
   {

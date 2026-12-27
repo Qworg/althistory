@@ -65,10 +65,10 @@ describe('BranchComparisonModal: sides and failures', () => {
     open()
     // The sixtieth event is past the first page of fifty.
     await screen.findAllByText(/1 event added|events? added/)
-    expect(picked('Baseline')).toBe('main')
+    expect(picked('Original')).toBe('main')
     expect(picked('Branch')).toBe('branch')
     expect(screen.getByText('60', { selector: 'span' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Merge into baseline…' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Merge into original…' })).toBeInTheDocument()
     expect(screen.queryByRole('option', { name: 'Gone' })).not.toBeInTheDocument()
   })
 
@@ -76,7 +76,7 @@ describe('BranchComparisonModal: sides and failures', () => {
     setTabGraphId('main')
     const { unmount } = open()
     await waitFor(() => expect(picked('Branch')).toBe('branch'))
-    expect(picked('Baseline')).toBe('main')
+    expect(picked('Original')).toBe('main')
     unmount()
 
     setTabGraphId('stranger')
@@ -97,7 +97,7 @@ describe('BranchComparisonModal: sides and failures', () => {
       'Branch of “Gone”, which was deleted. Restore it from Deleted in the Graph Manager to compare or merge the two.'
     )
     expect(picked('Branch')).toBe('branch')
-    expect(picked('Baseline')).toBe('')
+    expect(picked('Original')).toBe('')
     expect(screen.queryByRole('option', { name: 'Gone' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Merge/ })).not.toBeInTheDocument()
   })
@@ -115,7 +115,7 @@ describe('BranchComparisonModal: sides and failures', () => {
 
     getEvery.mockImplementation(async (scope) => (scope?.graphId === 'branch' ? [...shared, event(60)] : shared))
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('button', { name: 'Merge into baseline…' })).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: 'Merge into original…' })).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -133,7 +133,7 @@ describe('BranchComparisonModal: sides and failures', () => {
       '“Stranger” is not a branch of “Main”. Merging would pour all of “Stranger” into “Main”.'
     )
     expect(screen.getByRole('button', { name: 'Merge unrelated graph…' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Merge into baseline…' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Merge into original…' })).not.toBeInTheDocument()
   })
 
   it('says when the sides are the wrong way round, and swaps them', async () => {
@@ -141,11 +141,11 @@ describe('BranchComparisonModal: sides and failures', () => {
     const swap = await screen.findByRole('button', { name: 'Swap sides' })
     swap.focus()
     fireEvent.click(swap)
-    await waitFor(() => expect(picked('Baseline')).toBe('main'))
+    await waitFor(() => expect(picked('Original')).toBe('main'))
     expect(picked('Branch')).toBe('branch')
     expect(screen.queryByRole('button', { name: 'Swap sides' })).not.toBeInTheDocument()
     // The button is gone: the focus is on the side it changed, not lost.
-    expect(screen.getByRole('combobox', { name: 'Baseline' })).toHaveFocus()
+    expect(screen.getByRole('combobox', { name: 'Original' })).toHaveFocus()
   })
 
   it('does not call two graphs the same when details, arcs or links differ', async () => {

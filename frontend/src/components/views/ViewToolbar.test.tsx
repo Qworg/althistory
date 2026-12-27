@@ -187,8 +187,8 @@ describe('ViewToolbar', () => {
       const panel = await screen.findByRole('dialog')
       fireEvent.change(within(panel).getByLabelText(/^name/i), { target: { value: made.name } })
       fireEvent.change(within(panel).getByLabelText(/^description/i), { target: { value: made.description } })
-      fireEvent.change(within(panel).getByLabelText(/start time/i), { target: { value: '1066-10-01T00:00' } })
-      fireEvent.change(within(panel).getByLabelText(/end time/i), { target: { value: '1066-11-01T00:00' } })
+      fireEvent.change(within(panel).getByLabelText(/^Start/i), { target: { value: '1066-10-01T00:00' } })
+      fireEvent.change(within(panel).getByLabelText(/^End/i), { target: { value: '1066-11-01T00:00' } })
       fireEvent.click(within(panel).getByRole('button', { name: 'Create Arc' }))
 
       await waitFor(() => expect(mockStore.setSelectedArcs).toHaveBeenCalledWith(['arc-new']))
