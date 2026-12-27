@@ -1026,6 +1026,12 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
         type: 'string',
         enum: ['direct', 'indirect', 'contributory'],
       },
+      metadata: {
+        type: 'object',
+        additionalProperties: true,
+        description:
+          "Free-form, as an event's. Only a link from an export document carries it; an import keeps it and an export writes it back out, absent when the link has none.",
+      },
     },
     required: ['id', 'cause_event_id', 'effect_event_id'],
   },
@@ -1326,8 +1332,38 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
     type: 'object',
     properties: {
       version: { type: 'string' },
-      metadata: { type: 'object' },
-      data: { type: 'object' },
+      metadata: {
+        type: 'object',
+        description:
+          'Provenance and integrity. `checksum` is the SHA-256 of the serialised `data` section exactly as written.',
+      },
+      data: {
+        type: 'object',
+        properties: {
+          events: { type: 'array', items: { type: 'object' } },
+          arcs: { type: 'array', items: { type: 'object' } },
+          causalRelationships: {
+            type: 'array',
+            description:
+              'The causal links. A link may carry optional free-form `metadata`, as an event or an arc does; it is kept on import and written back on export.',
+            items: {
+              type: 'object',
+              properties: {
+                metadata: {
+                  type: 'object',
+                  additionalProperties: true,
+                  description:
+                    "Free-form, as an event's. Absent when the link has none; an import leaves out anything that is not an object, with a warning.",
+                },
+              },
+              additionalProperties: true,
+            },
+          },
+          inferredPressures: { type: 'array', items: { type: 'object' } },
+          crossGraphRefs: { type: 'array', items: { type: 'object' } },
+        },
+        additionalProperties: true,
+      },
       provenance: { type: 'object' },
     },
     required: ['version', 'metadata', 'data'],

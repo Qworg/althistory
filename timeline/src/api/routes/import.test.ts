@@ -986,6 +986,9 @@ describe('Import API Routes', () => {
   });
 
   describe('POST /api/import/jobs/:jobId/cancel', () => {
+    // A small import takes seconds on a busy machine, and the default is one.
+    const UNTIL_ENDED = { timeout: 25_000, interval: 50 };
+
     it('should cancel an in-progress job', async () => {
       // Create a large export to ensure the job takes some time
       const largeExport = createValidExport({
@@ -1030,7 +1033,7 @@ describe('Import API Routes', () => {
       await vi.waitFor(async () => {
         const { body } = await request(app).get(`/api/import/jobs/${jobId}`);
         expect(body).toMatchObject({ status: 'completed', cancellable: false });
-      });
+      }, UNTIL_ENDED);
 
       const refused = await request(app).post(`/api/import/jobs/${jobId}/cancel`).expect(409);
       expect(refused.body.error).toMatchObject({
@@ -1055,7 +1058,7 @@ describe('Import API Routes', () => {
       await vi.waitFor(async () => {
         const { body } = await request(app).get(`/api/import/jobs/${jobId}`);
         expect(body.status).toBe('cancelled');
-      });
+      }, UNTIL_ENDED);
       await request(app).post('/api/import').send(merge).expect(201);
     });
 

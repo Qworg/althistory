@@ -102,6 +102,7 @@ const WORDS: Record<string, FindingWords> = {
   link_graph_missing: { title: 'Links into a graph that isn’t there', about: 'The other graph was deleted. An export leaves the link out.' },
   link_self: { title: 'Events linked to themselves', about: 'An event can’t be its own cause. Remove the link.' },
   link_type: { title: 'Links of an unknown kind', about: 'Edit the link and choose its type.', roles: ['Cause', 'Effect'] },
+  link_fields: { title: 'Links whose details can’t be read', about: 'An export has the link without them. The app doesn’t use them.' },
   link_score: {
     title: 'Links with a weight or confidence out of range',
     about: 'Both go from 0 to 1. Edit the link.',

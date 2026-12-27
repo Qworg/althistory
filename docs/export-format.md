@@ -129,6 +129,7 @@ starts without any.
 | `evidence` | string | yes | Why the link is claimed. Non-empty. A document from before evidence was required may hold a link without it: the importers keep that link, store `(no evidence recorded)` and warn. |
 | `confidence` | number | yes | Confidence, `0..1`. |
 | `relationship_type` | `"direct"` \| `"indirect"` \| `"contributory"` | yes | The kind of link. |
+| `metadata` | object? | no | Free-form, as an event's. The app does not use it: it comes with an imported document and goes out again. Anything but an object is left out by an import, with a warning. |
 | `sourceRef` | string? | no | Provenance. |
 | `causeGraphId` | string? | no | Set when the cause lives in another graph. |
 | `effectGraphId` | string? | no | Set when the effect lives in another graph. |
@@ -335,6 +336,14 @@ Key order inside `data` is `events`, `arcs`, `causalRelationships`,
 order listed in the tables above. A re-serialisation that reorders keys will
 not match — compare bytes, not values.
 
+A link's `metadata` was added without a new format version. It is absent from a
+link that has none, so a document without any is byte for byte what it was, and
+one written before it verifies and imports as it did. An older release takes a
+document that has it too: its checksum check hashes `data` as parsed, and its
+import checks only the fields it knows, so it does not refuse the new field. Its
+exports leave a link's `metadata` out, and `althistory import --direct` drops
+it, so the field may not survive a round trip through an older release.
+
 ## Producing an export
 
 `GET /api/export` — see [`docs/api-integration.md`](./api-integration.md) for
@@ -516,7 +525,8 @@ time. Without `-g` the CLI imports into a new graph, as
 that fails, or a link the causal service refuses, undoes the others and
 removes a graph the import made, and anything that could not be undone is
 named in the error. The CLI keeps what the document says of each entity as
-the API importer does: an entity's `sourceRef`, a link's own id (the plan's:
+the API importer does: an entity's `sourceRef`, a link's `metadata`, the
+references to other graphs (`crossGraphRefs`), a link's own id (the plan's:
 an event, arc or link the live store holds under an id the plan writes is
 written over, even one the graph's version does not hold, so the CLI ends
 where the API does) and the inferred pressures, checked as the server checks
