@@ -7,12 +7,12 @@ const count = (events: number, arcs = 0, relationships = 0): LiveCounts => ({ ev
 
 /** Graphs as their versions and Neo4j hold them; `live` is what a rebuild would write, when that is less than the head. */
 function check(
-  graphs: Record<string, { head: LiveCounts; neo4j?: LiveCounts; live?: LiveCounts }>,
+  graphs: Record<string, { head: LiveCounts; neo4j?: LiveCounts; live?: LiveCounts; deleted?: boolean }>,
   more: Partial<LiveStoreCheckDependencies> = {}
 ) {
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const deps = {
-    graphs: async () => Object.entries(graphs).map(([id, { head }]) => ({ id, counts: head })),
+    graphs: async () => Object.entries(graphs).map(([id, { head, deleted }]) => ({ id, counts: head, deleted })),
     liveCounts: vi.fn(
       async () => new Map(Object.entries(graphs).flatMap(([id, { neo4j }]) => (neo4j ? [[id, neo4j] as const] : [])))
     ),
@@ -70,6 +70,60 @@ describe('the check of Neo4j against the versions', () => {
     expect(logged()).toBe('');
   });
 
+  it('reports a graph only Neo4j has, and a graph whose newest version cannot be read', async () => {
+    const orphan = check(
+      { a: { head: count(1), neo4j: count(1) } },
+      {
+        liveCounts: async () =>
+          new Map([
+            ['a', count(1)],
+            ['only-neo4j', count(2, 1, 3)],
+          ]),
+      }
+    );
+    expect((await orphan.check.run()).map(({ graphId, reason }) => ({ graphId, reason }))).toEqual([
+      { graphId: 'only-neo4j', reason: 'not-in-data' },
+    ]);
+    expect(orphan.logged()).toMatch(/data directory has no graph of that id/);
+    expect(orphan.check.status()).toMatchObject({ state: 'differs', graphs: 1 });
+
+    const noHead = check({ a: { head: count(0), neo4j: count(2) } }, { headVersion: async () => null });
+    expect((await noHead.check.run()).map(({ graphId, reason }) => ({ graphId, reason }))).toEqual([
+      { graphId: 'a', reason: 'no-version' },
+    ]);
+    expect(noHead.logged()).toMatch(/no newest version can be read/);
+    expect(noHead.logged()).not.toContain('althistory graph rollback a');
+    expect(noHead.check.status()).toMatchObject({ state: 'differs', graphs: 1 });
+  });
+
+  it('leaves a deleted graph alone, even when Neo4j still holds it', async () => {
+    const { check: it, logged, deps } = check({ gone: { head: count(3), neo4j: count(1), deleted: true } });
+    expect(await it.run()).toEqual([]);
+    expect(logged()).toBe('');
+    expect(it.status()).toEqual({ state: 'matches' });
+    expect(deps.headCounts).not.toHaveBeenCalled();
+  });
+
+  it('passes its remaining time to reads, and ends when a head read hangs', async () => {
+    let asked = Infinity;
+    const timed = check(
+      { a: { head: count(2), neo4j: count(3) } },
+      {
+        limits: { totalMs: 120, retryMs: 1 },
+        liveCounts: async (ms) => {
+          asked = Math.min(asked, ms);
+          return new Map([['a', count(3)]]);
+        },
+        headCounts: () => new Promise<LiveCounts>(() => undefined),
+      }
+    );
+    const started = Date.now();
+    expect(await timed.check.run()).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(asked).toBeLessThanOrEqual(120);
+    expect(timed.check.status()).toEqual({ state: 'unchecked', unchecked: 1 });
+  });
+
   it('does not take a write under way for a difference', async () => {
     const graphs = { a: { head: count(2), neo4j: count(3) } };
     const { check: it, deps } = check(graphs);
@@ -119,8 +173,21 @@ it('counts of a head what a rebuild would write', () => {
   const arc = { name: 'A', start_time: '1830-01-01T00:00:00.000Z', end_time: '1840-01-01T00:00:00.000Z', level: 0 };
   const link = { cause_event_id: 'e1', effect_event_id: 'e2' };
   const head = {
-    events: { e1: event, e2: event, undated: { ...event, timestamp: 'soon' }, nobody: { ...event, actor: '' } },
-    arcs: { a: arc, unnamed: { ...arc, name: '' }, instant: { ...arc, end_time: arc.start_time } },
+    events: {
+      e1: event,
+      e2: event,
+      undated: { ...event, timestamp: 'soon' },
+      nobody: { ...event, actor: '' },
+      blank: { ...event, description: '   ' },
+    },
+    arcs: {
+      a: arc,
+      unnamed: { ...arc, name: '' },
+      blank: { ...arc, name: '  ' },
+      badLevel: { ...arc, level: -1 },
+      noLevel: { ...arc, level: undefined },
+      instant: { ...arc, end_time: arc.start_time },
+    },
     relationships: {
       l: link,
       own: { ...link, causeGraphId: 'g' },
@@ -130,5 +197,6 @@ it('counts of a head what a rebuild would write', () => {
     },
     pressures: {},
   } as unknown as ResolvedGraphData;
-  expect(liveCountsOf('g', head)).toEqual({ events: 2, arcs: 1, relationships: 2 });
+  // A missing level is rebuilt as 1, so `noLevel` stays; a negative one is refused by Arc.
+  expect(liveCountsOf('g', head)).toEqual({ events: 2, arcs: 2, relationships: 2 });
 });

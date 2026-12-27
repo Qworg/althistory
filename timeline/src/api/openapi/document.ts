@@ -1001,7 +1001,14 @@ const SCHEMAS: Record<string, Record<string, unknown>> = {
           'The id of the link to remove, instead of its two events or beside them. Without it the oldest link between the two events is removed. A link that is not between the events given, or not in this graph, is a 404.',
       },
     },
-    anyOf: [{ required: ['causeEventId', 'effectEventId'] }, { required: ['id'] }],
+    anyOf: [
+      { required: ['causeEventId', 'effectEventId'] },
+      {
+        required: ['id'],
+        // A link's id alone, not one end of its pair: part of a pair is ambiguous.
+        not: { anyOf: [{ required: ['causeEventId'] }, { required: ['effectEventId'] }] },
+      },
+    ],
   },
   CausalSuggestion: {
     type: 'object',

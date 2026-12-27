@@ -84,7 +84,7 @@ export function metadataProblem(metadata: unknown, existing?: Record<string, unk
  */
 export function confidenceProblem(data: object, existing?: Record<string, unknown>): string | undefined {
   const { confidence: misplaced, metadata } = data as { confidence?: unknown; metadata?: unknown };
-  if (misplaced !== undefined && misplaced !== null)
+  if (misplaced !== undefined)
     return 'confidence belongs in metadata: give it as metadata.confidence, a number from 0 to 1';
   const confidence = isRecord(metadata) ? metadata.confidence : undefined;
   if (confidence === undefined || confidence === null || isScore(confidence)) return undefined;
@@ -97,7 +97,7 @@ export function assertConfidence(data: object, existing?: Record<string, unknown
   const problem = confidenceProblem(data, existing);
   if (!problem) return;
   const { confidence, metadata } = data as { confidence?: unknown; metadata?: { confidence?: unknown } };
-  if (confidence !== undefined && confidence !== null) throw new ValidationError(problem, 'confidence', confidence);
+  if (confidence !== undefined) throw new ValidationError(problem, 'confidence', confidence);
   throw new ValidationError(problem, 'metadata.confidence', metadata?.confidence);
 }
 

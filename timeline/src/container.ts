@@ -675,16 +675,19 @@ export class Container implements ServiceContainer {
     const counts = new Map<string, LiveCounts>();
     const session = (this.databaseManager as DatabaseManager).getReadOnlySession();
     const scope = graphId === undefined ? '' : ' {graphId: $graphId}';
+    const until = Date.now() + timeoutMs;
     try {
       for (const [kind, pattern] of [
         ['events', `(x:Event${scope})`],
         ['arcs', `(x:Arc${scope})`],
         ['relationships', `(:Event)-[x:CAUSES${scope}]->(:Event)`],
       ] as const) {
+        const left = until - Date.now();
+        if (left <= 0) throw new Error('The count of Neo4j ran past its time');
         const { records } = await session.run(
           `MATCH ${pattern} WHERE x.graphId IS NOT NULL RETURN x.graphId AS graphId, count(x) AS total`,
           graphId === undefined ? {} : { graphId },
-          { timeout: timeoutMs }
+          { timeout: Math.max(1, Math.floor(left)) }
         );
         for (const record of records) {
           const id = String(record.get('graphId'));
@@ -708,9 +711,15 @@ export class Container implements ServiceContainer {
     this.liveStoreCheck?.stop();
     this.liveStoreCheck = new LiveStoreCheck({
       graphs: async () =>
-        (await this.graphRepository.findAll({ limit: Number.MAX_SAFE_INTEGER })).graphs.map(({ id, metadata }) => ({
+        (
+          await this.graphRepository.findAll({
+            limit: Number.MAX_SAFE_INTEGER,
+            includeDeleted: true,
+          })
+        ).graphs.map(({ id, metadata, status }) => ({
           id,
           counts: { events: metadata.eventCount, arcs: metadata.arcCount, relationships: metadata.relationshipCount },
+          deleted: status === 'deleted',
         })),
       liveCounts: (timeoutMs, graphId) => this.neo4jCounts(timeoutMs, graphId),
       headVersion: async (graphId) => {

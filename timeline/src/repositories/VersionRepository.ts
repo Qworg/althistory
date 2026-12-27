@@ -1156,6 +1156,10 @@ export class VersionRepository {
       if (!Object.prototype.hasOwnProperty.call(named, id)) continue;
       found.set(id, { hash: named[id]! });
       seen.set(id, new Set([named[id]!]));
+      // The bound counts every version gone through, including versions that
+      // never touch the record: a record whose only state is the lost head
+      // must not make the scan walk the whole history.
+      versionsLeft.set(id, OLDER_VERSIONS_COMPARED);
     }
     const busyReads = this.busyReads;
     for await (const { version, changes } of this.versionsNewestFirst(graphId)) {
@@ -1169,12 +1173,19 @@ export class VersionRepository {
         const matching = matches(object.data, record.hash);
         if (matching || !record.older) record.older = { version, data: object.data };
         if (matching || known.size > OLDER_STATES_COMPARED) seen.delete(id);
-        else if (!versionsLeft.has(id)) versionsLeft.set(id, OLDER_VERSIONS_COMPARED);
       }
       for (const { type: kind, id } of changes.deleted) if (kind === type) seen.delete(id);
       for (const [id, left] of versionsLeft) {
-        if (left === 0) seen.delete(id);
-        versionsLeft.set(id, left - 1);
+        if (!seen.has(id)) {
+          versionsLeft.delete(id);
+          continue;
+        }
+        if (left <= 1) {
+          seen.delete(id);
+          versionsLeft.delete(id);
+        } else {
+          versionsLeft.set(id, left - 1);
+        }
       }
       if (seen.size === 0) break;
     }

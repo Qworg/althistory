@@ -67,6 +67,9 @@ describe('the confidence of an event and an arc', () => {
     const made = (await api.send('post', url, id, item).expect(201)).body.data as Body;
     const put = await api.send('put', `${url}/${made.id}`, id, { ...edit, confidence: 0.5 }).expect(400);
     expect(put.body.error.message).toMatch(PLACE);
+    // On its own, beside no field that can be changed, still says where it belongs.
+    const alone = await api.send('put', `${url}/${made.id}`, id, { confidence: null }).expect(400);
+    expect(alone.body.error.message).toMatch(PLACE);
   });
 
   it('is judged the same by the batches, item by item', async () => {

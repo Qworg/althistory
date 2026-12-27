@@ -63,6 +63,7 @@ describe('the rules of an entity', () => {
     expect(confidenceProblem({ metadata: { confidence: [7] } }, { confidence: [7] })).toBeUndefined();
     expect(confidenceProblem({ metadata: { confidence: 8 } }, { confidence: 7 })).toBeDefined();
     expect(confidenceProblem({ confidence: 0.5 }, { confidence: 0.5 })).toMatch(/belongs in metadata/);
+    expect(confidenceProblem({ confidence: null })).toMatch(/belongs in metadata/);
   });
 
   it('reads the arcs an event names by either key, and takes some out', () => {
