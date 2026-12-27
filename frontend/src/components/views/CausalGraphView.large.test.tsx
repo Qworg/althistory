@@ -11,6 +11,7 @@ import { MemoryRouter } from 'react-router'
 import { CausalGraphView } from './CausalGraphView'
 import { useEvents, useCausalRelationships } from '@/hooks/useAPI'
 import { apiClient, type CausalGraphPart } from '@/services/api'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 import type { Event, CausalRelationship } from '@/types'
 import type { CausalGraphComponentProps } from '@/components/causal-graph'
@@ -30,7 +31,7 @@ vi.mock('@/hooks/useAPI', () => ({
 let canvases = 0
 vi.mock('@/components/causal-graph', () => ({
   CausalGraphComponent: ({ events = [], causalRelationships = [], onNodeClick, persistPositions }: CausalGraphComponentProps) => (
-    <div data-testid="causal-graph-component" data-canvas={useState(() => ++canvases)[0]} data-keeps-positions={String(persistPositions)}>
+    <div data-testid="causal-graph-component" data-graph-canvas tabIndex={0} data-canvas={useState(() => ++canvases)[0]} data-keeps-positions={String(persistPositions)}>
       <span data-testid="drawn-events">{events.map((e) => e.id).join(',')}</span>
       <span data-testid="drawn-links">{causalRelationships.length}</span>
       {events.map((e) => (
@@ -136,6 +137,41 @@ describe('CausalGraphView on a graph past a thousand events (#106)', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Show the overview' }))
     await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+  })
+
+  // Each button goes once pressed, and each part has a canvas of its own.
+  it('takes the keyboard on to the canvas of the part it asked for', async () => {
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev3001'))
+    const press = (name: string) => {
+      const button = screen.getByRole('button', { name })
+      button.focus()
+      fireEvent.click(button)
+    }
+    const canvas = () => screen.getByTestId('causal-graph-component')
+    fireEvent.click(screen.getByTestId('node-ev3001'))
+    press('Show its neighbourhood')
+    await waitFor(() => expect(drawn()).toContain('ev4200'))
+    await waitFor(() => expect(canvas()).toHaveFocus())
+    press('Show the overview')
+    await waitFor(() => expect(drawn()).toEqual(['ev10', 'ev3000', 'ev3001']))
+    await waitFor(() => expect(canvas()).toHaveFocus())
+  })
+
+  it('says which part is drawn once it is, not the last one’s count while the next is read', async () => {
+    resetAnnouncements()
+    const said = () => currentAnnouncements().map((line) => line.text)
+    let answer: (part: CausalGraphPart) => void = () => {}
+    vi.mocked(apiClient.causal.getNeighbourhood).mockReturnValue(new Promise((resolve) => { answer = resolve }))
+    renderView()
+    await waitFor(() => expect(drawn()).toContain('ev3001'))
+    fireEvent.click(screen.getByTestId('node-ev3001'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show its neighbourhood' }))
+    await waitFor(() => expect(screen.getByTestId('causal-part-notice')).toHaveTextContent('Loading more…'))
+    expect(screen.getByTestId('causal-part-notice')).not.toHaveAttribute('role')
+    expect(said()).toEqual([])
+    await act(async () => answer(around3001))
+    await waitFor(() => expect(said()).toEqual([expect.stringMatching(/^Showing 4 of the graph’s 5,000 events/)]))
   })
 
   it('offers it in the sheet on a phone, where the sheet covers the notice', async () => {

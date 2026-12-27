@@ -221,22 +221,23 @@ export const PressureDetailModal: React.FC<PressureDetailModalProps> = ({
               ) : (
                 <div className="space-y-2 max-h-64 overflow-y-auto">
                   {pressure.evidenceEvents.map(event => (
-                    <div 
-                      key={event.id} 
-                      className="flex items-center justify-between p-3 bg-card border border-line rounded-lg hover:bg-subtle cursor-pointer transition-colors"
+                    <button
+                      key={event.id}
+                      type="button"
+                      className="flex w-full items-center justify-between p-3 text-left bg-card border border-line rounded-lg hover:bg-subtle cursor-pointer transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected"
                       onClick={() => onEvidenceEventClick?.(event)}
                     >
-                      <div className="flex-1">
-                        <div className="font-medium text-ink">{event.description}</div>
-                        <div className="text-sm text-ink-muted mt-1">
+                      <span className="block flex-1">
+                        <span className="block font-medium text-ink">{event.description}</span>
+                        <span className="block text-sm text-ink-muted mt-1">
                           <span className="font-medium">Actor:</span> {event.actor} → 
                           <span className="font-medium ml-1">Target:</span> {event.target}
-                        </div>
-                      </div>
-                      <div className="font-mono-code text-sm text-ink-muted ml-4 shrink-0">
+                        </span>
+                      </span>
+                      <span className="block font-mono-code text-sm text-ink-muted ml-4 shrink-0">
                         {formatEventDate(event)}
-                      </div>
-                    </div>
+                      </span>
+                    </button>
                   ))}
                 </div>
               )}

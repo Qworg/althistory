@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { apiClient } from '@/services/api'
@@ -47,6 +47,8 @@ describe('a world calendar, from where a graph is made or used', () => {
     const update = vi.spyOn(apiClient.graphs, 'update').mockImplementation(async (id, data) => testGraph({ id, name: 'Vael', ...data } as Partial<Graph>))
     show(<GraphCalendarDialog graph={testGraph({ id: 'g', name: 'Vael' })} onClose={onClose} />)
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Calendar of “Vael”')
+    // Not on a button that went as the form came.
+    expect(screen.getByLabelText('Length of the world’s day')).toHaveFocus()
     await user.click(screen.getByRole('button', { name: 'Save calendar' }))
     await waitFor(() => expect(update).toHaveBeenCalledWith('g', { calendar: expect.objectContaining({ version: 2 }) }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
@@ -79,6 +81,37 @@ describe('a world calendar, from where a graph is made or used', () => {
     await user.click(within(screen.getByRole('dialog', { name: 'This calendar changes dates' })).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
     expect(update).toHaveBeenCalledWith('g', { calendar: expect.objectContaining({ version: 2 }), keepDates: 'written' })
+  })
+
+  it('asks before Escape throws away what was filled in, and not before (#170)', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    show(<GraphCalendarDialog graph={testGraph({ id: 'g', name: 'Vael' })} onClose={onClose} />)
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await user.type(screen.getByLabelText('Calendar name'), 'x')
+    await user.keyboard('{Escape}')
+    const question = await screen.findByText('Discard your changes?')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(question).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(await screen.findByRole('button', { name: 'Discard' }))
+    expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('gives the focus back to Save when the save is refused (#170)', async () => {
+    const user = userEvent.setup()
+    let refuse!: (error: Error) => void
+    vi.spyOn(apiClient.graphs, 'update').mockReturnValue(new Promise((_, reject) => (refuse = reject)))
+    show(<GraphCalendarDialog graph={testGraph({ id: 'g', name: 'Vael' })} onClose={vi.fn()} />)
+    await user.click(screen.getByRole('button', { name: 'Save calendar' }))
+    const saving = await screen.findByRole('button', { name: 'Saving…' })
+    // Not `disabled`: the browser would take the focus from it.
+    expect(saving).toBeEnabled()
+    expect(saving).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => refuse(new Error('The graph is busy')))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save calendar' })).toHaveFocus())
   })
 
   it('sends nothing when the calendar was not changed', async () => {

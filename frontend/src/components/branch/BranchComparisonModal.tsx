@@ -915,8 +915,14 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                       })}
                     </div>
 
-                    {/* Scrolls both ways: five columns are wider than a phone. */}
-                    <div className="max-h-96 lg:max-h-none lg:flex-1 lg:min-h-0 overflow-auto border-y border-line">
+                    {/* Scrolls both ways: five columns are wider than a phone. A Tab
+                        stop, so the arrow keys can scroll it. */}
+                    <div
+                      role="region"
+                      aria-label="Differences, event by event"
+                      tabIndex={0}
+                      className="focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected max-h-96 lg:max-h-none lg:flex-1 lg:min-h-0 overflow-auto border-y border-line"
+                    >
                       <table className="min-w-full divide-y divide-line text-xs">
                         <thead className="bg-subtle sticky top-0">
                           <tr>

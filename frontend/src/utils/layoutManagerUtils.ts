@@ -1,4 +1,5 @@
 import { isTypingTarget } from './keyboardShortcuts'
+import { prefersReducedMotion } from './motion'
 import React from 'react'
 import type { LayoutOptions as CytoscapeLayoutOptions } from 'cytoscape'
 import { timeOrderNodePosition } from './timeOrderLayout'
@@ -30,7 +31,9 @@ export function toCytoscapeLayoutOptions(options: LayoutOptions): CytoscapeLayou
   // neighbouring labels
   // overlapped. Counting the label makes every layout leave room for it; a
   // caller can still opt out by passing the option explicitly.
-  return { nodeDimensionsIncludeLabels: true, ...options } as unknown as CytoscapeLayoutOptions
+  // With reduced motion the nodes are placed, not flown there.
+  const still = prefersReducedMotion() ? { animate: false } : null
+  return { nodeDimensionsIncludeLabels: true, ...options, ...still } as unknown as CytoscapeLayoutOptions
 }
 
 export interface LayoutConfig {

@@ -53,7 +53,7 @@ export function Header({ isMobile, layoutMode }: HeaderProps) {
   const showUserProfile = isMobile || layoutMode === 'topbar'
 
   return (
-    <header ref={headerRef} className="bg-card shadow-sm border-b border-line sticky top-0 z-40" role="banner">
+    <header ref={headerRef} className="bg-card shadow-sm border-b border-line sticky docked:static top-0 z-40" role="banner">
       <div className="max-w-full mx-auto px-4 sm:px-6 lg:px-8">
         <div className={`flex justify-between items-center gap-2 lg:gap-4 ${isMobile ? 'h-14' : 'h-16'}`}>
           {/* Left section: Title and breadcrumb */}

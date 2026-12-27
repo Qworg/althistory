@@ -64,13 +64,18 @@ function remember(run: Run): void {
   useRuns.setState(({ runs }) => ({ runs: [run, ...runs.filter((other) => other.job.id !== run.job.id)] }))
 }
 
-/** What the run wrote is in none of the app's cached reads. */
-function refreshWhatItWrote(job: GenerationJob): void {
+/**
+ * What the run wrote is in none of the app's cached reads. `told`: how it
+ * ended is said already, by a panel, a notice or the live feed.
+ */
+function refreshWhatItWrote(job: GenerationJob, told: boolean): void {
   void queryClient.invalidateQueries({ queryKey: graphKeys.all })
   if (job.graphId && job.graphId === getTabGraphId()) refreshGraphContent(queryClient)
   // A cancelled or failed one keeps what it had written; undo knows nothing of it.
-  if (job.kind === 'expand' && job.graphId && wroteAnything(job.written)) tellBulkWrite({ what: 'Added the generated events', graphId: job.graphId, added: true })
+  if (job.kind === 'expand' && job.graphId && wroteAnything(job.written)) tellBulkWrite({ what: 'Added the generated events', graphId: job.graphId, added: true, ...(told ? { saidThere: true } : {}) })
 }
+
+const isWatched = () => useRuns.getState().watchers > 0
 
 /** The notices of runs that ended while no panel was open: the panel says the same. */
 const notices: string[] = []
@@ -78,7 +83,7 @@ const notices: string[] = []
 function announceEnd(run: Run): void {
   // The live feed tells whoever has the graph open how an expansion of it ended.
   const toldLive = run.job.kind === 'expand' && useLiveChangesStore.getState().status === 'live' && run.job.graphId === getTabGraphId()
-  if (useRuns.getState().watchers > 0 || toldLive) return
+  if (isWatched() || toldLive) return
   notices.push(
     useGlobalStore.getState().addError({ type: run.job.status === 'failed' ? 'server' : 'info', message: runEndNotice(run) })
   )
@@ -100,14 +105,14 @@ function check(id: string, delay: number, failures = 0): void {
           change(id, { job, contact: 'ok', ...(ended ? { cancelling: false } : {}) })
           if (!ended) return check(id, POLL_MS)
           if (!isOver(before.job)) announceEnd(find(id)!)
-          refreshWhatItWrote(job)
+          refreshWhatItWrote(job, true)
         },
         (error: unknown) => {
           const status = (error as { status?: unknown } | null)?.status
           if (status === 404) {
             change(id, { contact: 'lost', cancelling: false })
             // A graph it made, or wrote to, since it was last heard of.
-            return refreshWhatItWrote(find(id)!.job)
+            return refreshWhatItWrote(find(id)!.job, isWatched())
           }
           if (status === 401 || status === 403) return change(id, { contact: 'refused', cancelling: false })
           if (failures + 1 >= FAILURES_BEFORE_SAYING) change(id, { contact: 'unreachable' })
@@ -134,7 +139,7 @@ export async function cancelRun(id: string): Promise<void> {
     change(id, { job, contact: 'ok', cancelling: false })
     // One that is still stopping is followed until it has: only then is it known what it left.
     if (!isOver(job)) return check(id, POLL_MS)
-    refreshWhatItWrote(job)
+    refreshWhatItWrote(job, isWatched())
     // A run that had finished is answered without having been stopped, or its result.
     check(id, 0)
   } catch (error) {

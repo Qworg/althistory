@@ -196,7 +196,7 @@ describe('edits made offline in a graph that was deleted meanwhile', () => {
     const user = open()
     vi.mocked(apiClient.graphs.restore).mockRejectedValueOnce(new APIError('The graph is busy', 503))
     await user.click(screen.getByRole('button', { name: 'Restore the graph' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn’t restore it: The graph is busy')
+    expect(await screen.findByTestId('deleted-graph-problem')).toHaveTextContent('Couldn’t restore it: The graph is busy')
     expect(waiting()).toEqual(['first'])
 
     graphs.engine = 'there'

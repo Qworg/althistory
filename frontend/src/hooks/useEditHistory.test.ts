@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { renderHook, act, fireEvent } from '@testing-library/react'
 import { clearEditHistories, useEditHistory, type EditHistoryEntry } from './useEditHistory'
 import { useGlobalStore } from '@/stores/globalStore'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
+import * as queue from '@/offline/mutationQueue'
 import { READS, setBrowserKey } from '@/test/browserKey'
 
 const entry = (description: string, overrides: Partial<EditHistoryEntry> = {}): EditHistoryEntry => ({
@@ -9,6 +11,42 @@ const entry = (description: string, overrides: Partial<EditHistoryEntry> = {}): 
   undo: vi.fn(async () => true),
   redo: vi.fn(async () => true),
   ...overrides,
+})
+
+describe('a queued change is said (#170)', () => {
+  it('once as it is queued, and again only when it is known what became of it', () => {
+    resetAnnouncements()
+    let changed: () => void = () => undefined
+    vi.spyOn(queue, 'subscribeMutationQueue').mockImplementation((listener) => {
+      changed = listener as () => void
+      return () => undefined
+    })
+    let waits: string | null = 'It is sent when you are back online'
+    let dropped = false
+    const { result } = renderHook(() => useEditHistory())
+    const said = () => currentAnnouncements().map((line) => line.text)
+
+    act(() => result.current.record(entry('created "A"', { queued: { waits: () => waits, dropped: () => dropped } })))
+    expect(said()).toEqual(['Queued: created "A". It is sent when you are back online'])
+    // Online, about to be sent: nothing to hear yet, though the line reads otherwise.
+    waits = 'It is not sent yet'
+    act(() => changed())
+    expect(said()).toHaveLength(1)
+    waits = null
+    act(() => changed())
+    // Sent: the line says so, and the connection's own says it aloud, for all of them.
+    expect(result.current.lastMessage).toBe('created "A"')
+    expect(said()).toHaveLength(1)
+
+    waits = 'It is sent when you are back online'
+    act(() => result.current.record(entry('created "B"', { queued: { waits: () => waits, dropped: () => dropped } })))
+    waits = null
+    dropped = true
+    act(() => changed())
+    act(() => changed())
+    expect(said().slice(2)).toEqual(['Not saved: created "B"'])
+    vi.restoreAllMocks()
+  })
 })
 
 describe('useEditHistory', () => {

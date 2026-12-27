@@ -149,6 +149,8 @@ export interface ApiStubState {
   /** Each `POST /api/feedback` body (issue #49). */
   feedbackReports: Array<Record<string, unknown>>
   unhandled: string[]
+  /** The graph `POST /graphs/:id/activate` last named; null until then (the first graph is active). */
+  activeGraphId: string | null
 }
 
 export interface StreamTokenRequest {
@@ -351,6 +353,7 @@ export async function installApiStub(
     streamTokenRequests: [],
     feedbackReports: [],
     unhandled: [],
+    activeGraphId: null,
   }
 
   const json = (route: Route, status: number, body: unknown): Promise<void> =>
@@ -443,10 +446,13 @@ export async function installApiStub(
 
     // Graphs (fetched by the header's graph selector on every page)
     if (path === '/graphs' && method === 'GET') {
+      // The deleted ones are listed only when asked for.
+      const deleted = new URL(request.url()).searchParams.get('status') === 'deleted'
+      const listed = state.graphs.filter((graph) => (graph.status === 'deleted') === deleted)
       return json(route, 200, {
         success: true,
-        data: state.graphs,
-        pagination: { total: state.graphs.length },
+        data: listed,
+        pagination: { total: listed.length },
       })
     }
     // Version history: the header's version badge reads the head. The stub
@@ -463,7 +469,22 @@ export async function installApiStub(
 
     // The server's active graph, which the app reconciles its own with
     if (path === '/graphs/active' && method === 'GET') {
-      return json(route, 200, { success: true, data: state.graphs[0] ?? null })
+      return json(route, 200, { success: true, data: state.graphs.find((graph) => graph.id === state.activeGraphId) ?? state.graphs[0] ?? null })
+    }
+    // Switching graph: `GET /graphs/active` then answers with this one.
+    const activateMatch = /^\/graphs\/([^/]+)\/activate$/.exec(path)
+    if (activateMatch && method === 'POST') {
+      const found = state.graphs.find((graph) => graph.id === activateMatch[1])
+      if (!found) return json(route, 404, { success: false, error: 'no such graph' })
+      state.activeGraphId = found.id
+      return json(route, 200, { success: true, data: found })
+    }
+    const restoreMatch = /^\/graphs\/([^/]+)\/restore$/.exec(path)
+    if (restoreMatch && method === 'POST') {
+      const found = state.graphs.find((graph) => graph.id === restoreMatch[1] && graph.status === 'deleted')
+      if (!found) return json(route, 404, { success: false, error: 'no such graph' })
+      found.status = 'active'
+      return json(route, 200, { success: true, data: found })
     }
     const graphMatch = /^\/graphs\/([^/]+)$/.exec(path)
     if (graphMatch && method === 'GET') {

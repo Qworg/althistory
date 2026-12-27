@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
+import { spokenRetryWait } from './retryWait'
 
 /**
  * The wait still to go on a rate-limit notice, counting down once a second.
  *
- * It sits inside an assertive live region, so the ticking text is hidden from
- * assistive technology (`aria-hidden`): read out every second it would drown
- * the page. What is announced instead is a spoken sentence fixed when `retryAt`
+ * It can sit inside an assertive live region, so the ticking text is hidden
+ * from assistive technology (`aria-hidden`): read out every second it would
+ * drown the page. What is announced instead is a spoken sentence fixed when `retryAt`
  * is set or moved ("Try again in about 12 seconds."), and, once, a polite
  * "You can try again now." when the wait is over. The timer stops there.
  */
@@ -24,12 +25,7 @@ export function RetryCountdown({ retryAt, className }: { retryAt?: number; class
   }, [retryAt])
 
   // Fixed per retryAt, not per tick.
-  const spoken = useMemo(() => {
-    if (retryAt === undefined) return 'Try again in a moment.'
-    const seconds = Math.ceil((retryAt - Date.now()) / 1000)
-    if (seconds <= 0) return ''
-    return `Try again in about ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`
-  }, [retryAt])
+  const spoken = useMemo(() => spokenRetryWait(retryAt), [retryAt])
 
   const remaining = retryAt === undefined ? null : Math.ceil((retryAt - now) / 1000)
   const done = remaining !== null && remaining <= 0

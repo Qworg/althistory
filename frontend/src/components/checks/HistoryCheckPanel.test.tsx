@@ -68,6 +68,26 @@ describe('Check this history', () => {
     expect(store.errors.map((notice) => notice.message)).toContain('The filters were cleared, to show the event.')
   })
 
+  // The button was disabled while it checked, and "Show more" goes once pressed.
+  it('keeps the keyboard’s place, and takes it along to what is shown', async () => {
+    const seven: Finding = { ...late, total: 7, items: Array.from({ length: 7 }, (_, n) => ({ message: '', entities: [{ type: 'event', id: `e${n}`, name: `Find ${n + 1}` }] })) }
+    let answerNow: (check: HistoryCheck) => void = () => {}
+    vi.spyOn(apiClient.checks, 'ofGraph').mockResolvedValueOnce(answer([seven])).mockReturnValue(new Promise((resolve) => (answerNow = resolve)))
+    show()
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 2 more' }))
+    expect(screen.getByRole('button', { name: /Find 6/ })).toHaveFocus()
+
+    const again = screen.getByRole('button', { name: 'Check again' })
+    await userEvent.click(again)
+    expect(again).toHaveAttribute('aria-disabled', 'true')
+    expect(again).toHaveFocus()
+    await userEvent.click(again)
+    expect(apiClient.checks.ofGraph).toHaveBeenCalledTimes(2)
+    answerNow(answer())
+    await waitFor(() => expect(again).not.toHaveAttribute('aria-disabled'))
+    expect(again).toHaveFocus()
+  })
+
   it('says so when nothing is found, and when there is nothing to check', async () => {
     const check = vi.spyOn(apiClient.checks, 'ofGraph').mockResolvedValue(answer())
     show()

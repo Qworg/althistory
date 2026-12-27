@@ -399,15 +399,18 @@ const QUEUED_WRITE_ORDERED_MESSAGE =
  * Add a notification unless the identical message is already showing, so a
  * burst of offline writes does not stack up identical notices.
  */
-function addNotification(message: string, type: 'info' | 'network' | 'request' | 'general' = 'request', passing = false): void {
+function addNotification(message: string, type: 'info' | 'network' | 'request' | 'general' = 'request', more: { passing?: true; quiet?: true } = {}): void {
   const { errors, addError } = useGlobalStore.getState()
   if (errors.some((error) => error.message === message)) return
-  addError({ type, message, ...(passing ? { passing } : {}) })
+  addError({ type, message, ...more })
 }
 
-/** Passing: the count of unsent changes stays on screen (`OfflineIndicator`). */
+/**
+ * Passing: the count of unsent changes stays on screen (`OfflineIndicator`).
+ * Quiet: the change's own line says that it waits (useGraphEditHistory's `queued`).
+ */
 function notifyQueuedWrite(isOffline: boolean): void {
-  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE, 'info', true)
+  addNotification(isOffline ? QUEUED_WRITE_OFFLINE_MESSAGE : QUEUED_WRITE_ORDERED_MESSAGE, 'info', { passing: true, quiet: true })
 }
 
 /** "You are offline" is untrue once the connection is back. */

@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState, useCallback, useId } from 'react'
 import cytoscape, { Core, BoundingBox, type StylesheetStyle } from 'cytoscape'
 import { Event, CausalRelationship } from '@/types'
+import { motionMs } from '@/utils/motion'
 import { readGraphCanvasTheme, panToCentre, type GraphCanvasTheme } from './causalGraphPresentation'
 
 /**
@@ -155,7 +156,7 @@ export function CausalGraphOverview({
             height: mainCytoscapeInstance.height()
           })
         }, {
-          duration: 300
+          duration: motionMs(300)
         })
       })
 

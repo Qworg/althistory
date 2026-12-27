@@ -195,11 +195,17 @@ export function reachRadius(reach: number, maxReach: number): number {
   return MARK_RADIUS_MIN + 1.5 + (MARK_RADIUS_MAX - MARK_RADIUS_MIN - 1.5) * Math.pow(reach / maxReach, 0.75)
 }
 
+/** The faintest resting link, and how strong each step of a ripple is drawn. */
+export const RESTING_LINK_MIN = 0.74
+export const RIPPLE_OPACITY = [1, 0.82, 0.68] as const
+
 /**
  * A link's opacity with nothing selected: links out of far-reaching events
  * read darker, so the chains that carry the history show before any click.
+ * The faintest is still 3:1 on the card in every link colour and both themes
+ * (WCAG 1.4.11): timelineLinks.contrast.test.ts measures it.
  */
 export function restingLinkOpacity(causeReach: number, maxReach: number): number {
-  if (maxReach <= 0) return 0.34
-  return 0.2 + 0.42 * Math.sqrt(Math.max(0, causeReach) / maxReach)
+  if (maxReach <= 0) return RESTING_LINK_MIN
+  return RESTING_LINK_MIN + (1 - RESTING_LINK_MIN) * Math.sqrt(Math.max(0, causeReach) / maxReach)
 }

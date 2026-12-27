@@ -55,7 +55,7 @@ for (const viewport of [
       await row.click({ timeout: 3000 })
 
       // Lowered, not hidden: the live region is still there to announce.
-      await expect(page.locator('[aria-label="Notifications"][aria-live="polite"]')).toHaveCount(1)
+      await expect(page.getByTestId('announcer')).toHaveCount(1)
     })
 
     test('a notice that arrives while the picker is open is still announced', async ({ page, context }) => {
@@ -64,7 +64,11 @@ for (const viewport of [
       await page.getByRole('button', { name: /Main Timeline/ }).first().click()
       await expect(page.getByText('Alternative Branch').last()).toBeVisible()
       await context.setOffline(true)
-      await expect(page.locator('[aria-label="Notifications"][aria-live="polite"]').getByText(/You are offline/)).toBeAttached()
+      // On a phone the picker is a modal sheet, and it is said in there: some
+      // readers pass over what is said on the page behind.
+      const phone = (page.viewportSize()?.width ?? 0) < 1024
+      const place = phone ? page.getByRole('dialog').getByTestId('announcer-dialog') : page.getByTestId('announcer')
+      await expect(place.getByText(/You are offline/)).toBeAttached()
     })
   })
 }

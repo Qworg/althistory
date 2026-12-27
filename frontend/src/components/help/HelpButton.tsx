@@ -1,3 +1,4 @@
+import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
 import { useHelpStore } from './helpStore'
 
 /**
@@ -7,6 +8,7 @@ import { useHelpStore } from './helpStore'
 export function HelpButton({ touch = false }: { touch?: boolean }) {
   const openHelp = useHelpStore((state) => state.openHelp)
   const isOpen = useHelpStore((state) => state.isOpen)
+  const singleKeys = useSingleKeyShortcuts()
 
   return (
     <button
@@ -15,8 +17,8 @@ export function HelpButton({ touch = false }: { touch?: boolean }) {
       aria-label="Help: keyboard shortcuts and glossary"
       aria-haspopup="dialog"
       aria-expanded={isOpen}
-      aria-keyshortcuts="Shift+?"
-      title="Help and keyboard shortcuts (?)"
+      aria-keyshortcuts={singleKeys ? 'Shift+?' : undefined}
+      title={singleKeys ? 'Help and keyboard shortcuts (?)' : 'Help and keyboard shortcuts'}
       className={`${touch ? 'inline-flex h-11 w-11 shrink-0 items-center justify-center' : 'inline-flex items-center gap-1.5 px-2 py-1.5'} rounded-md text-ink-muted hover:text-ink hover:bg-subtle focus:outline-none focus:ring-2 focus:ring-selected`}
     >
       <svg

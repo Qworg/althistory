@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { memo, useState } from 'react'
 import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { WorldCalendarBoundary } from '@/components/layout/WorldCalendarBoundary'
 import { graphKeys } from '@/hooks/useGraphs'
 import { useWorldCalendarSync } from '@/hooks/useWorldCalendar'
@@ -39,6 +40,7 @@ describe('a graph given another calendar while a form is open', () => {
   let client: QueryClient
   beforeEach(() => {
     localStorage.clear()
+    resetAnnouncements()
     setTabGraphId('vael')
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.spyOn(apiClient.graphs, 'getById').mockImplementation(async () => graph(OLD))
@@ -117,7 +119,9 @@ describe('a graph given another calendar while a form is open', () => {
     fireEvent.change(screen.getByLabelText(/description/i), { target: { value: 'The great flood' } })
     await changeCalendar()
     expect(screen.getByLabelText(/^date/i)).toHaveValue('Thaw 4, 312 AR')
-    expect(screen.getByText('This graph has a new calendar. The date is shown in it.')).toBeInTheDocument()
+    const note = 'This graph has a new calendar. The date is shown in it.'
+    expect(screen.getByText(note)).toBeInTheDocument()
+    await waitFor(() => expect(currentAnnouncements().filter(({ text }) => text === note)).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ description: 'The great flood' }))
   })

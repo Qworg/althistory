@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { shouldIgnoreAppShortcut } from '@/utils/keyboardShortcuts'
 import { useGlobalStore } from '@/stores/globalStore'
+import { useKeyHint, useSingleKeyShortcuts, withoutShortcut } from '@/hooks/useSingleKeyShortcuts'
 import { useShallow } from 'zustand/react/shallow'
 import { ViewMode, CreateEventRequest, CreateArcRequest } from '@/types'
 import {
@@ -141,10 +142,8 @@ const TOOL_ACTION_IDS: Record<ToolbarTool, string> = { 'create-event': 'create-e
 /** Shown only when they would do something (their shortcuts still apply). */
 const CONDITIONAL_ACTION_IDS = new Set(['clear-selection', 'clear-filters'])
 
-/** "Show copy history (Shift+H)" -> "Show copy history": no keys on a touch sheet. */
-const withoutShortcut = (text?: string) => text?.replace(/\s*\([^)]*\)\s*$/, '')
-
 export function ViewToolbar({ viewMode, className = '', compact = false }: ViewToolbarProps) {
+  const keyHint = useKeyHint()
   const { 
     selectedEvents, 
     selectedArcs, 
@@ -733,7 +732,7 @@ export function ViewToolbar({ viewMode, className = '', compact = false }: ViewT
                   : 'text-ink-secondary hover:text-ink hover:bg-subtle border border-transparent'
           }
         `}
-        title={action.tooltip}
+        title={keyHint(action.tooltip)}
         aria-label={action.label}
       >
         {/* Compare branches keeps the divergence amber in its icon only: a
@@ -1112,6 +1111,8 @@ function GraphMenu({
   title = 'Branch, copy, export and version this graph',
   icon = DATABASE_ICON,
 }: GraphMenuProps) {
+  const singleKeys = useSingleKeyShortcuts()
+  const keyHint = useKeyHint()
   const [open, setOpen] = useState(false)
   const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first')
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -1254,7 +1255,7 @@ function GraphMenu({
               tabIndex={-1}
               aria-label={action.label}
               aria-disabled={action.disabled || undefined}
-              title={action.tooltip}
+              title={action.disabled ? action.tooltip : keyHint(action.tooltip)}
               onClick={() => {
                 if (action.withheld) sayWhyNot({ allowed: false, reason: action.tooltip })
                 if (action.disabled) return
@@ -1270,7 +1271,7 @@ function GraphMenu({
               <span aria-hidden="true">{action.icon}</span>
               {/* One line per item: the menu grows to its longest label. */}
               <span className="flex-1 whitespace-nowrap">{action.label}</span>
-              {action.shortcut && (
+              {action.shortcut && singleKeys && (
                 <kbd className="ml-4 font-mono-code text-xs text-ink-muted" aria-hidden="true">
                   {action.shortcut}
                 </kbd>

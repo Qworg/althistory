@@ -71,7 +71,8 @@ export function ImportValidationStep({
           <legend className="px-1 text-sm font-medium text-ink-secondary">Import</legend>
           <div className="space-y-2">
             {(Object.keys(MODE_LABELS) as ImportMode[]).map((option) => (
-              <div key={option} className="flex items-start gap-2 text-sm">
+              // The label reaches over the row, its hint included, for a finger.
+              <div key={option} className="relative flex min-h-11 items-start gap-2 text-sm">
                 <input
                   type="radio"
                   id={`validation-mode-${option}`}
@@ -81,12 +82,12 @@ export function ImportValidationStep({
                   disabled={option === 'create-new' && !asNew.allowed}
                   onChange={() => onModeChange(option)}
                   aria-describedby={`validation-mode-${option}-hint`}
-                  className="mt-0.5 h-4 w-4 flex-shrink-0 text-baseline border-line focus:ring-selected"
+                  className="relative z-10 mt-0.5 h-4 w-4 flex-shrink-0 text-baseline border-line focus:ring-selected"
                 />
                 <div>
                   <label
                     htmlFor={`validation-mode-${option}`}
-                    className={`font-medium ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
+                    className={`font-medium before:absolute before:inset-0 before:content-[''] ${option === 'create-new' && !asNew.allowed ? 'text-ink-muted' : 'text-ink'}`}
                   >
                     {MODE_LABELS[option]}
                   </label>
@@ -167,27 +168,25 @@ export function ImportValidationStep({
             <dt className="text-sm text-ink-muted">Pressures</dt>
             <dd className="text-2xl font-semibold text-ink">{summary.pressureCount.toLocaleString('en-US')}</dd>
           </div>
+          {summary.temporalRange && (
+            <div className="col-span-full pt-4 border-t border-line">
+              <dt className="text-sm text-ink-muted">Time Range</dt>
+              <dd className="text-sm text-ink">
+                {formatHistoricalDate(summary.temporalRange.start, undefined, calendar ?? null)} -{' '}
+                {formatHistoricalDate(summary.temporalRange.end, undefined, calendar ?? null)}
+              </dd>
+            </div>
+          )}
+          {summary.actors.length > 0 && (
+            <div className="col-span-full min-w-0">
+              <dt className="text-sm text-ink-muted">Actors ({summary.actors.length.toLocaleString('en-US')})</dt>
+              <dd className="text-sm text-ink truncate">
+                {summary.actors.slice(0, 5).join(', ')}
+                {summary.actors.length > 5 && ` and ${(summary.actors.length - 5).toLocaleString('en-US')} more`}
+              </dd>
+            </div>
+          )}
         </dl>
-        
-        {summary.temporalRange && (
-          <div className="mt-4 pt-4 border-t border-line">
-            <dt className="text-sm text-ink-muted">Time Range</dt>
-            <dd className="text-sm text-ink">
-              {formatHistoricalDate(summary.temporalRange.start, undefined, calendar ?? null)} -{' '}
-              {formatHistoricalDate(summary.temporalRange.end, undefined, calendar ?? null)}
-            </dd>
-          </div>
-        )}
-        
-        {summary.actors.length > 0 && (
-          <div className="mt-2">
-            <dt className="text-sm text-ink-muted">Actors ({summary.actors.length.toLocaleString('en-US')})</dt>
-            <dd className="text-sm text-ink truncate">
-              {summary.actors.slice(0, 5).join(', ')}
-              {summary.actors.length > 5 && ` and ${(summary.actors.length - 5).toLocaleString('en-US')} more`}
-            </dd>
-          </div>
-        )}
       </div>
 
       <ImportErrors title="Why it cannot be imported" errors={errors} />

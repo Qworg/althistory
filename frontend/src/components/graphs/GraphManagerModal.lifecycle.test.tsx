@@ -9,6 +9,7 @@ import { getTabGraphId, setTabGraphId } from '@/services/activeGraph'
 import { setWaitingSwitch } from '@/services/dialogHold'
 import { useGlobalStore } from '@/stores/globalStore'
 import { READS, setBrowserKey } from '@/test/browserKey'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import type { Graph } from '@/types'
 
 const graph = (id: string, name: string, rest: Partial<Graph> = {}): Graph =>
@@ -40,8 +41,12 @@ function open() {
 
 const row = (name: string) => screen.getByRole('heading', { name }).closest<HTMLElement>('[data-graph-row]')!
 
+/** What the manager says came of it: focused by name, while the status inside says the words, so they are heard once (#170). */
+const result = () => screen.getByRole('group', { name: 'Result' })
+
 beforeEach(() => {
   vi.restoreAllMocks()
+  resetAnnouncements()
   onClose.mockReset()
   graphs = [
     graph('engine', 'The Engine Age'),
@@ -104,7 +109,7 @@ it.each([
     const heldBack = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-disabled')
     await screen.findByRole('button', { name: 'Restore Vael' })
     expect(heldBack('Restore Vael')).toBe(restore && 'true')
-    expect(heldBack('Delete Vael permanently')).toBe(remove && 'true')
+    expect(heldBack('Delete permanently: Vael')).toBe(remove && 'true')
   } finally {
     act(() => setBrowserKey(null))
   }
@@ -124,10 +129,13 @@ describe('deleting a graph (#167)', () => {
     expect(dialog).not.toHaveTextContent(/cannot be undone/i)
 
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
-    expect(await screen.findByText(/“The Engine Age” was deleted\. You can restore it from Deleted\. “Vael” is open now\./)).toHaveFocus()
+    expect(await screen.findByText(/“The Engine Age” was deleted\. You can restore it from Deleted\. “Vael” is open now\./)).toHaveAttribute('role', 'status')
+    expect(result()).toHaveFocus()
     expect(getTabGraphId()).toBe('vael')
     expect(active).toBe('vael')
     await waitFor(() => expect(row('Clerks Prevail')).toHaveTextContent('Branch of “The Engine Age”, which was deleted'))
+    // The line said which graph is open: "Now showing Vael" would say it again.
+    expect(currentAnnouncements()).toEqual([])
   })
 
   it('leaves no graph open when it was the only one', async () => {
@@ -156,6 +164,7 @@ describe('the Deleted section (#167)', () => {
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
     await user.click(await screen.findByRole('button', { name: 'Restore Vael' }))
     expect(await screen.findByText('“Vael” was restored. It is in Graphs again.')).toBeInTheDocument()
+    expect(result()).toHaveFocus()
     expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
     await user.click(screen.getByRole('tab', { name: 'graphs' }))
     expect(await screen.findByRole('heading', { name: 'Vael' })).toBeInTheDocument()
@@ -167,17 +176,33 @@ describe('the Deleted section (#167)', () => {
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
     await user.click(await screen.findByRole('button', { name: 'Restore Vael' }))
     expect(await within(row('Vael')).findByRole('alert')).toHaveTextContent('Couldn’t restore it: Its files could not be read.')
+    expect(screen.getByRole('button', { name: 'Restore Vael' })).toHaveFocus()
+  })
+
+  it('never disables the button that holds the focus while a graph is restored (#170)', async () => {
+    let refuse: () => void = () => undefined
+    vi.mocked(apiClient.graphs.restore).mockReturnValue(new Promise((_, reject) => (refuse = () => reject(new Error('No.')))))
+    const user = open()
+    await user.click(screen.getByRole('tab', { name: 'deleted' }))
+    const button = await screen.findByRole('button', { name: 'Restore Vael' })
+    await user.click(button)
+    await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'))
+    expect(button).toBeEnabled()
+    await user.click(button)
+    expect(apiClient.graphs.restore).toHaveBeenCalledTimes(1)
+    await act(async () => refuse())
+    expect(button).toHaveFocus()
   })
 
   it('deletes for good only once its name is typed, and shows a refusal in the dialog', async () => {
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     let dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
     expect(dialog).toHaveTextContent('This cannot be undone.')
     expect(within(dialog).getByRole('textbox')).toHaveFocus()
     await user.keyboard('{Escape}')
-    expect(screen.getByRole('button', { name: 'Delete Vael permanently' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Delete permanently: Vael' })).toHaveFocus()
     await user.keyboard('{Enter}')
     dialog = screen.getByRole('dialog', { name: 'Permanently delete “Vael”?' })
     const confirm = within(dialog).getByRole('button', { name: 'Delete permanently' })
@@ -195,14 +220,14 @@ describe('the Deleted section (#167)', () => {
     expect(apiClient.graphs.deletePermanently).toHaveBeenLastCalledWith('vael', 'Vael')
     expect(await screen.findByText('No deleted graphs.')).toBeInTheDocument()
     // Not lost with the row its button was in.
-    expect(screen.getByText('“Vael” was permanently deleted.')).toHaveFocus()
+    expect(result()).toHaveFocus()
   })
 
   it('takes a name with a run of spaces as it can be typed, and says what goes with it', async () => {
     graphs = graphs.map((each) => (each.id === 'vael' ? { ...each, name: 'Vael,  as it was' } : each))
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: /^Delete Vael.*permanently$/ }))
+    await user.click(await screen.findByRole('button', { name: /^Delete permanently: Vael/ }))
     const dialog = screen.getByRole('dialog', { name: /^Permanently delete/ })
     expect(dialog).toHaveTextContent('are removed for good, with the server’s backups and exports of it. Files you downloaded stay.')
     await user.type(within(dialog).getByRole('textbox'), 'Vael, as it was')
@@ -212,7 +237,7 @@ describe('the Deleted section (#167)', () => {
   it('does not say that what is done there applies to the open graph, when that changes elsewhere', async () => {
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     act(() => setWaitingSwitch({ id: 'clerks', name: 'Clerks Prevail' }))
     // Neither in the dialog nor over the list behind it.
     expect(screen.queryByTestId('graph-changed-notice')).not.toBeInTheDocument()
@@ -240,11 +265,12 @@ describe('the Deleted section (#167)', () => {
     vi.mocked(apiClient.graphs.deletePermanently).mockResolvedValue(false)
     const user = open()
     await user.click(screen.getByRole('tab', { name: 'deleted' }))
-    await user.click(await screen.findByRole('button', { name: 'Delete Vael permanently' }))
+    await user.click(await screen.findByRole('button', { name: 'Delete permanently: Vael' }))
     const dialog = within(screen.getByRole('dialog', { name: /^Permanently delete/ }))
     await user.type(dialog.getByRole('textbox'), 'Vael')
     await user.click(dialog.getByRole('button', { name: 'Delete permanently' }))
-    expect(await screen.findByText(/^“Vael” was permanently deleted\. Some of its files could not be removed/)).toHaveFocus()
+    expect(await screen.findByText(/^“Vael” was permanently deleted\. Some of its files could not be removed/)).toBeInTheDocument()
+    expect(result()).toHaveFocus()
   })
 })
 

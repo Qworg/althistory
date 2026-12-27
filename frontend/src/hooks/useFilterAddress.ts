@@ -37,8 +37,12 @@ export function useFilterAddress(): void {
 
   /** The address last read, the filters it gave, and the address without what could not be read. */
   const read = useRef<{ part: string; filters: FilterState; cleaned: string } | null>(null)
-  /** The filter part this hook wrote last. */
-  const written = useRef<string | null>(null)
+  /**
+   * The filter parts this hook wrote, from the one the address shows to the
+   * last. The address follows a write after a moment: while someone types, it
+   * can still be a letter behind, and read as a link it took that letter back.
+   */
+  const written = useRef<string[]>([])
   const opened = useRef(false)
 
   useEffect(() => {
@@ -48,7 +52,9 @@ export function useFilterAddress(): void {
     opened.current = true
 
     const wasRead = read.current !== null && (read.current.part === part || read.current.cleaned === part)
-    const known = part === written.current || wasRead
+    const landed = written.current.lastIndexOf(part)
+    if (landed > 0) written.current = written.current.slice(landed)
+    const known = landed >= 0 || wasRead
     const fromLink = part !== '' && !known && (first || navigation !== 'POP')
     // A link's dates are read again when the graph's calendar arrives ("400 AR"
     // means nothing before it), while the filters are still the link's.
@@ -69,7 +75,7 @@ export function useFilterAddress(): void {
 
     const wanted = filtersToUrl(now, calendar)
     if (filterPart(wanted) === part) return
-    written.current = filterPart(wanted)
+    written.current = [...written.current, filterPart(wanted)]
     read.current = null
     const next = new URLSearchParams(searchParams)
     for (const key of FILTER_URL_KEYS) next.delete(key)

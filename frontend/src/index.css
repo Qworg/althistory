@@ -6,6 +6,20 @@
  * otherwise an explicit "Light" choice on a dark OS would still get dark: styles.
  */
 @custom-variant dark (&:where(.dark, .dark *));
+/*
+ * Below `lg` the selection inspector is a sheet over the foot of the page, but
+ * on a phone held sideways (`docked`) that sheet left nothing of the canvas, so
+ * there it stands beside it. `useInspectorIsSheet` (hooks/useMediaQuery.ts) asks
+ * the same question.
+ */
+/* In the block form: the short one, `(@media a, b)`, is split at the comma and
+   its second half dropped from the built CSS (variants.test.ts). */
+@custom-variant sheet {
+  @media (width < 40rem), (width < 64rem) and (min-height: 500.02px) {
+    @slot;
+  }
+}
+@custom-variant docked (@media (width >= 40rem) and (width < 64rem) and (max-height: 500px));
 
 /* Chromatic tints (badges, pills) in dark mode: see the file for why per class. */
 @import './styles/dark-tints.css';
@@ -235,7 +249,7 @@ body {
 }
 
 /* Touch optimization for mobile devices */
-@media (max-width: 1023px) {
+@media (max-width: 1023px), (pointer: coarse) {
   * {
     -webkit-tap-highlight-color: transparent;
   }
@@ -248,6 +262,25 @@ body {
   /* Improve touch scrolling */
   .overflow-auto {
     -webkit-overflow-scrolling: touch;
+  }
+}
+
+/*
+ * Below `lg` the header sticks to the top, and the tab bar and the inspector's
+ * sheet lie over the foot of the page: what the focus is moved to is scrolled
+ * clear of them. (The sheet's height goes with the sheet: nodeAboveSheet.ts,
+ * revealAboveSheet.ts.)
+ */
+@media (width < 64rem) {
+  html {
+    scroll-padding-top: calc(var(--app-header-h, 0px) + 8px);
+    scroll-padding-bottom: calc(4rem + env(safe-area-inset-bottom, 0px) + var(--inspector-sheet-h, 0px));
+  }
+}
+/* `docked`: the header scrolls with the page. */
+@media (width >= 40rem) and (width < 64rem) and (max-height: 500px) {
+  html {
+    scroll-padding-top: 8px;
   }
 }
 
@@ -442,6 +475,100 @@ html.high-contrast.dark svg text {
   }
 }
 
+/*
+ * Forced colours (Windows contrast themes). The system replaces every colour
+ * and drops box-shadows, which is what our focus rings are, and backgrounds,
+ * which is how menus and the navigation showed the current item (#170). Focus
+ * is an outline here, and what is chosen is filled with the system's own
+ * selection colours, words included. `forced-colors.test.ts` keeps both.
+ */
+@media (forced-colors: active) {
+  :focus-visible,
+  [role^='menuitem']:focus,
+  [role='option']:focus {
+    outline: 3px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+
+  [aria-current]:not([aria-current='false']),
+  [aria-pressed='true'],
+  [aria-checked='true'],
+  [role='tab'][aria-selected='true'],
+  [role='option'][aria-selected='true'],
+  [data-chosen='true'] {
+    forced-color-adjust: none;
+    background-color: SelectedItem !important;
+    border-color: SelectedItem !important;
+    color: SelectedItemText !important;
+  }
+
+  :is(
+    [aria-current]:not([aria-current='false']),
+    [aria-pressed='true'],
+    [aria-checked='true'],
+    [role='tab'][aria-selected='true'],
+    [role='option'][aria-selected='true'],
+    [data-chosen='true']
+  ) * {
+    background-color: transparent !important;
+    border-color: currentColor !important;
+    color: inherit !important;
+  }
+
+  /* A filled button is only words once its fill is dropped. */
+  :is(button, a):is(.text-on-accent, .bg-baseline) {
+    border: 1px solid currentColor !important;
+  }
+
+  /* The thumb of a switch says on or off by where it is. Named with its state
+     too: the rule above, for what is in a chosen item, cleared it when on. */
+  [data-switch-thumb],
+  [role='menuitemcheckbox'][aria-checked='true'] [data-switch-thumb] {
+    background-color: currentColor !important;
+    forced-color-adjust: none;
+  }
+
+  :disabled,
+  [aria-disabled='true']:not([aria-checked='true'], [aria-pressed='true']) {
+    color: GrayText !important;
+  }
+
+  /* The system leaves drawings alone, so theirs are mapped here. */
+  svg {
+    --surface-canvas: Canvas;
+    --surface-card: Canvas;
+    --surface-subtle: Canvas;
+    --border-subtle: GrayText;
+    --text-primary: CanvasText;
+    --text-secondary: CanvasText;
+    --text-muted: CanvasText;
+    --accent-baseline: LinkText;
+    --accent-divergence: CanvasText;
+    --accent-selected: Highlight;
+    --role-actor: LinkText;
+    --role-target: CanvasText;
+    --link-direct: LinkText;
+    --link-indirect: CanvasText;
+    --link-contributory: CanvasText;
+    --arc-fill: Canvas;
+    --arc-fill-selected: Canvas;
+    --arc-stroke: CanvasText;
+    --arc-grip: CanvasText;
+  }
+
+  html svg text,
+  html.high-contrast:not(.dark) svg text,
+  html.high-contrast.dark svg text {
+    fill: CanvasText !important;
+  }
+
+  /* The causal graph is painted on a canvas the system cannot recolour. It
+     keeps the app's own high-contrast palette, on its own ground. */
+  [data-graph-canvas] {
+    forced-color-adjust: none;
+  }
+}
+
 /* A mark another writer just added or changed (the live change feed). The ring
    pulses a few times, then rests until the highlight ends. Under reduced motion
    the rule below makes it a single step: the ring is simply there. */
@@ -474,7 +601,9 @@ html.high-contrast.dark svg text {
 
 /* Reduced motion support */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  ::before,
+  ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useGlobalStore } from '@/stores/globalStore'
+import { scrollBehavior } from '@/utils/motion'
 
 /**
  * Below 1024 px the selection inspector is a bottom sheet over the page. It can
@@ -84,11 +84,6 @@ function scrollParent(el: Element): HTMLElement | null {
   return null
 }
 
-function reduceMotion(): boolean {
-  if (useGlobalStore.getState().userPreferences.accessibility?.reducedMotion) return true
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-}
-
 /**
  * Scroll so the selected event's mark clears the docked sheet. Does nothing on
  * a layout where the inspector is a side panel or sits under the canvas (the
@@ -137,7 +132,7 @@ export function revealSelectedMark(eventId: string): boolean {
   const delta = revealScrollDelta(selected, trace, headerBottom, sheet.getBoundingClientRect().top, REVEAL_MARGIN_PX, headerRest)
   if (Math.abs(delta) < 1) return false
 
-  const behavior: ScrollBehavior = reduceMotion() ? 'auto' : 'smooth'
+  const behavior: ScrollBehavior = scrollBehavior()
   const parent = scrollParent(mark)
   // The absolute place this scroll ends. While a smooth scroll is under way the
   // rects (and so `delta`) move with it, but this stays put; a re-check that

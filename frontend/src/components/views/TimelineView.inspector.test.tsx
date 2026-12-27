@@ -5,11 +5,13 @@
  */
 import { READS, setBrowserKey } from '@/test/browserKey'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, act, within } from '@testing-library/react'
+import { render, screen, act, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router'
 import { TimelineView } from './TimelineView'
+import { apiClient } from '@/services/api'
+import { currentAnnouncements, resetAnnouncements } from '@/components/a11y/announcer'
 import { useEvents } from '@/hooks/useEvents'
 import { useArcs } from '@/hooks/useArcs'
 import { useBaselineGhost, type BaselineGhostState } from '@/hooks/useBaselineGhost'
@@ -154,15 +156,17 @@ function graph(id: string, name: string, parentGraphId?: string): Graph {
   }
 }
 
+const viewIn = (client: QueryClient) => (
+  <QueryClientProvider client={client}>
+    <BrowserRouter>
+      <TimelineView />
+    </BrowserRouter>
+  </QueryClientProvider>
+)
+
 function renderView() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <TimelineView />
-      </BrowserRouter>
-    </QueryClientProvider>
-  )
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return { ...render(viewIn(client)), client }
 }
 
 function timelineProps(): TimelineProps & { ghost?: { label: string; events: Event[]; divergence?: Date | null } } {
@@ -291,6 +295,66 @@ describe('TimelineView: the selected event and why it is there', () => {
     renderView()
     expect(timelineProps().selectedEventId).toBeNull()
     expect(window.location.search).toBe('')
+  })
+
+  describe('when the selected item is deleted elsewhere', () => {
+    const leave = (view: ReturnType<typeof renderView>, more: () => void) => {
+      more()
+      view.rerender(viewIn(view.client))
+    }
+    const actions = () => within(screen.getByRole('region', { name: 'Selection inspector' })).queryAllByRole('button').map((button) => button.textContent)
+    const answer = (value: Event | null) =>
+      vi.spyOn(apiClient.events, 'getById').mockImplementation(() => (value ? Promise.resolve(value) : Promise.reject(Object.assign(new Error('Event not found'), { status: 404 }))))
+    const withoutWire = () => vi.mocked(useEvents).mockReturnValue({ data: [lloyds, moltke], isLoading: false, error: null } as ReturnType<typeof useEvents>)
+
+    it('says so, offers nothing more to do with it, and takes the focus its button had', async () => {
+      answer(null)
+      const view = renderView()
+      select(wire)
+      screen.getByRole('button', { name: 'Edit' }).focus()
+      leave(view, withoutWire)
+      const notice = await screen.findByText('This event was deleted elsewhere. It is shown as it was.')
+      expect(actions()).not.toEqual(expect.arrayContaining(['Edit']))
+      expect(actions().join()).not.toMatch(/Delete|Assign|Branch|Add/)
+      expect(screen.getByText('Engines linked by telegraph')).toBeInTheDocument()
+      expect(notice).toHaveFocus()
+      // Taken back, it is itself again.
+      leave(view, () => vi.mocked(useEvents).mockReturnValue({ data: events, isLoading: false, error: null } as ReturnType<typeof useEvents>))
+      expect(screen.queryByTestId('deleted-elsewhere')).not.toBeInTheDocument()
+      expect(actions()).toEqual(expect.arrayContaining(['Edit']))
+    })
+
+    it('takes no focus from someone typing, and says it instead', async () => {
+      resetAnnouncements()
+      answer(null)
+      const view = renderView()
+      select(wire)
+      const field = document.body.appendChild(document.createElement('input'))
+      field.focus()
+      leave(view, withoutWire)
+      await screen.findByTestId('deleted-elsewhere')
+      expect(field).toHaveFocus()
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(['The selected event was deleted elsewhere'])
+      field.remove()
+    })
+
+    it('leaves an event alone that is only no longer among those loaded', async () => {
+      const asked = answer(wire)
+      const view = renderView()
+      select(wire)
+      leave(view, withoutWire)
+      await waitFor(() => expect(asked).toHaveBeenCalled())
+      expect(screen.queryByTestId('deleted-elsewhere')).not.toBeInTheDocument()
+      expect(actions()).toEqual(expect.arrayContaining(['Edit']))
+    })
+
+    it('says the same of an arc', () => {
+      const view = renderView()
+      act(() => timelineProps().onArcSelect?.(arcs[1]!))
+      leave(view, () => vi.mocked(useArcs).mockReturnValue({ data: [arcs[0]!], isLoading: false, error: null } as ReturnType<typeof useArcs>))
+      expect(screen.getByTestId('deleted-elsewhere')).toHaveTextContent('This arc was deleted elsewhere.')
+      expect(actions()).not.toEqual(expect.arrayContaining(['Edit']))
+    })
   })
 
   it('shares the selection with the other views: the store holds it, and clearing it there clears it here', () => {

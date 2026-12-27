@@ -56,6 +56,11 @@ import { formatHistoricalDateAt, formatHistoricalTimestamp, formatEventDate, for
 import { formatDivergenceDate } from '@/utils/divergenceAnalysis'
 import { useGraphEditHistory } from '@/hooks/useGraphEditHistory'
 import { arcMoved, eventMoved, type MovedBy, type ArcBounds, type EventMoment } from '@/hooks/graphEdits'
+import { useAnnounceFilterResult } from '@/components/filters/useAnnounceFilterResult'
+import { focusWasLost, useFocusAfterSelection } from '@/components/a11y/lostFocus'
+import { announce } from '@/components/a11y/announcer'
+import { useLiveChangesStore } from '@/stores/liveChangesStore'
+import { EventLiveValues } from '@/components/modals/EventLiveValues'
 import { EditStatusBar } from './EditStatusBar'
 import { AddLinkDialog, type LinkDirection } from '@/components/causal-graph/AddLinkDialog'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
@@ -206,6 +211,12 @@ export function TimelineView() {
   const shownFilterKeyRef = useRef(filterKeyNow)
   if (!searchingServer) shownFilterKeyRef.current = filterKeyNow
   const shownFilterKey = shownFilterKeyRef.current
+  useAnnounceFilterResult(activeFilters, {
+    shown: events.length,
+    total: timelineEvents.largerThanPage ? null : fetchedEvents.length,
+    pending: searchingServer || eventsLoading,
+    saidByView: timelineEvents.largerThanPage,
+  })
 
   // The span the timeline draws (its axis, before padding): the events and
   // arcs shown. The window of a larger graph is fetched only inside it, since
@@ -559,6 +570,12 @@ export function TimelineView() {
   const hasInspectorSelection = Boolean(selectedEvent || selectedArc)
   // Where the inspector is a bottom sheet, bring the selected mark above it.
   useRevealSelectionAboveSheet(selectedEvent?.id ?? null)
+  // What had the focus may go with the selection: it goes to the mark then, or to the canvas.
+  useFocusAfterSelection(
+    selectedEvent ? `event:${selectedEvent.id}` : selectedArc ? `arc:${selectedArc.id}` : null,
+    (key) => [...document.querySelectorAll('[data-timeline-canvas] [data-mark-key]')].find((mark) => mark.getAttribute('data-mark-key') === key) ?? null,
+    () => document.querySelector('[data-timeline-canvas]')
+  )
   const inspectorIsSheet = useInspectorIsSheet()
   useEffect(() => {
     if (!hasInspectorSelection) return
@@ -583,6 +600,31 @@ export function TimelineView() {
     () => (selectedArc ? fetchedArcs.find((a) => a.id === selectedArc.id) ?? selectedArc : null),
     [selectedArc, fetchedArcs]
   )
+  // Deleted elsewhere while it was selected: it is still shown as it was, but
+  // nothing can be done with it. An event that has only left what is loaded (a
+  // larger graph, a filter) is still there: the server is asked.
+  const listedEvent = useRef<string | null>(null)
+  const eventListed = inspectedEvent !== null && fetchedEvents.some((e) => e.id === inspectedEvent.id)
+  if (eventListed) listedEvent.current = inspectedEvent.id
+  const eventMissing = inspectedEvent !== null && !eventListed && listedEvent.current === inspectedEvent.id
+  const [deletedEventId, setDeletedEventId] = useState<string | null>(null)
+  const eventDeleted = eventMissing && deletedEventId === inspectedEvent.id
+  const listedArc = useRef<string | null>(null)
+  const arcListed = inspectedArc !== null && fetchedArcs.some((a) => a.id === inspectedArc.id)
+  if (arcListed) listedArc.current = inspectedArc.id
+  const arcDeleted = inspectedArc !== null && !arcListed && listedArc.current === inspectedArc.id
+  const deletedNotice = useRef<HTMLParagraphElement>(null)
+  const inspectedWasDeleted = eventDeleted || arcDeleted
+  const feedTells = useLiveChangesStore((state) => state.status === 'live')
+  useEffect(() => {
+    if (!inspectedWasDeleted) return
+    // Its button, or its mark, had the focus. Nobody's else is taken.
+    if (focusWasLost()) deletedNotice.current?.focus({ preventScroll: true })
+    else if (!feedTells) announce(`The selected ${eventDeleted ? 'event' : 'arc'} was deleted elsewhere`)
+    // Once, when it goes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectedWasDeleted])
+
   // The arc it sits under, named in the inspector (null for a top-level arc).
   const inspectedArcParent = useMemo(
     () => (inspectedArc?.parent_arc_id ? fetchedArcs.find((a) => a.id === inspectedArc.parent_arc_id) ?? null : null),
@@ -1291,7 +1333,7 @@ export function TimelineView() {
           xl (as in the causal graph). The rail is always there at that width,
           so selecting an event never re-measures the canvas and moves its
           labels; with nothing selected it says what selection does. */}
-      <div className={reserveRail ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-6' : ''}>
+      <div className={`${reserveRail ? 'xl:grid xl:grid-cols-[minmax(0,1fr)_20rem] xl:items-start xl:gap-6' : ''} ${hasInspector ? 'docked:grid docked:grid-cols-[minmax(0,1fr)_16rem] docked:items-start docked:gap-3' : ''}`}>
       <div ref={containerRef} className="bg-card border border-line rounded-lg shadow-sm p-6">
         {/* The breadcrumb and the navigation already name the view, so its
             heading is for the document outline only, and the canvas starts
@@ -1485,7 +1527,7 @@ export function TimelineView() {
       {hasInspector ? (
         <aside
           aria-label="Selection"
-          className="@container mt-6 rounded-lg border border-line bg-card p-5 shadow-sm xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:mt-0 xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] max-lg:z-30 max-lg:mt-0 max-lg:max-h-[55dvh] max-lg:overflow-y-auto max-lg:rounded-b-none max-lg:shadow-xl"
+          className="@container mt-6 rounded-lg border border-line bg-card p-5 shadow-sm xl:sticky xl:top-[calc(var(--app-header-h,0px)+1.5rem)] xl:mt-0 xl:max-h-[calc(100dvh-var(--app-header-h,0px)-3rem)] xl:overflow-y-auto sheet:fixed sheet:inset-x-0 sheet:bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sheet:z-30 sheet:mt-0 sheet:max-h-[55dvh] sheet:overflow-y-auto sheet:rounded-b-none sheet:shadow-xl docked:sticky docked:top-2 docked:mt-0 docked:max-h-[calc(100dvh-4.5rem)] docked:overflow-y-auto docked:p-3"
         >
           <button
             type="button"
@@ -1501,13 +1543,26 @@ export function TimelineView() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
-          {statusInSheet && <EditStatusBar history={editHistory} className="mb-4" />}
+          {statusInSheet && <EditStatusBar history={editHistory} inSheet className="mb-4" />}
       <section aria-label="Selection inspector" className="text-ink [overflow-wrap:anywhere]">
+        {eventMissing && (
+          <EventLiveValues eventId={inspectedEvent.id} graphId={activeGraphId} onDeleted={() => setDeletedEventId(inspectedEvent.id)} />
+        )}
+        {inspectedWasDeleted && (
+          <p
+            ref={deletedNotice}
+            tabIndex={-1}
+            data-testid="deleted-elsewhere"
+            className="mb-4 rounded-md border border-line border-l-4 border-l-warning bg-subtle px-3 py-2 text-sm text-ink"
+          >
+            This {eventDeleted ? 'event' : 'arc'} was deleted elsewhere. It is shown as it was.
+          </p>
+        )}
         {inspectedEvent && inspector && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-xl font-semibold text-ink">Selected event</h3>
-              <div className="flex flex-wrap items-center gap-2">
+              {!eventDeleted && <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => openEditor('event', inspectedEvent.id, inspectedEvent)}
@@ -1548,7 +1603,7 @@ export function TimelineView() {
                   </svg>
                   Branch from this event
                 </button>
-              </div>
+              </div>}
             </div>
             <dl className="grid grid-cols-1 @sm:grid-cols-2 @3xl:grid-cols-4 gap-x-6 gap-y-3 text-sm">
               <div className="@sm:col-span-2 @3xl:col-span-4">
@@ -1631,7 +1686,7 @@ export function TimelineView() {
                 </div>
               )}
             </dl>
-            <EventCausesEffects
+            {!eventDeleted && <EventCausesEffects
               causes={inspector.causes}
               effects={inspector.effects}
               onSelectEvent={handleEventSelect}
@@ -1647,7 +1702,7 @@ export function TimelineView() {
                 setStoreSelectedEvents([id])
               }}
               loadError={linksFailure}
-            />
+            />}
             {rippleReach > inspector.effects.length && (
               <p className="text-sm text-ink-secondary" data-testid="ripple-reach">
                 In all, it sets{' '}
@@ -1663,14 +1718,14 @@ export function TimelineView() {
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">
               <h3 className="font-display text-xl font-semibold text-ink">Selected arc</h3>
-              <button
+              {!arcDeleted && <button
                 type="button"
                 onClick={() => openEditor('arc', inspectedArc.id, inspectedArc)}
                 {...gated(editArcs)}
                 className="px-2.5 py-1 text-xs font-medium rounded-md border border-line bg-card text-ink-secondary hover:bg-subtle hover:text-ink"
               >
                 Edit
-              </button>
+              </button>}
             </div>
             <dl className="grid grid-cols-1 @sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
               <div>

@@ -36,10 +36,14 @@ export function WikidataIngestTab({ onSubmit, isSubmitting, formId, onCanSubmitC
   const personInvalid = queryType === 'person-timeline' && personId.trim().length === 0
   // The server takes a range or none: one end alone would be refused.
   const halfRange = Boolean(startDate.trim()) !== Boolean(endDate.trim())
-  const canSubmit = !isSubmitting && !customInvalid && !personInvalid && !halfRange
+  // Readiness without the request in flight: the wizard's footer disables
+  // the button while it runs, and a failed request must not leave it reported
+  // as unsubmittable for a render after the pending state clears.
+  const ready = !customInvalid && !personInvalid && !halfRange
+  const canSubmit = !isSubmitting && ready
   useEffect(() => {
-    onCanSubmitChange?.(canSubmit)
-  }, [canSubmit, onCanSubmitChange])
+    onCanSubmitChange?.(ready)
+  }, [ready, onCanSubmitChange])
   const typed = [personId, subjectId, customQuery].some((field) => field.trim() !== '')
   // A layout effect, so the wizard knows before the next key: an Escape right
   // after a paste would otherwise still close it.

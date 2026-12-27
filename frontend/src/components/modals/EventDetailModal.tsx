@@ -1,4 +1,5 @@
 import { useCallback, useState, useEffect, useContext, useMemo, useRef } from 'react'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { QueryClientContext } from '@tanstack/react-query'
 import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'
@@ -807,7 +808,10 @@ export function EventDetailModal({
                 })()}
               </p>
               {calendarNote && (
-                <p role="status" className="mt-1 text-sm text-ink">{calendarNote}</p>
+                <p className="mt-1 text-sm text-ink">
+                  <SayOnce text={calendarNote} />
+                  {calendarNote}
+                </p>
               )}
               {errors.timestamp && (
                 <p id="timestamp-error" className="mt-1 text-sm text-red-700 dark:text-red-300">{errors.timestamp}</p>

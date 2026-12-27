@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
 import { describeWriteFailure } from '@/services/failureText'
-import { useGraph } from '@/hooks/useGraphs'
+import { useQuery } from '@tanstack/react-query'
+import { graphKeys } from '@/hooks/graphKeys'
+import { lostFocusFrom } from '@/components/a11y/lostFocus'
 import { useGlobalStore } from '@/stores/globalStore'
 import { askAgainForDates, discardHeldDates, settleHeldDates, whyNotAsWritten } from './offlineSync'
 import { getHttpStatus } from './mutationReplay'
@@ -20,12 +22,25 @@ export function CalendarHeldPrompt() {
   return first ? <PromptBody key={first.graphId} {...first} /> : null
 }
 
+// As in UnscopedPrompt: the prompt goes with its decision, so focus goes to the page.
+const leave = () => document.getElementById('main-view')?.focus({ preventScroll: true })
+
 function PromptBody({ graphId, count, dated }: { graphId: string; count: number; dated: number }) {
-  const { data: graph, error: unread, isFetching } = useGraph(graphId)
+  // Read again now: as last read, the graph may still have the old calendar,
+  // and a prompt that then says something else is read out twice.
+  const { data: graph, error: unread, isFetching, isFetchedAfterMount, fetchStatus } = useQuery({
+    queryKey: graphKeys.detail(graphId),
+    queryFn: () => apiClient.graphs.getById(graphId),
+    refetchOnMount: 'always',
+  })
+  const known = isFetchedAfterMount || fetchStatus === 'paused'
+  const prompt = useRef<HTMLDivElement>(null)
   // Deleted since: what its changes wait for is its restore (`DeletedGraphPrompt`).
   const gone = !isFetching && getHttpStatus(unread) === 404
   useEffect(() => {
-    if (gone) askAgainForDates(graphId)
+    if (!gone) return
+    if (prompt.current?.contains(document.activeElement)) leave()
+    askAgainForDates(graphId)
   }, [gone, graphId])
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -34,6 +49,12 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
   const now = graph ? storedCalendarSet(graph.calendar) : undefined
   // Where the dates cannot be kept as written, the choice is not offered, and why is said.
   const lost = now === undefined ? null : whyNotAsWritten(graphId, now)
+
+  // "As written" can go while it has the focus: the other choice takes it.
+  const momentsButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (lost && lostFocusFrom('[data-testid="calendar-held-prompt"]')) momentsButton.current?.focus()
+  }, [lost])
 
   // Asking about the discard, and going back, each take the button pressed away.
   const cancelButton = useRef<HTMLButtonElement>(null)
@@ -46,12 +67,9 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
   }, [confirming])
 
   const button =
-    'rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:opacity-50'
+    'rounded-md px-3 py-1.5 text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-selected focus-visible:ring-offset-2 disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
   const primary = `${button} bg-ink text-canvas hover:opacity-90`
   const quiet = `${button} border border-line text-ink hover:bg-subtle`
-  // As in UnscopedPrompt: the prompt goes with its decision, so focus goes to the page.
-  const leave = () => document.getElementById('main-view')?.focus({ preventScroll: true })
-
   const keep = async (what: 'written' | 'moments') => {
     if (busy) return
     setBusy(true)
@@ -74,8 +92,11 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
     }
   }
 
+  if (!known) return null
+
   return (
     <div
+      ref={prompt}
       role="group"
       aria-label="Changes dated in an old calendar"
       data-testid="calendar-held-prompt"
@@ -93,7 +114,8 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
         </p>
       )}
       {problem && (
-        <p role="alert" className="mt-2 text-danger [overflow-wrap:anywhere]">
+        // Said by the live region around the prompts.
+        <p className="mt-2 text-danger [overflow-wrap:anywhere]">
           {problem}
         </p>
       )}
@@ -116,12 +138,13 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
           </>
         ) : (
           <>
+            {/* Not `disabled`: the one pressed holds the focus, and keeps it if that fails. */}
             {!lost && (
-              <button type="button" disabled={busy} onClick={() => void keep('written')} className={primary}>
+              <button type="button" aria-disabled={busy || undefined} onClick={() => void keep('written')} className={primary}>
                 The dates as written
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => void keep('moments')} className={lost ? primary : quiet}>
+            <button ref={momentsButton} type="button" aria-disabled={busy || undefined} onClick={() => void keep('moments')} className={lost ? primary : quiet}>
               {lost ? 'Keep the place on the timeline' : 'The place on the timeline'}
             </button>
             <button ref={discardButton} type="button" disabled={busy} onClick={() => setConfirming(true)} className={quiet}>

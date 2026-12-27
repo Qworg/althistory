@@ -1,4 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
+import { useGlobalStore } from '@/stores/globalStore'
 import { isTypingTarget, isModalOpen, shouldIgnoreAppShortcut } from './keyboardShortcuts'
 
 const keydown = (target: EventTarget, init: KeyboardEventInit = {}) => {
@@ -64,5 +65,30 @@ describe('app shortcut guard', () => {
 
     expect(isModalOpen()).toBe(true)
     expect(shouldIgnoreAppShortcut(keydown(save))).toBe(true)
+  })
+})
+
+describe('with single-key shortcuts switched off (#170, WCAG 2.1.4)', () => {
+  const preferences = useGlobalStore.getState().userPreferences
+  beforeEach(() => {
+    useGlobalStore.setState({ userPreferences: { ...preferences, accessibility: { ...preferences.accessibility, singleKeyShortcuts: false } } })
+  })
+  afterEach(() => {
+    useGlobalStore.setState({ userPreferences: preferences })
+  })
+
+  it.each([{ key: 'e' }, { key: 'E', shiftKey: true }, { key: '?', shiftKey: true }, { key: '1' }, { key: '!', shiftKey: true }])('ignores $key', (init) => {
+    expect(shouldIgnoreAppShortcut(keydown(document.body, init))).toBe(true)
+  })
+
+  it.each([
+    { key: 'Escape' },
+    { key: 'ArrowRight' },
+    { key: ' ' },
+    { key: 'z', ctrlKey: true },
+    { key: 'Z', metaKey: true, shiftKey: true },
+    { key: '2', altKey: true },
+  ])('keeps $key, which nobody dictates', (init) => {
+    expect(shouldIgnoreAppShortcut(keydown(document.body, init))).toBe(false)
   })
 })

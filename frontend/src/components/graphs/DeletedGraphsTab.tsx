@@ -33,6 +33,7 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
   const [failure, setFailure] = useState<{ id: string; reason: string } | null>(null)
 
   const handleRestore = async (graph: Graph) => {
+    if (restore.isPending) return
     setFailure(null)
     try {
       await restore.mutateAsync(graph.id)
@@ -78,9 +79,11 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                     <button
                       type="button"
                       onClick={() => void handleRestore(graph)}
-                      disabled={restore.isPending}
+                      // Not `disabled` in the row being restored: it holds the focus, and keeps it if that fails.
+                      disabled={restore.isPending && !restoring}
+                      aria-disabled={restoring || undefined}
                       aria-label={`Restore ${called}`}
-                      className="rounded bg-baseline px-3 py-1 text-sm text-on-accent hover:bg-baseline/90 disabled:opacity-50"
+                      className="rounded bg-baseline px-3 py-1 text-sm text-on-accent hover:bg-baseline/90 disabled:opacity-50 aria-disabled:opacity-50"
                       {...gated(changing)}
                     >
                       {restoring ? 'Restoring…' : 'Restore'}
@@ -89,7 +92,8 @@ export function DeletedGraphsTab({ graphs, onDone }: DeletedGraphsTabProps) {
                       type="button"
                       onClick={() => setRemoving(graph)}
                       disabled={restoring}
-                      aria-label={twin ? `Delete permanently: ${called}` : `Delete ${graph.name} permanently`}
+                      // The words on it come first, for a person who speaks them.
+                      aria-label={`Delete permanently: ${called}`}
                       className="rounded border border-danger/40 px-3 py-1 text-sm text-danger hover:bg-danger/10 disabled:opacity-50"
                       {...gated({ allowed: isAdmin, reason: ADMIN_ONLY })}
                     >

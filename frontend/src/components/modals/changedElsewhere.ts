@@ -63,10 +63,10 @@ export function withoutFields(before: ElsewhereChange, fields: readonly string[]
 }
 
 /** Said in a form when the graph was given another calendar while the form was open. */
-export const newCalendarNote = (typed: boolean): string =>
+export const newCalendarNote = (typed: boolean, both = false): string =>
   typed
     ? 'This graph has a new calendar. The date you typed is kept, and is read in the new calendar: check it before you save.'
-    : 'This graph has a new calendar. The date is shown in it.'
+    : `This graph has a new calendar. The ${both ? 'dates are' : 'date is'} shown in it.`
 
 /** A later change joins what was already said; a kept field shows the latest value. */
 export function withChange(

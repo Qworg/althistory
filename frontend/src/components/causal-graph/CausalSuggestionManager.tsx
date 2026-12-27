@@ -158,7 +158,7 @@ export const CausalSuggestionManager: React.FC<CausalSuggestionManagerProps> = (
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-line">
           <div className="flex items-center space-x-3">
-            <h3 className="font-display text-xl font-semibold text-ink">Suggested links</h3>
+            <h3 data-tool-heading tabIndex={-1} className="font-display text-xl font-semibold text-ink">Suggested links</h3>
           </div>
           <div className="flex items-center space-x-2 text-sm text-ink-secondary">
             <span>{visibleSuggestions.length} {visibleSuggestions.length === 1 ? 'suggestion' : 'suggestions'}</span>

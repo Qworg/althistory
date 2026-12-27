@@ -24,8 +24,10 @@ import { newId } from '@/services/clientIdentity'
 import { forgetUnansweredBranch, keepUnansweredBranch, unansweredBranch } from '@/services/unansweredBranches'
 import { useGlobalStore } from '@/stores/globalStore'
 import { graphKeys } from './graphKeys'
+import { announce } from '@/components/a11y/announcer'
 import { releaseGraphWrites } from '@/offline/offlineSync'
 import { nextOpenGraph } from '@/components/graphs/graphTree'
+import { hasActiveFilters } from '@/components/filters/filterUtils'
 import { usePressureStore } from '@/stores/pressureStore'
 import {
   CreateGraphRequest,
@@ -694,7 +696,7 @@ function activationNeedsAllGraphs(error: unknown): boolean {
 /**
  * Hook to switch active graph
  */
-export function useSwitchGraph(options?: { quiet?: boolean }) {
+export function useSwitchGraph(options?: { quiet?: boolean; /** What asked for it says which graph is open. */ saidElsewhere?: boolean }) {
   const queryClient = useQueryClient()
 
   return useMutation({
@@ -724,8 +726,28 @@ export function useSwitchGraph(options?: { quiet?: boolean }) {
     },
     onSuccess: (_, id) => {
       openGraphInTab(queryClient, id)
+      if (!options?.saidElsewhere) void announceGraph(queryClient, id)
     },
   })
+}
+
+/** Says which graph is open now, once its name and size are read. With filters on, the view says how much of it they leave. */
+async function announceGraph(queryClient: QueryClient, id: string): Promise<void> {
+  try {
+    const read = () =>
+      queryClient.fetchQuery({
+        queryKey: graphKeys.detail(id),
+        queryFn: () => apiClient.graphs.getById(id),
+        staleTime: 30_000,
+      })
+    // Opening the graph reads it again, which cancels a read under way: ask once more then.
+    const graph = await read().catch(read)
+    const count = hasActiveFilters(useGlobalStore.getState().activeFilters) ? null : graph.metadata?.eventCount
+    const size = typeof count === 'number' ? `, ${count.toLocaleString('en')} event${count === 1 ? '' : 's'}` : ''
+    if (getTabGraphId() === id && graph.name) announce(`Now showing ${graph.name}${size}`)
+  } catch {
+    // Not read: the view says so itself.
+  }
 }
 
 /**
@@ -744,6 +766,7 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
   const mergeGraph = useMergeGraph()
   const rollbackGraph = useRollbackGraph()
   const switchGraph = useSwitchGraph(options)
+  const openNext = useSwitchGraph({ ...options, saidElsewhere: true })
 
   const handleSwitchGraph = useCallback((graphId: string) => {
     switchGraph.mutate(graphId)
@@ -786,7 +809,7 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     const next = nextOpenGraph(allGraphs ?? [], allGraphs?.find((graph) => graph.id === graphId) ?? { id: graphId })
     if (next) {
       try {
-        await switchGraph.mutateAsync(next.id)
+        await openNext.mutateAsync(next.id)
         return next
       } catch {
         // Refused: the tab follows the server's active graph instead (useActiveGraphReconciler).
@@ -798,7 +821,7 @@ export function useGraphManagement(options?: { quiet?: boolean }) {
     queryClient.setQueryData(graphKeys.active(), null)
     openGraphInTab(queryClient, null)
     return null
-  }, [deleteGraph, switchGraph, allGraphs, queryClient])
+  }, [deleteGraph, openNext, allGraphs, queryClient])
 
   const handleRollback = useCallback((graphId: string, version: number) => {
     return rollbackGraph.mutateAsync({ id: graphId, version })

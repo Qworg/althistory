@@ -294,13 +294,14 @@ export const GraphManagerModal = memo(function GraphManagerModal({
       onClose={handleClose}
       title="Graph Manager"
       size="4xl"
+      busy={isSavingEdit}
       // The deleted graphs are not the open one: what happens to that stops nothing there.
       graphNotice={activeTab !== 'deleted'}
     >
       {/* Two tabs across the top. As a 12rem column of their own (with a
           repeat of the open graph under them) they left that column mostly
           empty and took the width the lists needed. */}
-      <div className="flex max-h-[70vh] min-h-[24rem] flex-col">
+      <div className="flex min-h-[24rem] flex-col lg:max-h-[70vh]">
         <div role="tablist" aria-label="Graph Manager sections" className="flex gap-1 border-b border-line">
           {(['graphs', 'branches', 'deleted'] as Tab[]).map(tab => (
             <button
@@ -325,13 +326,15 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         </div>
 
         {/* Over the lists, not in them: the row it is about may be scrolled far down. */}
+        {/* Focused by its name: the status inside says the words, once. */}
         <div
           ref={outcomeRef}
-          role="status"
+          role="group"
+          aria-label="Result"
           tabIndex={-1}
-          className={outcome ? 'mt-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink focus:outline-none' : 'sr-only'}
+          className={outcome ? 'mt-4 rounded-md border border-line bg-subtle p-3 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected' : 'sr-only'}
         >
-          {outcome?.text}
+          <p role="status">{outcome?.text}</p>
         </div>
         {switchFailure && (
           <p role="alert" className="mt-4 rounded-md border border-danger/40 bg-danger/10 p-3 text-sm text-ink">
@@ -673,9 +676,10 @@ const GraphsTab = memo(function GraphsTab({
                   <button
                     type="button"
                     onClick={onSaveEdit}
-                    disabled={isSavingEdit}
+                    // Not `disabled`: it keeps the focus if the save is refused (onSaveEdit runs one at a time).
+                    aria-disabled={isSavingEdit || undefined}
                     {...gated(changing)}
-                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
+                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   >
                     {isSavingEdit ? 'Saving…' : isCheckingDates ? 'Checking dates…' : 'Save'}
                   </button>

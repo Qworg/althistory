@@ -3,6 +3,7 @@ import { QueryClientContext } from '@tanstack/react-query'
 import type { Arc, CausalRelationship, DeletedArc, Event, InferredPressure } from '@/types'
 import type { OfflineWriteOutcome } from '@/offline/offlineSync'
 import { queuedWrite } from '@/offline/waiting'
+import { announce } from '@/components/a11y/announcer'
 import { BULK_WRITE_EVENT, type BulkWrite } from '@/services/bulkWrites'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useActiveGraphId } from './useGraphs'
@@ -53,7 +54,8 @@ const NOT_KEPT: GraphEdits = {
   linkDeleted: nothing,
   pressureKept: nothing,
   pressureRemoved: nothing,
-  queued: nothing,
+  // No line of it is shown, and its notice is silent.
+  queued: (what, outcome) => announce(untilSent(what, outcome)() ?? ''),
 }
 
 export interface GraphEditHistory extends EditHistory {
@@ -118,7 +120,7 @@ export function useKeepGraphEditHistory(): void {
       const write = (event as CustomEvent<BulkWrite>).detail
       if (write.graphId && graphId && write.graphId !== graphId) return
       const [it, version] = write.added ? ['them', 'the version from before them'] : ['it', 'the version before it']
-      clear(`${write.what}. To take ${it} back, open Versions and restore ${version}.`)
+      clear(`${write.what}. To take ${it} back, open Versions and restore ${version}.`, undefined, { saidElsewhere: write.saidThere })
     },
     [clear, graphId]
   )

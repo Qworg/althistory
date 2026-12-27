@@ -1,3 +1,5 @@
+import { useEffect, useRef } from 'react'
+import { announce } from '@/components/a11y/announcer'
 import { useGlobalStore } from '@/stores/globalStore'
 
 /**
@@ -17,6 +19,11 @@ import { useGlobalStore } from '@/stores/globalStore'
  * This shows *connectivity and outstanding queue depth*. It does not show
  * whether any individual write reached the server; a rejected replay is
  * surfaced separately through `addError` / NotificationCenter.
+ *
+ * It is no live region: the count changes with every write, and with each one
+ * sent. What is said is that the connection is back and when what waited is
+ * sent; that it went is said by the notice of it (offlineSync), and that a
+ * change waits by the change's own line (useGraphEditHistory).
  */
 export function OfflineIndicator() {
   const isOnline = useGlobalStore((state) => state.isOnline)
@@ -26,6 +33,29 @@ export function OfflineIndicator() {
   const deleted = useGlobalStore((state) => state.deletedGraphMutations.reduce((sum, { count }) => sum + count, 0))
   const held = useGlobalStore((state) => state.heldMutations?.count ?? 0)
   const dated = useGlobalStore((state) => state.datedMutations.reduce((sum, { count }) => sum + count, 0))
+
+  // How many waited when the connection came back, until it is said what became of them.
+  const wasOnline = useRef(isOnline)
+  const sending = useRef(0)
+  const wasSyncing = useRef(false)
+  useEffect(() => {
+    if (wasOnline.current !== isOnline) {
+      wasOnline.current = isOnline
+      sending.current = isOnline ? pendingMutationCount : 0
+      if (isOnline) announce(pendingMutationCount > 0 ? `Online again. Sending ${pendingMutationCount} ${pendingMutationCount === 1 ? 'change' : 'changes'}.` : 'Online again.')
+    }
+    if (syncInProgress) {
+      wasSyncing.current = true
+      return
+    }
+    if (!wasSyncing.current) return
+    wasSyncing.current = false
+    // What a person has to decide on is said by its prompt; what is tried again, once sent.
+    if (sending.current > 0 && pendingMutationCount === 0) {
+      sending.current = 0
+      announce('Nothing is left to send.')
+    }
+  }, [isOnline, pendingMutationCount, syncInProgress])
 
   if (isOnline && pendingMutationCount === 0) return null
 
@@ -40,7 +70,8 @@ export function OfflineIndicator() {
   } else if (unscoped + dated > 0 && !syncInProgress) {
     // Waiting for a person, not for the network: the prompt in the notification
     // stack asks what to do with them.
-    message = `${unscoped + dated} ${unscoped + dated === 1 ? 'change needs' : 'changes need'} a decision before sending`  } else if (deleted > 0 && deleted === pendingMutationCount && !syncInProgress) {
+    message = `${unscoped + dated} ${unscoped + dated === 1 ? 'change needs' : 'changes need'} a decision before sending`
+  } else if (deleted > 0 && deleted === pendingMutationCount && !syncInProgress) {
     // So do those whose graph was deleted (`DeletedGraphPrompt`).
     message = `${deleted} ${deleted === 1 ? 'change waits' : 'changes wait'} for a deleted graph`
   } else if (held > 0 && !syncInProgress) {
@@ -54,8 +85,6 @@ export function OfflineIndicator() {
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       data-testid="offline-indicator"
       data-online={isOnline}
       className={

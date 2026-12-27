@@ -38,10 +38,14 @@ export function WikipediaIngestTab({ onSubmit, isSubmitting, formId, onCanSubmit
 
   const trimmedUrl = url.trim()
   const urlInvalid = trimmedUrl.length > 0 && !isValidWikipediaUrl(trimmedUrl)
-  const canSubmit = !isSubmitting && trimmedUrl.length > 0 && !urlInvalid
+  // Readiness without the request in flight: the wizard's footer disables
+  // the button while it runs, and a failed request must not leave it reported
+  // as unsubmittable for a render after the pending state clears.
+  const ready = trimmedUrl.length > 0 && !urlInvalid
+  const canSubmit = !isSubmitting && ready
   useEffect(() => {
-    onCanSubmitChange?.(canSubmit)
-  }, [canSubmit, onCanSubmitChange])
+    onCanSubmitChange?.(ready)
+  }, [ready, onCanSubmitChange])
   const typed = [url, linkFilter].some((field) => field.trim() !== '')
   // A layout effect, so the wizard knows before the next key: an Escape right
   // after a paste would otherwise still close it.

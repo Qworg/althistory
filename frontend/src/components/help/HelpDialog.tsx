@@ -4,12 +4,15 @@ import { useHelpStore, type HelpTab } from './helpStore'
 import {
   SHORTCUT_SCOPES,
   formatCombo,
+  isSingleKeyCombo,
   shortcutsForScope,
   type KeyCombo,
   type Shortcut,
 } from './shortcuts'
 import { GLOSSARY, filterGlossary } from './glossary'
 import { Keycap } from './Keycap'
+import { useSingleKeyShortcuts } from '@/hooks/useSingleKeyShortcuts'
+import { useTouchScreen } from '@/hooks/useMediaQuery'
 import { PointerPanel } from './PointerPanel'
 import { useFeedbackStore } from '@/components/feedback/feedbackStore'
 import { REPO_URL } from '@/demo/flag'
@@ -37,7 +40,8 @@ function Combo({ combo }: { combo: KeyCombo }) {
   )
 }
 
-function ShortcutRow({ shortcut }: { shortcut: Shortcut }) {
+function ShortcutRow({ shortcut, singleKeys }: { shortcut: Shortcut; singleKeys: boolean }) {
+  const combos = singleKeys ? shortcut.combos : shortcut.combos.filter((combo) => !isSingleKeyCombo(shortcut.scope, combo))
   return (
     <li className="flex items-start justify-between gap-4 py-1.5">
       <span className="min-w-0">
@@ -45,7 +49,8 @@ function ShortcutRow({ shortcut }: { shortcut: Shortcut }) {
         {shortcut.note && <span className="block text-xs text-ink-muted">{shortcut.note}</span>}
       </span>
       <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-        {shortcut.combos.map((combo, index) => (
+        {combos.length === 0 && <span className="text-xs text-ink-muted">Off</span>}
+        {combos.map((combo, index) => (
           <React.Fragment key={formatCombo(combo)}>
             {index > 0 && <span className="text-xs text-ink-muted">or</span>}
             <Combo combo={combo} />
@@ -56,12 +61,49 @@ function ShortcutRow({ shortcut }: { shortcut: Shortcut }) {
   )
 }
 
+/** What a finger does, first where a finger is what the person has. */
+const TOUCH_GESTURES: ReadonlyArray<{ does: string; how: string }> = [
+  { does: 'See an event, an arc or a link', how: 'Tap it' },
+  { does: 'Edit, delete, branch from it, and more', how: 'Hold it, then lift' },
+  { does: 'Move an event, or an arc’s edge, on the timeline', how: 'Hold it, then drag' },
+  { does: 'Move the timeline in time', how: 'Swipe sideways' },
+  { does: 'Scroll the page', how: 'Swipe up or down, also over the timeline' },
+  { does: 'Move the causal graph', how: 'Drag an empty place' },
+  { does: 'Zoom', how: 'Two fingers' },
+]
+
+function TouchGestures({ headingId }: { headingId: string }) {
+  return (
+    <section aria-labelledby={headingId}>
+      <h3 id={headingId} className="text-base font-semibold text-ink">
+        Touch
+      </h3>
+      <ul className="mt-1 divide-y divide-line">
+        {TOUCH_GESTURES.map(({ does, how }) => (
+          <li key={does} className="flex items-start justify-between gap-4 py-1.5 text-sm">
+            <span className="min-w-0 text-ink">{does}</span>
+            <span className="max-w-[45%] shrink-0 text-right text-ink-secondary">{how}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 function ShortcutsPanel() {
   const headingPrefix = useId()
   // Feedback's key is listed only where feedback is offered.
   const feedbackAvailable = useFeedbackStore((state) => state.available)
+  const singleKeys = useSingleKeyShortcuts()
+  const touch = useTouchScreen()
   return (
     <div className="space-y-5">
+      {touch && <TouchGestures headingId={`${headingPrefix}-touch`} />}
+      <p className="text-sm text-ink-secondary">
+        {singleKeys
+          ? 'If a letter pressed or dictated by accident does things, switch single-key shortcuts off in Settings, under Accessibility.'
+          : 'Single-key shortcuts are off, so the ones marked Off do nothing. Switch them on in Settings, under Accessibility.'}
+      </p>
       {SHORTCUT_SCOPES.map((scope) => {
         const shortcuts = shortcutsForScope(scope.id).filter((shortcut) => feedbackAvailable || shortcut.id !== 'feedback')
         if (shortcuts.length === 0) return null
@@ -74,7 +116,7 @@ function ShortcutsPanel() {
             <p className="text-xs text-ink-muted">{scope.description}</p>
             <ul className="mt-1 divide-y divide-line">
               {shortcuts.map((shortcut) => (
-                <ShortcutRow key={shortcut.id} shortcut={shortcut} />
+                <ShortcutRow key={shortcut.id} shortcut={shortcut} singleKeys={singleKeys} />
               ))}
             </ul>
           </section>
@@ -152,6 +194,7 @@ export function HelpDialog() {
   const setTab = useHelpStore((state) => state.setTab)
   const closeHelp = useHelpStore((state) => state.closeHelp)
   const feedbackAvailable = useFeedbackStore((state) => state.available)
+  const singleKeys = useSingleKeyShortcuts()
 
   const idPrefix = useId()
   const tabRefs = useRef<Partial<Record<HelpTab, HTMLButtonElement | null>>>({})
@@ -226,7 +269,7 @@ export function HelpDialog() {
             >
               Send feedback
             </button>{' '}
-            <span className="text-ink-muted">(Shift+I)</span>
+            {singleKeys && <span className="text-ink-muted">(Shift+I)</span>}
           </p>
           )
         }

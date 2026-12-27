@@ -1,6 +1,8 @@
 import React, { useEffect, useCallback, useRef } from 'react'
 import type { Core, Css, EventObject } from 'cytoscape'
 import { CausalPath } from '@/types'
+import { motionMs } from '@/utils/motion'
+import type { Covered } from './nodeAboveSheet'
 import { isPreviewLayout } from '@/utils/layoutManagerUtils'
 import { fitBeside, readGraphCanvasTheme, type GraphPalette } from './causalGraphPresentation'
 
@@ -11,13 +13,17 @@ export interface CausalPathHighlighterProps {
   showCumulativeStrength?: boolean
   animationDuration?: number
   onPathAnimationComplete?: () => void
-  /** The pixels of the canvas something covers from its right and bottom edges: the path is fitted beside them. */
-  covered?: () => { right: number; bottom: number }
+  /** The pixels of the canvas something covers from its edges: the path is fitted into the rest. */
+  covered?: () => Covered
 }
 
-const NOTHING_COVERED = () => ({ right: 0, bottom: 0 })
+const NOTHING_COVERED = (): Covered => ({ right: 0, bottom: 0 })
 /** Space left around a fitted path (px): its labels hang under the nodes. */
 const PATH_FIT_PADDING = 60
+/** Where a panel or a sheet leaves less than this (px), a path that would be drawn smaller than... */
+const SMALL_ROOM_PX = 280
+/** ...this has its current step shown instead, at this size. */
+const STEP_ZOOM = 0.5
 
 // Only the style properties this component actually writes. Cytoscape models
 // these as (already-optional) members of Css.Node / Css.Edge, so the style bags
@@ -173,6 +179,10 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
   const viewBeforeRef = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(null)
   const animationRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const previousPathRef = useRef<CausalPath | null>(null)
+  const stepRef = useRef(currentStepIndex)
+  stepRef.current = currentStepIndex
+  // Whether the view follows the steps, the path being too long for the room there is.
+  const followsStepsRef = useRef(false)
   // The elements the highlighter has styled, so that clearing touches only them.
   const styledIdsRef = useRef<Set<string>>(new Set())
 
@@ -283,20 +293,29 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     })
   }, [cytoscapeInstance, showCumulativeStrength, findEdge, track])
 
-  /** Bring the whole path into view, clear of the panel that lists it. */
+  /**
+   * Bring the whole path into view, clear of the panel that lists it. On a
+   * small screen little is left of the canvas: a path too long for that is
+   * followed step by step, as whole it would be a row of dots.
+   */
   const fitPath = useCallback((path: CausalPath) => {
     if (!cytoscapeInstance) return
     const onPath = new Set(path.events)
     const nodes = cytoscapeInstance.nodes().filter((node) => onPath.has(node.id()))
     if (nodes.length === 0) return
-    const view = fitBeside(
-      nodes.boundingBox({ includeLabels: false }),
-      { width: cytoscapeInstance.width(), height: cytoscapeInstance.height() },
-      covered(),
-      PATH_FIT_PADDING
-    )
+    const size = { width: cytoscapeInstance.width(), height: cytoscapeInstance.height() }
+    const over = covered()
+    let view = fitBeside(nodes.boundingBox({ includeLabels: false }), size, over, PATH_FIT_PADDING)
+    const isCovered = over.right > 0 || over.bottom > 0
+    const room = Math.min(size.width - over.right, size.height - over.bottom - (over.top ?? 0))
+    const step = cytoscapeInstance.getElementById(path.events[stepRef.current] ?? '')
+    followsStepsRef.current = isCovered && room < SMALL_ROOM_PX && view.zoom < STEP_ZOOM && step.length > 0
+    if (followsStepsRef.current) {
+      const { x, y } = step.position()
+      view = fitBeside({ x1: x, y1: y, x2: x, y2: y }, size, over, 0, STEP_ZOOM)
+    }
     cytoscapeInstance.stop()
-    cytoscapeInstance.animate(view, { duration: animationDuration })
+    cytoscapeInstance.animate(view, { duration: motionMs(animationDuration) })
   }, [cytoscapeInstance, covered, animationDuration])
 
   /** Whether an event is in the part of the canvas that can be seen. */
@@ -304,8 +323,8 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
     const node = cytoscapeInstance?.getElementById(eventId)
     if (!cytoscapeInstance || !node || node.length === 0) return true
     const { x, y } = node.renderedPosition()
-    const { right, bottom } = covered()
-    return x >= 0 && y >= 0 && x <= cytoscapeInstance.width() - right && y <= cytoscapeInstance.height() - bottom
+    const { top = 0, right, bottom } = covered()
+    return x >= 0 && y >= top && x <= cytoscapeInstance.width() - right && y <= cytoscapeInstance.height() - bottom
   }, [cytoscapeInstance, covered])
 
   // Highlight entire path
@@ -429,7 +448,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
       viewBeforeRef.current = null
       if (before && !cytoscapeInstance.destroyed?.()) {
         cytoscapeInstance.stop()
-        cytoscapeInstance.animate(before, { duration: animationDuration })
+        cytoscapeInstance.animate(before, { duration: motionMs(animationDuration) })
       }
       return
     }
@@ -454,7 +473,7 @@ export const CausalPathHighlighter: React.FC<CausalPathHighlighterProps> = ({
       // it and the step is out of sight.
       highlightPathWithSteps(highlightedPath, currentStepIndex)
       const step = highlightedPath.events[currentStepIndex]
-      if (step && !inSight(step)) fitPath(highlightedPath)
+      if (step && (followsStepsRef.current || !inSight(step))) fitPath(highlightedPath)
     }
 
     // Update previous path reference

@@ -19,7 +19,10 @@ describe('taking back a replace (#180)', () => {
     render(<RestoreReplaced graphId="g1" version={50} />)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 50' }))
     expect(mutateAsync).toHaveBeenCalledWith({ id: 'g1', version: 50 })
-    expect(await screen.findByRole('status')).toHaveTextContent('Restored version 50 as version 52.')
+    // The button that was pressed is gone: its focus is here, which reads it, once.
+    const done = await screen.findByText(/^Restored version 50 as version 52\./)
+    expect(done).toHaveFocus()
+    expect(done).not.toHaveAttribute('role')
   })
 
   it('says why it could not, and can be tried again', async () => {
@@ -35,7 +38,7 @@ describe('taking back a replace (#180)', () => {
     render(<RestoreReplaced graphId="g1" version={0} />)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Restore version 0' }))
     expect(mutateAsync).toHaveBeenCalledWith({ id: 'g1', version: 0 })
-    expect(await screen.findByRole('status')).toHaveTextContent('Restored version 0 as version 2.')
+    expect(await screen.findByText(/^Restored version 0 as version 2\./)).toBeInTheDocument()
   })
 
   it('is held back, with the reason, for a key that may import but not change graphs (#178)', async () => {

@@ -50,10 +50,13 @@ export function TextIngestTab({
   const [locale, setLocale] = useState('')
   const calendar = useWorldCalendar()
 
-  const canSubmit = !isSubmitting && text.trim().length > 0
+  // Readiness without the request in flight: the wizard's footer disables
+  // the button while it runs, and a failed request must not leave it reported
+  // as unsubmittable for a render after the pending state clears.
+  const ready = text.trim().length > 0
   useEffect(() => {
-    onCanSubmitChange?.(canSubmit)
-  }, [canSubmit, onCanSubmitChange])
+    onCanSubmitChange?.(ready)
+  }, [ready, onCanSubmitChange])
   const typed = text.trim() !== '' || [defaultActors, startDate, endDate, locale].some((field) => field.trim() !== '')
   // A layout effect, so the wizard knows before the next key: an Escape right
   // after a paste would otherwise still close it.

@@ -5,6 +5,7 @@ import { useRollbackGraph, useInvalidateGraphData, useUpdateGraph } from '@/hook
 import { gated, useKeyAccess } from '@/hooks/useKeyAccess'
 import { ModalBase } from '@/components/modals/ModalBase'
 import { Waiting } from '@/components/ui/Waiting'
+import { announce } from '@/components/a11y/announcer'
 import { announceLateMerge } from '@/services/bulkWrites'
 import { outcomeUnknown } from '@/services/failureText'
 import type {
@@ -437,14 +438,15 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   }, [targetGraphId, targetGraphName, sourceGraphName, readPreview, showPreview, resolutions, conflicts, invalidateGraphData, onMerged])
 
   const analyze = useCallback(async () => {
-    if (!targetGraphId || !sourceGraphId) return
+    if (!targetGraphId || !sourceGraphId || phase === 'analyzing') return
     await takePreview(unsettled)
-  }, [targetGraphId, sourceGraphId, takePreview, unsettled])
+  }, [phase, targetGraphId, sourceGraphId, takePreview, unsettled])
 
   /** Give the other graph the calendar that moved this one's dates, and preview again. */
   const giveCalendar = useCallback(async () => {
-    if (!calendarWay) return
+    if (!calendarWay || giving) return
     setGiving(true)
+    announce('Changing the calendar…')
     setError(null)
     try {
       const { calendar } = await apiClient.graphs.getById(calendarWay.calendarFrom)
@@ -460,7 +462,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     } finally {
       setGiving(false)
     }
-  }, [calendarWay, updateGraph, takePreview, onStale])
+  }, [calendarWay, giving, updateGraph, takePreview, onStale])
 
   const resolveAll = useCallback(
     (resolution: ManualResolution) => {
@@ -664,7 +666,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   let footerPrimary: React.ReactNode = null
   if (calendarWay && phase === 'idle') {
     footerPrimary = (
-      <button ref={previewButtonRef} type="button" onClick={giveCalendar} disabled={busy} className={PRIMARY_BUTTON} {...gated(merging)}>
+      // Not `disabled` while it works, nor is the next: the focus stays on it until there is an answer.
+      <button ref={previewButtonRef} type="button" onClick={giveCalendar} aria-disabled={busy || undefined} className={PRIMARY_BUTTON} {...gated(merging)}>
         {giving ? 'Changing the calendar…' : 'Change its calendar and preview'}
       </button>
     )
@@ -674,7 +677,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         ref={previewButtonRef}
         type="button"
         onClick={analyze}
-        disabled={busy || !targetGraphId || !sourceGraphId}
+        disabled={!targetGraphId || !sourceGraphId}
+        aria-disabled={busy || undefined}
         className={PRIMARY_BUTTON}
         {...gated(merging)}
       >
@@ -703,8 +707,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
 
   const footer = (
     <div className={FOOTER_ROW}>
-      {/* Kept mounted (it is a live region) but empty, and so collapsed, when idle. */}
-      <span className="text-sm text-ink-secondary empty:hidden" aria-live="polite">
+      {/* Kept mounted (it is a live region) but empty, and out of sight, when idle. */}
+      <span className="text-sm text-ink-secondary empty:sr-only" aria-live="polite">
         {phase === 'review' && conflicts.length > 0
           ? `${conflicts.length - unresolvedCount} of ${conflicts.length} resolved`
           : ''}

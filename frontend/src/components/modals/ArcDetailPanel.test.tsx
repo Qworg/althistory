@@ -38,6 +38,13 @@ describe('ArcDetailPanel', () => {
       expect(screen.getByRole('heading', { name: /create arc/i })).toBeInTheDocument()
     })
 
+    it('gives each date the full width of a phone (#182)', () => {
+      renderWithProviders(<ArcDetailPanel {...defaultProps} isOpen={true} arc={null} />)
+      const row = screen.getByLabelText(/^Start Time/).closest('.grid')
+      expect(row).toContainElement(screen.getByLabelText(/^End Time/))
+      expect(row).toHaveClass('grid-cols-1', 'sm:grid-cols-2')
+    })
+
     it('renders panel when isOpen is true and arc is provided', () => {
       renderWithProviders(
         <ArcDetailPanel {...defaultProps} arc={createMockArc()} isOpen={true} />
@@ -288,6 +295,9 @@ describe('ArcDetailPanel', () => {
           isOpen={true}
         />
       )
+
+      // It scrolls, and nothing in it takes the focus: the keyboard reaches it itself.
+      expect(screen.getByRole('group', { name: 'Contained Events (1)' })).toHaveAttribute('tabindex', '0')
 
       const saveButton = screen.getByRole('button', { name: /save changes/i })
       await user.click(saveButton)

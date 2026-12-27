@@ -476,7 +476,7 @@ export function FeedbackDialog() {
           </label>
           <details className="text-sm">
             <summary className="cursor-pointer py-3 text-ink-secondary hover:text-ink lg:py-0">See what is sent</summary>
-            <pre className="font-mono-code mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-subtle p-2 text-xs text-ink">
+            <pre tabIndex={0} role="group" aria-label="What is sent" className="font-mono-code mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-subtle p-2 text-xs text-ink">
               {preview}
             </pre>
           </details>

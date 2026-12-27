@@ -116,6 +116,36 @@ describe('dialog keyboard contract (#101)', () => {
     expect(document.activeElement).toBe(deleteButton)
   })
 
+  it('with its opener gone, gives the focus to the dialog beneath, or to the view', async () => {
+    const user = userEvent.setup()
+    function Stack() {
+      const [step, setStep] = useState(0)
+      return (
+        <main id="main-view" tabIndex={-1}>
+          {step === 0 && <button onClick={() => setStep(1)}>Open the first</button>}
+          {step > 0 && step < 4 && (
+            <ModalBase isOpen onClose={() => setStep(4)} title="First">
+              {step === 1 && <button onClick={() => setStep(2)}>Open the second</button>}
+              {step === 3 && <button>Still here</button>}
+            </ModalBase>
+          )}
+          {step === 2 && (
+            <ModalBase isOpen onClose={() => setStep(3)} title="Second">
+              <button>Inside</button>
+            </ModalBase>
+          )}
+        </main>
+      )
+    }
+    render(<Stack />)
+    await user.click(screen.getByRole('button', { name: 'Open the first' }))
+    await user.click(screen.getByRole('button', { name: 'Open the second' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Still here' })).toHaveFocus())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus())
+  })
+
   it('ArcDetailPanel: focus in, trapped, Escape, focus restored', async () => {
     render(
       <Harness>{(close) => <ArcDetailPanel arc={createMockArc()} isOpen onClose={close} onSave={vi.fn()} />}</Harness>
@@ -258,4 +288,42 @@ it('keeps Tab inside when focus is on a message that no control follows, and Shi
   screen.getByRole('dialog').focus()
   await user.tab({ shift: true })
   expect(screen.getByRole('button', { name: 'Inside' })).toHaveFocus()
+})
+
+describe('a write in flight disables the control that asked for it (#170)', () => {
+  function Writing({ busy, asked = true }: { busy: boolean; asked?: boolean }) {
+    return (
+      <ModalBase isOpen onClose={() => undefined} title="A write" busy={busy}>
+        <input aria-label="Name" disabled={busy} />
+        {asked && (
+          <button type="button" disabled={busy}>
+            Send
+          </button>
+        )}
+      </ModalBase>
+    )
+  }
+  // A browser takes the focus off a control as it is disabled. jsdom leaves it
+  // there, and does not blur a disabled one, so it is blurred just before.
+  const disable = (rerender: (ui: ReactNode) => void) => {
+    ;(document.activeElement as HTMLElement).blur()
+    rerender(<Writing busy />)
+    expect(document.body).toHaveFocus()
+  }
+
+  it('has the focus back once the write is refused', () => {
+    const { rerender } = render(<Writing busy={false} />)
+    screen.getByRole('button', { name: 'Send' }).focus()
+    disable(rerender)
+    rerender(<Writing busy={false} />)
+    expect(screen.getByRole('button', { name: 'Send' })).toHaveFocus()
+  })
+
+  it('passes it to where the dialog starts when it is gone', () => {
+    const { rerender } = render(<Writing busy={false} />)
+    screen.getByRole('button', { name: 'Send' }).focus()
+    disable(rerender)
+    rerender(<Writing busy={false} asked={false} />)
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveFocus()
+  })
 })

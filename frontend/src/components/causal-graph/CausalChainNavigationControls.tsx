@@ -80,6 +80,9 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
     }
   }, [onSetAutoAdvanceInterval])
 
+  // The path and step buttons are aria-disabled at the ends, not disabled:
+  // a button that turned disabled under the person dropped their focus.
+
   // Calculate progress percentages
   const pathProgress = availablePaths.length > 0 ? ((currentPathIndex + 1) / availablePaths.length) * 100 : 0
   const stepProgress = currentPath ? ((currentStepIndex + 1) / currentPath.events.length) * 100 : 0
@@ -94,7 +97,7 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
       <div className="flex items-center justify-between p-4 border-b border-line">
         <div className="flex items-center space-x-3">
           <div className="w-3 h-3 bg-baseline rounded-full animate-pulse"></div>
-          <h3 className="font-display text-xl font-semibold text-ink">Chain Navigation</h3>
+          <h3 data-tool-heading tabIndex={-1} className="font-display text-xl font-semibold text-ink">Chain Navigation</h3>
           {autoAdvance && (
             <div className="flex items-center space-x-1 text-sm text-baseline">
               <svg className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -108,6 +111,7 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
           <button
             onClick={() => setShowAdvancedControls(!showAdvancedControls)}
             className="p-1 text-ink-muted hover:text-ink transition-colors"
+            aria-expanded={showAdvancedControls}
             title="Toggle advanced controls"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -135,9 +139,10 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
             </label>
             <div className="flex items-center space-x-2">
               <button
-                onClick={onPreviousPath}
-                disabled={currentPathIndex === 0}
-                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={() => { if (!(currentPathIndex === 0)) onPreviousPath() }}
+                aria-disabled={currentPathIndex === 0}
+                aria-label="Previous path"
+                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                 title="Previous path"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -148,9 +153,10 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
                 {currentPathIndex + 1} / {availablePaths.length}
               </span>
               <button
-                onClick={onNextPath}
-                disabled={currentPathIndex === availablePaths.length - 1}
-                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={() => { if (!(currentPathIndex === availablePaths.length - 1)) onNextPath() }}
+                aria-disabled={currentPathIndex === availablePaths.length - 1}
+                aria-label="Next path"
+                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                 title="Next path"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -194,9 +200,10 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
             </label>
             <div className="flex items-center space-x-2">
               <button
-                onClick={onPreviousStep}
-                disabled={currentStepIndex === 0}
-                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={() => { if (!(currentStepIndex === 0)) onPreviousStep() }}
+                aria-disabled={currentStepIndex === 0}
+                aria-label="Previous step"
+                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                 title="Previous step (←)"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -207,9 +214,10 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
                 {currentStepIndex + 1} / {currentPath.events.length}
               </span>
               <button
-                onClick={onNextStep}
-                disabled={currentStepIndex === currentPath.events.length - 1}
-                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle disabled:opacity-50 disabled:cursor-not-allowed"
+                onClick={() => { if (!(currentStepIndex === currentPath.events.length - 1)) onNextStep() }}
+                aria-disabled={currentStepIndex === currentPath.events.length - 1}
+                aria-label="Next step"
+                className="p-1 rounded-md border border-line text-ink-secondary hover:bg-subtle focus:outline-none focus-visible:ring-2 focus-visible:ring-selected aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
                 title="Next step (→)"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -233,6 +241,7 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
               <button
                 key={eventId}
                 onClick={() => onStepNavigate(index)}
+                aria-current={index === currentStepIndex ? 'step' : undefined}
                 className={`flex-shrink-0 w-8 h-8 rounded-full text-xs font-medium transition-all ${
                   index === currentStepIndex
                     ? 'bg-success text-on-accent shadow-md'
@@ -386,7 +395,7 @@ export const CausalChainNavigationControls: React.FC<CausalChainNavigationContro
       )}
 
       {/* Keyboard shortcuts */}
-      <div className="px-4 py-2 border-t border-line bg-subtle text-xs text-ink-muted">
+      <div className="px-4 py-2 border-t border-line bg-subtle text-xs text-ink-muted [@media(pointer:coarse)]:hidden">
         <div className="flex items-center justify-between">
           <span>Keyboard shortcuts:</span>
           <div className="flex items-center space-x-4">

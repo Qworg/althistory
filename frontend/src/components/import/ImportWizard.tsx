@@ -34,6 +34,7 @@ import { resolutionDependentCheck } from './resolutionDependentCheck'
 import { describeWriteFailure } from '@/services/failureText'
 import { reportApiError } from '@/services/rateLimitNotice'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useFocusThroughWrite } from '@/components/modals/useDialog'
 import { useImportAsNewAccess, useKeyAccess } from '@/hooks/useKeyAccess'
 
 /** FIX #19: Default polling interval for async imports (500ms) */
@@ -628,6 +629,8 @@ export function ImportWizard({
   // came back to act on.
   const stepRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLElement>(null)
+  // A check that fails stays on its step, whose buttons were disabled meanwhile.
+  useFocusThroughWrite(stepRef, isOpen, validateMutation.isPending || previewMutation.isPending)
   const executePhase =
     state.step !== 'execute' ? '' : state.result ? 'done' : isBusy ? 'running' : state.error ? 'failed' : wasCancelled ? 'cancelled' : 'ready'
   const focusKey = `${state.step}:${executePhase}`

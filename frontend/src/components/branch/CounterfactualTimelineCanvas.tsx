@@ -14,6 +14,7 @@ import {
   PointOfDivergence,
   EventComparisonItem,
 } from '@/utils/divergenceAnalysis'
+import { useNearTap } from '@/components/timeline/nearTap'
 import { layoutEventLabels, truncateLabel, LABEL_ROW_OFFSETS, TIMELINE_LABEL_CONFIG, type EventLabelPlacement, type LabelLayoutConfig } from '@/components/timeline/eventLabelLayout'
 import { msApart, toAxisTime, toInstant } from '@althistory/calendar'
 
@@ -286,6 +287,7 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
   const [hoveredPod, setHoveredPod] = useState<PointOfDivergence | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
+  useNearTap(svgRef, '.event-focus-ring', '[role="button"]')
   const measuredWidth = useContainerWidth(canvasRef)
   const width = Math.max(MIN_WIDTH, measuredWidth ?? fallbackWidth)
   const margin = marginProp ?? counterfactualMargin(width)
@@ -595,7 +597,8 @@ export const CounterfactualTimelineCanvas = memo(function CounterfactualTimeline
           width={width}
           height={height}
           className="block select-none"
-          role="img"
+          // Not an image: its marks are buttons, which an image would hide.
+          role="group"
           aria-label={`Timelines of ${baselineName} (baseline) and ${counterfactualName} (branch), aligned at the point of divergence`}
         >
           <defs>

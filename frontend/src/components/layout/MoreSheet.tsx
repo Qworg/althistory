@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
+import { announceInside } from '@/components/a11y/announcer'
 import { useStackedDialogKeys } from '@/components/modals/useStackedDialogKeys'
 
 export interface MoreSheetItem {
@@ -37,6 +38,8 @@ export function MoreSheet({ isOpen, onClose, groups, footer }: MoreSheetProps) {
   const panelRef = useRef<HTMLDivElement>(null)
 
   useStackedDialogKeys(panelRef, isOpen, onClose)
+  // What the app says meanwhile is said in the sheet (see announcer.ts).
+  useEffect(() => (isOpen && panelRef.current ? announceInside(panelRef.current) : undefined), [isOpen])
 
   useEffect(() => {
     if (!isOpen) return

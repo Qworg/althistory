@@ -2,6 +2,7 @@ import type { Event, GraphCalendar } from '@/types'
 import { datePrecisionOf, historicalYear, formatEventDate, formatHistoricalDate } from '@/utils/historicalTime'
 import { getActiveCalendar } from '@/stores/worldCalendarStore'
 import { toInstant } from '@althistory/calendar'
+import type { Covered } from './nodeAboveSheet'
 
 /**
  * How an event reads on the causal graph.
@@ -619,19 +620,19 @@ export const PART_FIT_MAX_ZOOM = 1.25
 
 /**
  * The view that shows `box` (model coordinates) whole in a canvas of `size`
- * pixels, clear of what covers its right and bottom sides (`covered`), with
- * `padding` pixels around it.
+ * pixels, clear of what covers its edges (`covered`), with `padding` pixels
+ * around it.
  */
 export function fitBeside(
   box: { x1: number; y1: number; x2: number; y2: number },
   size: { width: number; height: number },
-  covered: { right: number; bottom: number },
+  covered: Covered,
   padding: number,
   maxZoom: number = PART_FIT_MAX_ZOOM
 ): { zoom: number; pan: { x: number; y: number } } {
   const free = {
     width: Math.max(1, size.width - covered.right),
-    height: Math.max(1, size.height - covered.bottom),
+    height: Math.max(1, size.height - covered.bottom - (covered.top ?? 0)),
   }
   const zoom = Math.max(
     0.1,
@@ -641,5 +642,6 @@ export function fitBeside(
       Math.max(1, free.height - 2 * padding) / Math.max(1, box.y2 - box.y1)
     )
   )
-  return { zoom, pan: panToCentre({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 }, zoom, free) }
+  const pan = panToCentre({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 }, zoom, free)
+  return { zoom, pan: { x: pan.x, y: pan.y + (covered.top ?? 0) } }
 }

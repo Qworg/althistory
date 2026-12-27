@@ -9,6 +9,8 @@ export interface BulkWrite {
   what: string
   /** The graph it changed; null when the request does not say, which means the one open. */
   graphId: string | null
+  /** The panel that did it says what came of it, aloud too. */
+  saidThere?: boolean
   /** It added events a few at a time, so in more than one version. */
   added?: true
 }
@@ -54,7 +56,7 @@ export function bulkWriteOf(request: Request | undefined): BulkWrite | null {
   }
   if (path === '/inference/simulate') return { what: 'Added the simulated events', graphId: scoped, added: true }
   const graph = /^\/graphs\/([^/]+)\/(merge|rollback\/[^/]+)$/.exec(path)
-  if (graph) return { what: graph[2] === 'merge' ? 'Merged a graph into this one' : 'Restored an earlier version', graphId: graph[1] ?? null }
+  if (graph) return { what: graph[2] === 'merge' ? 'Merged a graph into this one' : 'Restored an earlier version', graphId: graph[1] ?? null, saidThere: true }
   return null
 }
 
