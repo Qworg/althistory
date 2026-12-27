@@ -2843,10 +2843,14 @@ export class ImportService {
   private async updateJobProgress(jobId: string | undefined, progress: number, message: string): Promise<void> {
     if (!jobId) return;
     const state = this.activeImports.get(jobId);
+    if (state?.tooLate) return;
     if (state) state.at = { ...(state.at?.message === message ? state.at : {}), progress, message };
     try {
       const job = await this.jobRepository.findById(jobId);
-      if (job) {
+      // Past the point of no return the job file says what is being recorded;
+      // a progress update already in flight must not write over that or a
+      // recovered job with a newer state.
+      if (job && !state?.tooLate) {
         job.progress = progress;
         job.progressMessage = message;
         await this.jobRepository.update(job);
