@@ -446,22 +446,22 @@ test('a link opens on deep time, 252 million years on one axis', async ({ page }
   const marks = page.locator('g[data-timeline-mark="event"]')
   await expect(marks).toHaveCount(13)
   await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Siberian Traps reach"]')).toHaveAttribute('aria-label', /at 252100000 BCE\b/)
-  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Chicxulub"]')).toHaveAttribute('aria-label', /at 66000000 BC\b/)
+  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Chicxulub"]')).toHaveAttribute('aria-label', /at 66000000 BCE\b/)
   // Inside a Date's range, in the same graph.
-  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Toba erupts"]')).toHaveAttribute('aria-label', /at 72000 BC\b/)
+  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Toba erupts"]')).toHaveAttribute('aria-label', /at 72000 BCE\b/)
 
   // The axis takes the calendar package's year ticks, written as a person
   // types a year ("250000000 BCE"), never d3's astronomical "-200000000s",
-  // and never empty. Full dates (the marks below) keep the locale's "BC".
+  // and never empty. Full dates (the marks below) now write "BCE" too.
   await expect.poll(async () => (await axisLabels(page)).filter((l) => /^\d+ BCE$/.test(l)).length).toBeGreaterThan(2)
   expect((await axisLabels(page)).filter((l) => l.startsWith('-'))).toEqual([])
   expect(await axisLabels(page)).toContain('250000000 BCE')
 
   // An arc's span, and an event's details, in the same years.
-  await expect(page.getByRole('button', { name: /^Arc: The Mesozoic, Jan 1, 251900000 BC – Dec 31, 66000000 BC/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Arc: The Mesozoic, Jan 1, 251900000 BCE – Dec 31, 66000000 BCE/ })).toBeVisible()
   // Homo sapiens and Toba overlap at this zoom, so the click goes to the mark itself.
   await page.locator('g[data-timeline-mark="event"][aria-label*="Homo sapiens"] .event-marker').dispatchEvent('click')
-  await expect(page.getByRole('region', { name: 'Selection inspector' })).toContainText('300000 BC')
+  await expect(page.getByRole('region', { name: 'Selection inspector' })).toContainText('300000 BCE')
 
   // The other views open on it too.
   await page.goto('./#/causal-graph')
