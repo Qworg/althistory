@@ -457,8 +457,9 @@ export function EntityReviewTable({
                   id={rowId}
                   data-invalid={hasError ? 'true' : undefined}
                   role="row"
-                  className={`grid grid-cols-[auto_minmax(0,1fr)] content-start sm:table-row ${entity.selected ? '' : 'opacity-60'} ${
-                    hasError ? 'bg-red-50/60 dark:bg-red-950/30' : ''
+                  className={`grid grid-cols-[auto_minmax(0,1fr)] content-start sm:table-row ${
+                    // Not faded: a row that is not ticked can still be read and edited.
+                    hasError ? 'bg-red-50/60 dark:bg-red-950/30' : entity.selected ? '' : 'bg-subtle'
                   }`}
                 >
                   <td
@@ -484,6 +485,7 @@ export function EntityReviewTable({
                     const fieldClass = `block w-full min-w-0 rounded border bg-card px-2 py-1.5 text-sm text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected ${
                       hasError ? 'border-red-400' : 'border-line'
                     }`
+                    const touchClass = 'max-lg:min-h-11 [@media(pointer:coarse)]:min-h-11'
                     return (
                       <td role="cell" key={column.key} className="col-start-2 block min-w-0 px-2 py-1 align-top sm:table-cell sm:py-2">
                         <span aria-hidden="true" className="mb-0.5 block text-xs font-medium text-ink-muted sm:hidden">
@@ -498,7 +500,7 @@ export function EntityReviewTable({
                             invalid={hasError}
                             precision={'datePrecision' in entity ? entity.datePrecision : undefined}
                             dateCalendar={'dateCalendar' in entity ? entity.dateCalendar : undefined}
-                            className={`${fieldClass} font-mono-code`}
+                            className={`${fieldClass} ${touchClass} font-mono-code`}
                             onChange={(value) => onEdit(entity.tempId, edit(value))}
                           />
                           {column.key === 'timestamp' && 'eraAssumed' in entity && entity.eraAssumed && (
@@ -533,7 +535,7 @@ export function EntityReviewTable({
                                   // One line of meaning: Enter does not add a break.
                                   if (event.key === 'Enter') event.preventDefault()
                                 }}
-                                className={`${fieldClass} resize-none field-sizing-content`}
+                                className={`${fieldClass} ${touchClass} resize-none field-sizing-content`}
                               />
                             ) : (
                               <input
@@ -543,7 +545,7 @@ export function EntityReviewTable({
                                 aria-invalid={hasError || undefined}
                                 value={String(rawValue)}
                                 onChange={(event) => onEdit(entity.tempId, edit(event.target.value))}
-                                className={`${fieldClass} ${column.inputType === 'number' ? 'font-mono-code' : ''}`}
+                                className={`${fieldClass} ${touchClass} ${column.inputType === 'number' ? 'font-mono-code' : ''}`}
                               />
                             )}
                             {(column.key === 'actor' || column.key === 'target') && (

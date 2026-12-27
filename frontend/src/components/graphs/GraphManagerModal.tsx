@@ -676,9 +676,10 @@ const GraphsTab = memo(function GraphsTab({
                   <button
                     type="button"
                     onClick={onSaveEdit}
-                    disabled={isSavingEdit}
+                    // Not `disabled`: it keeps the focus if the save is refused (onSaveEdit runs one at a time).
+                    aria-disabled={isSavingEdit || undefined}
                     {...gated(changing)}
-                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
+                    className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   >
                     {isSavingEdit ? 'Saving…' : isCheckingDates ? 'Checking dates…' : 'Save'}
                   </button>

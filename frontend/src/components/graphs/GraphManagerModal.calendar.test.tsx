@@ -159,7 +159,9 @@ describe('a calendar that changes dates', () => {
     await waitFor(() => expect(within(dialog).getByTestId('calendar-save-progress')).toHaveFocus())
     expect(within(dialog).getByTestId('calendar-save-progress')).toHaveTextContent('Saving…')
     await waitFor(() => expect(within(dialog).getByText(/Still working/)).toBeInTheDocument(), { timeout: 5000 })
-    expect(currentAnnouncements().map((line) => line.text)).toEqual(['Still working. A large graph can take a minute.'])
+    await waitFor(() =>
+      expect(currentAnnouncements().map((line) => line.text)).toEqual(['Still working. A large graph can take a minute.'])
+    )
     act(() => done(vael))
     await waitFor(() => expect(screen.queryByRole('dialog', DIALOG)).not.toBeInTheDocument())
     expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument()

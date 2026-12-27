@@ -114,6 +114,26 @@ describe('SimulationLauncherPanel', () => {
     expect(await screen.findByText(/Added to Prime Timeline/)).toBeInTheDocument()
   })
 
+  it('takes the focus to what came of it, and back to the button once that is thrown away (#170)', async () => {
+    simulateMock.mockResolvedValue(makeResult({ dryRun: true }))
+    renderWithProviders(<SimulationLauncherPanel graphId="graph-1" graphName="Prime Timeline" />)
+    const preview = screen.getByRole('button', { name: 'Preview simulation' })
+    preview.focus()
+    fireEvent.click(preview)
+    expect(preview).toBeEnabled()
+    const heading = await screen.findByRole('heading', { name: /Simulation preview/ })
+    expect(heading).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: 'Discard preview' }))
+    expect(preview).toHaveFocus()
+
+    fireEvent.click(preview)
+    simulateMock.mockResolvedValue(makeResult({ dryRun: false }))
+    fireEvent.click(await screen.findByRole('button', { name: /^Add 1 event/ }))
+    const added = await screen.findByRole('heading', { name: /Simulated events/ })
+    await waitFor(() => expect(added).toHaveFocus())
+    expect(added).toHaveAccessibleDescription(/^Added to Prime Timeline/)
+  })
+
   it('discards a preview without saving', async () => {
     simulateMock.mockResolvedValue(makeResult({ dryRun: true }))
     renderWithProviders(<SimulationLauncherPanel graphId="graph-1" graphName="Prime Timeline" />)

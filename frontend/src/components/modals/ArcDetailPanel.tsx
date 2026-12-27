@@ -1,5 +1,5 @@
 import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react'
-import { SayOnce } from '@/components/a11y/Announcer'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { Arc, Event, UpdateArcRequest, CreateArcRequest } from '@/types'
 import { formatDuration } from '../timeline/arcHierarchyUtils'
 import { formatEventDate, formatHistoricalRange } from '@/utils/historicalTime'
@@ -708,12 +708,13 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
             {/* Contained Events - only show in edit mode */}
             {!isCreateMode && (
               <div className="space-y-4">
-                <h3 className="text-base font-semibold text-ink">
+                <h3 id="arc-contained-events" className="text-base font-semibold text-ink">
                   Contained Events ({containedEvents.length})
                 </h3>
 
                 {containedEvents.length > 0 ? (
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
+                  // It scrolls and holds nothing to focus: a Tab stop, so that the keyboard can scroll it.
+                  <div role="group" aria-labelledby="arc-contained-events" tabIndex={0} className="space-y-2 max-h-48 overflow-y-auto rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-selected">
                     {containedEvents.map(event => (
                       <div key={event.id} className="bg-subtle rounded-md p-3">
                         <p className="text-sm font-medium text-ink">{event.description}</p>

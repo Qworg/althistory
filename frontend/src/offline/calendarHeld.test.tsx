@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { type WorldCalendarSet, calendarStamp, readWorldTimestamp } from '@althistory/calendar'
 import { apiClient, APIError } from '@/services/api'
+import { graphKeys } from '@/hooks/graphKeys'
 import { useGlobalStore } from '@/stores/globalStore'
 import { useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import type { Graph } from '@/types'
@@ -87,14 +88,15 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     await waitFor(() => expect(prompt).toHaveTextContent(`3 changes saved on this device were not sent. “Vael” ${because}`))
     return prompt
   }
-  async function openedWithEdits() {
+  async function openedWithEdits(lastRead?: WorldCalendarSet) {
     vi.mocked(connectivity.isOnline).mockReturnValue(false)
     await write('/events/e1', { timestamp: iso(OLD, 'Thaw 4, 312 AR'), description: 'The flood' })
     await write('/arcs/a1', { name: 'The Age of Salt', start_time: iso(OLD, '300 AR'), end_time: iso(OLD, 'Thaw 10, 312 AR', 'end') })
     await write('/events/e2', { description: 'No date' })
     vi.mocked(connectivity.isOnline).mockReturnValue(true)
     stop = startOfflineSync({ retryBaseDelayMs: 5 })
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } })
+    if (lastRead) client.setQueryData(graphKeys.detail('vael'), { id: 'vael', name: 'Vael', calendar: lastRead })
     render(
       <QueryClientProvider client={client}>
         <CalendarHeldPrompt />
@@ -111,6 +113,21 @@ describe('queued changes dated in a calendar the graph no longer has', () => {
     expect(screen.getByTestId('offline-indicator')).toHaveTextContent('3 changes need a decision before sending')
     expect(useGlobalStore.getState().errors).toEqual([])
     expect(useGlobalStore.getState().heldMutations).toBeNull()
+  })
+
+  it('are asked about once, when the graph has been read again: not first as it was last read (#170)', async () => {
+    atServer = world(86_400, ['Lowtide', 'Greywater', 'Melt'])
+    const said: string[] = []
+    const watch = new MutationObserver(() => {
+      const text = screen.queryByTestId('calendar-held-prompt')?.querySelector('p')?.textContent
+      if (text && text !== said[said.length - 1]) said.push(text)
+    })
+    watch.observe(document.body, { childList: true, subtree: true, characterData: true })
+    await openedWithEdits(OLD)
+    await screen.findByTestId('calendar-held-prompt')
+    await waitFor(() => expect(said).toHaveLength(1))
+    expect(said[0]).toContain('The dates can’t be kept as they were written')
+    watch.disconnect()
   })
 
   it('are sent with their dates as written, moved to the new calendar', async () => {

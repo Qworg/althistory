@@ -1,6 +1,6 @@
 import { useGlobalStore } from '@/stores/globalStore'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
-import { SayOnce } from '@/components/a11y/Announcer'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { usePhoneLayout } from '@/hooks/useMediaQuery'
 import { ErrorState } from '@/types'
 import { CalendarHeldPrompt } from '@/offline/CalendarHeldPrompt'

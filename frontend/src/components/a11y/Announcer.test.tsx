@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ModalBase } from '@/components/modals/ModalBase'
-import { Announcer } from './Announcer'
+import { Announcer } from './AnnouncerRegions'
 import { announce, ANNOUNCEMENT_MS, PLACE_MS, resetAnnouncements, SETTLE_MS, useAnnounceSettled } from './announcer'
 
 const said = () => [...screen.getByTestId('announcer').children].map((line) => line.textContent)

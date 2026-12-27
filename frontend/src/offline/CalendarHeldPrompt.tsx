@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { storedCalendarSet } from '@althistory/calendar'
 import { apiClient } from '@/services/api'
 import { describeWriteFailure } from '@/services/failureText'
-import { useGraph } from '@/hooks/useGraphs'
+import { useQuery } from '@tanstack/react-query'
+import { graphKeys } from '@/hooks/graphKeys'
 import { lostFocusFrom } from '@/components/a11y/lostFocus'
 import { useGlobalStore } from '@/stores/globalStore'
 import { askAgainForDates, discardHeldDates, settleHeldDates, whyNotAsWritten } from './offlineSync'
@@ -25,7 +26,14 @@ export function CalendarHeldPrompt() {
 const leave = () => document.getElementById('main-view')?.focus({ preventScroll: true })
 
 function PromptBody({ graphId, count, dated }: { graphId: string; count: number; dated: number }) {
-  const { data: graph, error: unread, isFetching } = useGraph(graphId)
+  // Read again now: as last read, the graph may still have the old calendar,
+  // and a prompt that then says something else is read out twice.
+  const { data: graph, error: unread, isFetching, isFetchedAfterMount, fetchStatus } = useQuery({
+    queryKey: graphKeys.detail(graphId),
+    queryFn: () => apiClient.graphs.getById(graphId),
+    refetchOnMount: 'always',
+  })
+  const known = isFetchedAfterMount || fetchStatus === 'paused'
   const prompt = useRef<HTMLDivElement>(null)
   // Deleted since: what its changes wait for is its restore (`DeletedGraphPrompt`).
   const gone = !isFetching && getHttpStatus(unread) === 404
@@ -83,6 +91,8 @@ function PromptBody({ graphId, count, dated }: { graphId: string; count: number;
       setBusy(false)
     }
   }
+
+  if (!known) return null
 
   return (
     <div

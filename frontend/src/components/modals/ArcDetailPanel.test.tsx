@@ -296,6 +296,9 @@ describe('ArcDetailPanel', () => {
         />
       )
 
+      // It scrolls, and nothing in it takes the focus: the keyboard reaches it itself.
+      expect(screen.getByRole('group', { name: 'Contained Events (1)' })).toHaveAttribute('tabindex', '0')
+
       const saveButton = screen.getByRole('button', { name: /save changes/i })
       await user.click(saveButton)
 

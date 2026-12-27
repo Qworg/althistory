@@ -35,6 +35,8 @@ test.describe('ingestion wizard', () => {
     // Review step: the extraction is rendered as an editable table. A row
     // starts ticked only at confidence >= 0.7, so evt-2 (0.6) waits for the
     // reviewer; the arc (0.7) is in.
+    // The button that asked for it is gone: the new step's heading has the focus, and says what came.
+    await expect(dialog.getByRole('heading', { name: 'Review 2 events and 1 arc' })).toBeFocused()
     await expect(dialog.getByRole('heading', { name: 'Events (1/2 selected)' })).toBeVisible()
     await expect(dialog.getByRole('heading', { name: 'Arcs (1/1 selected)' })).toBeVisible()
     await expect(dialog.getByLabel('Select event evt-1')).toBeChecked()
@@ -50,7 +52,7 @@ test.describe('ingestion wizard', () => {
     await dialog.getByLabel('Select event evt-2').check()
     await expect(dialog.getByRole('heading', { name: 'Events (2/2 selected)' })).toBeVisible()
     await dialog.getByRole('button', { name: /^(Add|Import selected) \(?2 events and 1 arc/ }).click()
-    await expect(dialog.getByRole('heading', { name: 'Import complete' })).toBeVisible()
+    await expect(dialog.getByRole('heading', { name: 'Import complete' })).toBeFocused()
     await expect(
       dialog.getByText('Imported 2 events, 1 arcs and 0 relationships.'),
     ).toBeVisible()

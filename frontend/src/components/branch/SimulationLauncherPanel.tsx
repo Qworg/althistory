@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { apiClient } from '@/services/api'
 import {
   SIMULATION_DOMAINS,
@@ -113,7 +113,17 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
     setPreviewOptions(null)
   }, [])
 
-  const canRun = graphId.length > 0 && isRunning === null
+  // What came of it takes the focus, which reads it: the button that added the
+  // events, or threw the preview away, is gone.
+  const resultHeading = useRef<HTMLHeadingElement>(null)
+  const previewButton = useRef<HTMLButtonElement>(null)
+  const shown = useRef(result)
+  useEffect(() => {
+    if (shown.current === result) return
+    shown.current = result
+    if (result) resultHeading.current?.focus()
+    else previewButton.current?.focus()
+  }, [result])
 
   return (
     <div className="space-y-4" data-testid="simulation-launcher">
@@ -212,8 +222,11 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
 
           <button
             type="button"
+            ref={previewButton}
             onClick={handlePreview}
-            disabled={!canRun}
+            disabled={!graphId}
+            // Not `disabled` while it runs: the focus stays on it.
+            aria-disabled={isRunning !== null || undefined}
             className={`${result && previewOptions ? SECONDARY_BUTTON : PRIMARY_BUTTON} w-full sm:w-auto`}
           >
             {isRunning === 'preview' ? 'Simulating…' : result && previewOptions ? 'Preview again' : 'Preview simulation'}
@@ -239,7 +252,7 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
       {result && (
         <section aria-labelledby="simulation-result-heading" className="border-t border-line pt-4 text-sm text-ink">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h4 id="simulation-result-heading" className="text-base font-semibold">
+            <h4 ref={resultHeading} id="simulation-result-heading" tabIndex={-1} aria-describedby="simulation-result-note" className="rounded-sm text-base font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-selected">
               {result.dryRun ? 'Simulation preview' : 'Simulated events'} — {graphName}
             </h4>
             <div className="flex flex-wrap items-center gap-2 text-xs text-ink-secondary">
@@ -255,9 +268,9 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
             </div>
           </div>
           {result.dryRun ? (
-            <p className="text-xs text-ink-secondary mt-1">A preview: nothing has been saved to the graph.</p>
+            <p id="simulation-result-note" className="text-xs text-ink-secondary mt-1">A preview: nothing has been saved to the graph.</p>
           ) : (
-            <p className="text-xs text-ink-secondary mt-1" role="status">
+            <p id="simulation-result-note" className="text-xs text-ink-secondary mt-1">
               Added to {graphName}. Version history can restore the graph to before this run.
             </p>
           )}
@@ -287,7 +300,7 @@ export const SimulationLauncherPanel = React.memo(function SimulationLauncherPan
               <button type="button" onClick={handleDiscard} disabled={isRunning !== null} className={QUIET_BUTTON}>
                 Discard preview
               </button>
-              <button type="button" onClick={handleSave} disabled={isRunning !== null} className={PRIMARY_BUTTON}>
+              <button type="button" onClick={handleSave} aria-disabled={isRunning !== null || undefined} className={PRIMARY_BUTTON}>
                 {isRunning === 'save'
                   ? 'Adding…'
                   : `Add ${countNoun(result.events.length, 'event')} to ${graphName}`}

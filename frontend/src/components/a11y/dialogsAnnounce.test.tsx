@@ -1,7 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { MoreSheet } from '@/components/layout/MoreSheet'
-import { Announcer } from './Announcer'
+import { Announcer } from './AnnouncerRegions'
 import { announce, resetAnnouncements } from './announcer'
 
 type Dirent = { name: string; isDirectory(): boolean }

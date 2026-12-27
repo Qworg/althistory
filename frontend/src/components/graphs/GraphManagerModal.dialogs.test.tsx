@@ -229,7 +229,8 @@ describe('GraphManagerModal dialogs and keyboard', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(screen.getByLabelText('Graph name')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Saving…' })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: 'Saving…' })).toHaveFocus()
     resolve(graphs[1]!)
     await waitFor(() => expect(screen.queryByLabelText('Graph name')).not.toBeInTheDocument())
     expect(updateGraph).toHaveBeenCalledTimes(1)

@@ -74,6 +74,27 @@ function renderTable(props: Partial<EntityReviewTableProps> = {}) {
 }
 
 describe('EntityReviewTable', () => {
+  it('does not fade a row that is not ticked: it can still be read and edited (#170)', () => {
+    renderTable({ entities: [{ ...events[0]!, selected: false }] })
+    const row = screen.getAllByRole('row')[1]!
+    expect(row.className).not.toMatch(/opacity/)
+    expect(row).toHaveClass('bg-subtle')
+  })
+
+  it('gives its editable fields a 44px target on touch (#182)', () => {
+    renderTable()
+    expect(screen.getByLabelText('Date for event temp-1')).toHaveClass(
+      'max-lg:min-h-11',
+      '[@media(pointer:coarse)]:min-h-11'
+    )
+    expect(screen.getByLabelText('Actor for event temp-1')).toHaveClass(
+      'max-lg:min-h-11',
+      '[@media(pointer:coarse)]:min-h-11'
+    )
+    // The description is a textarea, already taller than 44px.
+    expect(screen.getByLabelText('Description for event temp-1')).toHaveClass('min-h-[3.25rem]')
+  })
+
   it('sorts dates in time order, BCE and five-digit years included (#100)', async () => {
     const at = (tempId: string, description: string, timestamp: string): ExtractedEvent => ({
       ...events[0]!,

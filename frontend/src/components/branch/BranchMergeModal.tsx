@@ -438,13 +438,13 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   }, [targetGraphId, targetGraphName, sourceGraphName, readPreview, showPreview, resolutions, conflicts, invalidateGraphData, onMerged])
 
   const analyze = useCallback(async () => {
-    if (!targetGraphId || !sourceGraphId) return
+    if (!targetGraphId || !sourceGraphId || phase === 'analyzing') return
     await takePreview(unsettled)
-  }, [targetGraphId, sourceGraphId, takePreview, unsettled])
+  }, [phase, targetGraphId, sourceGraphId, takePreview, unsettled])
 
   /** Give the other graph the calendar that moved this one's dates, and preview again. */
   const giveCalendar = useCallback(async () => {
-    if (!calendarWay) return
+    if (!calendarWay || giving) return
     setGiving(true)
     announce('Changing the calendar…')
     setError(null)
@@ -462,7 +462,7 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
     } finally {
       setGiving(false)
     }
-  }, [calendarWay, updateGraph, takePreview, onStale])
+  }, [calendarWay, giving, updateGraph, takePreview, onStale])
 
   const resolveAll = useCallback(
     (resolution: ManualResolution) => {
@@ -666,7 +666,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
   let footerPrimary: React.ReactNode = null
   if (calendarWay && phase === 'idle') {
     footerPrimary = (
-      <button ref={previewButtonRef} type="button" onClick={giveCalendar} disabled={busy} className={PRIMARY_BUTTON} {...gated(merging)}>
+      // Not `disabled` while it works, nor is the next: the focus stays on it until there is an answer.
+      <button ref={previewButtonRef} type="button" onClick={giveCalendar} aria-disabled={busy || undefined} className={PRIMARY_BUTTON} {...gated(merging)}>
         {giving ? 'Changing the calendar…' : 'Change its calendar and preview'}
       </button>
     )
@@ -676,7 +677,8 @@ export const BranchMergeModal = React.memo(function BranchMergeModal({
         ref={previewButtonRef}
         type="button"
         onClick={analyze}
-        disabled={busy || !targetGraphId || !sourceGraphId}
+        disabled={!targetGraphId || !sourceGraphId}
+        aria-disabled={busy || undefined}
         className={PRIMARY_BUTTON}
         {...gated(merging)}
       >

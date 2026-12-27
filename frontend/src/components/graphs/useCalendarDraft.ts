@@ -48,9 +48,11 @@ function draftOf(calendar: GraphCalendar | null | undefined): WorldDraft {
   return set ? draftFromSet(set) : newWorldDraft()
 }
 
-export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftState {
+/** `start`: open on a calendar to fill in where there is none, which is no change yet. */
+export function useCalendarDraft(initial?: GraphCalendar | null, { start = false } = {}): CalendarDraftState {
   const [original, setOriginal] = useState<GraphCalendar | null>(initial ?? null)
-  const [enabled, setEnabled] = useState(Boolean(initial))
+  const [enabled, setEnabled] = useState(Boolean(initial) || start)
+  const [openedOn, setOpenedOn] = useState(enabled)
   const [draft, setDraft] = useState<WorldDraft>(() => draftOf(initial))
   const [submitted, setSubmitted] = useState(false)
   const [refused, setRefused] = useState(0)
@@ -73,6 +75,7 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
   const reset = useCallback((calendar?: GraphCalendar | null) => {
     setOriginal(calendar ?? null)
     setEnabled(Boolean(calendar))
+    setOpenedOn(Boolean(calendar))
     setDraft(draftOf(calendar))
     setSubmitted(false)
     setBlocked(null)
@@ -80,7 +83,7 @@ export function useCalendarDraft(initial?: GraphCalendar | null): CalendarDraftS
   }, [])
 
   // Anything entered or switched since the form opened on `original`.
-  const dirty = enabled !== Boolean(original) || touched || blocked !== null
+  const dirty = (enabled ? !openedOn : original !== null) || touched || blocked !== null
 
   const resolve = useCallback((): ReturnType<CalendarDraftState['resolve']> => {
     setSubmitted(true)

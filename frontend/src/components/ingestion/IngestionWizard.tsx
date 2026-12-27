@@ -15,8 +15,9 @@
  */
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { SayOnce } from '@/components/a11y/Announcer'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { ModalBase } from '@/components/modals/ModalBase'
+import { useFocusThroughWrite } from '@/components/modals/useDialog'
 import { useDiscardGuard } from '@/components/modals/useDiscardGuard'
 import { EntityReviewTable } from './EntityReviewTable'
 import { describeIngestError, type IngestErrorView, type IngestSource } from './ingestErrors'
@@ -36,7 +37,7 @@ import { TextIngestTab } from './TextIngestTab'
 import { calendarStamp } from '@althistory/calendar'
 import { useCalendarSwitch, useWorldCalendar, useWorldCalendarStore } from '@/stores/worldCalendarStore'
 import { DEMO_MODE, NOT_IN_DEMO_TITLE } from '@/demo/flag'
-import { countsText } from '@/components/generate/generationText'
+import { countsText, wroteAnything } from '@/components/generate/generationText'
 import { NoCausesHint } from '@/components/import/NoCausesHint'
 import {
   useApproveIngestion,
@@ -171,6 +172,7 @@ export function IngestionWizard({
   })
   const [typedSource, setTypedSource] = useState<Record<SourceTab, boolean>>({ wikipedia: false, wikidata: false, text: false })
   const discardMessageId = useId()
+  const importedId = useId()
 
   const ingestWikipedia = useIngestWikipedia()
   const ingestWikidata = useIngestWikidata()
@@ -533,6 +535,29 @@ export function IngestionWizard({
     handleClose()
   }, [jobId, deleteIngestionJob, handleClose])
 
+  // Each step replaces the last one's controls, the button just pressed among
+  // them: the focus goes on to the new step's heading (or, back at the source,
+  // the tab chosen), which says that it has come. So too when the passage was
+  // extracted again.
+  const stepStart = useRef<HTMLElement | null>(null)
+  const holdStart = useCallback((element: HTMLElement | null) => {
+    if (element) stepStart.current = element
+  }, [])
+  const stepKey = `${step}:${step === 'review' ? jobId : ''}`
+  const shownStep = useRef(stepKey)
+  useEffect(() => {
+    if (shownStep.current === stepKey) return
+    shownStep.current = stepKey
+    if (isOpen) stepStart.current?.focus()
+  }, [stepKey, isOpen])
+  // A request that fails stays on its step, whose button was disabled meanwhile.
+  const dialog = useRef<HTMLElement | null>(null)
+  const findDialog = useCallback((inside: HTMLElement | null) => {
+    dialog.current = inside?.closest<HTMLElement>('[role="dialog"]') ?? null
+  }, [])
+  useFocusThroughWrite(dialog, isOpen, isSubmitting || approveIngestion.isPending)
+  const found = extraction && { events: extraction.events.length, arcs: extraction.arcs.length, relationships: extraction.relationships.length }
+
   const footer =
     step === 'review' ? (
       <div className="flex items-center justify-between">
@@ -608,7 +633,7 @@ export function IngestionWizard({
       size="4xl"
       footer={footer}
     >
-      <ol aria-label="Ingestion progress" className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      <ol ref={findDialog} aria-label="Ingestion progress" className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         {PROGRESS_STEPS.map((label, index) => {
           const isCurrent = index === progressIndex
           const isDone = index < progressIndex || (step === 'complete' && index === progressIndex)
@@ -690,6 +715,7 @@ export function IngestionWizard({
                 type="button"
                 role="tab"
                 id={`ingest-tab-${tab.id}`}
+                ref={activeTab === tab.id ? holdStart : undefined}
                 aria-selected={activeTab === tab.id}
                 aria-controls={`ingest-panel-${tab.id}`}
                 tabIndex={activeTab === tab.id ? 0 : -1}
@@ -755,6 +781,13 @@ export function IngestionWizard({
 
       {step === 'review' && extraction && (
         <div>
+          <h3
+            ref={holdStart}
+            tabIndex={-1}
+            className="mb-3 rounded-sm text-lg font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+          >
+            {found && wroteAnything(found) ? `Review ${countsText(found)}` : 'Nothing was found'}
+          </h3>
           {redatedFor && (
             <p className="mb-4 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-ink">
               {(datedAgain.isError || datedAgain.data) && <SayOnce text={redatedNote} />}
@@ -884,9 +917,16 @@ export function IngestionWizard({
       )}
 
       {step === 'complete' && result && (
-        <div className="space-y-3" role="status">
-          <h3 className="text-lg font-medium text-ink">Import complete</h3>
-          <p className="text-sm text-ink-secondary">
+        <div className="space-y-3">
+          <h3
+            ref={holdStart}
+            tabIndex={-1}
+            aria-describedby={importedId}
+            className="rounded-sm text-lg font-medium text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
+          >
+            Import complete
+          </h3>
+          <p id={importedId} className="text-sm text-ink-secondary">
             Imported {result.imported.events} events, {result.imported.arcs} arcs and{' '}
             {result.imported.relationships} relationships.
           </p>

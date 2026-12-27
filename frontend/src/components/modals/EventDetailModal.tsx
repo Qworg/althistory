@@ -1,5 +1,5 @@
 import { useCallback, useState, useEffect, useContext, useMemo, useRef } from 'react'
-import { SayOnce } from '@/components/a11y/Announcer'
+import { SayOnce } from '@/components/a11y/AnnouncerRegions'
 import { QueryClientContext } from '@tanstack/react-query'
 import { useKeyAccess } from '@/hooks/useKeyAccess'
 import { Arc, CausalRelationship, Event, type GraphCalendar } from '@/types'

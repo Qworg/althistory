@@ -193,6 +193,19 @@ test('closing the Graph Manager gives the focus back to the graph button', async
   await expect(picker).toBeFocused()
 })
 
+test('the calendar dialog of a graph without one starts on its first field, and asks before Escape loses what was typed', async ({ page }) => {
+  await open(page, views[0]!)
+  await page.getByRole('button', { name: /^Graph\b/ }).first().click()
+  await page.getByRole('menuitem', { name: /^Calendar/ }).click()
+  const day = page.getByLabel('Length of the world’s day')
+  await expect(day).toBeFocused()
+  await day.fill('30')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('heading', { name: 'Discard your changes?' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(day).toBeFocused()
+})
+
 test('after an actor is picked for an export, Tab goes on in the panel', async ({ page }) => {
   await open(page, views[0]!)
   // Enough of them that the list scrolls: Chromium makes what scrolls a Tab stop.
