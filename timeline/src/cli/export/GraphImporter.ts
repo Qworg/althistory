@@ -18,11 +18,11 @@ import type { StoredCausalRelationship } from '@/services/CausalService';
 import type { BatchLiveState, BatchStep } from '@/services/GraphWriteVersioningService';
 import { deferLiveStoreSaves } from '@/utils/LocalGraphStore';
 import { withGraphWrite } from '@/utils/graphWriteLock';
-import { ImportService, withRecordedParents } from '@/services/ImportService';
+import { ImportService, linkMetadata, storedCrossGraphRefs, withRecordedParents } from '@/services/ImportService';
 import { type ImportGraphState, type ImportPlan, emptyGraphState, planWarnings } from '@/services/importPlan';
 import { randomUUID } from 'crypto';
 import { importRefusal, type ImportReason } from './importRefusal';
-import type { AlthistoryExport, ExportMetadata } from '@/services/ExportService';
+import type { AlthistoryExport, CrossGraphRef, ExportMetadata } from '@/services/ExportService';
 
 /**
  * The calendar an export carries. A field that does not check out is dropped
@@ -44,6 +44,10 @@ function eventRequest(evtData: Record<string, unknown>): { description: string; 
     actor: String(evtData.actor || 'Unknown'),
     target: String(evtData.target || 'None'),
   };
+}
+
+function crossRefs(refs: unknown[] | undefined): Record<string, unknown> {
+  return refs ? { crossGraphRefs: refs } : {};
 }
 
 /** A link as the importer writes it, and whether its evidence is the placeholder for an old export's missing one. */
@@ -492,7 +496,16 @@ export class GraphImporter {
         strategy,
         plan,
         graph,
-        { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts },
+        {
+          arcs,
+          events,
+          pressures,
+          crossGraphRefs: dataObj.crossGraphRefs as CrossGraphRef[] | null | undefined,
+          arcTimes,
+          eventTimes,
+          warnings,
+          conflicts,
+        },
         undo
       );
     } catch (error) {
@@ -573,6 +586,7 @@ export class GraphImporter {
       arcs: Array<Record<string, unknown>>;
       events: Array<Record<string, unknown>>;
       pressures: Array<Record<string, unknown>>;
+      crossGraphRefs: readonly CrossGraphRef[] | null | undefined;
       arcTimes: ReadonlyMap<Record<string, unknown>, { start: ImportedTime; end: ImportedTime }>;
       eventTimes: ReadonlyMap<Record<string, unknown>, ImportedTime>;
       warnings: string[];
@@ -582,15 +596,25 @@ export class GraphImporter {
   ): Promise<ImportResultDto> {
     const { arcs, events, pressures, arcTimes, eventTimes, warnings, conflicts } = document;
     const scoped = await container.graphScopedRepositories(targetGraphId);
+    // Each entity's references to other graphs go with it, in its metadata, as the API importer stores them.
+    const refsOf = storedCrossGraphRefs(document.crossGraphRefs);
 
     const imported = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
     const skipped = { events: 0, arcs: 0, relationships: 0, pressures: 0 };
-    // What the live models do not carry and the version keeps (a `sourceRef`),
-    // by `type:id`, laid over the version this import records.
+    // What the live models do not carry and the version keeps (a `sourceRef`,
+    // a link's metadata), by `type:id`, laid over the version this import records.
     const versionOnly = new Map<string, Record<string, unknown>>();
-    const keepSource = (type: 'event' | 'arc' | 'relationship', id: string, data: Record<string, unknown>): void => {
-      if (typeof data.sourceRef === 'string' && data.sourceRef !== '')
-        versionOnly.set(`${type}:${id}`, { sourceRef: data.sourceRef });
+    const keepSource = (
+      type: 'event' | 'arc' | 'relationship',
+      id: string,
+      data: Record<string, unknown>,
+      metadata?: Record<string, unknown>
+    ): void => {
+      const kept = {
+        ...(typeof data.sourceRef === 'string' && data.sourceRef !== '' ? { sourceRef: data.sourceRef } : {}),
+        ...(metadata ? { metadata } : {}),
+      };
+      if (Object.keys(kept).length > 0) versionOnly.set(`${type}:${id}`, kept);
     };
 
     // What the import wrote, to record as one version once it is done.
@@ -651,11 +675,11 @@ export class GraphImporter {
       }
       const request: ArcRequest = {
         name: String(arcData.name || ''),
-        description: arcData.description ? String(arcData.description) : undefined,
+        description: arcData.description != null ? String(arcData.description) : undefined,
         start_time: instantOfAxisTime(arcTimes.get(arcData)!.start.time) ?? new Date(NaN),
         end_time: instantOfAxisTime(arcTimes.get(arcData)!.end.time) ?? new Date(NaN),
         level: typeof arcData.level === 'number' ? arcData.level : 0,
-        metadata: arcMetadata(arcData),
+        metadata: { ...arcMetadata(arcData), ...crossRefs(refsOf('arc', planned.originalId)) },
       };
       // Written under the plan's id whatever the live store holds: an arc it
       // already has (it and the version have drifted apart) is updated, not
@@ -736,7 +760,7 @@ export class GraphImporter {
       const fields = {
         ...eventRequest(evtData),
         timestamp: instantOfAxisTime(time.time) ?? new Date(NaN),
-        metadata: meta,
+        metadata: { ...meta, ...crossRefs(refsOf('event', planned.originalId)) },
       };
 
       // Under the plan's id, whatever the live store holds: an event it holds
@@ -791,6 +815,7 @@ export class GraphImporter {
       const relData = planned.data as unknown as Record<string, unknown>;
       const { cause: causeId, effect: effectId } = planned;
       const { link: replacement, placeholder } = linkRequest(relData);
+      const metadata = linkMetadata(relData.metadata, refsOf('relationship', planned.originalId));
       // The live store's link under the plan's id: the graph's link this one
       // writes over, or one the store holds that the version does not (they
       // drifted apart). Either is replaced, so the link keeps the plan's id.
@@ -835,7 +860,7 @@ export class GraphImporter {
           confidence: replacement.confidence,
           relationship_type: replacement.relationship_type,
         });
-        keepSource('relationship', id, relData);
+        keepSource('relationship', id, relData, metadata);
         steps.push({ operation: planned.action === 'overwrite' ? 'update' : 'create', type: 'relationship', id });
         imported.relationships++;
         if (placeholder) linksWithoutEvidence++;
@@ -891,7 +916,7 @@ export class GraphImporter {
         replacedLinks.add(created.id);
         deletedLinks = true;
       }
-      keepSource('relationship', created.id, relData);
+      keepSource('relationship', created.id, relData, metadata);
       wroteLinks.set(JSON.stringify([causeId, effectId]), { cause_event_id: causeId, effect_event_id: effectId });
       steps.push({
         operation: planned.action === 'overwrite' ? 'update' : 'create',

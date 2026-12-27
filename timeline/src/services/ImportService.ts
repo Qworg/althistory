@@ -436,6 +436,7 @@ const RECORD_FIELDS: Record<ImportConflict['entityType'], readonly string[]> = {
     'evidence',
     'confidence',
     'relationship_type',
+    'metadata',
     'sourceRef',
     'causeGraphId',
     'effectGraphId',
@@ -443,6 +444,40 @@ const RECORD_FIELDS: Record<ImportConflict['entityType'], readonly string[]> = {
   pressure: ['description', 'confidence_score', 'pressure_type', 'evidence_event_ids', 'affected_arc_ids'],
 };
 const TIME_FIELDS: ReadonlySet<string> = new Set(['timestamp', 'start_time', 'end_time']);
+
+/** A reference to another graph as its entity's `metadata.crossGraphRefs` holds it. */
+type StoredCrossGraphRef = Pick<CrossGraphRef, 'referencedGraphId' | 'referencedEntityId' | 'referencedEntityType'>;
+
+/**
+ * Cross-graph references (Req 4.4), as each entity of a document stores its
+ * own; undefined for one that has none. The format carries them in
+ * `data.crossGraphRefs`, keyed to the local entity by its type and its id in
+ * the document (before a rename gives it a new one). They must be re-attached
+ * to the entity they describe, or the next export drops them (gap M1).
+ *
+ * Stored is everything but the local side, which the entity itself supplies,
+ * and `embeddedEntity`, a convenience copy of data the referenced graph owns:
+ * keeping it would duplicate that data and let it go stale.
+ */
+export function storedCrossGraphRefs(
+  refs: readonly CrossGraphRef[] | null | undefined
+): (type: CrossGraphRef['localEntityType'], documentId: string) => StoredCrossGraphRef[] | undefined {
+  const byEntity = new Map<string, StoredCrossGraphRef[]>();
+  for (const ref of refs ?? []) {
+    const key = `${ref.localEntityType}:${ref.localEntityId}`;
+    const { referencedGraphId, referencedEntityId, referencedEntityType } = ref;
+    const stored = { referencedGraphId, referencedEntityId, referencedEntityType };
+    byEntity.set(key, [...(byEntity.get(key) ?? []), stored]);
+  }
+  return (type, documentId) => byEntity.get(`${type}:${documentId}`);
+}
+
+/** The metadata a link of a document is stored with: its own, when that is an object, and its references. */
+export function linkMetadata(given: unknown, refs?: StoredCrossGraphRef[]): Record<string, unknown> | undefined {
+  const own = given && typeof given === 'object' && !Array.isArray(given) ? (given as Record<string, unknown>) : null;
+  if (!own && !refs) return undefined;
+  return { ...own, ...(refs ? { crossGraphRefs: refs } : {}) };
+}
 
 /**
  * Whether the graph's record says what the document's does. What only the
@@ -706,25 +741,21 @@ export class ImportService {
   private validateAndCopyObject<T>(obj: T, basePath: string = '$'): T {
     const result = { ...obj } as Record<string, unknown>;
     for (const [key, value] of Object.entries(result)) {
-      const path = `${basePath}.${key}`;
-      if (typeof value === 'string') {
-        const { value: validatedValue } = this.validateString(value, path);
-        (result as Record<string, unknown>)[key] = validatedValue;
-      } else if (Array.isArray(value)) {
-        (result as Record<string, unknown>)[key] = value.map((item, index) => {
-          if (typeof item === 'string') {
-            const { value: validatedValue } = this.validateString(item, `${path}[${index}]`);
-            return validatedValue;
-          } else if (typeof item === 'object' && item !== null) {
-            return this.validateAndCopyObject(item as Record<string, unknown>, `${path}[${index}]`);
-          }
-          return item;
-        });
-      } else if (typeof value === 'object' && value !== null) {
-        (result as Record<string, unknown>)[key] = this.validateAndCopyObject(value as Record<string, unknown>, path);
-      }
+      (result as Record<string, unknown>)[key] = this.validateAndCopyValue(value, `${basePath}.${key}`);
     }
     return result as T;
+  }
+
+  /** Copy a value inside `validateAndCopyObject`, keeping arrays arrays (an item that is an object is not one). */
+  private validateAndCopyValue(value: unknown, path: string): unknown {
+    if (typeof value === 'string') return this.validateString(value, path).value;
+    if (Array.isArray(value)) {
+      return value.map((item, index) => this.validateAndCopyValue(item, `${path}[${index}]`));
+    }
+    if (typeof value === 'object' && value !== null) {
+      return this.validateAndCopyObject(value as Record<string, unknown>, path);
+    }
+    return value;
   }
 
   // Backward compatibility alias
@@ -1615,6 +1646,15 @@ export class ImportService {
         errors.push({
           path: `${path}.relationship_type`,
           message: `Invalid relationship_type. Must be one of: ${validTypes.join(', ')}`,
+          code: 'INVALID_VALUE',
+        });
+      }
+
+      // Not refused, as an event's is: the format had no such field once, and nothing read it.
+      if (r.metadata !== undefined && r.metadata !== null && linkMetadata(r.metadata) === undefined) {
+        warnings.push({
+          path: `${path}.metadata`,
+          message: 'Relationship metadata must be an object; it is left out',
           code: 'INVALID_VALUE',
         });
       }
@@ -3170,51 +3210,10 @@ export class ImportService {
     // Prepare entities for import
     const eventsToImport: Array<{ id: string; data: ExportedEvent }> = [];
     const arcsToImport: Array<{ id: string; data: ExportedArc }> = [];
-    // Relationships carry no `metadata` field in the export format; the
-    // optional metadata here is where the commit payload keeps the stored
-    // cross-graph references (hoisted back out on export).
-    const relationshipsToImport: Array<{
-      id: string;
-      data: ExportedRelationship & { metadata?: Record<string, unknown> };
-    }> = [];
+    const relationshipsToImport: Array<{ id: string; data: ExportedRelationship }> = [];
     const pressuresToImport: Array<{ id: string; data: ExportedPressure }> = [];
 
-    // Cross-graph references (Req 4.4). The export format carries them in
-    // `data.crossGraphRefs`, keyed to the local entity by `localEntityId` +
-    // `localEntityType`. They must be re-attached to the entity they describe,
-    // or the next export drops them: gap M1, where this map was built and then
-    // never read. Lookups use the *exported* id, before a rename gives the
-    // entity a new one, because that is the id the reference names.
-    const refsByLocalEntity = new Map<string, CrossGraphRef[]>();
-    for (const ref of exportData.crossGraphRefs || []) {
-      const key = `${ref.localEntityType}:${ref.localEntityId}`;
-      const existing = refsByLocalEntity.get(key);
-      if (existing) {
-        existing.push(ref);
-      } else {
-        refsByLocalEntity.set(key, [ref]);
-      }
-    }
-
-    /**
-     * The stored form of a reference: everything except the local side, which
-     * the containing entity already supplies. `embeddedEntity` is deliberately
-     * not stored -- it is a convenience copy of data the referenced graph owns,
-     * so keeping it here would duplicate that data and let it go stale.
-     */
-    type StoredCrossGraphRef = Omit<CrossGraphRef, 'localEntityId' | 'localEntityType' | 'embeddedEntity'>;
-    const storedCrossRefsFor = (
-      localEntityType: CrossGraphRef['localEntityType'],
-      originalId: string
-    ): StoredCrossGraphRef[] | undefined => {
-      const refs = refsByLocalEntity.get(`${localEntityType}:${originalId}`);
-      if (!refs || refs.length === 0) return undefined;
-      return refs.map((ref) => ({
-        referencedGraphId: ref.referencedGraphId,
-        referencedEntityId: ref.referencedEntityId,
-        referencedEntityType: ref.referencedEntityType,
-      }));
-    };
+    const storedCrossRefsFor = storedCrossGraphRefs(exportData.crossGraphRefs);
 
     // The arc an event's metadata names (`arcId`, and the older `arc_ids`),
     // as the plan ends it: an event in a renamed arc follows it to the copy
@@ -3311,10 +3310,6 @@ export class ImportService {
       }
       const newId = link.id;
       const sanitizedRel = this.sanitizeObject(link.data);
-      // Not of the format, but a document may give a link metadata: kept, as an event's is.
-      const { metadata: given } = sanitizedRel as { metadata?: unknown };
-      const originalMetadata = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
-      const storedCrossRefs = storedCrossRefsFor('relationship', link.originalId);
 
       relationshipsToImport.push({
         id: newId,
@@ -3328,7 +3323,7 @@ export class ImportService {
           // An end in another graph (the plan has dropped an id that names the target graph).
           causeGraphId: link.data.causeGraphId,
           effectGraphId: link.data.effectGraphId,
-          ...(storedCrossRefs ? { metadata: { ...originalMetadata, crossGraphRefs: storedCrossRefs } } : {}),
+          metadata: linkMetadata(sanitizedRel.metadata, storedCrossRefsFor('relationship', link.originalId)),
         },
       });
       imported.relationships++;
@@ -3428,8 +3423,7 @@ export class ImportService {
           ...(data.causeGraphId ? { causeGraphId: data.causeGraphId } : {}),
           ...(data.effectGraphId ? { effectGraphId: data.effectGraphId } : {}),
           ...(typeof data.sourceRef === 'string' && data.sourceRef !== '' ? { sourceRef: data.sourceRef } : {}),
-          // Kept so an imported cross-graph reference survives to the next
-          // export (see `storedCrossRefsFor` above). Absent otherwise.
+          // With its references to other graphs. Absent when it has neither.
           ...(data.metadata ? { metadata: data.metadata } : {}),
         },
       });
