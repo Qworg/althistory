@@ -445,7 +445,7 @@ test('a link opens on deep time, 252 million years on one axis', async ({ page }
   // Every event is drawn, most of them far beyond a JavaScript Date (±275,760 years).
   const marks = page.locator('g[data-timeline-mark="event"]')
   await expect(marks).toHaveCount(13)
-  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Siberian Traps reach"]')).toHaveAttribute('aria-label', /at 252100000 BC\b/)
+  await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Siberian Traps reach"]')).toHaveAttribute('aria-label', /at 252100000 BCE\b/)
   await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Chicxulub"]')).toHaveAttribute('aria-label', /at 66000000 BC\b/)
   // Inside a Date's range, in the same graph.
   await expect(page.locator('g[data-timeline-mark="event"][aria-label*="Toba erupts"]')).toHaveAttribute('aria-label', /at 72000 BC\b/)
