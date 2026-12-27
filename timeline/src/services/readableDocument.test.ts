@@ -155,7 +155,7 @@ Jan 1, 1835 to Dec 31, 1835
     );
     expect(text).not.toMatch(/Invalid|NaN/);
     expect(text.indexOf('Rocks form')).toBeLessThan(text.indexOf('People walk'));
-    expect(text).toContain('**Jan 1, 280000001 BC:** Rocks form');
+    expect(text).toContain('**Jan 1, 280000001 BCE:** Rocks form');
   });
 
   it('writes every arc once, however deep, and though it is under itself', () => {

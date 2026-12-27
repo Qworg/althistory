@@ -777,7 +777,7 @@ describe('IngestionWizard', () => {
       mockedApprove.mockResolvedValueOnce(makeImportResult())
       renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
       await extractFromText(user)
-      expect(screen.getByText(/No BC or AD written: read as BC/)).toBeInTheDocument()
+      expect(screen.getByText(/No BCE or CE written: read as BCE/)).toBeInTheDocument()
 
       await user.click(screen.getByLabelText('Select all event entities'))
       await user.click(screen.getByRole('button', { name: /Import selected|Add \d/ }))

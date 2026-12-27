@@ -321,12 +321,7 @@ docker compose exec api althistory graph list                     # "currentVers
 docker compose exec api althistory graph rollback <graphId> 201
 ```
 
-A deleted graph needs the same once you restore it. The app does not notice the
-mismatch by itself: until then `/health` says healthy, and the graph looks empty
-or old while its version list is complete. This is also the remedy if a Neo4j
-dump and a `/data` archive of different days were restored together and `/data`
-is the newer. When Neo4j is the newer, there is no remedy: what only it holds is
-in no version, and a rollback drops it.
+A deleted graph needs the same once you restore it. At startup the server compares how many events, arcs and links Neo4j holds of each graph with its newest version. Where they differ it logs a warning that names the graph and the rollback command, and `/health`, which stays healthy, says so in `liveStore` (`state: "differs"`, how many graphs, the remedy). It compares counts only, so a difference that leaves them the same goes unnoticed. It does not look at deleted graphs, and it changes nothing. This is also the remedy if a Neo4j dump and a `/data` archive of different days were restored together and `/data` is the newer. When Neo4j is the newer, there is no remedy: what only it holds is in no version, and a rollback drops it.
 
 **Upgrade.** Back up, then `git pull` and `docker compose up -d --build`. The
 schema is brought up to date as the API starts. For databases of older releases

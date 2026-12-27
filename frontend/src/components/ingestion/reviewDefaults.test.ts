@@ -102,7 +102,7 @@ describe('what starts unticked (#162, #176)', () => {
   })
 
   it('dates BCE and early years in words the reader reads', () => {
-    expect(datePhrase('44-03-15 BC')).toBe('On 15 March 44 BC, ')
+    expect(datePhrase('44-03-15 BC')).toBe('On 15 March 44 BCE, ')
     expect(datePhrase('800')).toBe('In 800 AD, ')
     expect(datePhrase('AD 14')).toBe('In 14 AD, ')
     expect(datePhrase('1862-05')).toBe('In May 1862, ')

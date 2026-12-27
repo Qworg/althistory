@@ -503,7 +503,7 @@ export function EntityReviewTable({
                           />
                           {column.key === 'timestamp' && 'eraAssumed' in entity && entity.eraAssumed && (
                             <p className="mt-1 text-xs text-ink-muted">
-                              No BC or AD written: read as {entity.eraAssumed}. Check it, then tick the row.
+                              No BCE or CE written: read as {entity.eraAssumed === 'BC' ? 'BCE' : 'CE'}. Check it, then tick the row.
                             </p>
                           )}
                           </>

@@ -103,7 +103,7 @@ describe('historical dates without a world calendar', () => {
         )
       }
     }
-    expect(formatHistoricalDate('-000043-03-15T00:00:00Z', 'en-US')).toBe('Mar 15, 44 BC')
+    expect(formatHistoricalDate('-000043-03-15T00:00:00Z', 'en-US')).toBe('Mar 15, 44 BCE')
     expect(formatHistoricalTimestamp('1843-11-20T14:30:00Z', 'en-US')).toBe('Nov 20, 1843, 14:30 UTC')
     expect(formatHistoricalRange('1843-11-20T00:00:00Z', '1868-01-09T00:00:00Z', 'en-US')).toBe(
       'Nov 20, 1843 – Jan 9, 1868'

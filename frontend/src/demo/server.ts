@@ -980,7 +980,7 @@ function causalPaths(graph: GraphState, start: string, maxDepth: number) {
 
 /** The detection's own sentence, and no more: a person's words after it stay (the server's isClusterText). */
 const DETECTED_TEXT = (() => {
-  const date = '[A-Z][a-z]{2} \\d{1,2}, [\\d,]*\\d(?: BC)?'
+  const date = '[A-Z][a-z]{2} \\d{1,2}, [\\d,]*\\d(?: BCE| BC)?'
   return new RegExp(`^(\\w+ pressure) detected in cluster (?:on ${date}|from ${date} to ${date})$`)
 })()
 
