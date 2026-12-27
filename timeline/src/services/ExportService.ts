@@ -102,6 +102,8 @@ export interface ExportedRelationship {
   evidence: string;
   confidence: number;
   relationship_type: 'direct' | 'indirect' | 'contributory';
+  /** As an event's. Only the version store holds a link's. */
+  metadata?: Record<string, unknown>;
   sourceRef?: string;
   causeGraphId?: string;
   effectGraphId?: string;
@@ -1250,7 +1252,7 @@ export class ExportService {
     r: Record<string, unknown>,
     crossGraphRefs: CrossGraphRef[]
   ): ExportedRelationship {
-    const { refs } = this.takeCrossGraphRefs(r.metadata, id, 'relationship');
+    const { metadata, refs } = this.takeCrossGraphRefs(r.metadata, id, 'relationship');
     crossGraphRefs.push(...refs);
     return {
       id,
@@ -1260,6 +1262,8 @@ export class ExportService {
       evidence: r.evidence as string,
       confidence: r.confidence as number,
       relationship_type: r.relationship_type as 'direct' | 'indirect' | 'contributory',
+      // Left out of the JSON when a link has none, so the bytes of a document without any are what they were.
+      metadata,
       sourceRef: r.sourceRef as string | undefined,
       causeGraphId: r.causeGraphId as string | undefined,
       effectGraphId: r.effectGraphId as string | undefined,

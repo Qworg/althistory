@@ -69,6 +69,7 @@ export type GraphRule =
   | 'link_graph_missing'
   | 'link_self'
   | 'link_type'
+  | 'link_fields'
   | 'link_score'
   | 'causal_order'
   | 'causal_cycle'
@@ -514,20 +515,21 @@ class Settler {
   }
 
   /** The metadata the document can carry; a reference no reader could follow is taken out of it. */
-  private settleMetadata(kind: 'events' | 'arcs', id: string): void {
+  private settleMetadata(kind: 'events' | 'arcs' | 'relationships', id: string): void {
     const { metadata: stored } = this.now[kind].get(id)!;
     if (stored === undefined || stored === null) return;
     const metadata = readMetadata(stored);
+    const name = `${kind === 'relationships' ? 'link' : TYPE_OF[kind]} "${id}"`;
     if (!isRecord(metadata)) {
       this.change(
         kind,
         id,
         { metadata: {} },
         this.problem(
-          `${TYPE_OF[kind] as 'event' | 'arc'}_fields`,
+          kind === 'relationships' ? 'link_fields' : `${TYPE_OF[kind] as 'event' | 'arc'}_fields`,
           kind,
           id,
-          `The metadata of ${TYPE_OF[kind]} "${id}" is not an object`
+          `The metadata of ${name} is not an object`
         )
       );
       this.count('otherChanges');
@@ -547,7 +549,7 @@ class Settler {
         'reference_malformed',
         kind,
         id,
-        `The ${TYPE_OF[kind]} "${id}" has a reference into another graph that does not name what it refers to`
+        `The ${name} has a reference into another graph that does not name what it refers to`
       )
     );
     this.count('otherChanges');
@@ -840,6 +842,7 @@ class Settler {
           });
       }
       if (reasons.length > 0) this.leave('relationships', id, reasons);
+      if (this.now.relationships.has(id)) this.settleMetadata('relationships', id);
     }
   }
 
