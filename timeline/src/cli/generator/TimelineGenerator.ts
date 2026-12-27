@@ -9,7 +9,7 @@
  */
 
 import { arcSpan, distanceOutside } from '@/services/entityRules';
-import { calendarMark, graphWriteWaits, withGraphWrite } from '@/utils/graphWriteLock';
+import { calendarMark, calendarsSettled, graphWriteWaits, withGraphWrite } from '@/utils/graphWriteLock';
 import { Container } from '@/container';
 import { LLMClient, describeLLMError } from '@/services/llm/LLMClient';
 import { Event } from '@/models/Event';
@@ -54,6 +54,7 @@ import {
   toAxisTime,
   compareInstants,
   addInstantMs,
+  calendarsAgree,
   type AxisTime,
   MAX_AXIS_MS,
   MIN_AXIS_MS,
@@ -301,6 +302,9 @@ export function parseTimeWindow(value: string, calendar?: WorldCalendarSet): { s
   return { start: Number(start), end: Number(end) };
 }
 
+/** The `calendarMark` of a graph just made: its calendars have not been changed. */
+const NEW_GRAPH = 0;
+
 /** The arc a generated event is recorded in: the one made to hold it, when its date is within that arc. */
 function inArc(arc: Arc, timestamp: string): { arcId?: string } {
   return distanceOutside(toInstant(timestamp), arcSpan(arc)) === 0n ? { arcId: arc.id } : {};
@@ -539,142 +543,146 @@ export class TimelineGenerator {
     const graphId = graph.id;
     run.target(graphId, source);
     run.report('graph', `Created the graph "${targetGraphName}"`);
-    const scoped = await container.graphScopedRepositories(graphId);
-
     const persistedArcs: ArcDto[] = [];
-    // The parents are created first, so that a child arc can name the arc it
-    // belongs to by its real id.
-    const arcIdByTempId = new Map<string, string>();
-    const createdByTempId = new Map<string, Arc>();
-    const orderedArcs = [...structuredArcs].sort((a, b) => a.level - b.level);
-    for (const a of orderedArcs) {
-      run.checkpoint();
-      let startTime = toInstant(a.start_time);
-      let endTime = toInstant(a.end_time);
-      // Exactly, as the engine does: through a double an odd millisecond of a
-      // deep end moves into the next year.
-      if (compareInstants(startTime, endTime) >= 0) endTime = addInstantMs(startTime, MS_PER_DAY);
-      // The hierarchy obeys the rules whatever the plan proposed: a child is
-      // one level below a parent that exists, inside its span; an arc whose
-      // parent is missing, or cannot hold it, is top level.
-      let parentArc = a.parentArcId ? createdByTempId.get(a.parentArcId) : undefined;
-      if (parentArc) {
-        if (compareInstants(startTime, parentArc.start_time) < 0) startTime = parentArc.start_time;
-        if (compareInstants(endTime, parentArc.end_time) > 0) endTime = parentArc.end_time;
-        if (compareInstants(startTime, endTime) >= 0) parentArc = undefined;
-      }
-      const created = await scoped.arcRepository.create({
-        name: a.name,
-        description: a.description || '',
-        start_time: startTime,
-        end_time: endTime,
-        level: parentArc ? parentArc.level + 1 : 0,
-        metadata: parentArc ? { parentArcId: parentArc.id } : {},
-      });
-      createdByTempId.set(a.tempId, created);
-      arcIdByTempId.set(a.tempId, created.id);
-      try {
-        await container.graphWriteVersioningService.recordArc(graphId, created, 'create');
-      } catch {
-        // Best effort
-      }
-      persistedArcs.push({
-        id: created.id,
-        graphId,
-        name: created.name,
-        description: created.description,
-        startTime: created.start_time.toISOString(),
-        endTime: created.end_time.toISOString(),
-        level: created.level,
-      });
-      run.written.arcs += 1;
-      run.report('arcs', `Writing arcs (${run.written.arcs} of ${orderedArcs.length})`);
-    }
-
-    // Each event goes in the innermost arc that holds it, which is what the app
-    // and the exports read (`metadata.arcId`); otherwise every event was left
-    // outside the arcs that were drawn around it.
-    const arcIdOf = (timestamp: string): string | undefined => {
-      const time = parseAxis(timestamp);
-      const holding = persistedArcs
-        .filter((arc) => {
-          const start = parseAxis(arc.startTime);
-          const end = parseAxis(arc.endTime);
-          return time !== null && start !== null && end !== null && start <= time && time <= end;
-        })
-        .sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
-      return holding[0]?.id;
-    };
-
-    const domainEvents: Event[] = [];
     const persistedEvents: EventDto[] = [];
-    for (const e of intermediateEvents) {
-      run.checkpoint();
-      const created = await scoped.eventRepository.create({
-        description: e.description,
-        timestamp: toInstant(e.timestamp),
-        actor: e.actor,
-        target: e.target,
-        metadata: {
-          ...dateMetadataOf(e),
-          importance: e.importance,
-          generationSource: source,
-          ...(arcIdOf(e.timestamp) ? { arcId: arcIdOf(e.timestamp) } : {}),
-        },
-      });
-      try {
-        await container.graphWriteVersioningService.recordEvent(graphId, created, 'create');
-      } catch {
-        // Best effort
-      }
-      domainEvents.push(created);
-      persistedEvents.push({
-        id: created.id,
-        graphId,
-        description: created.description,
-        timestamp: created.timestamp.toISOString(),
-        actor: created.actor,
-        target: created.target,
-        importance: e.importance,
-        metadata: created.metadata,
-      });
-      run.written.events += 1;
-      run.report('events', `Writing events (${run.written.events} of ${intermediateEvents.length})`);
-    }
-
     const persistedRels: CausalRelationshipDto[] = [];
-    for (const l of causalLinks) {
-      run.checkpoint();
-      const cause = domainEvents[l.causeIndex];
-      const effect = domainEvents[l.effectIndex];
-      if (cause && effect) {
-        const linkRel: CausalRelationship = {
-          weight: l.weight,
-          // A model's reasoning, cut to the evidence limit rather than stopping the run on it (#86).
-          evidence: fitText(l.reasoning, 'evidence'),
-          confidence: 0.9,
-          relationship_type: l.type,
-        };
-        const created = await scoped.causalService.createCausalLink(cause, effect, linkRel);
+    // The only write on it until it is whole: its events are dated in the calendars it was made with.
+    const write = async (): Promise<void> => {
+      const scoped = await container.graphScopedRepositories(graphId);
+
+      // The parents are created first, so that a child arc can name the arc it
+      // belongs to by its real id.
+      const arcIdByTempId = new Map<string, string>();
+      const createdByTempId = new Map<string, Arc>();
+      const orderedArcs = [...structuredArcs].sort((a, b) => a.level - b.level);
+      for (const a of orderedArcs) {
+        run.checkpoint();
+        let startTime = toInstant(a.start_time);
+        let endTime = toInstant(a.end_time);
+        // Exactly, as the engine does: through a double an odd millisecond of a
+        // deep end moves into the next year.
+        if (compareInstants(startTime, endTime) >= 0) endTime = addInstantMs(startTime, MS_PER_DAY);
+        // The hierarchy obeys the rules whatever the plan proposed: a child is
+        // one level below a parent that exists, inside its span; an arc whose
+        // parent is missing, or cannot hold it, is top level.
+        let parentArc = a.parentArcId ? createdByTempId.get(a.parentArcId) : undefined;
+        if (parentArc) {
+          if (compareInstants(startTime, parentArc.start_time) < 0) startTime = parentArc.start_time;
+          if (compareInstants(endTime, parentArc.end_time) > 0) endTime = parentArc.end_time;
+          if (compareInstants(startTime, endTime) >= 0) parentArc = undefined;
+        }
+        const created = await scoped.arcRepository.create({
+          name: a.name,
+          description: a.description || '',
+          start_time: startTime,
+          end_time: endTime,
+          level: parentArc ? parentArc.level + 1 : 0,
+          metadata: parentArc ? { parentArcId: parentArc.id } : {},
+        });
+        createdByTempId.set(a.tempId, created);
+        arcIdByTempId.set(a.tempId, created.id);
         try {
-          await container.graphWriteVersioningService.recordRelationship(graphId, created, 'create');
+          await container.graphWriteVersioningService.recordArc(graphId, created, 'create');
         } catch {
           // Best effort
         }
-        persistedRels.push({
+        persistedArcs.push({
           id: created.id,
           graphId,
-          causeId: created.cause_event_id,
-          effectId: created.effect_event_id,
-          weight: created.weight,
-          type: created.relationship_type,
-          reasoning: created.evidence,
-          confidence: created.confidence,
+          name: created.name,
+          description: created.description,
+          startTime: created.start_time.toISOString(),
+          endTime: created.end_time.toISOString(),
+          level: created.level,
         });
-        run.written.relationships += 1;
-        run.report('links', `Linking causes (${run.written.relationships} of ${causalLinks.length})`);
+        run.written.arcs += 1;
+        run.report('arcs', `Writing arcs (${run.written.arcs} of ${orderedArcs.length})`);
       }
-    }
+
+      // Each event goes in the innermost arc that holds it, which is what the app
+      // and the exports read (`metadata.arcId`); otherwise every event was left
+      // outside the arcs that were drawn around it.
+      const arcIdOf = (timestamp: string): string | undefined => {
+        const time = parseAxis(timestamp);
+        const holding = persistedArcs
+          .filter((arc) => {
+            const start = parseAxis(arc.startTime);
+            const end = parseAxis(arc.endTime);
+            return time !== null && start !== null && end !== null && start <= time && time <= end;
+          })
+          .sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
+        return holding[0]?.id;
+      };
+
+      const domainEvents: Event[] = [];
+      for (const e of intermediateEvents) {
+        run.checkpoint();
+        const created = await scoped.eventRepository.create({
+          description: e.description,
+          timestamp: toInstant(e.timestamp),
+          actor: e.actor,
+          target: e.target,
+          metadata: {
+            ...dateMetadataOf(e),
+            importance: e.importance,
+            generationSource: source,
+            ...(arcIdOf(e.timestamp) ? { arcId: arcIdOf(e.timestamp) } : {}),
+          },
+        });
+        try {
+          await container.graphWriteVersioningService.recordEvent(graphId, created, 'create');
+        } catch {
+          // Best effort
+        }
+        domainEvents.push(created);
+        persistedEvents.push({
+          id: created.id,
+          graphId,
+          description: created.description,
+          timestamp: created.timestamp.toISOString(),
+          actor: created.actor,
+          target: created.target,
+          importance: e.importance,
+          metadata: created.metadata,
+        });
+        run.written.events += 1;
+        run.report('events', `Writing events (${run.written.events} of ${intermediateEvents.length})`);
+      }
+
+      for (const l of causalLinks) {
+        run.checkpoint();
+        const cause = domainEvents[l.causeIndex];
+        const effect = domainEvents[l.effectIndex];
+        if (cause && effect) {
+          const linkRel: CausalRelationship = {
+            weight: l.weight,
+            // A model's reasoning, cut to the evidence limit rather than stopping the run on it (#86).
+            evidence: fitText(l.reasoning, 'evidence'),
+            confidence: 0.9,
+            relationship_type: l.type,
+          };
+          const created = await scoped.causalService.createCausalLink(cause, effect, linkRel);
+          try {
+            await container.graphWriteVersioningService.recordRelationship(graphId, created, 'create');
+          } catch {
+            // Best effort
+          }
+          persistedRels.push({
+            id: created.id,
+            graphId,
+            causeId: created.cause_event_id,
+            effectId: created.effect_event_id,
+            weight: created.weight,
+            type: created.relationship_type,
+            reasoning: created.evidence,
+            confidence: created.confidence,
+          });
+          run.written.relationships += 1;
+          run.report('links', `Linking causes (${run.written.relationships} of ${causalLinks.length})`);
+        }
+      }
+    };
+    await withGraphWrite(graphId, write, { datesReadAt: NEW_GRAPH });
 
     run.report('done', 'Done');
     return {
@@ -826,7 +834,7 @@ export class TimelineGenerator {
     const run = new GenerationRun(hooks);
     run.report('planning', 'Finding the point of divergence');
     const eventCount = Math.max(3, Math.min(options.eventCount || 6, 20));
-    const datesReadAt = calendarMark(options.sourceGraphId);
+    await calendarsSettled(options.sourceGraphId);
     const sourceScoped = await container.graphScopedRepositories(options.sourceGraphId);
     const pivotEvent = await sourceScoped.eventRepository.findById(options.divergeAtEventId);
     if (!pivotEvent) {
@@ -969,16 +977,6 @@ export class TimelineGenerator {
       };
     }
 
-    // The events were dated in the calendars the graph had when the run began;
-    // the branch gets those it has now.
-    if (calendarMark(options.sourceGraphId) !== datesReadAt) {
-      throw new CalendarChangedError(
-        options.sourceGraphId,
-        "The graph's calendar changed while the events were written, so their dates would name other days. " +
-          'No branch was made. Generate it again.'
-      );
-    }
-
     // Branch source graph
     run.plan({
       events: intermediateEvents.length,
@@ -991,32 +989,36 @@ export class TimelineGenerator {
       droppedLaterEvents,
     } = await withGraphRead(options.sourceGraphId, 'branch', () =>
       // Its original cannot be removed for good while it is read.
-      this.makeBranch(options, container, run, pivotEvent)
+      this.makeBranch(options, container, run, pivotEvent, branchPlan.calendar)
     );
     run.target(branchedGraphId, source);
     run.report('graph', `Branched the graph as "${options.branchName}"`);
-    const targetScoped = await container.graphScopedRepositories(branchedGraphId);
+    const persistedArcs: ArcDto[] = [];
+    const persistedEvents: EventDto[] = [];
+    const persistedRels: CausalRelationshipDto[] = [];
+    // As for a new timeline: the only write on the branch until the events dated in its calendars are in it.
+    const write = async (): Promise<void> => {
+      const targetScoped = await container.graphScopedRepositories(branchedGraphId);
 
-    // The branch's arc holds the events it adds, so it is made first and each
-    // event is placed in it. A top-level arc: it has no parent, so it is level
-    // 0 (an export of a level-1 arc without a parent fails the import's
-    // hierarchy check). It is recorded like the events, or an export of the
-    // branch would leave it out. No checkpoint before it: the branch is there
-    // now, so a run cancelled here has written something, and says so.
-    const arc = await targetScoped.arcRepository.create({
-      name: branchArcName,
-      description: branchArcDescription,
-      start_time: instantOf(arcStart),
-      end_time: instantOf(arcEnd),
-      level: 0,
-    });
-    try {
-      await container.graphWriteVersioningService.recordArc(branchedGraphId, arc, 'create');
-    } catch {
-      // Best effort
-    }
-    const persistedArcs: ArcDto[] = [
-      {
+      // The branch's arc holds the events it adds, so it is made first and each
+      // event is placed in it. A top-level arc: it has no parent, so it is level
+      // 0 (an export of a level-1 arc without a parent fails the import's
+      // hierarchy check). It is recorded like the events, or an export of the
+      // branch would leave it out. No checkpoint before it: the branch is there
+      // now, so a run cancelled here has written something, and says so.
+      const arc = await targetScoped.arcRepository.create({
+        name: branchArcName,
+        description: branchArcDescription,
+        start_time: instantOf(arcStart),
+        end_time: instantOf(arcEnd),
+        level: 0,
+      });
+      try {
+        await container.graphWriteVersioningService.recordArc(branchedGraphId, arc, 'create');
+      } catch {
+        // Best effort
+      }
+      persistedArcs.push({
         id: arc.id,
         graphId: branchedGraphId,
         name: arc.name,
@@ -1024,114 +1026,113 @@ export class TimelineGenerator {
         startTime: arc.start_time.toISOString(),
         endTime: arc.end_time.toISOString(),
         level: arc.level,
-      },
-    ];
-    run.written.arcs += 1;
-    run.report('arcs', 'Wrote the branch arc');
+      });
+      run.written.arcs += 1;
+      run.report('arcs', 'Wrote the branch arc');
 
-    const domainEvents: Event[] = [];
-    const persistedEvents: EventDto[] = [];
-    for (const e of intermediateEvents) {
-      run.checkpoint();
-      const created = await targetScoped.eventRepository.create({
-        description: e.description,
-        timestamp: toInstant(e.timestamp),
-        actor: e.actor,
-        target: e.target,
-        metadata: {
-          ...dateMetadataOf(e),
+      const domainEvents: Event[] = [];
+      for (const e of intermediateEvents) {
+        run.checkpoint();
+        const created = await targetScoped.eventRepository.create({
+          description: e.description,
+          timestamp: toInstant(e.timestamp),
+          actor: e.actor,
+          target: e.target,
+          metadata: {
+            ...dateMetadataOf(e),
+            importance: e.importance,
+            generationSource: source,
+            ...inArc(arc, e.timestamp),
+          },
+        });
+        try {
+          await container.graphWriteVersioningService.recordEvent(branchedGraphId, created, 'create');
+        } catch {
+          // Best effort
+        }
+        domainEvents.push(created);
+        persistedEvents.push({
+          id: created.id,
+          graphId: branchedGraphId,
+          description: created.description,
+          timestamp: created.timestamp.toISOString(),
+          actor: created.actor,
+          target: created.target,
           importance: e.importance,
-          generationSource: source,
-          ...inArc(arc, e.timestamp),
-        },
-      });
-      try {
-        await container.graphWriteVersioningService.recordEvent(branchedGraphId, created, 'create');
-      } catch {
-        // Best effort
+          metadata: created.metadata,
+        });
+        run.written.events += 1;
+        run.report('events', `Writing events (${run.written.events} of ${intermediateEvents.length})`);
       }
-      domainEvents.push(created);
-      persistedEvents.push({
-        id: created.id,
-        graphId: branchedGraphId,
-        description: created.description,
-        timestamp: created.timestamp.toISOString(),
-        actor: created.actor,
-        target: created.target,
-        importance: e.importance,
-        metadata: created.metadata,
-      });
-      run.written.events += 1;
-      run.report('events', `Writing events (${run.written.events} of ${intermediateEvents.length})`);
-    }
 
-    // Create branch causal link from pivot event to the first divergent event
-    const persistedRels: CausalRelationshipDto[] = [];
-    if (domainEvents.length > 0) {
-      run.checkpoint();
-      const branchRel: CausalRelationship = {
-        weight: 0.95,
-        confidence: 0.95,
-        evidence: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
-        relationship_type: 'direct',
-      };
-      const branchLink = await targetScoped.causalService.createCausalLink(
-        branchPivotEvent,
-        domainEvents[0],
-        branchRel
-      );
-      // Recorded, like the events and the arc: otherwise a diff cannot see the
-      // link, a merge leaves it behind, and a rollback of the branch loses it.
-      try {
-        await container.graphWriteVersioningService.recordRelationship(branchedGraphId, branchLink, 'create');
-      } catch {
-        // Best effort
+      // Create branch causal link from pivot event to the first divergent event
+      if (domainEvents.length > 0) {
+        run.checkpoint();
+        const branchRel: CausalRelationship = {
+          weight: 0.95,
+          confidence: 0.95,
+          evidence: fitText(`Counterfactual branch point: ${options.counterfactualPrompt}`, 'evidence'),
+          relationship_type: 'direct',
+        };
+        const branchLink = await targetScoped.causalService.createCausalLink(
+          branchPivotEvent,
+          domainEvents[0],
+          branchRel
+        );
+        // Recorded, like the events and the arc: otherwise a diff cannot see the
+        // link, a merge leaves it behind, and a rollback of the branch loses it.
+        try {
+          await container.graphWriteVersioningService.recordRelationship(branchedGraphId, branchLink, 'create');
+        } catch {
+          // Best effort
+        }
+        persistedRels.push({
+          id: branchLink.id,
+          graphId: branchedGraphId,
+          causeId: branchLink.cause_event_id,
+          effectId: branchLink.effect_event_id,
+          weight: branchLink.weight,
+          type: branchLink.relationship_type,
+          reasoning: branchLink.evidence,
+          confidence: branchLink.confidence,
+        });
+        run.written.relationships += 1;
+        run.report('links', 'Linked the branch to its point of divergence');
       }
-      persistedRels.push({
-        id: branchLink.id,
-        graphId: branchedGraphId,
-        causeId: branchLink.cause_event_id,
-        effectId: branchLink.effect_event_id,
-        weight: branchLink.weight,
-        type: branchLink.relationship_type,
-        reasoning: branchLink.evidence,
-        confidence: branchLink.confidence,
-      });
-      run.written.relationships += 1;
-      run.report('links', 'Linked the branch to its point of divergence');
-    }
 
-    // Chain newly created divergent events
-    for (let i = 0; i < domainEvents.length - 1; i++) {
-      run.checkpoint();
-      const cause = domainEvents[i];
-      const effect = domainEvents[i + 1];
-      const linkRel: CausalRelationship = {
-        weight: 0.85,
-        confidence: 0.9,
-        // An event's description may be far longer than a link's evidence.
-        evidence: fitText(`Divergent cascade from ${cause.description}`, 'evidence'),
-        relationship_type: 'direct',
-      };
-      const link = await targetScoped.causalService.createCausalLink(cause, effect, linkRel);
-      try {
-        await container.graphWriteVersioningService.recordRelationship(branchedGraphId, link, 'create');
-      } catch {
-        // Best effort
+      // Chain newly created divergent events
+      for (let i = 0; i < domainEvents.length - 1; i++) {
+        run.checkpoint();
+        const cause = domainEvents[i];
+        const effect = domainEvents[i + 1];
+        const linkRel: CausalRelationship = {
+          weight: 0.85,
+          confidence: 0.9,
+          // An event's description may be far longer than a link's evidence.
+          evidence: fitText(`Divergent cascade from ${cause.description}`, 'evidence'),
+          relationship_type: 'direct',
+        };
+        const link = await targetScoped.causalService.createCausalLink(cause, effect, linkRel);
+        try {
+          await container.graphWriteVersioningService.recordRelationship(branchedGraphId, link, 'create');
+        } catch {
+          // Best effort
+        }
+        persistedRels.push({
+          id: link.id,
+          graphId: branchedGraphId,
+          causeId: link.cause_event_id,
+          effectId: link.effect_event_id,
+          weight: link.weight,
+          type: link.relationship_type,
+          reasoning: link.evidence,
+          confidence: link.confidence,
+        });
+        run.written.relationships += 1;
+        run.report('links', `Linking causes (${run.written.relationships} of ${domainEvents.length})`);
       }
-      persistedRels.push({
-        id: link.id,
-        graphId: branchedGraphId,
-        causeId: link.cause_event_id,
-        effectId: link.effect_event_id,
-        weight: link.weight,
-        type: link.relationship_type,
-        reasoning: link.evidence,
-        confidence: link.confidence,
-      });
-      run.written.relationships += 1;
-      run.report('links', `Linking causes (${run.written.relationships} of ${domainEvents.length})`);
-    }
+    };
+    await withGraphWrite(branchedGraphId, write, { datesReadAt: NEW_GRAPH });
 
     run.report('done', 'Done');
     return {
@@ -1169,7 +1170,9 @@ export class TimelineGenerator {
     options: GenerateBranchOptions,
     container: Container,
     run: GenerationRun,
-    pivotEvent: Event
+    pivotEvent: Event,
+    /** The calendars the run's events are dated in. */
+    calendar: WorldCalendarSet | undefined
   ): Promise<{ graphId: string; pivot: Event; droppedLaterEvents: number }> {
     const graphId = newGraphId();
     let yieldedAt = Date.now();
@@ -1191,11 +1194,23 @@ export class TimelineGenerator {
       };
       const { name: from } = await container.graphService.getGraph(options.sourceGraphId);
       // Its reads and writes stop at their own checkpoints too: a large source is a long read before the first progress.
-      const { name } = await detachedUntil(run.signal, () =>
+      const { name, calendar: has } = await detachedUntil(run.signal, () =>
         container.graphService.branchGraph(options.sourceGraphId, { name: options.branchName }, graphId, { onProgress })
       );
       run.copying(1);
       const { eventRepository } = await container.graphScopedRepositories(graphId);
+
+      // The run's events are dated from the pivot, in the source's calendars as
+      // it read them. A change since, or one under way then, is in the branch.
+      const copied = await eventRepository.findById(pivotEvent.id);
+      const moved = copied !== null && compareInstants(copied.timestamp, pivotEvent.timestamp) !== 0;
+      if (moved || !calendarsAgree(storedCalendarSet(has), storedCalendarSet(calendar))) {
+        throw new CalendarChangedError(
+          options.sourceGraphId,
+          `${moved ? 'The date of the event it starts from' : "The graph's calendar"} changed while the new events were ` +
+            'written, so their dates would be wrong. No branch was made. Generate it again.'
+        );
+      }
 
       // Copy ancestor events up to pivot into target graph store if not already present
       const sourceScoped = await container.graphScopedRepositories(options.sourceGraphId);

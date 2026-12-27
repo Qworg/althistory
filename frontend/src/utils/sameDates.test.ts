@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { type WorldCalendarSet, readWorldTimestamp } from '@althistory/calendar'
+import { type WorldCalendarSet, readWorldTimestamp, toAxisTime } from '@althistory/calendar'
 import type { Arc, Event } from '@/types'
 import { analyzeArcDivergence, analyzeEventDivergence } from './divergenceAnalysis'
-import { alignDates } from './sameDates'
+import { alignCounts, alignDates } from './sameDates'
 
 /** The same months in days of 30 or of 24 hours: a date names another moment in each. */
 const world = (dayLength: number): WorldCalendarSet => ({
@@ -92,5 +92,41 @@ describe('alignDates', () => {
     expect(alignDates(history(LONG), LONG, history(LONG), SHORT)).toEqual(history(LONG))
     expect(alignDates(history(LONG), LONG, history(SHORT), null)).toEqual(history(LONG))
     expect(alignDates(history(LONG), undefined, history(SHORT), SHORT)).toEqual(history(LONG))
+  })
+})
+
+describe('alignCounts', () => {
+  const at = (set: WorldCalendarSet, date: string) => readWorldTimestamp(set, date)!.iso
+  /** Ten years from 310 AR in two halves, of which the first event of each is loaded. */
+  const DATES = ['Lowtide 1, 310 AR', 'Lowtide 1, 315 AR']
+  const loaded = (set: WorldCalendarSet) => DATES.map((date, i) => event(`e${i}`, set, date))
+  const counts = {
+    total: 12,
+    first: at(LONG, DATES[0]!),
+    last: at(LONG, 'Thaw 30, 319 AR'),
+    periods: [
+      { start: at(LONG, DATES[0]!), end: at(LONG, DATES[1]!), count: 5 },
+      { start: at(LONG, DATES[1]!), end: at(LONG, 'Lowtide 1, 320 AR'), count: 7 },
+    ],
+  }
+
+  it('lays the stretches where the other calendar writes their dates', () => {
+    const events = loaded(LONG)
+    const placed = alignDates(events, LONG, loaded(SHORT), SHORT)
+    expect(alignCounts(counts, events, placed, LONG, SHORT)).toEqual({
+      total: 12,
+      first: at(SHORT, DATES[0]!),
+      last: at(SHORT, 'Thaw 30, 319 AR'),
+      periods: [
+        { start: at(SHORT, DATES[0]!), end: at(SHORT, DATES[1]!), count: 5 },
+        { start: at(SHORT, DATES[1]!), end: at(SHORT, 'Lowtide 1, 320 AR'), count: 7 },
+      ],
+    })
+    expect(toAxisTime(at(SHORT, DATES[1]!))).not.toBe(toAxisTime(at(LONG, DATES[1]!)))
+  })
+
+  it('leaves them where the events are left', () => {
+    const events = loaded(LONG)
+    expect(alignCounts(counts, events, alignDates(events, LONG, events, SHORT), LONG, SHORT)).toBe(counts)
   })
 })

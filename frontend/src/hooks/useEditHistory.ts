@@ -54,6 +54,12 @@ export interface UseEditHistoryOptions {
    * latest change, whichever view made it); it goes with the last of them.
    */
   keepAs?: string
+  /**
+   * Changes made but not recorded yet, as they are still being saved. An undo
+   * or redo asked for meanwhile is of them, so it waits for `finish`: which is
+   * false when they came to nothing, and there is no change to go back past.
+   */
+  underWay?: { any: () => boolean; finish: () => Promise<boolean> | undefined }
 }
 
 interface HistoryState {
@@ -68,6 +74,10 @@ interface HistoryState {
   busy: boolean
   /** The undos and redos asked for while one is under way, run after it in turn. */
   waiting: Array<'past' | 'future'>
+  /** The step being saved: once it is, there is one to take the other way. */
+  running: 'past' | 'future' | null
+  /** What was made before the step under way is being recorded: it does not end what was asked for after it. */
+  finishing: boolean
   /** Moves on when the history is forgotten, so that a step under way then does not write into the new one. */
   epoch: number
   /** The mounted components showing this history, re-rendered when it changes. */
@@ -125,7 +135,7 @@ function say(held: HistoryState): void {
 function historyFor(name: string | undefined, key: unknown): HistoryState {
   const held = name ? kept.get(name) : undefined
   if (held && Object.is(held.key, key)) return held
-  const fresh: HistoryState = { key, past: [], future: [], message: null, said: null, busy: false, waiting: [], epoch: 0, views: new Set() }
+  const fresh: HistoryState = { key, past: [], future: [], message: null, said: null, busy: false, running: null, waiting: [], finishing: false, epoch: 0, views: new Set() }
   if (name) kept.set(name, fresh)
   return fresh
 }
@@ -195,6 +205,8 @@ async function runStep(held: HistoryState, from: 'past' | 'future'): Promise<boo
 export interface EditHistory {
   /** `madeIn` is the history (its `resetKey`) an edit belongs to: one that finishes after another graph was opened is not put in that graph's. */
   record: (entry: EditHistoryEntry, madeIn?: unknown) => void
+  /** Puts `next` in the place of `entry`, which has gone on since, or takes `entry` out (null: it came to nothing). */
+  amend: (entry: EditHistoryEntry, next: EditHistoryEntry | null, madeIn?: unknown) => void
   undo: () => Promise<void>
   redo: () => Promise<void>
   canUndo: boolean
@@ -208,6 +220,12 @@ export interface EditHistory {
   clear: (because?: string | (() => string | null), madeIn?: unknown, options?: { saidElsewhere?: boolean }) => void
 }
 
+/** Whether there is a step to take, now or once those asked for are done. */
+function canStep(held: HistoryState, from: 'past' | 'future'): boolean {
+  const back = from === 'past' ? 'future' : 'past'
+  return held[from].length > 0 || held.running === back || held.waiting.includes(back)
+}
+
 /**
  * An undo/redo stack for direct-manipulation edits (dragging an event,
  * resizing an arc). Entries describe how to reverse themselves, so the hook
@@ -218,9 +236,12 @@ export function useEditHistory({
   resetKey,
   limit = 50,
   keepAs,
+  underWay,
 }: UseEditHistoryOptions = {}): EditHistory {
   const [initial] = useState(() => historyFor(keepAs, resetKey))
   const history = useRef(initial)
+  const underWayRef = useRef(underWay)
+  underWayRef.current = underWay
 
   // Held under its name while any component shows it. The component that
   // replaces this one took it while rendering, before this cleanup; its own
@@ -293,11 +314,24 @@ export function useEditHistory({
     history.current.past = [...history.current.past, entry].slice(-limit)
     history.current.future = []
     // What was asked for before this change was made does not mean this change.
-    history.current.waiting = []
+    if (!history.current.finishing) history.current.waiting = []
     history.current.message = { entry, step: null, queued: entry.queued }
     say(history.current)
     rerender()
   }, [limit, rerender])
+
+  const amend = useCallback((entry: EditHistoryEntry, next: EditHistoryEntry | null, madeIn?: unknown) => {
+    const held = history.current
+    if (madeIn !== undefined && !Object.is(madeIn, held.key)) return
+    // Forgotten since, or too old to keep.
+    if (!held.past.includes(entry)) return
+    if (next) madeAs.set(next, madeAs.get(entry) ?? (made += 1))
+    held.past = held.past.flatMap((other) => (other !== entry ? [other] : next ? [next] : []))
+    if (held.message && 'entry' in held.message && held.message.entry === entry) {
+      held.message = next && { entry: next, step: null, queued: next.queued }
+    }
+    rerender()
+  }, [rerender])
 
   // An undo or redo finishes in the history it began in, even if another
   // graph's has been shown since; only that history's views redraw.
@@ -313,15 +347,29 @@ export function useEditHistory({
       else for (const view of held.views) view()
     }
     held.busy = true
+    held.running = from
     try {
+      const finished = underWayRef.current?.finish()
+      if (finished) {
+        held.finishing = true
+        const goOn = await finished.finally(() => (held.finishing = false))
+        redraw()
+        if (!goOn) {
+          held.waiting = []
+          return
+        }
+      }
       for (let next: 'past' | 'future' | undefined = from; next; next = held.waiting.shift()) {
         const shown = held.message
+        held.running = next
+        redraw()
         if (!(await runStep(held, next))) held.waiting = []
         if (history.current === held && held.message !== shown) say(held)
         redraw()
       }
     } finally {
       held.busy = false
+      held.running = null
       settle(held)
       // What it put back is among those to undo now: the buttons say so.
       redraw()
@@ -341,11 +389,11 @@ export function useEditHistory({
       const key = event.key.toLowerCase()
       const isUndo = key === 'z' && !event.shiftKey
       const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && event.ctrlKey && !event.shiftKey)
-      if (isUndo && history.current.past.length > 0) {
+      if (isUndo && (canStep(history.current, 'past') || underWayRef.current?.any())) {
         event.preventDefault()
         taken.add(event)
         void undo()
-      } else if (isRedo && history.current.future.length > 0) {
+      } else if (isRedo && canStep(history.current, 'future')) {
         event.preventDefault()
         taken.add(event)
         void redo()
@@ -360,10 +408,11 @@ export function useEditHistory({
 
   return {
     record,
+    amend,
     undo,
     redo,
-    canUndo: history.current.past.length > 0,
-    canRedo: history.current.future.length > 0,
+    canUndo: canStep(history.current, 'past') || (underWay?.any() ?? false),
+    canRedo: canStep(history.current, 'future'),
     undoAccess,
     redoAccess,
     lastMessage: messageOf(history.current.message),

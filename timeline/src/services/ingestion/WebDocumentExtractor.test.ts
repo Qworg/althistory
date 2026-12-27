@@ -7,6 +7,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import {
   WebDocumentExtractor,
   htmlToText,
@@ -87,17 +88,19 @@ describe('htmlToText', () => {
     expect(htmlToText('<p>a\u0001b</p>')).toBe('ab');
   });
 
-  it('reads a hostile document in linear time', () => {
+  it('reads a hostile document in linear time', async () => {
     // A page full of unclosed comments, and a page full of angle brackets
     // with no closing one, used to cost time quadratic in the size of the
     // page: every start rescanned the rest of the document.
     const comments = '<!--'.repeat(100000);
     const angles = '<'.repeat(200000);
 
-    const started = Date.now();
-    const fromComments = htmlToText(comments);
-    const fromAngles = htmlToText(angles);
-    const elapsed = Date.now() - started;
+    let fromComments = '';
+    let fromAngles = '';
+    const elapsed = await processorMs(() => {
+      fromComments = htmlToText(comments);
+      fromAngles = htmlToText(angles);
+    });
 
     expect(fromComments.length).toBeLessThan(1000);
     expect(fromAngles.length).toBeLessThanOrEqual(200000);

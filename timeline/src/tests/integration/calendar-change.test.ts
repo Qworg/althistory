@@ -21,11 +21,16 @@ import { loadConfig, initializeDatabaseManager } from '@/utils';
 import { initializeContainer, cleanupContainer, Container } from '@/container';
 import { apiRouter } from '@/api/routes';
 import { TimelineGenerator } from '@/cli/generator/TimelineGenerator';
+import type { GenerationProgress } from '@/cli/generator/GenerationHooks';
 import type { AlthistoryExport } from '@/services/ExportService';
+import { ExportService } from '@/services/ExportService';
+import { runningCopies } from '@/services/graphCopyJobs';
 import { ImportService } from '@/services/ImportService';
+import { EventRepository } from '@/repositories/EventRepository';
+import { withGraphWrite } from '@/utils/graphWriteLock';
 import { createIngestRouter } from '@/api/routes/ingest';
 import type { VersionRepository } from '@/repositories/VersionRepository';
-import type { HeadReplacedHook } from '@/services/LiveStoreSyncService';
+import { type HeadReplacedHook, LiveStoreSyncService } from '@/services/LiveStoreSyncService';
 import { errorHandler, injectContainer, requestTimeout } from '@/api/middleware';
 
 const world = (months: string[], change: object = {}, dayLength = 108_000): WorldCalendarSet => ({
@@ -1173,6 +1178,70 @@ describe("a graph's calendar changed under its dates (#177)", () => {
       expect((stored.pressures[id] as { description: string }).description).toBe(description);
     });
 
+    it('is no conflict of a merge when each side says it in its new calendar (L1)', async () => {
+      const { graphId, read, keep } = await pressed();
+      const { id } = await keep();
+      const branch = (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Twig' }).expect(201)).body
+        .data.id as string;
+      const said = async (graph: string) =>
+        (await container.graphRepository.checkout(graph)).pressures[id] as { description: string };
+      const merge = (target: string, source: string, more: object = {}) =>
+        call('post', `/api/graphs/${target}/merge`, target, {
+          sourceGraphId: source,
+          conflictResolution: 'manual',
+          ...more,
+        });
+      const FROST = world(['Frost', 'Bloom', 'Blaze', 'Fall']);
+      await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+      await change(branch, { calendar: FROST, confirmDateChanges: true }).expect(200);
+      const [inGraph, inBranch] = [await said(graphId), await said(branch)];
+      expect(inBranch.description).not.toBe(inGraph.description);
+      const { body } = await merge(graphId, branch, { dryRun: true }).expect(200);
+      expect(body.conflicts).toEqual([]);
+      await merge(graphId, branch).expect(200);
+      expect(await said(graphId)).toEqual(inGraph);
+
+      // One the target lacks is said in the target's calendar; a person's words are an edit, and win.
+      const own = 'The debt was the end of the bank';
+      const { graphId: other } = await history(null);
+      await merge(other, branch).expect(200);
+      expect((await said(other)).description).toMatch(/^Economic pressure detected in cluster from \w{3} \d+, \d+ to /);
+      const edit = { type: 'pressure' as const, id, data: { ...(await said(branch)), description: own } };
+      await container.graphRepository.commitChanges(
+        branch,
+        { added: [], modified: [edit], deleted: [] },
+        'update',
+        'x'
+      );
+      await merge(graphId, branch).expect(200);
+      expect((await read('kept'))[0]!.description).toBe(own);
+    });
+
+    it('leaves the sentence alone where the events are only in the graph imported into, or nowhere (L2)', async () => {
+      const { graphId, keep } = await pressed();
+      const { id } = await keep();
+      const file = (await call('post', '/api/export/sync', graphId, { graphId, scope: 'full' }).expect(200)).body
+        .data as AlthistoryExport;
+      const branch = (await call('post', `/api/graphs/${graphId}/branch`, graphId, { name: 'Twig' }).expect(201)).body
+        .data.id as string;
+      await change(branch, { calendar: null, confirmDateChanges: true }).expect(200);
+      const { description } = (await container.graphRepository.checkout(branch)).pressures[id] as {
+        description: string;
+      };
+      await request(app)
+        .delete(`/api/inference/pressures/${id}`)
+        .set('X-API-Key', key)
+        .set('X-Graph-Id', branch)
+        .expect(200);
+      file.data = { ...file.data, events: [], arcs: [], causalRelationships: [] };
+      delete (file.metadata as { checksum?: string }).checksum;
+      const options = { graphId: branch, mode: 'merge', conflictResolution: 'skip' } as const;
+      const imported = await new ImportService({ dataDir }).executeImport(file, options);
+      expect(imported.errors).toEqual([]);
+      const stored = (await container.graphRepository.checkout(branch)).pressures[id] as { description: string };
+      expect(stored.description).toBe(description);
+    });
+
     it('says it so when one removed before the change is brought back after it', async () => {
       const { graphId, keep } = await pressed();
       const { id } = await keep();
@@ -1213,6 +1282,297 @@ describe("a graph's calendar changed under its dates (#177)", () => {
     const { calendar, dates } = await state(branch);
     expect(calendar).toEqual(SHORT_DAYS);
     expect(dates['The low city floods']).toBe('Thaw 4, 312 AR');
+  });
+
+  it('makes no generated branch from a change that was still under way when the branch was made (M2)', async () => {
+    const { graphId, flood } = await history();
+    const generator = new TimelineGenerator();
+    const passes = generator as unknown as { generateEventsPass: (...args: unknown[]) => Promise<unknown> };
+    const draft = passes.generateEventsPass.bind(generator);
+    const sync = vi.spyOn(container.liveStoreSyncService, 'materialize');
+    const rebuild = sync.getMockImplementation() ?? LiveStoreSyncService.prototype.materialize;
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    let changed: Promise<unknown> | undefined;
+    vi.spyOn(passes, 'generateEventsPass').mockImplementationOnce(async (...args) => {
+      // The new calendar and the moved dates are recorded, and the live store is still to be rebuilt.
+      const recorded = new Promise<void>((resolve) => {
+        sync.mockImplementationOnce(async function (this: LiveStoreSyncService, ...rest) {
+          resolve();
+          await held;
+          return rebuild.apply(container.liveStoreSyncService, rest);
+        });
+      });
+      changed = Promise.resolve(change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200));
+      await recorded;
+      return draft(...args);
+    });
+    const count = async () => (await container.graphRepository.findAll()).graphs.length;
+    const before = await count();
+    try {
+      await expect(
+        generator.generateBranch(
+          {
+            sourceGraphId: graphId,
+            divergeAtEventId: flood,
+            counterfactualPrompt: 'The dam holds',
+            branchName: 'The dam holds',
+            eventCount: 3,
+          },
+          container
+        )
+      ).rejects.toMatchObject({ code: 'CALENDAR_CHANGED', message: expect.stringContaining('No branch was made') });
+      expect(await count()).toBe(before);
+    } finally {
+      finish();
+      await changed;
+      sync.mockRestore();
+    }
+  });
+
+  it('writes a generated history whole before its calendar can be changed (M2)', async () => {
+    let writing!: (graphId: string) => void;
+    // Asked for from outside the run's own turn, while it writes.
+    const changed = new Promise<string>((resolve) => (writing = resolve)).then((made) =>
+      change(made, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200)
+    );
+    const onProgress = ({ phase, graphId: made }: GenerationProgress): void => {
+      if (phase === 'events' && made) writing(made);
+    };
+    const options = {
+      world: 'A town on a tidal island',
+      eventCount: 6,
+      calendar: VAEL,
+    };
+    const { graphId } = await new TimelineGenerator().generateTimeline(options, container, { onProgress });
+    await changed;
+    // One change, after everything the run wrote.
+    const { versions: made } = await container.graphRepository.getVersionHistory(graphId);
+    expect(made[0]).toMatchObject({ calendarChange: expect.anything() });
+    expect((await state(graphId)).calendar).toEqual(SHORT_DAYS);
+  });
+
+  it('makes no copy whose source got another calendar meanwhile (M2)', async () => {
+    const { graphId } = await history();
+    const checkout = container.graphCopyService.copyFullGraph.bind(container.graphCopyService);
+    const copying = vi.spyOn(container.graphCopyService, 'copyFullGraph').mockImplementationOnce(async (...args) => {
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      return checkout(...args);
+    });
+    const copy = async () => {
+      const body = { sourceGraphId: graphId, targetName: 'The copy', copyType: 'full' };
+      const { id } = (await call('post', '/api/graphs/copy', graphId, body).expect(202)).body.data as { id: string };
+      await Promise.all(runningCopies());
+      return { id, ...(await call('get', `/api/graphs/copy/${id}`, graphId)).body.data } as Record<string, string>;
+    };
+    expect(await copy()).toMatchObject({
+      status: 'failed',
+      error_message: expect.stringContaining('The calendar of “Vael” changed while it was copied. Copy it again.'),
+    });
+    copying.mockRestore();
+    const { id } = await copy();
+    expect(await state(id!)).toEqual(await state(graphId));
+  });
+
+  it('refuses an import that waited while the calendar changed (M2)', async () => {
+    const { graphId } = await history();
+    const file = (await call('post', '/api/export/sync', graphId, { graphId, scope: 'full' }).expect(200)).body
+      .data as AlthistoryExport;
+    const event = Object.values(file.data.events)[0]!;
+    file.data = { events: [{ ...event, id: 'late', description: 'Late' }], arcs: [], causalRelationships: [] } as never;
+    delete (file.metadata as { checksum?: string }).checksum;
+    const service = new ImportService({ dataDir });
+    let locked!: () => void;
+    let go!: () => void;
+    const turn = new Promise<void>((resolve) => (locked = resolve));
+    const asked = new Promise<void>((resolve) => (go = resolve));
+    const changed = withGraphWrite(graphId, async () => {
+      locked();
+      await asked;
+      await container.graphService.updateGraph(graphId, { calendar: SHORT_DAYS, keepDates: 'written' });
+    });
+    await turn;
+    const { jobId, done } = await service.executeImportAsync(file, {
+      graphId,
+      mode: 'merge',
+      conflictResolution: 'skip',
+    });
+    go();
+    await changed;
+    await done;
+    const job = await service.getImportJob(jobId);
+    expect(job).toMatchObject({ status: 'failed', error: expect.stringMatching(/calendar/) });
+    expect((await state(graphId)).moments).not.toHaveProperty('Late');
+  });
+
+  describe('what an answer says of its dates (M1, L3)', () => {
+    const stampOf = async (graphId: string) =>
+      (await call('get', '/api/events', graphId).expect(200)).headers['x-graph-calendar'];
+
+    it('names the calendars they are of', async () => {
+      const { graphId } = await history();
+      expect(await stampOf(graphId)).toBe(calendarStamp(VAEL));
+      await change(graphId, { calendar: null, confirmDateChanges: true }).expect(200);
+      expect(await stampOf(graphId)).toBe('gregorian');
+    });
+
+    it('is of the counts of its periods and of the first view too, whose moments are the new ones (#206)', async () => {
+      const { graphId } = await history();
+      const seen = async () => {
+        const [periods, spread, found] = await Promise.all([
+          call('get', '/api/events/stats/periods?periods=2', graphId).expect(200),
+          call('get', '/api/events?spread=true&limit=3', graphId).expect(200),
+          call('get', '/api/events?q=floods&limit=8', graphId).expect(200),
+        ]);
+        return {
+          stamps: [periods, spread, found].map(({ headers }) => headers['x-graph-calendar']),
+          ends: [periods.body.data.first, periods.body.data.last, periods.body.data.periods[0].start],
+          moments: spread.body.data.map(({ timestamp }: { timestamp: string }) => timestamp),
+          found: found.body.data.map(({ timestamp }: { timestamp: string }) => timestamp),
+        };
+      };
+      const check = async (calendar: WorldCalendarSet) => {
+        const { moments } = await state(graphId);
+        const [rise, flood, census] = ['The waters rise', 'The low city floods', 'A census'].map(
+          (name) => moments[name]
+        );
+        expect(await seen()).toEqual({
+          stamps: Array(3).fill(calendarStamp(calendar)),
+          ends: [rise, census, rise],
+          moments: [rise, flood, census],
+          found: [flood],
+        });
+        return rise;
+      };
+      const before = await check(VAEL);
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      expect(await check(SHORT_DAYS)).not.toBe(before);
+    });
+
+    it('waits until the dates have followed a change, and says so when one began meanwhile', async () => {
+      const { graphId, flood } = await history();
+      const old = (await state(graphId)).moments['The low city floods'];
+      const answers: Array<{ stamp: string; at: string }> = [];
+      const read = async () => {
+        const { body, headers } = await call('get', `/api/events/${flood}`, graphId).expect(200);
+        answers.push({ stamp: headers['x-graph-calendar'] as string, at: body.data.timestamp as string });
+      };
+      const sync = vi.spyOn(container.liveStoreSyncService, 'materialize');
+      let began!: () => void;
+      // Asked for from outside the change's own turn.
+      const reading = new Promise<void>((resolve) => (began = resolve)).then(read);
+      sync.mockImplementationOnce(async (...args) => {
+        began();
+        // Long enough for it to be answered, did it not wait.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        expect(answers).toEqual([]);
+        return LiveStoreSyncService.prototype.materialize.apply(container.liveStoreSyncService, args);
+      });
+      await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+      sync.mockRestore();
+      await reading;
+      const now = (await state(graphId)).moments['The low city floods'];
+      expect(now).not.toBe(old);
+      expect(answers).toEqual([{ stamp: calendarStamp(SHORT_DAYS), at: now }]);
+
+      const find = vi.spyOn(EventRepository.prototype, 'findById').mockImplementationOnce(async function (
+        this: EventRepository,
+        id
+      ) {
+        const found = await this.findById(id);
+        await change(graphId, { calendar: VAEL, keepDates: 'written' }).expect(200);
+        return found;
+      });
+      await read();
+      find.mockRestore();
+      expect(answers[1]!.stamp).toBe('changing');
+    });
+  });
+
+  describe('where a branch departs from its parent (#206)', () => {
+    async function branched(edited: boolean) {
+      const made = await history();
+      const branch = (
+        await call('post', `/api/graphs/${made.graphId}/branch`, made.graphId, { name: 'Twig' }).expect(201)
+      ).body.data.id as string;
+      if (edited) await call('put', `/api/events/${made.flood}`, branch, { timestamp: 'Thaw 6, 312 AR' }).expect(200);
+      return { ...made, branch };
+    }
+    const written = (graphId: string, calendar = SHORT_DAYS) =>
+      change(graphId, { calendar, keepDates: 'written' }).expect(200);
+    /** The first change, its two dates as the graph asked for writes them. */
+    async function departs(branch: string, dates: 'branch' | 'parent', calendar: WorldCalendarSet) {
+      const { body, headers } = await call('get', `/api/graphs/${branch}/divergence?dates=${dates}`, branch).expect(
+        200
+      );
+      expect(headers['x-graph-calendar']).toBe(calendarStamp(calendar));
+      const { first } = body.data as { first: Record<'from' | 'to', { timestamp: string } | null> | null };
+      const say = (event: { timestamp: string } | null) =>
+        event && formatHistoricalTimestamp(event.timestamp, 'en-US', calendar);
+      return first && [say(first.from), say(first.to)];
+    }
+
+    it.each(['branch', 'parent', 'both'] as const)(
+      'is no event whose dates were only kept as written, and each is in the calendar named (%s changed)',
+      async (which) => {
+        for (const edited of [false, true]) {
+          const { graphId, branch } = await branched(edited);
+          const first = edited ? ['Thaw 4, 312 AR', 'Thaw 6, 312 AR'] : null;
+          const [own, others] = [which === 'parent' ? VAEL : SHORT_DAYS, which === 'branch' ? VAEL : SHORT_DAYS];
+          expect(await departs(branch, 'branch', VAEL)).toEqual(first);
+          if (which !== 'parent') await written(branch);
+          if (which !== 'branch') await written(graphId);
+          expect(await departs(branch, 'branch', own)).toEqual(first);
+          expect(await departs(branch, 'parent', others)).toEqual(first);
+        }
+      }
+    );
+
+    it('stays where the moments were kept, and is where the branch began for an event it removed', async () => {
+      const kept = await branched(false);
+      await change(kept.branch, { calendar: SHORT_DAYS, confirmDateChanges: true }).expect(200);
+      expect(await departs(kept.branch, 'branch', SHORT_DAYS)).toBeNull();
+
+      const { branch, rise } = await branched(true);
+      await written(branch);
+      await request(app).delete(`/api/events/${rise}`).set('X-API-Key', key).set('X-Graph-Id', branch).expect(200);
+      expect(await departs(branch, 'branch', SHORT_DAYS)).toEqual(['Lowtide 4, 312 AR, 13:50', null]);
+      expect(await departs(branch, 'parent', VAEL)).toEqual(['Lowtide 4, 312 AR, 13:50', null]);
+    });
+
+    it('takes no other answer to whose dates', async () => {
+      const { branch } = await branched(false);
+      await call('get', `/api/graphs/${branch}/divergence?dates=both`, branch).expect(400);
+    });
+  });
+
+  it('fails an export of a range that waited while the calendar changed (L4)', async () => {
+    const { graphId } = await history();
+    const { moments } = await state(graphId);
+    const at = moments['The low city floods']!;
+    const job = async (timeRange: object, more: object = {}, stamp?: string) => {
+      const sent = call('post', '/api/export/jobs', graphId, { scope: 'filtered', filters: { timeRange }, ...more });
+      return stamp ? sent.set('X-Graph-Calendar', stamp) : sent;
+    };
+    const parameters = { type: 'export', graphId, scope: 'filtered', includeProvenance: false } as const;
+    const service = new ExportService({ dataDir });
+    await service.initialize();
+    const range = { timeRange: { start: at, end: at } };
+    const run = (rangeReadIn: WorldCalendarSet | null) =>
+      service.exportToFile({ ...parameters, filters: range, rangeReadIn } as never);
+    await expect(run(VAEL)).resolves.toBeDefined();
+
+    const { jobId } = await container.jobService.createExportJob({ graphId, scope: 'filtered', filters: range });
+    expect((await container.jobService.getJob(jobId))!.parameters).toMatchObject({ rangeReadIn: VAEL });
+    await change(graphId, { calendar: SHORT_DAYS, keepDates: 'written' }).expect(200);
+    await expect(run(VAEL)).rejects.toMatchObject({
+      code: 'CALENDAR_CHANGED',
+      message: expect.stringContaining('calendar has changed'),
+    });
+    await expect(run(SHORT_DAYS)).resolves.toBeDefined();
+    // The same said of the request itself, when the client names the calendars its range is of.
+    expect((await job({ start: at, end: at }, {}, calendarStamp(VAEL))).status).toBe(409);
+    expect((await job({ start: 'Thaw 1, 312 AR', end: 'Thaw 9, 312 AR' }, {}, calendarStamp(VAEL))).status).toBe(202);
   });
 
   it('expands a stretch only when its dates were read with the calendars the graph has', async () => {

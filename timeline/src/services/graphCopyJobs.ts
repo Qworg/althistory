@@ -26,7 +26,8 @@
 import type { Container } from '../container';
 import type { IGraph } from '../models/Graph';
 import type { AsyncJob, CopyJobParams } from '../models/AsyncJob';
-import { DataCorruptionError } from '../utils/errors';
+import { CalendarChangedError, DataCorruptionError } from '../utils/errors';
+import { calendarMark, calendarsAreChanging } from '../utils/graphWriteLock';
 import { beginGraphRead } from '../utils/graphReaders';
 import { detachedFromRequest } from '../utils/requestBudget';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
@@ -51,6 +52,8 @@ export interface CopyRequestPlan {
   sourceGraphId: string;
   sourceName: string;
   target: IGraph;
+  /** The source's `calendarMark` from before its calendar, which the copy has, was read. */
+  datesReadAt?: number;
   copyType: 'full' | 'time_range' | 'filtered';
   range?: { start: Date; end: Date };
   filter?: EntityFilter;
@@ -66,7 +69,7 @@ interface CopyRun {
   cancelRequested: boolean;
   /** Set once the copy has finished copying and is recording its end: too late to cancel. */
   finishing: boolean;
-  /** What of the source cannot be read, when that is why the copy failed. */
+  /** What of the source cannot be read, or changed meanwhile, when that is why the copy failed. */
   damage?: string;
 }
 
@@ -409,6 +412,12 @@ async function copyInto(
         errors: [...(result.errors ?? []), `Building the copy from its version failed: ${error}`],
       };
     }
+  }
+  // The copy was made with the calendars the source had when it was asked for.
+  const mark = plan.datesReadAt;
+  if (mark !== undefined && (calendarsAreChanging(sourceGraphId) || calendarMark(sourceGraphId) !== mark)) {
+    state.damage = `The calendar of “${sourceName}” changed while it was copied. Copy it again.`;
+    throw new CalendarChangedError(sourceGraphId, state.damage);
   }
   // A last look before the copy is reported complete: its version names as
   // many records as were taken from the source's.

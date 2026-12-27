@@ -120,6 +120,18 @@ function echoFilters(query: Request['query']) {
 /** The most entries a page of `GET /events` or `GET /events/stats/actors` holds. */
 const MAX_PAGE = 1000;
 
+/** The most periods `GET /events/stats/periods` counts, and how many when none are asked for. */
+export const MAX_PERIODS = 1000;
+const DEFAULT_PERIODS = 100;
+
+/** Whether a flag of the query is set; anything but `true` or `false` is refused. */
+function queryFlag(query: Request['query'], name: string): boolean {
+  const text = queryText(query, name);
+  if (text === undefined || text === 'false') return false;
+  if (text === 'true') return true;
+  throw new ValidationError(`${name} is true or false`, name, text);
+}
+
 /** The fields of an event an update can change. */
 const EVENT_FIELDS = ['description', 'actor', 'target', 'timestamp', 'metadata'] as const;
 
@@ -241,9 +253,17 @@ eventRoutes.get(
       const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
 
       const { limit: parsedLimit, offset: parsedOffset } = readPage(req.query, 50);
+      const spread = queryFlag(req.query, 'spread');
+      if (spread && parsedOffset > 0) {
+        throw new ValidationError('spread takes events from the whole of what matches: it has no offset', 'offset');
+      }
       const filter = await readEventFilter(req);
-      const events = await repository.findMatching(filter, parsedLimit, parsedOffset);
-      const totalCount = await repository.countMatching(filter);
+      const { events, total: totalCount } = spread
+        ? await repository.findSpread(filter, parsedLimit)
+        : {
+            events: await repository.findMatching(filter, parsedLimit, parsedOffset),
+            total: await repository.countMatching(filter),
+          };
 
       res.json({
         success: true,
@@ -252,7 +272,8 @@ eventRoutes.get(
           limit: parsedLimit,
           offset: parsedOffset,
           total: totalCount,
-          hasMore: parsedOffset + parsedLimit < totalCount,
+          // A spread sample is not a page of a list: no offset reads on from it.
+          hasMore: !spread && parsedOffset + parsedLimit < totalCount,
         },
         filters: echoFilters(req.query),
         requestId: req.requestId,
@@ -277,6 +298,45 @@ eventRoutes.get(
       res.json({
         success: true,
         data: { count },
+        filters: echoFilters(req.query),
+        requestId: req.requestId,
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
+/**
+ * GET /events/stats/periods - How many events each of `periods` equal
+ * stretches of the history holds, with the filters of the list: what a
+ * timeline draws of a history it has not loaded.
+ */
+eventRoutes.get(
+  '/stats/periods',
+  ...entityPermission('read:events'),
+  async (req: RequestWithContainer, res: Response, next: NextFunction) => {
+    try {
+      const asked = queryText(req.query, 'periods') ?? String(DEFAULT_PERIODS);
+      const periods = Number(asked);
+      if (!Number.isInteger(periods) || periods < 1 || periods > MAX_PERIODS) {
+        throw new ValidationError(`periods must be a whole number between 1 and ${MAX_PERIODS}`, 'periods', asked);
+      }
+      const { eventRepository: repository } = await req.container.graphScopedRepositories(requireGraphId(req));
+      const counted = await repository.periodCounts(await readEventFilter(req), periods);
+
+      res.json({
+        success: true,
+        data: {
+          total: counted.total,
+          first: counted.first?.toISOString() ?? null,
+          last: counted.last?.toISOString() ?? null,
+          periods: counted.periods.map(({ start, end, count }) => ({
+            start: start.toISOString(),
+            end: end.toISOString(),
+            count,
+          })),
+        },
         filters: echoFilters(req.query),
         requestId: req.requestId,
       });
@@ -405,8 +465,12 @@ eventRoutes.put(
         await causalService.assertRetimingKeepsCausalOrder(existingEvent, updates.timestamp, updates.metadata);
       }
 
-      // Nothing it holds would change: no write, and no version that says one was made.
-      if (EVENT_FIELDS.every((field) => sameValue(updates[field] ?? existingEvent[field], existingEvent[field]))) {
+      // Nothing it holds would change: no write, and no version that says one was made. Unless its record in the
+      // version history is damaged, which an edit writes anew.
+      if (
+        EVENT_FIELDS.every((field) => sameValue(updates[field] ?? existingEvent[field], existingEvent[field])) &&
+        !(await req.container.graphWriteVersioningService.isDamaged(requireGraphId(req), 'event', id))
+      ) {
         res.json({
           success: true,
           data: existingEvent.toJSON(),
@@ -434,10 +498,13 @@ eventRoutes.put(
         throw new DatabaseError('Failed to update event', 'update');
       }
 
+      const warnings: string[] = [];
       try {
         // Undone below if it cannot be versioned, so not announced then.
         await req.container.graphWriteVersioningService.recordEvent(requireGraphId(req), updatedEvent, 'update', {
           undoneOnFailure: true,
+          before: existingEvent,
+          warnings,
         });
       } catch (versionError) {
         try {
@@ -458,6 +525,7 @@ eventRoutes.put(
         success: true,
         data: updatedEvent.toJSON(),
         message: 'Event updated successfully',
+        ...(warnings.length > 0 ? { warnings } : {}),
         requestId: req.requestId,
       });
     } catch (error) {
@@ -488,23 +556,22 @@ eventRoutes.delete(
         requireGraphId(req)
       );
 
-      // Check if event exists first
-      const existingEvent = await repository.findById(id);
-      if (!existingEvent) {
+      // One that only the version head names (its record was damaged when the live store was last rebuilt) can go too.
+      const versioning = req.container.graphWriteVersioningService;
+      const headOnly = !(await repository.findById(id));
+      if (headOnly && !(await versioning.headNames(requireGraphId(req), 'event', id))) {
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 
       // What the version needs of the head is read before anything is deleted.
-      const record = await req.container.graphWriteVersioningService.planDeletion(requireGraphId(req), 'event', id, {
+      const record = await versioning.planDeletion(requireGraphId(req), 'event', id, {
         liveLinks: async () =>
           (await causalService.getAllRelationships())
             .filter((link) => link.cause_event_id === id || link.effect_event_id === id)
             .flatMap((link) => (link.id ? [link.id] : [])),
       });
-      const deleted = await repository.delete(id);
-
-      // Another request deleted it since it was read above.
-      if (!deleted) {
+      // Another request may have deleted it since it was read above.
+      if (!headOnly && !(await repository.delete(id))) {
         throw new NotFoundError(`Event with ID ${id} not found`, 'Event', id);
       }
 

@@ -315,7 +315,24 @@ data/
     refused. An export leaves it out and names it, in the file
     (`metadata.adjustments`) and where the export is made; the CLI's
     `graph diff` does not compare it, and says so. The live store, which the
-    app works on, has its own copy.
+    app works on, has its own copy. An edit of the record, even one that
+    changes nothing, writes it to the history anew from there, and its deletion
+    takes it out: either ends the refusals for the graph as it is now, though
+    not for the versions before. A few things of a record are in the history
+    only: where it was imported from (`sourceRef`) and, of a link, its
+    `metadata` and what it refers to in other graphs (`metadata.crossGraphRefs`,
+    `causeGraphId`, `effectGraphId`). The edit takes them from the newest version of this graph
+    whose record of it can be read. The hash of the lost file tells when that is
+    all there was; otherwise the version's text and the `warnings` of the answer,
+    which the app shows, say what may be lost. An arc whose parent neither the
+    live store nor such a version says is edited only when the edit names it.
+    Any other write that needs the record (a batch, or deleting an arc it is in)
+    is refused and says which one it is. When the live store is rebuilt from the
+    history (a restore, a merge), it leaves a damaged record out: that one can
+    no longer be edited (404), and its deletion still takes it out of the
+    history. A link is then named by its `id`, unless an older version tells its
+    events. A file that merely could not be read just now (too many open files)
+    is not taken for damaged: the write is refused and says to try again.
 
   A file put back from a backup of the data directory brings back what it held.
 - **Going back to an older release is not supported.** This release reads
@@ -349,11 +366,14 @@ data/
   name, so a version record or a pack that is gone takes nothing with it that
   another version needs; while the tree of a version cannot be read, it removes
   nothing and says why. Only the running app does it; the CLI has no command
-  for it.
+  for it. A write waits for a step of it (about 50 ms) and never for all of it,
+  and the same goes for packing. One collection of a graph runs at a time, to
+  its end; asking again while it runs waits for its result, and past a minute
+  the answer is a `503` `COLLECTION_IN_PROGRESS`.
 - **One lock per data directory.** Every part of the app that writes versions
   (entity writes, rollback, merge, import, GC) takes the same per-graph commit
-  lock, so a collection can never run between a commit's object writes and its
-  version record, and two commits never take one version number. The lock is
+  lock, so a collection never removes a file between a commit's object writes
+  and its version record, and two commits never take one version number. The lock is
   the process's own, so never let two processes work on one data directory: the
   CLI refuses `--direct` while an app answers on the default address, but it
   does not see one on another port, and `ALTHISTORY_ALLOW_DIRECT=1` turns the

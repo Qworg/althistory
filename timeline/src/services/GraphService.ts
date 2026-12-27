@@ -27,6 +27,7 @@ import {
   findInvalidManualResolutions,
   isManualResolution,
 } from '../models/Graph';
+import { branchDivergence, type BranchDivergence, type DivergenceDates } from './branchDivergence';
 import { GraphRepository, BranchFill, GraphListOptions, GraphListResult } from '../repositories/GraphRepository';
 import { copySuggestionFeedback } from '../repositories/SuggestionFeedbackRepository';
 import { ResolvedGraphData, EntityChanges, StaleVersionError } from '../repositories/VersionRepository';
@@ -37,6 +38,7 @@ import {
   GraphBeingCopiedError,
   GraphNotDeletedError,
   BranchInProgressError,
+  CollectionInProgressError,
   IdempotencyKeyReusedError,
   DataCorruptionError,
   UnreadableRecordsError,
@@ -64,10 +66,10 @@ import {
   toAxisTime,
 } from '@althistory/calendar';
 import { type CalendarChangeReport, howToAnswer, planCalendarChange } from './calendarChange';
-import { pressuresRedated } from './keptPressures';
+import { pressuresRedated, sentencesAsOne } from './keptPressures';
 import { type DateMove, movedRecord, movesBetween } from './dateMoves';
 import { withGraphRead } from '@/utils/graphReaders';
-import { noteCalendarChange, withGraphWrite } from '@/utils/graphWriteLock';
+import { noteCalendarChange, whileCalendarsChange, withGraphWrite } from '@/utils/graphWriteLock';
 import { shortName } from '@/utils/shortName';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import type { ChangeBody } from './ChangeFeedService';
@@ -86,6 +88,8 @@ const PREVIEWS_AT_ONCE_PER_KEY = 2;
 
 /** How soon to ask again for a branch that is still being made. */
 const BRANCH_RETRY_SECONDS = 5;
+/** The same for a request whose collection is still running. */
+const COLLECTION_RETRY_SECONDS = 5;
 
 /**
  * Whether a record really has a key of its own.
@@ -765,30 +769,31 @@ export class GraphService {
       const description =
         (after ? `Changed the calendar to “${name}”` : 'Removed the calendar') +
         (written && moves.length > 0 ? ', keeping the dates as written' : '');
-      let version: VersionRef;
       try {
-        version = await this.graphRepository.commitChanges(
-          id,
-          { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
-          'update',
-          description,
-          undefined,
-          undefined,
-          latest.version,
-          { calendarChange: { before, after } }
-        );
+        await whileCalendarsChange(id, async () => {
+          const version = await this.graphRepository.commitChanges(
+            id,
+            { added: [], modified: [...(written ? moves : []), ...resaid], deleted: [] },
+            'update',
+            description,
+            undefined,
+            undefined,
+            latest.version,
+            { calendarChange: { before, after } }
+          );
+          try {
+            if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
+            else await this.onVersionOnly?.(id, version);
+          } finally {
+            // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
+            // Other names for the same dates change nothing that was read.
+            if (!calendarsAgree(before, after)) noteCalendarChange(id);
+          }
+        });
       } catch (error) {
         // Another write came first: what it left is judged afresh.
         if (error instanceof StaleVersionError && attempt < MAX_MERGE_ATTEMPTS) continue;
         throw error;
-      }
-      try {
-        if (written && moves.length > 0) await this.onHeadReplaced?.(id, 'sync');
-        else await this.onVersionOnly?.(id, version);
-      } finally {
-        // Last: until the live store is rebuilt, a date read from it may be one of either calendar.
-        // Other names for the same dates change nothing that was read.
-        if (!calendarsAgree(before, after)) noteCalendarChange(id);
       }
       return true;
     }
@@ -1040,23 +1045,31 @@ export class GraphService {
       throw new NotFoundError('Version not found', 'Version', version.toString());
     }
 
-    const versionRef = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
-      if (!(error instanceof UnreadableRecordsError)) throw error;
-      throw new DataCorruptionError(
-        `Version ${version} was not restored. ${error.message} Nothing was changed.`,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        error
-      );
-    });
-    try {
-      await this.onHeadReplaced?.(graphId, 'rollback');
-    } finally {
-      const { calendarChange } = versionRef;
-      if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
-    }
+    const restore = async (): Promise<VersionRef> => {
+      const made = await this.graphRepository.rollback(graphId, version, userId).catch((error: unknown) => {
+        if (!(error instanceof UnreadableRecordsError)) throw error;
+        throw new DataCorruptionError(
+          `Version ${version} was not restored. ${error.message} Nothing was changed.`,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          error
+        );
+      });
+      try {
+        await this.onHeadReplaced?.(graphId, 'rollback');
+      } finally {
+        const { calendarChange } = made;
+        if (calendarChange && !calendarsAgree(calendarChange.before, calendarChange.after)) noteCalendarChange(graphId);
+      }
+      return made;
+    };
+    const sameCalendars = sameCalendarSet(
+      await this.graphRepository.calendarAt(graphId, version),
+      (await this.usableGraph(graphId)).calendar
+    );
+    const versionRef = await (sameCalendars ? restore() : whileCalendarsChange(graphId, restore));
     if (versionRef.calendarChange) {
       const name = (await this.graphRepository.findById(graphId))?.name ?? graphId;
       this.announce(graphId, {
@@ -1074,6 +1087,8 @@ export class GraphService {
   private readonly branching = new Map<string, Promise<IGraph>>();
   /** How long a request waits for an earlier one that is making the same branch. */
   private readonly branchWaitMs: number = 60_000;
+  /** How long a request waits for the collection it asked for. */
+  private readonly collectionWaitMs: number = 60_000;
   /** Branches that are listed, but whose live store was not built: a retry builds it. */
   private readonly unbuiltBranches = new Set<string>();
 
@@ -1092,7 +1107,7 @@ export class GraphService {
     const id = `graph_${digest.slice(0, 32)}`;
     for (let running = this.branching.get(id); running; running = this.branching.get(id)) {
       // However that try ended, what is there now says what is left to do.
-      await this.branchMade(running);
+      await this.ended(running, this.branchWaitMs, () => new BranchInProgressError(BRANCH_RETRY_SECONDS));
       checkpoint();
     }
     const run = this.branchAs(id, sourceGraphId, request);
@@ -1105,12 +1120,12 @@ export class GraphService {
   }
 
   /**
-   * Wait for the try that is making a branch. The wait is not this request's
-   * work, so its time budget stands still: a 408 ("nothing was changed") while
-   * the branch is being made would be false. Past `branchWaitMs` it says that
-   * the branch is still being made.
+   * Wait until `running`, which goes on whatever becomes of this request, has
+   * ended, well or not. The request's time budget stands still meanwhile: a 408
+   * ("nothing was changed") while the work goes on would be false. Past
+   * `waitMs` it throws `still`, which says that it does.
    */
-  private async branchMade(running: Promise<unknown>): Promise<void> {
+  private async ended(running: Promise<unknown>, waitMs: number, still: () => Error): Promise<void> {
     const budget = currentBudget();
     budget?.pause();
     let timer: NodeJS.Timeout | undefined;
@@ -1121,7 +1136,7 @@ export class GraphService {
           () => resolve(),
           () => resolve()
         );
-        timer = setTimeout(() => reject(new BranchInProgressError(BRANCH_RETRY_SECONDS)), this.branchWaitMs);
+        timer = setTimeout(() => reject(still()), waitMs);
         leave = () => reject(budget?.abandoned.reason);
         if (budget?.abandoned.aborted) leave();
         else budget?.abandoned.addEventListener('abort', leave, { once: true });
@@ -1453,7 +1468,7 @@ export class GraphService {
       }
     };
     const targetData = await read(targetGraph.id, targetVersion);
-    const sourceData = await read(sourceGraph.id, sourceVersion);
+    let sourceData = await read(sourceGraph.id, sourceVersion);
     // A request that is out of time stops here rather than work on for nobody.
     checkpoint();
 
@@ -1485,6 +1500,21 @@ export class GraphService {
     // Both sides moved the shared dates to one place: that is where they are compared.
     const together = found.found && found.bothMoved ? movesBetween(found.bothMoved.from, found.bothMoved.to) : null;
     if (bases && together && together.length > 0) bases = bases.map((base) => withDatesMoved(base, together));
+
+    // What the app itself says of a pressure is no edit: said in the target's calendars on every side.
+    const calendarOf = async (graphId: string, version: number | null): Promise<WorldCalendarSet | null> =>
+      version === null || version < 0 ? null : this.graphRepository.calendarAt(graphId, version);
+    const said = await sentencesAsOne({ data: targetData, calendar: storedCalendarSet(targetGraph.calendar) }, [
+      { data: sourceData, calendar: () => calendarOf(sourceGraph.id, sourceVersion) },
+      ...(bases && found.found
+        ? bases.map((data, index) => {
+            const { graphId, version } = found.points[index]!.readFrom;
+            return { data, calendar: () => calendarOf(graphId, version) };
+          })
+        : []),
+    ]);
+    sourceData = said[0]!;
+    if (bases) bases = said.slice(1);
 
     checkpoint();
 
@@ -1621,6 +1651,14 @@ export class GraphService {
     });
   }
 
+  /** Where a branch departs from the graph it was made from (see `branchDivergence.ts`), in the dates of either. */
+  async getBranchDivergence(graphId: string, dates: DivergenceDates = 'branch'): Promise<BranchDivergence> {
+    const branch = await this.usableGraph(graphId);
+    if (branch.parentGraphId)
+      await this.usableGraph(branch.parentGraphId, 'The graph this branch was made from was not found');
+    return branchDivergence(this.graphRepository, branch, dates);
+  }
+
   /**
    * {@link getGraphData} with the calendars its dates are in: the ones the
    * graph had at that version, since a later change of calendar may have moved
@@ -1663,12 +1701,15 @@ export class GraphService {
   }
 
   /**
-   * Run garbage collection on a graph
+   * Run garbage collection on a graph, or wait for the one that is running.
+   * One that takes longer than a request waits goes on without it.
    */
   async gcGraph(graphId: string): Promise<{ removedObjects: number; freedBytes: number }> {
     await this.usableGraph(graphId);
 
-    return this.graphRepository.gc(graphId);
+    const run = withGraphRead(graphId, 'collection', () => this.graphRepository.gc(graphId));
+    await this.ended(run, this.collectionWaitMs, () => new CollectionInProgressError(COLLECTION_RETRY_SECONDS));
+    return run;
   }
 
   /** What a graph takes on disk. */

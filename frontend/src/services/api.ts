@@ -17,11 +17,14 @@ import {
   CALENDAR_HEADER,
   announceCalendarOutdated,
   calendarsReadFor,
+  datesHeldBack,
   mayWriteDates,
+  readsDates,
   stampOf,
 } from './graphCalendar'
 import { noticeRateLimited, rateLimitedMessage, refusalStem, retryAfterSeconds } from './rateLimitNotice'
 import { announceBulkWrite } from './bulkWrites'
+import { noticeEditWarnings } from './editWarnings'
 import { CLIENT_ID, CLIENT_ID_HEADER, CLIENT_KIND_HEADER } from './clientIdentity'
 import { clearTabOwnChoice, getTabGraphId, isGraphScopedPath } from './activeGraph'
 import { type WorldCalendarSet, compareInstants, storedCalendarSet, toInstant } from '@althistory/calendar'
@@ -192,6 +195,8 @@ export interface IncrementalValidationResponse {
  */
 export interface GraphScope {
     graphId?: string | null
+    /** For a write: the calendars its dates were read with; left out, those the app has for the graph as it is sent. */
+    calendar?: WorldCalendarSet | null
 }
 
 /** Request config naming `scope`'s graph, or nothing (the tab's graph is sent). */
@@ -201,7 +206,9 @@ function scopedTo(scope: GraphScope | undefined): { headers?: Record<string, str
 
 /** The same for a write: no config at all when it names no graph. */
 function writtenTo(scope: GraphScope | undefined): [] | [{ headers?: Record<string, string> }] {
-    return scope?.graphId ? [scopedTo(scope)] : []
+    if (!scope?.graphId) return []
+    const { headers } = scopedTo(scope)
+    return [{ headers: { ...headers, ...(scope.calendar === undefined ? {} : { [CALENDAR_HEADER]: stampOf(scope.calendar) }) } }]
 }
 
 const SUGGESTED_TYPES = ['direct', 'indirect', 'contributory'] as const
@@ -313,6 +320,8 @@ export interface EventPage {
 export interface EventPageQuery extends ServerEventFilter {
     limit: number
     offset: number
+    /** A sample in place of a page: `limit` of what matches, taken evenly from all of it (with `offset` 0). */
+    spread?: true
     /** The window's first and last instants, as ISO 8601 (`toISOString`, which an `AxisDate` answers exactly). */
     startTime?: string
     endTime?: string
@@ -320,6 +329,29 @@ export interface EventPageQuery extends ServerEventFilter {
 
 /** A list parameter as the routes read it: `actor=a&actor=b`, not axios's `actor[]=a`. */
 const REPEATED_PARAMS = { indexes: null } as const
+
+/** Where a branch departs from its parent (`GET /api/graphs/:id/divergence`). */
+export interface GraphDivergence {
+    /** The earliest event that happens otherwise, was added (`from` null) or removed (`to` null); null for none. */
+    first: { from: Event | null; to: Event | null } | null
+    /** The ids of the events only one of the two has, as both are now. */
+    onlyInBranch: string[]
+    onlyInParent: string[]
+    /** Changed events that cannot be read, and so were not compared. */
+    unreadable: UnreadableRecord[]
+}
+
+/**
+ * How many events each stretch of a history holds (`GET /events/stats/periods`):
+ * the periods that hold any, oldest first, all of one length, laid end to end
+ * from `first`. Moments are ISO 8601; a period's `end` is the next one's start.
+ */
+export interface EventPeriods {
+    total: number
+    first: string | null
+    last: string | null
+    periods: Array<{ start: string; end: string; count: number }>
+}
 
 /** A name the graph's events give as actor or target (`GET /events/stats/actors`). */
 export interface ActorSummary {
@@ -612,6 +644,12 @@ function copySource(scope?: GraphScope): { sourceGraphId?: string } {
   return graphId ? { sourceGraphId: graphId } : {}
 }
 
+/** A read that names in its path the graph whose dates it gives, or another: whose they are. */
+type DatedConfig = AxiosRequestConfig & { datesOf?: string }
+
+/** A read made again because its dates were of other calendars: how often it was. */
+type HeldConfig = InternalAxiosRequestConfig & { heldBack?: number; datesOf?: string }
+
 class APIClient {
     private client: AxiosInstance
 
@@ -665,9 +703,10 @@ class APIClient {
         this.client.interceptors.response.use(
             (response) => {
                 announceBulkWrite(response)
+                noticeEditWarnings(response)
                 const key = sentKey(response.config)
                 if (key) noteKeyAccepted(key)
-                return response
+                return this.inCalendarsShown(response)
             },
             (error: AxiosError) => {
                 // Not sent at all, and told to the person already.
@@ -722,6 +761,20 @@ class APIClient {
                 return Promise.reject(error)
             }
         )
+    }
+
+    /** The answer to a read of dates, once they are of the calendars the app has for the graph (`datesHeldBack`). */
+    private inCalendarsShown(response: AxiosResponse): AxiosResponse | Promise<AxiosResponse> {
+        const { config } = response
+        const stamp: unknown = response.headers?.[CALENDAR_HEADER.toLowerCase()]
+        const { datesOf } = config as HeldConfig
+        const graphId: unknown = datesOf ?? config.headers?.['X-Graph-Id']
+        if (typeof stamp !== 'string' || typeof graphId !== 'string') return response
+        if (!datesOf && !readsDates(config.method, config.url)) return response
+        const tries = (config as HeldConfig).heldBack ?? 0
+        const held = datesHeldBack(graphId, stamp, tries, config.signal as AbortSignal | undefined)
+        if (!held) return response
+        return held.then((shown) => (shown ? response : this.client.request({ ...config, heldBack: tries + 1 } as HeldConfig)))
     }
 
     // In-app feedback (issue #49): filed as a GitHub issue when the server has a token.
@@ -816,6 +869,25 @@ class APIClient {
                 return { events, total: Math.max(response.data.pagination?.total ?? 0, query.offset + events.length) }
             } catch (error) {
                 // Called off (the view moved on): React Query drops it.
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
+            }
+        },
+
+        /** How the events a filter matches lie in time, counted by the server over the whole graph. */
+        getPeriods: async (
+            query: ServerEventFilter & { periods: number },
+            options?: GraphScope & { signal?: AbortSignal }
+        ): Promise<EventPeriods> => {
+            try {
+                const response: AxiosResponse<{ success: boolean; data: EventPeriods }> = await this.client.get('/events/stats/periods', {
+                    params: query,
+                    paramsSerializer: REPEATED_PARAMS,
+                    ...scopedTo(options),
+                    signal: options?.signal,
+                })
+                return response.data.data
+            } catch (error) {
                 if (axios.isCancel(error)) throw error
                 handleAPIError(error as AxiosError)
             }
@@ -1709,6 +1781,32 @@ class APIClient {
                 events: events.map((event) => ({ ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' })),
                 ...(calendar === undefined ? {} : { calendar }),
                 unreadable: unreadable.flatMap(({ type, id: lost }) => (type === 'event' ? [lost] : [])),
+            }
+        },
+
+        /**
+         * Where a branch departs from its parent, over every event of both:
+         * the server compares the two without sending either. Its dates are
+         * as `openGraphId`, the branch or its parent, writes them.
+         */
+        getDivergence: async (id: string, openGraphId: string, signal?: AbortSignal): Promise<GraphDivergence> => {
+            try {
+                const config: DatedConfig = {
+                    signal,
+                    timeout: WHOLE_GRAPH_TIMEOUT_MS,
+                    params: { dates: openGraphId === id ? 'branch' : 'parent' },
+                    datesOf: openGraphId,
+                }
+                const response: AxiosResponse<{ success: boolean; data: GraphDivergence }> =
+                    await this.client.get(`/graphs/${id}/divergence`, config)
+                const { first, ...rest } = response.data.data
+                // As in getEventsAt: a version's events carry no created/updated times.
+                const timed = (event: Event | null) =>
+                    event && { ...event, created_at: event.created_at ?? '', updated_at: event.updated_at ?? '' }
+                return { ...rest, first: first && { from: timed(first.from), to: timed(first.to) } }
+            } catch (error) {
+                if (axios.isCancel(error)) throw error
+                handleAPIError(error as AxiosError)
             }
         },
 

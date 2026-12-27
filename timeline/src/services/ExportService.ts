@@ -2,7 +2,7 @@
  * Export Service for generating Althistory export files
  */
 
-import { formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
+import { calendarsAgree, formatHistoricalTimestamp, toAxisTime } from '@althistory/calendar';
 import type { AxisTime, WorldCalendarSet } from '@althistory/calendar';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -23,7 +23,7 @@ import type { ExportCounts, ExportFileFormat, ExportFilters } from '../models/As
 import { parseExportDocument } from './exportDocument';
 import { type ReadableFormat, readableChunks } from './readableDocument';
 import type { IGraph, UnreadableRecord } from '../models/Graph';
-import { NotFoundError } from '../utils/errors';
+import { CalendarChangedError, NotFoundError } from '../utils/errors';
 import { withoutImportStamps } from '../utils/importStamps';
 import { arcsNeededBy, arcsOfEvent } from './copyHierarchy';
 import { pressureWithin } from './CopyVersioning';
@@ -180,6 +180,8 @@ export const EXPORT_FILES: Record<ExportFileFormat, { extension: string; content
 
 export interface ExportOptions {
   graphId: string;
+  /** What a job's range was read in (`ExportJobParams.rangeReadIn`): refused where the graph has other calendars by then. */
+  rangeReadIn?: WorldCalendarSet | null;
   /** What `exportToFile` writes: the export document when it is left out. (`exportGraph` is always the document.) */
   format?: ExportFileFormat;
   scope: 'full' | 'filtered';
@@ -689,6 +691,14 @@ export class ExportService {
 
     const versionRef = await this.resolveVersionRef(options);
     const calendar = await this.calendarOf(graph, versionRef);
+    const { rangeReadIn } = options;
+    if (rangeReadIn !== undefined && !calendarsAgree(rangeReadIn, calendar ?? null)) {
+      throw new CalendarChangedError(
+        options.graphId,
+        "The graph's calendar has changed since this export was asked for, so its range could now name other days. " +
+          'Nothing was exported. Choose the range again.'
+      );
+    }
     const unreadable: UnreadableRecord[] = [];
     const data = this.withoutStamps(
       await this.checkoutStored(options.graphId, versionRef?.version ?? options.version, unreadable),

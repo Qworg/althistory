@@ -57,7 +57,7 @@ import { arcSpanProblem, isArcLevel } from '../models/Arc';
 import type { HeadReplacedHook } from './LiveStoreSyncService';
 import { deferLiveStoreSaves } from '../utils/LocalGraphStore';
 import { type ImportWarningGroup, withWarningGroups } from './importWarnings';
-import { withGraphWrite } from '../utils/graphWriteLock';
+import { calendarMark, withGraphWrite } from '../utils/graphWriteLock';
 import {
   type ImportGraphState,
   type ImportPlan,
@@ -319,6 +319,8 @@ interface ActiveImport {
   cancel: boolean;
   /** Aborted with `cancel`, so an import still waiting for its graph leaves the queue at once. */
   stopped: AbortController;
+  /** The target's `calendarMark` when the import was asked for. */
+  datesReadAt?: number;
   /** Set when the service itself stopped it (a timeout, a shutdown): the job ends failed, saying so. */
   stoppedBecause?: string;
   /** Past the point of no return: what it writes now counts. */
@@ -2123,6 +2125,7 @@ export class ImportService {
 
     // Dates are named, here and in what the judgement says, in the graph's world calendars (a new graph's: the document's).
     const calendar = await this.targetCalendar(document, { graphId: target, mode: options.mode });
+    document = withPressuresIn(calendar, document, state.events);
     const conflicts = target ? this.conflictsWith(document, state, options.mode, calendar) : [];
     if (options.conflictResolution === 'manual') {
       // FIX #10: every error-level conflict needs a choice.
@@ -2674,6 +2677,8 @@ export class ImportService {
     importData: AlthistoryExport,
     options: ImportOptions
   ): Promise<{ jobId: string; done: Promise<void> }> {
+    // What the file was said to do to the graph was said in the calendars it has now.
+    const datesReadAt = options.graphId ? calendarMark(options.graphId) : undefined;
     await this.requireTarget(options);
     const metadata: ImportJobMetadata = {
       mode: options.mode,
@@ -2689,6 +2694,7 @@ export class ImportService {
     const state: ActiveImport = {
       cancel: false,
       stopped: new AbortController(),
+      datesReadAt,
       tooLate: false,
       requestedBy: options.userId,
       done: Promise.resolve(),
@@ -2943,8 +2949,8 @@ export class ImportService {
     // import relies on goes meanwhile.
     const run = () => this.executeImportNow(importData, options, jobId);
     if (!options.graphId || options.mode === 'create-new') return run();
-    const signal = jobId ? this.activeImports.get(jobId)?.stopped.signal : undefined;
-    return withGraphWrite(options.graphId, run, { signal });
+    const { stopped, datesReadAt } = (jobId && this.activeImports.get(jobId)) || {};
+    return withGraphWrite(options.graphId, run, { signal: stopped?.signal, datesReadAt });
   }
 
   private async executeImportNow(
@@ -3550,36 +3556,40 @@ function readImportedDates(data: AlthistoryExport, calendar: WorldCalendarSet | 
             }
       )
     : data.data?.arcs;
-  return { ...data, data: { ...data.data, events, arcs, ...pressuresIn(calendar, data, events) } };
+  return { ...data, data: { ...data.data, events, arcs } };
 }
 
 /**
  * The document's pressures, for a graph with other calendars than its own: the
  * detection's sentence names the time of its events, so it is said in the
  * graph's. Otherwise nobody could tell its dates from a person's words there,
- * and a file from before a change of calendar would differ in it.
+ * and a file from before a change of calendar would differ in it. `held` are
+ * the graph's own events: a merge's pressure may rest on those.
  */
-function pressuresIn(
+function withPressuresIn(
   calendar: WorldCalendarSet | undefined,
-  { data, metadata }: AlthistoryExport,
-  events: AlthistoryExport['data']['events']
-): Partial<AlthistoryExport['data']> {
+  document: AlthistoryExport,
+  held: readonly object[]
+): AlthistoryExport {
+  const { data, metadata } = document;
   const own = readableCalendar(metadata?.calendar);
   const pressures: unknown = data?.inferredPressures;
-  if (!Array.isArray(pressures) || !Array.isArray(events) || sameCalendarSet(own ?? null, calendar ?? null)) return {};
+  if (!Array.isArray(pressures) || pressures.length === 0 || sameCalendarSet(own ?? null, calendar ?? null)) {
+    return document;
+  }
   const dated = new Map(
-    events
+    [...(held as ExportedEvent[]), ...(data.events ?? [])]
       .filter((event) => event && !Number.isNaN(toInstant(event.timestamp).getTime()))
       .map((event) => [event.id, event])
   );
-  return {
-    inferredPressures: (pressures as ExportedPressure[]).map((pressure) => {
-      const { description, pressure_type: type, evidence_event_ids: named } = pressure ?? {};
-      if (typeof description !== 'string' || !isPressureType(type) || !Array.isArray(named)) return pressure;
-      const rests = named.flatMap((id) => dated.get(id) ?? []);
-      return { ...pressure, description: currentDescription(description, type, rests, calendar, own) };
-    }),
-  };
+  const inferredPressures = (pressures as ExportedPressure[]).map((pressure) => {
+    const { description, pressure_type: type, evidence_event_ids: named } = pressure ?? {};
+    if (typeof description !== 'string' || !isPressureType(type) || !Array.isArray(named)) return pressure;
+    const rests = named.flatMap((id) => dated.get(id) ?? []);
+    if (rests.length === 0) return pressure;
+    return { ...pressure, description: currentDescription(description, type, rests, calendar, own) };
+  });
+  return { ...document, data: { ...data, inferredPressures } };
 }
 
 /**

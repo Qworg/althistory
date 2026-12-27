@@ -288,7 +288,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'timeline-select-mark',
     scope: 'timeline-canvas',
     combos: [['Enter'], ['Space']],
-    description: 'Select the focused event or arc (shows it in the inspector)',
+    description: 'Select the focused event or arc (shows it in the inspector); on a bar that counts events, zoom in on them',
   },
   {
     id: 'timeline-retime',

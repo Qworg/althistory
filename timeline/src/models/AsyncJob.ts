@@ -2,6 +2,8 @@
  * Async Job model for long-running operations like export, import, and ingestion
  */
 
+import type { WorldCalendarSet } from '@althistory/calendar';
+
 export type JobType = 'export' | 'import' | 'ingest' | 'copy';
 export type JobStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled';
 
@@ -87,6 +89,8 @@ export interface ExportJobParams {
   includeProvenance: boolean;
   /** Pin the export to a committed version; absent means the head. */
   version?: number;
+  /** The graph's calendars (null: none) when it was asked for, where a bound of its range is an instant. */
+  rangeReadIn?: WorldCalendarSet | null;
   /**
    * Embed the entity each cross-graph reference points at (Req 4.4).
    *

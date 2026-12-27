@@ -24,7 +24,16 @@ import { apiClient } from '@/services/api'
 import { useActiveGraphId, useGraphs } from '@/hooks/useGraphs'
 import { analyzeEventDivergence, type PointOfDivergence } from '@/utils/divergenceAnalysis'
 import { alignDates } from '@/utils/sameDates'
-import { branchPointOf, branchStartQuery, calendarsOf, divergenceBase, withStandIns } from './branchStart'
+import {
+  branchPointOf,
+  branchStartQuery,
+  calendarsOf,
+  divergenceBase,
+  wholeDivergenceQuery,
+  wholePointOfDivergence,
+  withStandIns,
+  type DivergenceState,
+} from './branchStart'
 import { branchLabel } from '@/components/graphs/graphTree'
 import type { Event, Graph } from '@/types'
 import { toInstant } from '@althistory/calendar'
@@ -42,9 +51,12 @@ export interface BranchDivergence {
   point: PointOfDivergence | null
   /** How many events of the version it started from could not be read, and so are not compared. */
   unreadableAtStart: number
+  /** Whether the server has answered, for a history it has to compare; 'known' for any other. */
+  state: DivergenceState
 }
 
-export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDivergence[] {
+/** `baselinePartial`: `baselineEvents` are only a part of the open graph's. */
+export function useBranchDivergences(baselineEvents: readonly Event[], baselinePartial = false): BranchDivergence[] {
   const activeGraphId = useActiveGraphId()
   const { data } = useGraphs()
   const graphs = useMemo(() => data?.graphs ?? [], [data])
@@ -68,20 +80,45 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
     })),
   })
 
+  // A page that is full may be a part of the branch, which cannot say what is
+  // gone from it: the server compares the two whole (#171).
+  const isCapped = (index: number) => (results[index]?.data?.length ?? 0) >= BRANCH_EVENT_LIMIT
+
   // The open graph at each branch's branch point (none for a branch that did not record one).
   const starts = useQueries({
-    queries: branches.map((branch) => ({
+    queries: branches.map((branch, index) => ({
       ...branchStartQuery(activeGraphId ?? '', branchPointOf(branch) ?? 0),
-      enabled: !!activeGraphId && branchPointOf(branch) !== null,
+      // Not until it is known to be needed: it is the whole of a graph.
+      enabled: !!activeGraphId && branchPointOf(branch) !== null && results[index]?.data !== undefined && !isCapped(index),
     })),
   })
 
+  const needsWhole = branches.map(
+    (branch, index) =>
+      isCapped(index) || (baselinePartial && (branchPointOf(branch) === null || starts[index]?.isError === true))
+  )
+  const wholes = useQueries({
+    queries: branches.map((branch, index) => ({ ...wholeDivergenceQuery(branch.id, activeGraphId ?? ''), enabled: needsWhole[index] === true })),
+  })
+
   // `results` is a new array every render; when its data last changed is what matters.
-  const dataKey = [...results, ...starts].map((result) => `${result.dataUpdatedAt}:${result.errorUpdatedAt}`).join('|')
+  const dataKey = [...results, ...starts, ...wholes].map((result) => `${result.dataUpdatedAt}:${result.errorUpdatedAt}`).join('|') + needsWhole.join()
 
   return useMemo(
     () =>
-      branches.map((branch, index) => {
+      branches.map((branch, index): BranchDivergence => {
+        const named = { branch, label: active ? branchLabel(branch, active) : branch.name }
+        if (needsWhole[index]) {
+          const whole = wholes[index]
+          const point = whole?.data ? wholePointOfDivergence(whole.data) : null
+          return {
+            ...named,
+            date: point ? toInstant(point.timestamp) : null,
+            point,
+            unreadableAtStart: whole?.data?.unreadable.length ?? 0,
+            state: whole?.data ? 'known' : whole?.isError ? 'failed' : 'loading',
+          }
+        }
         const events = results[index]?.data
         const start = starts[index]
         const here = calendarsOf(active)
@@ -98,14 +135,14 @@ export function useBranchDivergences(baselineEvents: readonly Event[]): BranchDi
               ).metrics.pointOfDivergence
             : null
         return {
-          branch,
-          label: active ? branchLabel(branch, active) : branch.name,
+          ...named,
           date: point ? toInstant(point.timestamp) : null,
           point,
           unreadableAtStart: unreadable.length,
+          state: 'known',
         }
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- dataKey stands for `results`
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dataKey stands for `results`, `starts` and `wholes`
     [branches, active, baselineEvents, dataKey]
   )
 }

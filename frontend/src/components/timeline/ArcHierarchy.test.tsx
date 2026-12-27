@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { Event, Arc } from '@/types'
+import { processorMs } from '@/test/processorMs'
 import {
   calculateArcHierarchy,
   processArcsWithUIState,
@@ -346,14 +347,14 @@ describe('Arc Hierarchy Utilities', () => {
         updated_at: '2024-01-01T00:00:00Z'
       }))
 
-      const startTime = performance.now()
-      const processedArcs = processArcsWithUIState(manyArcs, [], new Set(), new Set())
-      const { arcHierarchy } = calculateArcHierarchy(processedArcs)
-      const endTime = performance.now()
+      let arcHierarchy: unknown[] = []
+      const took = processorMs(() => {
+        ;({ arcHierarchy } = calculateArcHierarchy(processArcsWithUIState(manyArcs, [], new Set(), new Set())))
+      })
 
       // Sanity check: should process in reasonable time (generous 500ms threshold)
       // In isolation runs ~10ms, but can be slower in full test suite
-      expect(endTime - startTime).toBeLessThan(500)
+      expect(took).toBeLessThan(500)
       expect(arcHierarchy.length).toBeGreaterThan(0)
     })
 
@@ -393,14 +394,14 @@ describe('Arc Hierarchy Utilities', () => {
 
       const expandedArcs = new Set(complexArcs.filter(a => a.parent_arc_id === null).map(a => a.id))
       
-      const startTime = performance.now()
-      const processedArcs = processArcsWithUIState(complexArcs, [], expandedArcs, new Set())
-      const { arcHierarchy } = calculateArcHierarchy(processedArcs)
-      const endTime = performance.now()
+      let arcHierarchy: unknown[] = []
+      const took = processorMs(() => {
+        ;({ arcHierarchy } = calculateArcHierarchy(processArcsWithUIState(complexArcs, [], expandedArcs, new Set())))
+      })
 
       // Sanity check: should handle complex hierarchy in reasonable time (generous 1000ms threshold)
       // In isolation runs ~30ms, but can be slower in full test suite
-      expect(endTime - startTime).toBeLessThan(1000)
+      expect(took).toBeLessThan(1000)
       expect(arcHierarchy.length).toBeGreaterThan(50)
     })
 
@@ -428,12 +429,14 @@ describe('Arc Hierarchy Utilities', () => {
         updated_at: '2024-01-01T00:00:00Z'
       }))
 
-      const t0 = performance.now()
-      const processed = processArcsWithUIState(threeHundredArcs, thousandEvents, new Set(['arc-0']), new Set())
-      const { arcHierarchy } = calculateArcHierarchy(processed)
-      const elapsed = performance.now() - t0
+      let processed: ReturnType<typeof processArcsWithUIState> = []
+      let arcHierarchy: unknown[] = []
+      const took = processorMs(() => {
+        processed = processArcsWithUIState(threeHundredArcs, thousandEvents, new Set(['arc-0']), new Set())
+        ;({ arcHierarchy } = calculateArcHierarchy(processed))
+      })
 
-      expect(elapsed).toBeLessThan(250)
+      expect(took).toBeLessThan(250)
       expect(processed).toHaveLength(300)
       expect(arcHierarchy.length).toBeGreaterThan(0)
     })

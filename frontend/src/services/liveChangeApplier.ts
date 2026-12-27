@@ -169,9 +169,11 @@ export class LiveChangeApplier {
   }
 
   /**
-   * Do what refreshes a graph's dates once the graph itself was read again (or
-   * could not be): if it has another calendar, the two are shown together
-   * (`readDatesAside`), not the new moments in the old one first.
+   * Do what refreshes a graph's dates once the read of the graph itself under
+   * way has ended: with another calendar they are read for it at once
+   * (`readDatesAside`). It only spares requests: dates that are answered before
+   * the graph's new calendar is known are never shown in the old one
+   * (`datesHeldBack` in services/graphCalendar.ts).
    */
   private afterGraph(graphId: string, refresh: () => void): void {
     const refreshNow = (): void => {

@@ -136,6 +136,7 @@ const defaultFilters: FilterState = {
 const notABranch: BaselineGhostState = {
   branch: null,
   baseline: null,
+  divergenceState: 'known',
   unreadableAtStart: 0,
   baselineEvents: [],
   pointOfDivergence: null,
@@ -463,6 +464,7 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      divergenceState: 'known',
       unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: { timestamp: ban.timestamp, event: ban, type: 'event_added', description: '' },
@@ -481,6 +483,7 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      divergenceState: 'known',
       unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: { timestamp: banned.timestamp, event: banned, type: 'event_added', description: '' },
@@ -523,6 +526,7 @@ describe('TimelineView on a branch', () => {
     vi.mocked(useBaselineGhost).mockReturnValue({
       branch,
       baseline,
+      divergenceState: 'known',
       unreadableAtStart: 0,
       baselineEvents: events,
       pointOfDivergence: null,

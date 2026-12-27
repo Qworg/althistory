@@ -1,5 +1,6 @@
 /** Every wikitext pass is linear: a page of unclosed markup cannot hold the server. */
 import { describe, expect, it } from 'vitest';
+import { processorMs } from '@/test/processorMs';
 import {
   MAX_WIKITEXT_LENGTH,
   WikipediaExtractor,
@@ -38,13 +39,14 @@ const HOSTILE: Array<[string, string]> = [
 ];
 
 describe('hostile wikitext of 200 KB', () => {
-  it.each(HOSTILE)('%s is read in well under a second', (_name, text) => {
-    const started = performance.now();
-    wikiProse(text);
-    cleanWikiText(text);
-    extractTemplates(text, 'Infobox');
-    extractHistorySections(text);
-    expect(performance.now() - started).toBeLessThan(1000);
+  it.each(HOSTILE)('%s is read in well under a second', async (_name, text) => {
+    const took = await processorMs(() => {
+      wikiProse(text);
+      cleanWikiText(text);
+      extractTemplates(text, 'Infobox');
+      extractHistorySections(text);
+    });
+    expect(took).toBeLessThan(1000);
   });
 
   const answering = (wikitext: string) =>

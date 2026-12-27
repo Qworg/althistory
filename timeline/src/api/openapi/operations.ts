@@ -50,12 +50,16 @@ export interface OperationSpec {
    * `bare` -- the routes that answer the payload itself.
    */
   envelope?: 'data' | 'bare';
+  /** Whether the envelope can carry `warnings`: what the caller should be told of an edit that was made. */
+  warnings?: boolean;
   /** Whether the payload is a list of the response schema. */
   responseIsList?: boolean;
   /** The status code of a successful response. */
   status?: number;
   /** Whether the operation is scoped to a graph by the `X-Graph-Id` header. */
   graphScoped?: boolean;
+  /** Whether it answers with the calendars of its dates (`X-Graph-Calendar`) though it is not scoped by the header. */
+  namesCalendar?: boolean;
   /**
    * Whether its body gives dates that may have been read with the graph's
    * calendars: it takes `X-Graph-Calendar`, and may answer 409 `CALENDAR_CHANGED`.
@@ -290,7 +294,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responses: {
       400: 'The name is not the name of the graph (a run of spaces counts as one).',
       404: 'The graph does not exist.',
-      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first. Or a copy, an export, a branch, a merge or a read of the whole graph is under way (code `GRAPH_IN_USE`): nothing was removed; ask again when it is done.',
+      409: 'The graph is not deleted (code `GRAPH_NOT_DELETED`): delete it first. Or a copy, an export, a branch, a merge, a read of the whole graph or a collection is under way (code `GRAPH_IN_USE`): nothing was removed; ask again when it is done.',
     },
   },
   'POST /api/graphs/:id/activate': {
@@ -420,6 +424,29 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       404: 'The graph or the version does not exist.',
     },
   },
+  'GET /api/graphs/:id/divergence': {
+    summary:
+      'Where a branch departs from the graph it was made from: over every event of both, at the cost of what differs. ' +
+      'The key must be allowed the parent graph too.',
+    query: [
+      {
+        name: 'dates',
+        type: 'string',
+        enum: ['branch', 'parent'],
+        description:
+          'Whose calendar the dates of `first` are of, where the two have others: the branch (the default) or its ' +
+          'parent. `X-Graph-Calendar` names it.',
+      },
+    ],
+    namesCalendar: true,
+    response: 'BranchDivergence',
+    auth: 'required',
+    responses: {
+      400: 'The graph is not a branch.',
+      404: 'The graph, or the one it was made from, does not exist or was deleted.',
+      500: 'The newest version of one of the two cannot be read (code `DATA_CORRUPTION`); the message names it.',
+    },
+  },
   'GET /api/graphs/:id/storage': {
     summary: 'What a graph takes on disk: its records, its version history and, in local mode, its live store.',
     response: 'GraphStorage',
@@ -429,9 +456,15 @@ export const OPERATIONS: Record<string, OperationSpec> = {
   'POST /api/graphs/:id/gc': {
     summary:
       'Collect the objects no version of a graph refers to any more. `freedBytes` leaves out files with other hard ' +
-      'links, which stay on the disk under those names.',
+      'links, which stay on the disk under those names. The graph can be read and changed meanwhile. One collection ' +
+      'of a graph runs at a time: a request sent while it runs waits for that one and gets its result.',
     response: 'GenericObject',
     auth: 'required',
+    responses: {
+      404: 'The graph does not exist.',
+      500: 'A version cannot be read, so what it needs is unknown (code `DATA_CORRUPTION`): nothing more was removed.',
+      503: 'The collection takes longer than a minute and goes on (code `COLLECTION_IN_PROGRESS`): send the request again after `Retry-After` to wait for its result.',
+    },
   },
   'POST /api/graphs/copy': {
     summary:
@@ -474,10 +507,20 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     responseIsList: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
-    query: [...EVENT_FILTERS, ...LIMIT_OFFSET],
+    query: [
+      ...EVENT_FILTERS,
+      ...LIMIT_OFFSET,
+      {
+        name: 'spread',
+        type: 'boolean',
+        description:
+          '`true` for a sample instead of a page: `limit` of the events that match, taken evenly from all of them, the ' +
+          'first and the last included. Takes no `offset`, and `hasMore` is always false.',
+      },
+    ],
     responses: {
       '400':
-        'A bound that is not ISO 8601, `startTime` not before `endTime`, `q` or a bound given twice, more than 100 names in one list filter, or a bad `limit`/`offset`.',
+        'A bound that is not ISO 8601, `startTime` not before `endTime`, `q` or a bound given twice, more than 100 names in one list filter, a bad `limit`/`offset`, or `spread` with an `offset`.',
     },
   },
   'POST /api/events': {
@@ -501,11 +544,14 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     summary: 'Change an event. Only the fields that are given are changed.',
     request: 'EventUpdate',
     response: 'Event',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
   'DELETE /api/events/:id': {
-    summary: 'Delete an event, and the relationships that refer to it.',
+    summary:
+      'Delete an event, and the relationships that refer to it. Also one that only the version history still names, ' +
+      'because its stored record was damaged when the graph was last rebuilt from it.',
     response: 'GenericObject',
     auth: ENTITY_AUTH,
     graphScoped: true,
@@ -531,6 +577,23 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     auth: ENTITY_AUTH,
     graphScoped: true,
     query: EVENT_FILTERS,
+  },
+  'GET /api/events/stats/periods': {
+    summary:
+      'How many events each stretch of the history holds, with the filters applied: the time from the first event that ' +
+      'matches to the last, cut into equal periods. Reads every event that matches.',
+    response: 'EventPeriods',
+    auth: ENTITY_AUTH,
+    graphScoped: true,
+    query: [
+      ...EVENT_FILTERS,
+      {
+        name: 'periods',
+        type: 'integer',
+        description: 'Into how many periods the time is cut (1 to 1000; 100 when not given).',
+      },
+    ],
+    responses: { '400': 'A bad filter, or `periods` that is not a whole number from 1 to 1000.' },
   },
   'GET /api/events/stats/actors': {
     summary:
@@ -603,6 +666,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
       'or `metadata.parentArcId` makes it top level.',
     request: 'ArcUpdate',
     response: 'Arc',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },
@@ -665,6 +729,7 @@ export const OPERATIONS: Record<string, OperationSpec> = {
     request: 'CausalLinkUpdate',
     requestRequired: true,
     response: 'CausalRelationship',
+    warnings: true,
     auth: ENTITY_AUTH,
     graphScoped: true,
   },

@@ -280,8 +280,8 @@ from if there is one, or the graph changed last.
   what exports of other graphs embedded from it, stays.
 
 A permanent deletion is refused with `409` `GRAPH_IN_USE` while a copy, an
-export, a branch, a merge or a read of the whole graph is under way (a copy or
-an export job counts from its start): ask again when it is done. Deleting,
+export, a branch, a merge, a read of the whole graph or a collection is under
+way (a copy or an export job counts from its start): ask again when it is done. Deleting,
 restoring and removing a graph wait their turn as a write does, so they can
 answer `503` `GRAPH_BUSY`. A removal the server could not finish, because it was
 stopped or a file would not go (`data.complete` is `false`), is finished when it
@@ -305,6 +305,18 @@ is the branch the key made: `{ "id", "name", "deleted" }`. The answer to a
 repeated request is the branch as it was made: if the graph has changed since,
 its `branchPoint` is older than the graph's newest version. Send a new key to
 have a branch with those changes.
+
+`GET /api/graphs/:id/divergence` says where a branch departs from the graph it
+was made from, over every event of both: `first` holds the earliest event the
+branch tells otherwise (another description, actor, target or time), as it was
+(`from`, null when the branch added it) and as the branch has it (`to`, null
+when it removed it), or is null when nothing differs. `onlyInBranch` and
+`onlyInParent` are the ids only one of the two has now, and `unreadable` names
+those that differ but cannot be read, as `GET /api/graphs/:id/data` does. A
+change of calendar that kept the dates as written is no difference. The dates
+are in the branch's calendar, or with `?dates=parent` in the parent's;
+`X-Graph-Calendar` names it. The key must be allowed both graphs. A graph
+that is not a branch answers `400`; a deleted parent answers `404`.
 
 What takes a graph whole (a branch, a copy, a merge, a rollback) is refused with
 `500` `DATA_CORRUPTION` when a record of it cannot be read; the message names
@@ -558,6 +570,18 @@ with the write, the `calendarStamp` of the calendars it read the dates with
 The header is optional, and says nothing about a write that gives no instant.
 A change of names or of the notation alone moves no date, so what was read
 before it is still taken.
+
+A `GET` scoped to a graph answers with the same header: `X-Graph-Calendar` is
+the stamp of the calendars the instants in it are of. A client that writes them
+out in a calendar compares it with the stamp of the one it has, and where they
+differ reads the graph (`GET /api/graphs/:id`) again first. A read sent during a
+change waits until the dates have moved; one that was under way says `changing`,
+and is to be sent again.
+
+What is asked for now and done later is held to the same: an export job whose
+range has an instant, an import into a graph, or a generated branch fails with
+"calendar has changed" and changes nothing when the graph's calendars changed
+before its turn. Ask for it again.
 
 Restoring a deleted event or arc puts it back at the dates it had, in the
 calendar the graph has now; where that calendar lacks the date it is refused
@@ -849,6 +873,18 @@ were. No index serves `q`: it reads every event of the graph the other filters
 leave, so on a very large graph a search costs a pass over its events (in cloud
 mode a seek of the graph's events by time, then a test of each).
 
+To draw a history without reading all of it, ask how it lies in time.
+`GET /api/events/stats/periods?periods=200`, with the same filters, cuts the
+time from the first event that matches to the last into equal periods (1 to
+1,000; 100 when not given) and answers `total`, `first`, `last` and the
+`periods` that hold an event, each with its `start`, its `end` (an event at it
+is in the next period) and its `count`; a period with none is left out.
+`GET /api/events?spread=true&limit=500` answers a sample in place of a page:
+that many of the events that match, taken evenly from all of them, the first
+and the last included, oldest first (all of them when no more match). It takes
+no `offset`, its `total` is still all that match, and its `hasMore` is always
+false. Both read every event that matches.
+
 `GET /api/arcs` applies `level`, `startTime` and `endTime` together in the same way:
 an arc matches a range it overlaps. `GET /api/temporal/overlaps` pages the same
 arcs. `GET /api/temporal/gaps` answers the stretches of a range with no event
@@ -933,14 +969,16 @@ kind of error: branch on it rather than on the wording of `message`, and quote
 | `MERGE_STALE` | `409` | A merge named the versions it previewed (`expectedTargetVersion`, `expectedSourceVersion`) and one of the graphs has moved on. Nothing was merged; the body is the preview as it is now. |
 | `MERGE_CALENDARS_DIFFER` | `409` | One of the graphs moved its dates with a new calendar since the two were the same, and the other has another calendar. Nothing was merged; `details` names the graph to give the calendar to ([more](branch-merge-resolver.md#graphs-with-different-world-calendars)). |
 | `IMPORT_REFUSED` | `400` | A synchronous `POST /api/import` was refused: `details.errors` lists each problem (`path`, `code`, `message`), and the rest of the result (`imported`, `warnings`) is beside `error`. |
-| `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole. Nothing was removed. |
+| `GRAPH_IN_USE` | `409` | A graph to remove for good is being copied, exported, branched, merged or read whole, or its unused files are being removed. Nothing was removed. |
 | `COPY_NOT_RUNNING` | `409` | A copy to cancel has already ended, or is ending. |
 | `UNSUPPORTED_ENCODING` | `415` | The body's character set or content encoding is not one the server reads; send UTF-8. |
 | `REQUEST_TIMEOUT` | `408` | See below. |
 | `CALENDAR_CHANGED` | `409` | A date in the request, or in the review to approve, was read with other world calendars than the graph has now. Nothing was saved; read the graph again ([above](#dates)). |
 | `BRANCH_IN_PROGRESS` | `503` | An earlier request with the same `Idempotency-Key` is still making the branch. Send it again after `Retry-After` to get that branch. |
+| `COLLECTION_IN_PROGRESS` | `503` | The collection asked for with `POST /api/graphs/:id/gc` takes longer than a minute, and goes on; the graph can be used meanwhile. Send the request again after `Retry-After` to wait for its result. |
 | `GRAPH_BUSY` | `503` | Another change held the graph for too long. Nothing was saved; see below. |
 | `NOT_IMPLEMENTED` | `501` | See the table. |
+| `DATA_CORRUPTION` | `500` | A file of the graph's history is missing or damaged, and what was asked needs it; `message` names the record or the version. Nothing was changed. When `message` says that a file could not be read just now, send the request again. A damaged record of the graph as it is now is written anew by an edit of it (`PUT`, even one that changes nothing); if something only the history held of it may be lost, the answer's `warnings` (a list of sentences, absent when there is nothing to say) says what. Its deletion takes it out, also when the event, arc or link itself answers `404` because the graph was rebuilt without it (name such a link by its `id` as well as its two events). Then ask again. |
 | `SIMULATION_NOT_RECORDED` | `500` | A simulation step was written but could not be versioned, so it was undone and the run stopped; `details` says what was kept, undone and left unversioned (see [the simulation engine](autonomous-simulation-engine.md#a-step-that-cannot-be-versioned)). |
 | `GRAPH_REPAIR_FAILED` | `503` | The graph's live store could not be repaired at startup, so writes to it are refused until the server is restarted; reads still work. |
 | `INTERNAL_ERROR` | `500` | The server failed. |
@@ -961,12 +999,12 @@ still gets a `requestId`.
 | `403` | The key is valid but lacks the permission, or may not touch that graph. |
 | `404` | The entity, graph or job does not exist. |
 | `409` | A conflict the request cannot resolve: a merge refused because of conflicts or anomalies in the result, because a graph changed since its preview, or because one of the two moved its dates with a new calendar (`MERGE_CALENDARS_DIFFER`), the restore of an event, an arc, a link or a graph that is not deleted, a date read with calendars the graph no longer has, or an import already running for that graph (or an idempotency key reused). |
-| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, what reads a whole graph (`GET /graphs/:id/data`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), and a change of calendar have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
+| `408` | The request ran out of its time budget (`QUERY_TIMEOUT_MS`, 2 s by default; ingestion, what reads a whole graph (`GET /graphs/:id/data`, `GET /graphs/:id/divergence`, `POST /graphs/:id/branch`, `/rollback/:version` and `/restore`, and `/merge` with its preview), and a change of calendar have longer ones: see [configuration](configuration.md)). **Nothing was saved**: the work is cancelled before the server answers, so a write is safe to retry. See below. |
 | `413` | The body was too large. |
 | `415` | The body's character set (`charset=latin9`) or encoding is not supported. |
 | `429` | Rate limited, or too many failed key attempts from your address. Honour `Retry-After`. |
 | `500` | The server failed. `requestId` identifies it in the logs. |
-| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, or one of the repair codes above. |
+| `503` | The graph cannot take the request just now: `GRAPH_BUSY` (see below), `BRANCH_IN_PROGRESS`, `COLLECTION_IN_PROGRESS`, or one of the repair codes above. |
 | `501` | The operation is listed but not built: `GET /api/inference/anomalies` and `POST /api/inference/predict`. The OpenAPI document marks them `x-not-implemented`. |
 
 ### A `408` means nothing was saved
