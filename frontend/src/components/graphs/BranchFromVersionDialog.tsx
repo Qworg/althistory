@@ -93,7 +93,7 @@ export function BranchFromVersionDialog({ graphId, graphName, version, label, on
                 Stay on {graph}
               </button>
               <button type="button" onClick={() => void openBranch(created)} disabled={busy} className={PRIMARY_BUTTON}>
-                {switchGraph.isPending ? 'Switching…' : 'Switch to branch'}
+                {switchGraph.isPending ? 'Opening…' : 'Open branch'}
               </button>
             </>
           ) : (

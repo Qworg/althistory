@@ -292,7 +292,7 @@ describe('Help & reference', () => {
         'Weight', 'Confidence', 'Causal-order invariant', 'Inferred pressure', 'Point of divergence',
         'Branch', 'Version', 'Merge', 'Actor and target',
         // #184
-        'World calendar', 'Live sync', 'Counterfactual', 'Simulate forward', 'Bring in history',
+        'World calendar', 'Live sync', 'Original', 'Simulate forward', 'Bring in history',
         'Firm, probable and speculative',
         // #187: the in-app reference names the remaining tools and settings.
         'Explore Paths', 'Suggest Links', 'Thematic layout', 'Settings',

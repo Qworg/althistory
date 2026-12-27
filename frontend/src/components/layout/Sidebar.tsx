@@ -22,7 +22,7 @@ const sidebarItems: SidebarItem[] = [
     path: '/causal-graph',
     label: 'Causal Graph',
     icon: <CausalGraphViewIcon />,
-    description: 'Explore cause-effect relationships'
+    description: 'Explore cause-and-effect links'
   },
   {
     path: '/actor-perspective',

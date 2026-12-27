@@ -200,12 +200,12 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     {
       value: 'branch',
       label: 'Branch',
-      detail: `A what-if fork of the whole graph (${countSummary}). It keeps ${graphName} as its baseline, so you can compare the two and merge the branch back later.`
+      detail: `A branch of the whole graph (${countSummary}). It keeps ${graphName} as its original, so you can compare the two and merge the branch back later.`
     },
     {
       value: 'full',
       label: 'Full copy',
-      detail: 'An independent duplicate of every event, arc and relationship, with no link back to this graph.'
+      detail: 'An independent duplicate of every event, arc and link, with no link back to this graph.'
     },
     {
       value: 'time_range',
@@ -229,7 +229,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         Stay on {graphName}
       </button>
       <button type="button" onClick={() => openBranch(createdBranch.id)} className={primaryButton}>
-        Switch to branch
+        Open branch
       </button>
     </div>
   ) : (
@@ -270,7 +270,7 @@ const GraphCopyDialog: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <p className="text-ink">
             <BranchCreated branch={createdBranch} source={graphName} />
           </p>
-          <p>{createdBranch.madeFrom === undefined && `${graphName} is unchanged. `}Switch to the branch to start changing its history.</p>
+          <p>{createdBranch.madeFrom === undefined && `${graphName} is unchanged. `}Open the branch to start changing its history.</p>
         </div>
       ) : (
         <div className="space-y-6">

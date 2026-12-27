@@ -173,7 +173,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
     id: 'copy-graph',
     scope: 'global',
     combos: [['Shift', 'B']],
-    description: 'Branch the graph (a linked what-if fork) or make a plain copy',
+    description: 'Branch the graph (a linked fork) or make a plain copy',
   },
 
   // ── Timeline view ─────────────────────────────────────────────────────

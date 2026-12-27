@@ -443,7 +443,7 @@ export const GraphManagerModal = memo(function GraphManagerModal({
         >
           <p className="text-sm text-ink-secondary mb-4">
             The branch starts as a full copy of {branchSource?.name ?? 'the active graph'}, which stays as it is.
-            Switch to the branch to explore the what-if.
+            Open the branch to explore it.
           </p>
           <label htmlFor="graph-manager-branch-name" className="block text-sm font-medium text-ink mb-1">
             Branch name
@@ -769,7 +769,7 @@ const GraphsTab = memo(function GraphsTab({
                         disabled={switchingTo !== null}
                         className="px-3 py-1 bg-baseline text-on-accent rounded text-sm hover:bg-baseline/90 disabled:opacity-50"
                       >
-                        {switchingTo === graph.id ? 'Switching…' : 'Switch to Graph'}
+                        {switchingTo === graph.id ? 'Switching…' : 'Open'}
                       </button>
                     )}
                     <button
@@ -868,7 +868,7 @@ const BranchesTab = memo(function BranchesTab({
                   <button
                     onClick={() => onCompare?.(branch.id)}
                     className="px-3 py-1 border border-divergence/60 text-ink rounded text-sm hover:bg-divergence/10 font-medium"
-                    title="Compare branch against baseline"
+                    title="Compare branch against original"
                   >
                     Compare
                   </button>

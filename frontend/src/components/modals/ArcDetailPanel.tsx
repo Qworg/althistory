@@ -344,11 +344,11 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
     }
 
     if (!formData.start_time) {
-      newErrors.start_time = 'Start time is required'
+      newErrors.start_time = 'Start is required'
     }
 
     if (!formData.end_time) {
-      newErrors.end_time = 'End time is required'
+      newErrors.end_time = 'End is required'
     }
 
     // A date the field cannot read says why (in a world, typed in its notation).
@@ -369,7 +369,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
       const endTime = changed.end || !arc ? toInstant(toIso(formData.end_time, 'end')) : toInstant((known.current ?? arc).end_time)
 
       if ((changed.start && changed.end || !validateTimeRange) && compareInstants(startTime, endTime) >= 0) {
-        newErrors.end_time = 'End time must be after start time'
+        newErrors.end_time = 'End must be after Start'
       } else if (validateTimeRange) {
         const reason = validateTimeRange({
           ...(changed.start ? { start: startTime } : {}),
@@ -597,7 +597,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label htmlFor="arc-start-time" className="block text-sm font-medium text-ink-secondary mb-1">
-                    Start Time <span className="text-red-500">*</span>
+                    Start <span className="text-red-500">*</span>
                   </label>
                   <DateField
                     id="arc-start-time"
@@ -617,7 +617,7 @@ export const ArcDetailPanel: React.FC<ArcDetailPanelProps> = ({
 
                 <div>
                   <label htmlFor="arc-end-time" className="block text-sm font-medium text-ink-secondary mb-1">
-                    End Time <span className="text-red-500">*</span>
+                    End <span className="text-red-500">*</span>
                   </label>
                   <DateField
                     id="arc-end-time"

@@ -260,7 +260,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
         setElsewhere((before) => ({ ...before, deleted: true }))
         return
       }
-      console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal relationship:`, error)
+      console.error(`Failed to ${isCreateMode ? 'create' : 'update'} causal link:`, error)
       failed(isCreateMode ? 'made' : 'saved', error)
     } finally {
       setIsLoading(false)
@@ -289,7 +289,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       
       onClose()
     } catch (error) {
-      console.error('Failed to delete causal relationship:', error)
+      console.error('Failed to delete causal link:', error)
       setConfirmingDelete(false)
       failed('removed', error)
     } finally {
@@ -322,7 +322,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       <ModalBase
         isOpen
         onClose={requestClose}
-        title={isCreateMode ? 'Create Causal Relationship' : 'Edit Causal Relationship'}
+        title={isCreateMode ? 'Create causal link' : 'Edit causal link'}
         size="2xl"
         busy={isLoading}
         graphId={boundGraphId}
@@ -334,7 +334,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                 className="px-4 py-2 text-sm font-medium text-danger bg-card border border-danger/40 rounded-md hover:bg-danger/10 focus:outline-none focus:ring-2 focus:ring-danger focus:ring-offset-2 transition-colors"
                 disabled={isLoading}
               >
-                Delete Relationship
+                Delete link
               </button>
             ) : (
               <div />
@@ -359,7 +359,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                 disabled={isLoading || change.deleted || (isCreateMode && Boolean(cannotCreateReason))}
                 aria-describedby={isCreateMode && cannotCreateReason ? 'relationship-cannot-create' : undefined}
               >
-                {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create Relationship' : 'Save Changes')}
+                {isLoading ? (isCreateMode ? 'Creating...' : 'Saving...') : (isCreateMode ? 'Create link' : 'Save Changes')}
               </button>
             </div>
           </div>
@@ -376,7 +376,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
           <div className="space-y-6">
             {/* Event Information */}
             <div className="bg-subtle rounded-lg p-4">
-              <h3 className="text-sm font-medium text-ink mb-3">Relationship</h3>
+              <h3 className="text-sm font-medium text-ink mb-3">Link</h3>
               <div className="space-y-2">
                 <div className="flex items-center space-x-2">
                   <div className="flex-1 bg-card rounded px-3 py-2 border">
@@ -424,8 +424,8 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   disabled={isLoading}
                 />
                 <div className="flex justify-between text-xs text-ink-muted mt-1">
-                  <span>Weak (0.0)</span>
-                  <span>Strong (1.0)</span>
+                  <span>Negligible (0.0)</span>
+                  <span>Decisive (1.0)</span>
                 </div>
                 <p id="causal-weight-help" className="mt-1 text-xs text-ink-secondary">{briefDefinition('weight')}</p>
               </div>
@@ -454,14 +454,14 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                 <p id="causal-confidence-help" className="mt-1 text-xs text-ink-secondary">{briefDefinition('confidence')}</p>
               </div>
 
-              {/* Relationship Type */}
+              {/* Link type */}
               <div>
                 <label htmlFor="relationship-type-select" className="block text-sm font-medium text-ink-secondary mb-2">
-                  Relationship Type
+                  Link type
                 </label>
                 <select
                   id="relationship-type-select"
-                  aria-label="Relationship Type"
+                  aria-label="Link type"
                   value={formData.relationship_type}
                   onChange={(e) => handleInputChange('relationship_type', e.target.value as CausalRelationshipData['relationship_type'])}
                   className="w-full px-3 py-2 border border-line rounded-md focus:outline-none focus:ring-2 focus:ring-selected focus:border-transparent"
@@ -495,7 +495,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
                   className={`w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-selected focus:border-transparent ${
                     evidenceError ? 'border-danger' : 'border-line'
                   }`}
-                  placeholder="Describe the evidence supporting this causal relationship..."
+                  placeholder="Describe the evidence supporting this link..."
                   disabled={isLoading}
                 />
                 {evidenceError && (
@@ -510,7 +510,7 @@ export const CausalRelationshipModal: React.FC<CausalRelationshipModalProps> = (
       <ConfirmDialog
         isOpen={confirmingDelete}
         title="Delete link"
-        message="Are you sure you want to delete this causal relationship? Version history keeps the graph as it was, so you can restore it from Versions."
+        message="Are you sure you want to delete this link? Version history keeps the graph as it was, so you can restore it from Versions."
         confirmLabel="Delete link"
         onConfirm={deleteRelationship}
         onCancel={() => setConfirmingDelete(false)}

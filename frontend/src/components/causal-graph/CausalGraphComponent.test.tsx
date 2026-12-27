@@ -798,7 +798,7 @@ describe('CausalGraphComponent', () => {
       })
       expect(onEdgeClick).not.toHaveBeenCalled()
       expect(onEdgeHover).not.toHaveBeenCalled()
-      expect(screen.queryByText('Causal Relationship')).not.toBeInTheDocument()
+      expect(screen.queryByText('Causal link')).not.toBeInTheDocument()
     })
   })
 
@@ -2277,7 +2277,7 @@ describe('CausalGraphComponent', () => {
       expect(legend).toHaveTextContent('direct (solid)')
       expect(legend).toHaveTextContent('indirect (dashed)')
       expect(legend).toHaveTextContent('contributory (dotted)')
-      expect(legend).toHaveTextContent('thicker = stronger')
+      expect(legend).toHaveTextContent('thicker = higher weight')
       expect(legend).not.toHaveTextContent('Point of divergence')
     })
 

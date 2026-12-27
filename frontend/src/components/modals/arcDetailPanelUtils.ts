@@ -41,11 +41,11 @@ export function validateArcForm(
   }
 
   if (!formData.start_time) {
-    errors.start_time = 'Start time is required'
+    errors.start_time = 'Start is required'
   }
 
   if (!formData.end_time) {
-    errors.end_time = 'End time is required'
+    errors.end_time = 'End is required'
   }
 
   if (formData.start_time && formData.end_time) {
@@ -53,7 +53,7 @@ export function validateArcForm(
     const endTime = toInstant(formData.end_time)
 
     if (compareInstants(startTime, endTime) >= 0) {
-      errors.end_time = 'End time must be after start time'
+      errors.end_time = 'End must be after Start'
     }
 
     const eventsOutsideRange = containedEvents.filter(event => {

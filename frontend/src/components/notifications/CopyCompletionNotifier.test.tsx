@@ -229,11 +229,11 @@ describe('CopyCompletionNotifier', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Switch to Graph' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument()
     })
 
     act(() => {
-      screen.getByRole('button', { name: 'Switch to Graph' }).click()
+      screen.getByRole('button', { name: 'Open' }).click()
     })
 
     // A copy's id is the id of the graph it created, so the notice switches

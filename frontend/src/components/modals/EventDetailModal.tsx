@@ -921,7 +921,7 @@ export function EventDetailModal({
 
               {causalRelationships.length > 0 && (
                 <div>
-                  <h4 className="text-sm font-semibold text-ink-secondary mb-2">Causal Relationships</h4>
+                  <h4 className="text-sm font-semibold text-ink-secondary mb-2">Links</h4>
                   <div className="space-y-1">
                     {causalRelationships.map((rel) => (
                       <div key={rel.id} className="text-sm text-ink-secondary bg-subtle px-2 py-1 rounded">

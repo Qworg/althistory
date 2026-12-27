@@ -3,7 +3,7 @@
 Generating historical-ish timelines and events for real and fictional places:
 a versioned, multi-graph timeline backend with a React interface and an
 agent-first CLI / MCP server for exploring events, arcs, causal chains, and
-counterfactual branches.
+branches.
 
 **[qworg.github.io/althistory](https://qworg.github.io/althistory/)**: the project page.
 

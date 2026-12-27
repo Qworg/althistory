@@ -47,9 +47,9 @@ describe('AddLinkDialog', () => {
 
     await user.keyboard('{ArrowDown}{Enter}')
     const form = await screen.findByRole('dialog')
-    expect(form).toHaveAccessibleName(/Create Causal Relationship/)
+    expect(form).toHaveAccessibleName(/Create causal link/)
     await user.type(within(form).getByLabelText(/Evidence/), 'It broke')
-    await user.click(within(form).getByRole('button', { name: 'Create Relationship' }))
+    await user.click(within(form).getByRole('button', { name: 'Create link' }))
     await waitFor(() => expect(apiClient.causal.createLink).toHaveBeenCalledWith('dam', 'flood', expect.objectContaining({ evidence: 'It broke' })))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })

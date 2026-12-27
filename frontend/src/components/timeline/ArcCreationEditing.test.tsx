@@ -143,7 +143,7 @@ describe('Arc Creation and Editing', () => {
       fireEvent.click(saveButton)
 
       await waitFor(() => {
-        expect(screen.getByText('End time must be after start time')).toBeInTheDocument()
+        expect(screen.getByText('End must be after Start')).toBeInTheDocument()
       })
     })
 
@@ -827,7 +827,7 @@ describe('Arc Creation and Editing', () => {
       await user.type(name, 'Renamed')
       act(() => useWorldCalendarStore.getState().showCalendar('tide'))
       expect(screen.getByDisplayValue('Renamed')).toBeInTheDocument()
-      expect((screen.getByLabelText(/End Time/) as HTMLInputElement).value).toMatch(/ TC$/)
+      expect((screen.getByLabelText(/^End/) as HTMLInputElement).value).toMatch(/ TC$/)
       await user.click(screen.getByRole('button', { name: /save/i }))
       // The dates left as shown are not sent at all, so the stored times (with
       // the seconds the field cannot show) are kept exactly.
@@ -861,8 +861,8 @@ describe('Arc Creation and Editing', () => {
       useWorldCalendarStore.getState().setCalendar(VAEL)
       const arc = { ...mockArc, start_time: vael(312, 2, 1).toISOString(), end_time: new Date(vael(312, 3, 1).getTime() - 1).toISOString() }
       render(<ArcDetailPanel {...defaultProps} arc={arc} onSave={onSave} childArcs={[]} containedEvents={[]} />)
-      const start = screen.getByLabelText(/Start Time/)
-      const end = screen.getByLabelText(/End Time/)
+      const start = screen.getByLabelText(/^Start/)
+      const end = screen.getByLabelText(/^End/)
       expect(start).toHaveValue('Thaw 1, 312 AR')
       expect(end).toHaveValue('Thaw 30, 312 AR')
       await user.clear(start)

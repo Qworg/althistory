@@ -180,7 +180,7 @@ describe('BranchComparisonModal', () => {
   it('names the graph pickers by their labels alone', () => {
     renderWithProviders(<BranchComparisonModal {...defaultProps} />)
     // Explicit labels: the selected option is not folded into the name
-    expect(screen.getByRole('combobox', { name: 'Baseline' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Original' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Branch' })).toBeInTheDocument()
   })
 
@@ -317,7 +317,7 @@ describe('BranchComparisonModal', () => {
 
     // A filled merge button in a dialog opened to compare drew the curious
     // click to the riskiest action; the merge step confirms on its own.
-    const merge = screen.getByRole('button', { name: 'Merge into baseline…' })
+    const merge = screen.getByRole('button', { name: 'Merge into original…' })
     const switchButton = screen.getByRole('button', { name: 'Open this branch' })
     expect(merge.className).not.toContain('bg-baseline')
     expect(merge.className).toContain('border-line')
@@ -328,7 +328,7 @@ describe('BranchComparisonModal', () => {
   it('opens the merge as a step of the comparison, not a second dialog', () => {
     renderWithProviders(<BranchComparisonModal {...mergeableProps} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Merge into baseline…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Merge into original…' }))
 
     expect(screen.getAllByRole('dialog')).toHaveLength(1)
     expect(screen.getByRole('heading', { name: 'Merge branch' })).toBeInTheDocument()
@@ -339,7 +339,7 @@ describe('BranchComparisonModal', () => {
     const handleClose = vi.fn()
     renderWithProviders(<BranchComparisonModal {...mergeableProps} onClose={handleClose} />)
 
-    const opener = screen.getByRole('button', { name: 'Merge into baseline…' })
+    const opener = screen.getByRole('button', { name: 'Merge into original…' })
     opener.focus()
     fireEvent.click(opener)
     expect(screen.getByTestId('merge-step')).toBeInTheDocument()
@@ -349,7 +349,7 @@ describe('BranchComparisonModal', () => {
     expect(screen.queryByTestId('merge-step')).not.toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'Compare branches' })).toBeInTheDocument()
     expect(handleClose).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Merge into baseline…' })).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Merge into original…' })).toHaveFocus()
 
     // The next Escape belongs to the comparison.
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -358,7 +358,7 @@ describe('BranchComparisonModal', () => {
 
   it('steps back from the merge with its own button', () => {
     renderWithProviders(<BranchComparisonModal {...mergeableProps} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Merge into baseline…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Merge into original…' }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to comparison' }))
 
@@ -386,7 +386,7 @@ describe('BranchComparisonModal', () => {
     expect(screen.queryByRole('tab', { name: /Simulate/ })).not.toBeInTheDocument()
     expect(screen.queryByTestId('simulation-launcher')).not.toBeInTheDocument()
     const nextSteps = screen.getByText('Next step', { selector: 'span' }).parentElement!
-    expect(within(nextSteps).getByRole('button', { name: /Merge into baseline/ })).toBeInTheDocument()
+    expect(within(nextSteps).getByRole('button', { name: /Merge into original/ })).toBeInTheDocument()
   })
 
   it('embeds the causal graph as a read-only preview, without editing tools', () => {
@@ -423,7 +423,7 @@ describe('BranchComparisonModal', () => {
     renderWithProviders(<BranchComparisonModal {...mergeableProps} />)
 
     // The pickers stack below sm and fill the width.
-    const baseline = screen.getByRole('combobox', { name: 'Baseline' })
+    const baseline = screen.getByRole('combobox', { name: 'Original' })
     expect(baseline.className).toContain('w-full')
     expect(baseline.parentElement?.parentElement?.className).toContain('grid-cols-1')
 
@@ -438,7 +438,7 @@ describe('BranchComparisonModal', () => {
     expect(strip.querySelector('.bg-card')).toBeNull()
 
     // The footer actions stack, the primary last.
-    const merge = screen.getByRole('button', { name: 'Merge into baseline…' })
+    const merge = screen.getByRole('button', { name: 'Merge into original…' })
     const actions = merge.parentElement!
     expect(actions.className).toContain('flex-col')
     expect(actions.lastElementChild).toBe(merge)
@@ -466,7 +466,7 @@ describe('BranchComparisonModal', () => {
         <BranchComparisonModal {...mergeableProps} />
       </QueryClientProvider>
     )
-    const baseline = screen.getByRole('combobox', { name: 'Baseline' }) as HTMLSelectElement
+    const baseline = screen.getByRole('combobox', { name: 'Original' }) as HTMLSelectElement
     await waitFor(() => expect(baseline.options.length).toBeGreaterThan(1))
     fireEvent.change(baseline, { target: { value: 'graph-2' } })
     expect(baseline.value).toBe('graph-2')
@@ -481,6 +481,6 @@ describe('BranchComparisonModal', () => {
       // React Query tells its observers on the next tick.
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect((screen.getByRole('combobox', { name: 'Baseline' }) as HTMLSelectElement).value).toBe('graph-2')
+    expect((screen.getByRole('combobox', { name: 'Original' }) as HTMLSelectElement).value).toBe('graph-2')
   })
 })

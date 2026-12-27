@@ -194,7 +194,7 @@ describe('dialog keyboard contract (#101)', () => {
     await userEvent.setup().keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
-    await expectDialogKeyboardCycle('Edit Causal Relationship')
+    await expectDialogKeyboardCycle('Edit causal link')
   })
 
   it('Assign-to-arc dialog: focus in, trapped, Escape (it had none), focus restored', async () => {

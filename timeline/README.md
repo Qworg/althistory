@@ -5,18 +5,18 @@ A sophisticated system for capturing, analyzing, and visualizing historical even
 ## 🌟 Features
 
 - **Hierarchical Temporal Modeling**: Capture events and arcs (periods) at multiple temporal scales
-- **Causal Relationship Analysis**: Model and analyze cause-and-effect relationships between events
+- **Causal Link Analysis**: Model and analyze cause-and-effect links between events
 - **Graph Visualization**: Interactive timeline and causal graph visualizations
 - **Dual Execution Modes**: Run locally for development or deploy to cloud with Neo4j/Redis for the legacy graph and query cache
 - **Performance Optimized**: Intelligent caching, query optimization, and connection pooling
-- **Real-time Analysis**: Inference engine for detecting patterns and suggesting relationships
+- **Real-time Analysis**: Inference engine for detecting patterns and suggesting links
 
 ## 🏗️ Architecture
 
 ### Core Components
 - **Events**: Specific historical occurrences with precise temporal information
 - **Arcs**: Historical phases or periods that can contain events and other arcs
-- **Causal Relationships**: Weighted connections showing influence between events
+- **Causal Links**: Weighted connections showing influence between events
 - **Inferred Pressures**: System-calculated influences between temporal entities
 
 ### Technology Stack
@@ -573,9 +573,9 @@ GET /api/arcs/overlapping?start=1940-01-01&end=1940-12-31
 GET /api/arcs/:id/hierarchy?max_depth=3
 ```
 
-### Causal Relationships API
+### Causal Links API
 ```bash
-# Create causal relationship
+# Create causal link
 POST /api/causal/relationships
 Content-Type: application/json
 {

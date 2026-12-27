@@ -32,15 +32,15 @@ describe('the time range picker', () => {
     const range = { start: new Date('1871-03-01T00:00:00Z'), end: new Date('1871-03-31T23:59:00Z') }
     render(<Held initial={range} sent={sent} />)
     expect(sent).not.toHaveBeenCalled()
-    expect(screen.getByLabelText(/Start Date/)).toHaveValue('1871-03-01T00:00')
+    expect(screen.getByLabelText(/^Start/)).toHaveValue('1871-03-01T00:00')
   })
 
   it('in a world, says when the end is before the start, sending no range and leaving the text as typed', () => {
     useWorldCalendarStore.getState().setCalendar(VAEL)
     const sent = vi.fn()
     render(<Held initial={null} sent={sent} />)
-    type(/Start Date/, 'Thaw 10, 312 AR')
-    type(/End Date/, 'Thaw 12, 312 AR')
+    type(/^Start/, 'Thaw 10, 312 AR')
+    type(/^End/, 'Thaw 12, 312 AR')
     expect(sent).toHaveBeenLastCalledWith({
       start: new Date(readWorldTimestamp(VAEL, 'Thaw 10, 312 AR')!.iso),
       end: new Date(readWorldTimestamp(VAEL, 'Thaw 12, 312 AR', 'end')!.iso),
@@ -48,18 +48,18 @@ describe('the time range picker', () => {
     sent.mockClear()
 
     // Part-way through retyping the end's year.
-    type(/End Date/, 'Thaw 12, 3 AR')
+    type(/^End/, 'Thaw 12, 3 AR')
     // Not the range typed before: the copy would be made from dates no longer shown.
     expect(sent.mock.calls).toEqual([[null]])
     sent.mockClear()
     expect(screen.getByRole('alert')).toHaveTextContent('The end is before the start.')
-    expect(screen.getByLabelText(/Start Date/)).toHaveValue('Thaw 10, 312 AR')
-    expect(screen.getByLabelText(/End Date/)).toHaveValue('Thaw 12, 3 AR')
+    expect(screen.getByLabelText(/^Start/)).toHaveValue('Thaw 10, 312 AR')
+    expect(screen.getByLabelText(/^End/)).toHaveValue('Thaw 12, 3 AR')
 
-    type(/End Date/, 'Thaw 12, 313 AR')
+    type(/^End/, 'Thaw 12, 313 AR')
     expect(screen.queryByRole('alert')).toBeNull()
     expect(sent).toHaveBeenCalledTimes(1)
-    expect(screen.getByLabelText(/End Date/)).toHaveValue('Thaw 12, 313 AR')
+    expect(screen.getByLabelText(/^End/)).toHaveValue('Thaw 12, 313 AR')
   })
 })
 
@@ -94,8 +94,8 @@ describe('the time range picker over the graph it is given (#95)', () => {
         onChange={vi.fn()}
       />
     )
-    const start = screen.getByLabelText(/start date/i) as HTMLInputElement
-    const end = screen.getByLabelText(/end date/i) as HTMLInputElement
+    const start = screen.getByLabelText(/^Start/i) as HTMLInputElement
+    const end = screen.getByLabelText(/^End/i) as HTMLInputElement
     expect(end.value).toBe('1871-03-18T23:59:59.999')
     expect(end.max).toBe('1871-03-18T23:59:59.999')
     expect(end.validity.rangeOverflow).toBe(false)

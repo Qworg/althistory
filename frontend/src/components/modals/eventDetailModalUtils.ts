@@ -40,7 +40,7 @@ export function validateEventForm(formData: EventFormData): EventValidationError
   }
 
   if (!formData.timestamp.trim()) {
-    errors.timestamp = 'Timestamp is required'
+    errors.timestamp = 'Date is required'
   } else if (!TIMESTAMP_REGEX.test(formData.timestamp)) {
     errors.timestamp = 'Invalid timestamp format (use ISO 8601)'
   }

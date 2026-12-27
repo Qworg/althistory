@@ -378,7 +378,7 @@ describe('Timeline ghosted baseline (branch view)', () => {
     render(<Timeline events={branch} arcs={arcs} width={800} ghost={ghost} />)
 
     const lane = screen.getByTestId('timeline-ghost-lane')
-    expect(lane).toHaveTextContent('Baseline: The Engine Age')
+    expect(lane).toHaveTextContent('Original: The Engine Age')
     expect(lane).toHaveAttribute('pointer-events', 'none')
     const ghosts = lane.querySelectorAll('.timeline-ghost-event')
     expect(ghosts).toHaveLength(3)

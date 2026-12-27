@@ -299,7 +299,7 @@ describe('useCausalPathExploration', () => {
       await result.current.startExploration('1')
     })
 
-    // Paths are sorted by cumulative strength (descending)
+    // Paths are sorted by combined weight (descending)
     // secondPath has strength 0.72 (0.8 * 0.9) which is > mockCausalPath strength 0.3024 (0.8 * 0.9 * 0.6 * 0.7)
     // So after sorting, secondPath is at index 0 and mockCausalPath is at index 1
     expect(result.current.availablePaths).toHaveLength(2)

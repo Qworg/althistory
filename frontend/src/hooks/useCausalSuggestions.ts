@@ -305,7 +305,7 @@ export const useCausalSuggestions = (graph: SuggestionGraph, initialFilters?: Pa
       // Check if relationship already exists
       const existing = new Set(links.map(rel => linkKey(rel.cause_event_id, rel.effect_event_id)))
       if (existing.has(linkKey(suggestion.cause_event_id, suggestion.effect_event_id))) {
-        throw new Error('Causal relationship already exists between these events')
+        throw new Error('A causal link already exists between these events')
       }
 
       // Validate temporal ordering

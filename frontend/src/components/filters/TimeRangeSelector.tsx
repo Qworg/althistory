@@ -175,7 +175,7 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
       <div className="grid grid-cols-2 gap-4">
         <div>
           <label htmlFor="startDate" className="block text-sm font-medium text-ink-secondary mb-1">
-            Start Date & Time
+            Start
           </label>
           <DateField
             id="startDate"
@@ -195,7 +195,7 @@ export const TimeRangeSelector: React.FC<TimeRangeSelectorProps> = ({
         </div>
         <div>
           <label htmlFor="endDate" className="block text-sm font-medium text-ink-secondary mb-1">
-            End Date & Time
+            End
           </label>
           <DateField
             id="endDate"

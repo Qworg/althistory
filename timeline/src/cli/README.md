@@ -103,10 +103,10 @@ In `status`, `data.executionMode` is `direct` or `remote` (as `meta.mode`), and
 
 ### Merging a branch
 
-`graph merge <branch> <baseline>` brings into the baseline what the branch
+`graph merge <branch> <original>` brings into the original what the branch
 changed, added and deleted since the two last had the same history. What only
 one of them changed applies by itself, in either direction: an edit made on the
-baseline alone stays, and an event the branch deleted goes.
+original alone stays, and an event the branch deleted goes.
 
 A record both changed, or one changed and the other deleted, is a conflict.
 Without `--strategy` a conflict stops the merge: nothing is written, the

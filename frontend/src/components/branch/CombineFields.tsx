@@ -127,7 +127,7 @@ export function CombineFields({ conflict, names, calendars, onChange }: CombineF
                 onClick={() => choose({ side: 'target' })}
                 className={choice(side === 'target')}
               >
-                Baseline: {showField(targetVersion, field, names, calendars.baseline)}
+                Original: {showField(targetVersion, field, names, calendars.baseline)}
               </button>
               <button
                 type="button"

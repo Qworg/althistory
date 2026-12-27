@@ -59,10 +59,10 @@ describe('point-of-divergence descriptions', () => {
       baseline: null,
       counterfactual: AR,
     })
-    expect(added.metrics.pointOfDivergence?.description).toBe('First new counterfactual event: "b" (Feb 1, 845 AR)')
+    expect(added.metrics.pointOfDivergence?.description).toBe('First new event on the branch: "b" (Feb 1, 845 AR)')
 
     const removed = analyzeEventDivergence([event('a', '1843-01-01T00:00:00Z')], [], { baseline: null, counterfactual: AR })
-    expect(removed.metrics.pointOfDivergence?.description).toBe('Prevented/omitted event: "a" (Jan 1, 1843)')
+    expect(removed.metrics.pointOfDivergence?.description).toBe('Dropped by the branch: "a" (Jan 1, 1843)')
   })
 })
 
@@ -76,11 +76,11 @@ describe('the point of divergence, dated at the precision its event was given at
     const year = analyzeEventDivergence([], [given('Treaty', '1871-01-01T00:00:00.000Z', { precision: 'year' })], { baseline: null, counterfactual: null })
     const pod = year.metrics.pointOfDivergence!
     expect(formatDivergenceDate(pod, null)).toBe('1871')
-    expect(pod.description).toBe('First new counterfactual event: "Treaty" (1871)')
+    expect(pod.description).toBe('First new event on the branch: "Treaty" (1871)')
 
     const month = analyzeEventDivergence([given('Siege', '1871-03-01T00:00:00.000Z', { precision: 'month' })], [], { baseline: null, counterfactual: null })
     expect(formatDivergenceDate(month.metrics.pointOfDivergence!, null)).toBe('Mar 1871')
-    expect(month.metrics.pointOfDivergence!.description).toBe('Prevented/omitted event: "Siege" (Mar 1871)')
+    expect(month.metrics.pointOfDivergence!.description).toBe('Dropped by the branch: "Siege" (Mar 1871)')
 
     // A day is still a day.
     const day = analyzeEventDivergence([], [event('Coup', '1871-03-18T00:00:00.000Z')], { baseline: null, counterfactual: null })
@@ -94,7 +94,7 @@ describe('the point of divergence, dated at the precision its event was given at
     const added = analyzeEventDivergence([], [given('Accord', timestamp, { precision: 'year', calendar: calendarId })], { baseline: null, counterfactual: AR })
     const pod = added.metrics.pointOfDivergence!
     expect(formatDivergenceDate(pod, AR)).toBe('845 AR')
-    expect(pod.description).toBe('First new counterfactual event: "Accord" (845 AR)')
+    expect(pod.description).toBe('First new event on the branch: "Accord" (845 AR)')
   })
 
   it('finds the earliest of two divergences a second apart near 200 million years BCE', () => {

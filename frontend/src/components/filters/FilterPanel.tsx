@@ -185,7 +185,7 @@ export function FilterPanel({
             <div className="grid grid-cols-2 gap-2">
               <HistoricalDateInput
                 id="startDate"
-                label="Start date"
+                label="Start"
                 edge="start"
                 value={filters.dateRange?.start || ''}
                 onCommit={(value) => handleDateBoundChange('start', value)}
@@ -196,7 +196,7 @@ export function FilterPanel({
               />
               <HistoricalDateInput
                 id="endDate"
-                label="End date"
+                label="End"
                 edge="end"
                 value={filters.dateRange?.end || ''}
                 onCommit={(value) => handleDateBoundChange('end', value)}
@@ -324,9 +324,9 @@ export function FilterPanel({
               the strongest links. A maximum set elsewhere still applies. */}
           <div>
             <label htmlFor="link-strength" className="block text-sm font-medium text-ink-secondary tabular-nums">
-              Links at least this strong: <span className="font-mono-code">{filters.causalWeightRange[0].toFixed(2)}</span>
+              Links with weight at least: <span className="font-mono-code">{filters.causalWeightRange[0].toFixed(2)}</span>
             </label>
-            <p id="link-strength-hint" className="mb-2 text-xs text-ink-muted">How strongly a cause influences its effect, from 0 (negligible) to 1 (decisive).</p>
+            <p id="link-strength-hint" className="mb-2 text-xs text-ink-muted">How much a cause influences its effect, from 0 (negligible) to 1 (decisive).</p>
             <input
               id="link-strength"
               type="range"
@@ -343,7 +343,7 @@ export function FilterPanel({
             />
             <div className="flex justify-between text-xs text-ink-muted mt-1 tabular-nums">
               <span>all links</span>
-              <span>only decisive</span>
+              <span>decisive (1.0)</span>
             </div>
           </div>
         </div>

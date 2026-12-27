@@ -123,7 +123,7 @@ const STATUS_BADGES: Record<DiffStatus, { label: string; className: string }> = 
   shared: { label: 'Shared', className: 'border-baseline/40 bg-baseline/10 text-ink' },
   divergent_added: { label: 'Added in branch', className: 'border-divergence/60 bg-divergence/15 text-ink' },
   modified: { label: 'Changed', className: 'border-divergence/60 bg-card text-ink' },
-  baseline_only: { label: 'Only in baseline', className: 'border-line bg-subtle text-ink-secondary' },
+  baseline_only: { label: 'Only in original', className: 'border-line bg-subtle text-ink-secondary' },
 }
 
 /**
@@ -373,7 +373,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
   const resolvedBaselineName = useMemo(() => {
     if (originalGraphName) return originalGraphName
     const found = graphList?.find(g => g.id === baselineGraphId)
-    return found ? (found.branchName || found.name) : 'Baseline'
+    return found ? (found.branchName || found.name) : 'Original'
   }, [originalGraphName, graphList, baselineGraphId])
 
   // A branch by its own name and what it branches from, as everywhere else:
@@ -491,7 +491,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             follows carries its own confirmation. */}
         {canMerge && (
           <button ref={mergeOpenerRef} type="button" onClick={() => setStep('merge')} className={SECONDARY_BUTTON} {...gated(merging)}>
-            {relation === 'unrelated' ? 'Merge unrelated graph…' : 'Merge into baseline…'}
+            {relation === 'unrelated' ? 'Merge unrelated graph…' : 'Merge into original…'}
           </button>
         )}
     </>
@@ -570,7 +570,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
           {/* On a phone the intro and the figures fold away (one summary line
               instead) so the comparison itself starts on screen. */}
           <p className="text-ink-secondary max-sm:hidden">
-            Baseline and counterfactual side by side, aligned at the point of divergence.
+            Original and branch side by side, aligned at the point of divergence.
           </p>
 
           {/* Graph selection: side by side from sm, stacked on a phone */}
@@ -578,7 +578,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
             <div className="flex flex-col gap-1 min-w-0">
               <label htmlFor={`${baseId}-baseline`} className="text-xs font-semibold text-ink-secondary flex items-center gap-1.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-baseline inline-block" aria-hidden="true" />
-                Baseline
+                Original
               </label>
               <select
                 ref={baselineSelectRef}
@@ -748,7 +748,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                 {metrics.divergentEventsCount === 1 ? 'event' : 'events'} added
               </dd>
               <dd className="text-xs text-ink-secondary mt-0.5">
-                {metrics.modifiedEventsCount} changed · {metrics.baselineOnlyEventsCount} only in baseline
+                {metrics.modifiedEventsCount} changed · {metrics.baselineOnlyEventsCount} only in original
               </dd>
             </div>
             <div className={STAT}>
@@ -758,7 +758,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
               </dd>
               <dd className="text-xs text-ink-secondary mt-0.5">
                 {newCausalLinks} new · {relationshipDiff.filter(r => r.status === 'weight_changed' || r.status === 'modified').length} changed ·{' '}
-                {relationshipDiff.filter(r => r.status === 'removed').length} only in baseline
+                {relationshipDiff.filter(r => r.status === 'removed').length} only in original
               </dd>
             </div>
           </dl>
@@ -908,7 +908,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                             {filter === 'all' && `All (${eventDiffItems.length})`}
                             {filter === 'divergent' && `Added in branch (${metrics.divergentEventsCount})`}
                             {filter === 'shared' && `Shared (${metrics.sharedEventsCount})`}
-                            {filter === 'baseline_only' && `Only in baseline (${metrics.baselineOnlyEventsCount})`}
+                            {filter === 'baseline_only' && `Only in original (${metrics.baselineOnlyEventsCount})`}
                             {filter === 'modified' && `Changed (${metrics.modifiedEventsCount})`}
                           </button>
                         )
@@ -1015,7 +1015,7 @@ export const BranchComparisonModal: React.FC<BranchComparisonModalProps> = ({
                     {([
                       ['What the branch adds', 'divergent_added'],
                       ['What differs', 'modified'],
-                      ['Only in the baseline', 'baseline_only'],
+                      ['Only in the original', 'baseline_only'],
                     ] as const).map(([heading, status]) => {
                       const items = eventDiffItems.filter(i => i.status === status)
                       if (items.length === 0) return null

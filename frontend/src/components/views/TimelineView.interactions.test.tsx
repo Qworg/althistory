@@ -394,7 +394,7 @@ describe('TimelineView direct-manipulation handlers', () => {
       const inspector = screen.getByRole('region', { name: 'Selection inspector' })
       await user.click(within(inspector).getByRole('button', { name: 'Edit' }))
       const panel = screen.getByRole('dialog', { name: 'Arc Details' })
-      const endField = within(panel).getByLabelText(/^End Time/)
+      const endField = within(panel).getByLabelText(/^End/)
       await user.clear(endField)
       await user.type(endField, end)
       await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
@@ -481,7 +481,7 @@ describe('TimelineView direct-manipulation handlers', () => {
 
       it('judges a changed start against the end the arc has now', async () => {
         const { user, panel } = await openThenGrow()
-        const start = within(panel).getByLabelText(/^Start Time/)
+        const start = within(panel).getByLabelText(/^Start/)
         await user.clear(start)
         await user.type(start, '1066-08-01T00:00')
         await user.click(within(panel).getByRole('button', { name: 'Save Changes' }))
@@ -606,8 +606,8 @@ describe('TimelineView direct-manipulation handlers', () => {
     })
 
     expect(screen.getByRole('heading', { name: /create arc/i })).toBeInTheDocument()
-    expect(screen.getByLabelText(/start time/i)).toHaveValue('1066-10-01T00:00')
-    expect(screen.getByLabelText(/end time/i)).toHaveValue('1066-11-01T00:00')
+    expect(screen.getByLabelText(/^Start/i)).toHaveValue('1066-10-01T00:00')
+    expect(screen.getByLabelText(/^End/i)).toHaveValue('1066-11-01T00:00')
     // Only the arc whose span holds the dragged span is offered.
     const picker = screen.getByLabelText('Parent arc') as HTMLSelectElement
     expect(Array.from(picker.options).map((o) => o.value)).toEqual(['', 'a1'])

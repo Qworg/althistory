@@ -382,11 +382,11 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     // Picking the effect opens the relationship form instead of saving
     // hardcoded values; nothing is created until the form is submitted.
-    expect(await screen.findByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Create causal link' })).toBeInTheDocument()
     expect(apiClient.causal.createLink).not.toHaveBeenCalled()
 
     await user.type(screen.getByPlaceholderText(/evidence/i), 'Treaty clause 4')
-    await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
+    await user.click(screen.getByRole('button', { name: 'Create link' }))
 
     await waitFor(() => {
       expect(apiClient.causal.createLink).toHaveBeenCalledWith(
@@ -404,7 +404,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     // The canvas keeps no copy of the link (#95): the form closes, the graph's
     // links are read again with no help from the caller, and the caller is told.
     await waitFor(() => {
-      expect(screen.queryByRole('heading', { name: 'Create Causal Relationship' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Create causal link' })).not.toBeInTheDocument()
     })
     expect(client.getQueryState(links)?.isInvalidated).toBe(true)
     expect(onCausalLinkCreate).toHaveBeenCalledTimes(1)
@@ -453,7 +453,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     })
 
     expect(apiClient.causal.createLink).not.toHaveBeenCalled()
-    expect(screen.queryByRole('heading', { name: 'Create Causal Relationship' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Create causal link' })).not.toBeInTheDocument()
   })
 
   it('should prevent duplicate causal relationships', async () => {
@@ -492,7 +492,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
 
     await waitFor(() => {
       expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: 'Causal relationship already exists between these events',
+        message: 'A causal link already exists between these events',
         type: 'validation'
       })
     })
@@ -525,7 +525,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('Causal Relationship')).toBeInTheDocument()
+      expect(screen.getByText('Causal link')).toBeInTheDocument()
       expect(screen.getByText('0.80')).toBeInTheDocument() // Weight
       expect(screen.getByText('0.90')).toBeInTheDocument() // Confidence
       expect(screen.getByText('direct')).toBeInTheDocument() // Type (rendered lower-case; CSS capitalizes it)
@@ -558,7 +558,7 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
   // The server's reason is shown, in the form
   it.each([
     ['a network failure', new Error('Network error'), 'The server didn’t answer.'],
-    ['a 409', Object.assign(new Error('Causal relationship already exists between these events'), { status: 409 }), 'Causal relationship already exists between these events.'],
+    ['a 409', Object.assign(new Error('A causal link already exists between these events'), { status: 409 }), 'A causal link already exists between these events.'],
     ['a 400', Object.assign(new Error('Evidence is too long'), { status: 400 }), 'Evidence is too long.'],
   ] as const)('reports %s with the reason the server gave, once, and keeps the form', async (_name, failure, reason) => {
     vi.mocked(apiClient.causal.createLink).mockRejectedValue(failure)
@@ -598,13 +598,13 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     })
 
     await user.type(await screen.findByRole('textbox', { name: /evidence/i }), 'A contemporary letter')
-    await user.click(await screen.findByRole('button', { name: 'Create Relationship' }))
+    await user.click(await screen.findByRole('button', { name: 'Create link' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(`The link could not be made: ${reason}`)
     // Reported once, and the form stays open with what the user typed, so
     // they can try again without writing the evidence out a second time.
     expect(mockGlobalStore.addError).not.toHaveBeenCalled()
-    expect(screen.getByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Create causal link' })).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
     // Nothing was saved, so the caller is not told of a new link
     expect(onCausalLinkCreate).not.toHaveBeenCalled()
@@ -630,9 +630,9 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
     ]
     rerender(<Graph />)
 
-    const button = screen.getByRole('button', { name: 'Create Relationship' })
+    const button = screen.getByRole('button', { name: 'Create link' })
     expect(button).toBeDisabled()
-    expect(screen.getByRole('alert')).toHaveTextContent('Causal relationship already exists between these events')
+    expect(screen.getByRole('alert')).toHaveTextContent('A causal link already exists between these events')
     expect(screen.getByRole('textbox', { name: /evidence/i })).toHaveValue('A contemporary letter')
     expect(mockGlobalStore.addError).not.toHaveBeenCalled()
     expect(apiClient.causal.createLink).not.toHaveBeenCalled()
@@ -732,11 +732,11 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
       await user.click(drawLink)
 
       // Straight to the form: no click-the-cause mode
-      expect(await screen.findByRole('heading', { name: 'Create Causal Relationship' })).toBeInTheDocument()
+      expect(await screen.findByRole('heading', { name: 'Create causal link' })).toBeInTheDocument()
       expect(screen.queryByText('Cancel Link')).not.toBeInTheDocument()
 
       await user.type(screen.getByPlaceholderText(/evidence/i), 'Selected pair')
-      await user.click(screen.getByRole('button', { name: 'Create Relationship' }))
+      await user.click(screen.getByRole('button', { name: 'Create link' }))
       await waitFor(() => {
         expect(apiClient.causal.createLink).toHaveBeenCalledWith('event3', 'event1', expect.objectContaining({ evidence: 'Selected pair' }))
       })
@@ -761,10 +761,10 @@ describe('CausalGraphComponent - Relationship Interactions', () => {
       await user.click(screen.getByRole('button', { name: 'Draw Link' }))
 
       expect(mockGlobalStore.addError).toHaveBeenCalledWith({
-        message: 'Causal relationship already exists between these events',
+        message: 'A causal link already exists between these events',
         type: 'validation'
       })
-      expect(screen.queryByRole('heading', { name: 'Create Causal Relationship' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Create causal link' })).not.toBeInTheDocument()
       expect(screen.queryByText('Cancel Link')).not.toBeInTheDocument()
     })
 

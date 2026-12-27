@@ -67,8 +67,8 @@ describe('historical dates in the arc and event dialogs', () => {
       <ArcDetailPanel arc={era} isOpen onClose={vi.fn()} onSave={vi.fn()} containedEvents={[engine]} />
     )
     expectUtcDate(screen.getByText('Babbage completes the Engine').parentElement!)
-    expect(screen.getByLabelText(/start time/i)).toHaveValue('1840-01-01T00:00')
-    expect(screen.getByLabelText(/end time/i)).toHaveValue('1850-01-01T00:00')
+    expect(screen.getByLabelText(/^Start/i)).toHaveValue('1840-01-01T00:00')
+    expect(screen.getByLabelText(/^End/i)).toHaveValue('1850-01-01T00:00')
     // Historical dates carry no time-zone label (they are not wall-clock times);
     // they are still shown and saved unshifted, as asserted below.
     expect(screen.getByText('Time Range').parentElement).not.toHaveTextContent('(UTC)')
@@ -89,7 +89,7 @@ describe('historical dates in the arc and event dialogs', () => {
         containedEvents={[engine]}
       />
     )
-    fireEvent.change(screen.getByLabelText(/start time/i), { target: { value: '1843-11-20T00:00' } })
+    fireEvent.change(screen.getByLabelText(/^Start/i), { target: { value: '1843-11-20T00:00' } })
     fireEvent.click(screen.getByRole('button', { name: /^save/i }))
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ start_time: engine.timestamp }))
     expect(screen.queryByText(/would be outside the new time range/)).not.toBeInTheDocument()
@@ -106,8 +106,8 @@ describe('historical dates in the arc and event dialogs', () => {
         initialRange={{ start: new Date('1843-11-20T00:00:00.000Z'), end: new Date('1844-01-01T00:00:00.000Z') }}
       />
     )
-    expect(screen.getByLabelText(/start time/i)).toHaveValue('1843-11-20T00:00')
-    expect(screen.getByLabelText(/end time/i)).toHaveValue('1844-01-01T00:00')
+    expect(screen.getByLabelText(/^Start/i)).toHaveValue('1843-11-20T00:00')
+    expect(screen.getByLabelText(/^End/i)).toHaveValue('1844-01-01T00:00')
   })
 
   it('ArcDetailPanel creating from a range saves the range it showed, to the second', async () => {

@@ -185,7 +185,7 @@ export const CopyCompletionNotification: React.FC<CopyCompletionNotificationProp
                   onClick={handleSwitchToGraph}
                   className={`text-xs font-medium ${styles.titleColor} hover:underline`}
                 >
-                  Switch to Graph
+                  Open
                 </button>
               )}
               

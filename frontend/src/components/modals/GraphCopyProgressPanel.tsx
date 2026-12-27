@@ -112,7 +112,7 @@ export const GraphCopyProgressPanel: React.FC<GraphCopyProgressPanelProps> = ({
               onClick={() => onSwitchToGraph(operation.id)}
               className="text-sm text-baseline hover:underline underline-offset-2 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-selected"
             >
-              Switch to copy
+              Open
             </button>
           )}
         </div>

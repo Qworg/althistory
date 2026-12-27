@@ -83,7 +83,7 @@ describe('BranchFromEventDialog', () => {
     const description = screen.getByLabelText(/Description/) as HTMLTextAreaElement
     expect(description.value).toContain('Parliament bans the engines')
     expect(description.value).toContain('Mar 2, 1868')
-    expect(description.value).toBe('Counterfactual branch diverging at “Parliament bans the engines” (Mar 2, 1868).')
+    expect(description.value).toBe('Branch diverging at “Parliament bans the engines” (Mar 2, 1868).')
     expect(description.value).not.toContain('evt-1868-ban')
   })
 
@@ -220,7 +220,7 @@ describe('BranchFromEventDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Create branch' }))
 
     expect(await screen.findByRole('status')).toHaveTextContent('The Engine Age is unchanged')
-    await user.click(screen.getByRole('button', { name: 'Switch to branch' }))
+    await user.click(screen.getByRole('button', { name: 'Open branch' }))
 
     expect(switchMutate).toHaveBeenCalledWith('graph-branch')
     expect(onClose).toHaveBeenCalled()
@@ -248,7 +248,7 @@ describe('BranchFromEventDialog', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent("Couldn't create the branch: Branch name is required.")
     expect(alert).toHaveTextContent('Nothing was changed')
-    expect(screen.queryByRole('button', { name: 'Switch to branch' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open branch' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Create branch' }))
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())

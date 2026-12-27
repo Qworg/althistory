@@ -128,7 +128,7 @@ describe('GraphCopyProgressPanel', () => {
     })
     render(<GraphCopyProgressPanel isOpen onClose={vi.fn()} onSwitchToGraph={vi.fn()} />)
     expect(screen.getAllByText('Cancelled').length).toBeGreaterThan(0)
-    expect(screen.queryByRole('button', { name: 'Switch to copy' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Cancel the copy/ })).not.toBeInTheDocument()
   })
 })

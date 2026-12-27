@@ -1751,7 +1751,7 @@ Three numbers from 0 to 1 are easily taken for one another.
 | Number | Where | Says |
 | --- | --- | --- |
 | An event's confidence | `metadata.confidence` | How sure the record is. The app draws an event as firm from 0.75, probable from 0.4 and speculative below; one with none recorded is drawn as firm. A `confidence` beside `description` is not read, and the value is stored as it is sent, so check the range yourself. |
-| A link's confidence | `relationship.confidence` | How sure it is that the one caused the other. Its `strength` (stored as `weight`) says how much. |
+| A link's confidence | `relationship.confidence` | How sure it is that the one caused the other. Its `weight` says how much (`strength` is an older name for it). |
 | A pressure's confidence | `confidence_score` | For a suggested pressure, how strongly the words of its events point one way. It is no probability that the pressure was real. For one you keep in your own words, whatever you say it is. |
 
 **How pressures are found.** `GET /api/inference/pressures` reads the graph's

@@ -721,7 +721,7 @@ describe('IngestionWizard', () => {
       name: /Event “Norman conquest begins”: Low confidence/,
     })
     const relationshipIssue = screen.getByRole('button', {
-      name: /Relationship “Norman conquest begins → Battle of Hastings”: Effect precedes cause/,
+      name: /Link “Norman conquest begins → Battle of Hastings”: Effect precedes cause/,
     })
     expect(screen.queryByText(/event evt-2:/)).not.toBeInTheDocument()
 

@@ -77,7 +77,7 @@ events is drawn shorter than it was, so that a few far-off events do not press
 the rest together; the timeline keeps every distance. *Cause to effect* reads top to bottom from causes
 to effects. Selecting an event keeps its causes and consequences lit and fades
 the rest. *Explore Paths* steps through the chains that lead on from it,
-strongest first; closing it gives you back the view you had. *Draw Link*
+highest weight first; closing it gives you back the view you had. *Draw Link*
 (`D`) adds a cause-and-effect link by hand: pick the cause, then the effect,
 and its type, weight and confidence. *Suggest Links* asks the server to
 propose likely links from the selected event to its neighbours; the proposals
@@ -116,11 +116,10 @@ rather than dropped silently.
 
 ![The graph selector open, listing Vael (an invented world, in its own years), the main graph and a branch](images/graphs-and-branches.png)
 
-You can keep as many graphs as you like. **Branching** forks a graph so you
-can explore a counterfactual, here *Clerks Prevail*, in which Parliament
+You can keep as many graphs as you like. **Branching** forks a graph into a new branch, here *Clerks Prevail*, in which Parliament
 bans the engines outright, without touching the original: *Branch or copy…*
 in the toolbar's **Graph** menu (`Shift+B`) makes one, and *Compare branches*
-shows where a branch departs from its baseline. A plain copy, made from the
+shows where a branch departs from its original. A plain copy, made from the
 same dialog, is an independent duplicate with no link back.
 [`branch-merge-resolver.md`](branch-merge-resolver.md) covers combining two
 graphs again.
