@@ -378,7 +378,7 @@ describe('IngestionWizard', () => {
     await user.click(screen.getByRole('button', { name: /Import selected|Add \d/ }))
     const done = await screen.findByRole('heading', { name: 'Import complete' })
     expect(done).toHaveFocus()
-    expect(done).toHaveAccessibleDescription(/^Imported \d+ events/)
+    expect(done).toHaveAccessibleDescription('Imported 1 event, 1 arc and 0 links.')
   })
 
   it("says the language model was not used, and why, when the extraction carries the model's error (#61)", async () => {
@@ -702,7 +702,8 @@ describe('IngestionWizard', () => {
     renderWithProviders(<IngestionWizard isOpen onClose={vi.fn()} />)
     await extractFromText(user)
 
-    const relationshipCheckbox = screen.getByLabelText('Select relationship rel-1')
+    expect(screen.getByRole('heading', { name: /^Links \(\d+\/\d+ selected\)$/ })).toBeInTheDocument()
+    const relationshipCheckbox = screen.getByLabelText('Select link rel-1')
     const row = relationshipCheckbox.closest('tr')!
     expect(within(row).getByText('Norman conquest begins (William → England)')).toBeInTheDocument()
     expect(within(row).getByText('Battle of Hastings (Harold → William)')).toBeInTheDocument()
@@ -729,7 +730,7 @@ describe('IngestionWizard', () => {
     expect(screen.getByLabelText('Description for event evt-2')).toHaveFocus()
 
     await user.click(relationshipIssue)
-    expect(screen.getByLabelText('Select relationship rel-1')).toHaveFocus()
+    expect(screen.getByLabelText('Select link rel-1')).toHaveFocus()
   })
 
   it('selects events by confidence threshold', async () => {

@@ -224,7 +224,7 @@ export const CreateGraphModal = memo(function CreateGraphModal({
             <div className="text-sm text-ink">
               <p className="font-medium">Creating a new graph</p>
               <p className="text-ink-secondary mt-1">
-                This will create an empty graph. You can add events, arcs, and relationships after creation.
+                This will create an empty graph. You can add events, arcs, and links after creation.
               </p>
             </div>
           </div>

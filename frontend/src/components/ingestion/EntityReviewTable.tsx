@@ -41,6 +41,9 @@ import { toAxisTime, worldBoundExamples, worldDateProblem } from '@althistory/ca
 export type ReviewEntity = ExtractedEvent | ExtractedArc | ExtractedRelationship
 export type ReviewEntityType = 'event' | 'arc' | 'relationship'
 
+/** What the page calls one: the API's "relationship" is a link everywhere a person reads it. */
+const ENTITY_NOUNS: Record<ReviewEntityType, string> = { event: 'event', arc: 'arc', relationship: 'link' }
+
 interface ReviewColumn {
   key: string
   label: string
@@ -347,7 +350,8 @@ export function EntityReviewTable({
 
   const allSelected = entities.length > 0 && entities.every((entity) => entity.selected)
   const selectedCount = entities.filter((entity) => entity.selected).length
-  const label = `${entityType}s`
+  const noun = ENTITY_NOUNS[entityType]
+  const label = `${noun}s`
   const threshold = parseThreshold(thresholdInput)
   const thresholdInputId = `review-${entityType}-confidence-threshold`
   const matchingCount =
@@ -411,7 +415,7 @@ export function EntityReviewTable({
               <th role="columnheader" scope="col" className="px-2 py-2 text-left">
                 <input
                   type="checkbox"
-                  aria-label={`Select all ${entityType} entities`}
+                  aria-label={`Select all ${noun} entities`}
                   checked={allSelected}
                   onChange={() => (allSelected ? onDeselectAll() : onSelectAll())}
                   className="h-5 w-5 rounded border-line text-baseline focus:ring-selected sm:h-4 sm:w-4"
@@ -470,7 +474,7 @@ export function EntityReviewTable({
                   >
                     <input
                       type="checkbox"
-                      aria-label={`Select ${entityType} ${entity.tempId}`}
+                      aria-label={`Select ${noun} ${entity.tempId}`}
                       aria-describedby={issuesId}
                       checked={entity.selected}
                       onChange={() => onToggleSelection(entity.tempId)}
@@ -481,7 +485,7 @@ export function EntityReviewTable({
                     const edit = column.editable ? column.edit : undefined
                     const rawValue = column.value(entity)
                     const refTempId = column.eventRef?.(entity)
-                    const fieldLabel = `${column.label} for ${entityType} ${entity.tempId}`
+                    const fieldLabel = `${column.label} for ${noun} ${entity.tempId}`
                     const fieldClass = `block w-full min-w-0 rounded border bg-card px-2 py-1.5 text-sm text-ink placeholder:text-ink-muted focus:border-selected focus:outline-none focus:ring-1 focus:ring-selected ${
                       hasError ? 'border-red-400' : 'border-line'
                     }`

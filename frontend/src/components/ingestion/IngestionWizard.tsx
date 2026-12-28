@@ -897,7 +897,7 @@ export function IngestionWizard({
           {extraction.relationships.length > 0 && (
             <section className="mb-6">
               <h3 className="mb-2 text-sm font-semibold text-ink">
-                Relationships ({selectedRelationshipIds.length}/{extraction.relationships.length}{' '}
+                Links ({selectedRelationshipIds.length}/{extraction.relationships.length}{' '}
                 selected)
               </h3>
               <EntityReviewTable
@@ -927,8 +927,8 @@ export function IngestionWizard({
             Import complete
           </h3>
           <p id={importedId} className="text-sm text-ink-secondary">
-            Imported {result.imported.events} events, {result.imported.arcs} arcs and{' '}
-            {result.imported.relationships} relationships.
+            Imported {plural(result.imported.events, 'event', 'events')}, {plural(result.imported.arcs, 'arc', 'arcs')} and{' '}
+            {plural(result.imported.relationships, 'link', 'links')}.
           </p>
           <NoCausesHint imported={result.imported} />
           {result.errors.length > 0 && (

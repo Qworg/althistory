@@ -54,7 +54,7 @@ test.describe('ingestion wizard', () => {
     await dialog.getByRole('button', { name: /^(Add|Import selected) \(?2 events and 1 arc/ }).click()
     await expect(dialog.getByRole('heading', { name: 'Import complete' })).toBeFocused()
     await expect(
-      dialog.getByText('Imported 2 events, 1 arcs and 0 relationships.'),
+      dialog.getByText('Imported 2 events, 1 arc and 0 links.'),
     ).toBeVisible()
 
     expect(state.approveCalls).toHaveLength(1)

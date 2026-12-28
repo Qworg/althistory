@@ -964,16 +964,16 @@ export function validateExtraction(extraction: ExtractionResult, calendar?: Worl
   for (const relationship of extraction.relationships) {
     if (!eventIds.has(relationship.causeEventTempId)) {
       issues.push(
-        issue(relationship.tempId, 'relationship', 'error', 'Relationship cause event is not part of the extraction')
+        issue(relationship.tempId, 'relationship', 'error', 'Link cause event is not part of the extraction')
       );
     }
     if (!eventIds.has(relationship.effectEventTempId)) {
       issues.push(
-        issue(relationship.tempId, 'relationship', 'error', 'Relationship effect event is not part of the extraction')
+        issue(relationship.tempId, 'relationship', 'error', 'Link effect event is not part of the extraction')
       );
     }
     if (relationship.confidence < 0 || relationship.confidence > 1) {
-      issues.push(issue(relationship.tempId, 'relationship', 'warning', 'Relationship confidence is outside 0..1'));
+      issues.push(issue(relationship.tempId, 'relationship', 'warning', 'Link confidence is outside 0..1'));
     }
     // Its reasoning becomes the link's evidence.
     for (const problem of overTextLimits({ evidence: relationship.reasoning }, ['evidence'])) {

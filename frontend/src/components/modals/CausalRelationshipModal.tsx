@@ -68,7 +68,7 @@ function formOf(link: CausalRelationship): CausalRelationshipData {
 const FIELD_NAMES: Partial<Record<keyof CausalRelationshipData, string>> = {
   weight: 'weight',
   confidence: 'confidence',
-  relationship_type: 'relationship type',
+  relationship_type: 'link type',
   evidence: 'evidence',
 }
 
