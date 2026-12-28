@@ -9,6 +9,7 @@ import {
   type WorldDateFields,
   bareYearInWorld,
   calendarIn,
+  calendarSetIssues,
   compileCalendar,
   dateAt,
   daysBeforeYear,
@@ -85,6 +86,15 @@ describe('a calendar stored in the earlier form (Req 12)', () => {
 })
 
 describe('any world calendar', () => {
+  it('passes the whole check: every date the check writes reads back (Req 3, 14)', () => {
+    fc.assert(
+      fc.property(warb.calendarSet, (set) => {
+        expect(calendarSetIssues(set)).toEqual([])
+      }),
+      arb.runs(1000)
+    )
+  })
+
   it('names every position, and the first position of its second reads back the same (Req 13)', () => {
     fc.assert(
       fc.property(compiled, position, (calendar, p) => {
