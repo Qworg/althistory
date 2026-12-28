@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { GraphStanding } from '@/repositories/GraphRepository';
 import type { ResolvedGraphData } from '@/repositories/VersionRepository';
 import { liveCountsOf } from './LiveStoreSyncService';
 import { type LiveCounts, LiveStoreCheck, type LiveStoreCheckDependencies } from './liveStoreCheck';
@@ -13,6 +14,7 @@ function check(
   const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   const deps = {
     graphs: async () => Object.entries(graphs).map(([id, { head, deleted }]) => ({ id, counts: head, deleted })),
+    standing: vi.fn(async (id: string): Promise<GraphStanding> => (id in graphs ? 'present' : 'absent')),
     liveCounts: vi.fn(
       async () => new Map(Object.entries(graphs).flatMap(([id, { neo4j }]) => (neo4j ? [[id, neo4j] as const] : [])))
     ),
@@ -85,6 +87,10 @@ describe('the check of Neo4j against the versions', () => {
       { graphId: 'only-neo4j', reason: 'not-in-data' },
     ]);
     expect(orphan.logged()).toMatch(/data directory has no graph of that id/);
+    // Nothing else may hold it, so removing it is no remedy; nor is an older data directory over a newer one.
+    expect(orphan.logged()).not.toMatch(/or remove/);
+    expect(orphan.logged()).toMatch(/deleted for good after the Neo4j backup.*leave the data directory as it is/);
+    expect(orphan.logged()).toMatch(/keep a copy of the present one first/);
     expect(orphan.check.status()).toMatchObject({ state: 'differs', graphs: 1 });
 
     const noHead = check({ a: { head: count(0), neo4j: count(2) } }, { headVersion: async () => null });
@@ -94,6 +100,81 @@ describe('the check of Neo4j against the versions', () => {
     expect(noHead.logged()).toMatch(/no newest version can be read/);
     expect(noHead.logged()).not.toContain('althistory graph rollback a');
     expect(noHead.check.status()).toMatchObject({ state: 'differs', graphs: 1 });
+  });
+
+  describe('a graph Neo4j holds and the list does not name', () => {
+    const unlisted = (standing: GraphStanding, more: Partial<LiveStoreCheckDependencies> = {}) =>
+      check(
+        {},
+        { liveCounts: async () => new Map([['late', count(2, 1, 1)]]), standing: async () => standing, ...more }
+      );
+
+    it('is compared as any other when it was made since the list was read', async () => {
+      const agrees = unlisted('present', { headCounts: async () => count(2, 1, 1) });
+      expect(await agrees.check.run()).toEqual([]);
+      expect(agrees.check.status()).toEqual({ state: 'matches' });
+      expect(agrees.logged()).toBe('');
+
+      const behind = unlisted('present', { headCounts: async () => count(3, 1, 1) });
+      expect(await behind.check.run()).toMatchObject([{ graphId: 'late', version: 201, head: count(3, 1, 1) }]);
+    });
+
+    it.each(['copying', 'deleted', 'removed'] as const)('is left alone when it is %s', async (standing) => {
+      // Also while its turn is held, as a copy's and a removal's is to the end.
+      for (const writing of [false, true]) {
+        const { check: it, logged } = unlisted(standing, { isWriting: () => writing });
+        expect(await it.run()).toEqual([]);
+        expect(it.status()).toEqual({ state: 'matches' });
+        expect(logged()).toBe('');
+      }
+    });
+
+    it('is not taken for one only Neo4j has when its record is damaged', async () => {
+      const { check: it, logged } = unlisted('damaged');
+      expect(await it.run()).toEqual([]);
+      expect(it.status()).toEqual({ state: 'unchecked', unchecked: 1 });
+      expect(logged()).toMatch(
+        /graphs\/late\/graph\.json\) cannot be read.*2 events, 1 arc and 1 link: do not remove them/
+      );
+      expect(logged()).not.toMatch(/no graph of that id|rollback/);
+    });
+
+    it('waits for its first write to end', async () => {
+      const writing = vi
+        .fn(() => false)
+        .mockReturnValueOnce(false)
+        .mockReturnValueOnce(true);
+      const headVersion = vi.fn(
+        async () => ({ version: 1, timestamp: 't' }) as { version: number; timestamp: string } | null
+      );
+      headVersion.mockResolvedValueOnce(null);
+      const { check: it } = unlisted('present', {
+        isWriting: writing,
+        headVersion,
+        headCounts: async () => count(2, 1, 1),
+      });
+      expect(await it.run()).toEqual([]);
+      expect(it.status()).toEqual({ state: 'matches' });
+    });
+  });
+
+  it('says nothing of a graph removed since the list was read', async () => {
+    const { check: it, logged } = check({ a: { head: count(3) } }, { standing: async () => 'removed' });
+    expect(await it.run()).toEqual([]);
+    expect(it.status()).toEqual({ state: 'matches' });
+    expect(logged()).toBe('');
+  });
+
+  it.each([
+    ['its counts differ', {}],
+    ['its version is gone', { headVersion: async () => null }],
+    ['a read of it fails', { headCounts: async () => Promise.reject(new Error('gone')) }],
+  ])('says nothing of a graph deleted while it was read: %s', async (_, more) => {
+    const standing = vi.fn(async (): Promise<GraphStanding> => 'deleted').mockResolvedValueOnce('present');
+    const { check: it, logged } = check({ a: { head: count(3), neo4j: count(1) } }, { standing, ...more });
+    expect(await it.run()).toEqual([]);
+    expect(it.status()).toEqual({ state: 'matches' });
+    expect(logged()).toBe('');
   });
 
   it('leaves a deleted graph alone, even when Neo4j still holds it', async () => {

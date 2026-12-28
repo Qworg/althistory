@@ -730,6 +730,7 @@ export class Container implements ServiceContainer {
           counts: { events: metadata.eventCount, arcs: metadata.arcCount, relationships: metadata.relationshipCount },
           deleted: status === 'deleted',
         })),
+      standing: (graphId) => this.graphRepository.standingOf(graphId),
       liveCounts: (timeoutMs, graphId) => this.neo4jCounts(timeoutMs, graphId),
       headVersion: async (graphId) => {
         const latest = await this.graphRepository.getLatestVersion(graphId);

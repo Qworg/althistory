@@ -74,6 +74,13 @@ export interface UnfinishedRemoval {
   name?: string;
 }
 
+/**
+ * What the data directory has of a graph id: a graph that can be opened, a copy
+ * still filling, a deleted one, one removed for good (or being so), one whose
+ * record cannot be read, or nothing.
+ */
+export type GraphStanding = 'present' | 'copying' | 'deleted' | 'removed' | 'damaged' | 'absent';
+
 /** Where a graph's folder is moved when it is removed for good, before anything of it is deleted. */
 const REMOVING_DIRECTORY = 'graphs-removing';
 
@@ -245,6 +252,28 @@ export class GraphRepository {
   async exists(id: string): Promise<boolean> {
     const index = await this.loadIndex();
     return index.graphs.includes(id) && !(await this.isBeingRemoved(id));
+  }
+
+  /**
+   * What there is of a graph now. The list leaves out a copy still filling and
+   * a graph whose record is damaged, so an id missing from it may still be a
+   * graph: this tells which.
+   */
+  async standingOf(id: string): Promise<GraphStanding> {
+    // Neo4j can hold any text as an id; one that is no folder's name is no graph's here.
+    if (id === '' || id === '.' || id === '..' || path.basename(id) !== id) return 'absent';
+    if (await this.wasRemoved(id)) return 'removed';
+    const graph = await this.findById(id);
+    if (graph) return graph.status === 'copying' || graph.status === 'deleted' ? graph.status : 'present';
+    // Taken away while it was read.
+    if (await this.wasRemoved(id)) return 'removed';
+    // Its record is lost or damaged, but the index names it or its folder is there.
+    if ((await this.loadIndex()).graphs.includes(id)) return 'damaged';
+    const folder = await fs.promises.access(path.join(this.dataDir, 'graphs', id)).then(
+      () => true,
+      (error: unknown) => !isMissingFile(error)
+    );
+    return folder ? 'damaged' : 'absent';
   }
 
   /**

@@ -238,4 +238,26 @@ describe('Neo4j and the versions of different days', () => {
     expect(logged).toContain('holds 2 events, 1 arc and 1 link; Neo4j holds 3 events, 1 arc and 1 link');
     expect(logged).toMatch(/Neo4j holds more than the version, do not roll back/);
   });
+
+  it('tells a graph only Neo4j has from a copy still filling and from one whose record is damaged', async () => {
+    const [copy, damaged] = [await made('Filling'), await made('Damaged')];
+    const record = (graph: string) => path.join(dataDirectory, 'graphs', graph, 'graph.json');
+    const stored = JSON.parse(await fs.readFile(record(copy), 'utf-8')) as Record<string, unknown>;
+    await fs.writeFile(record(copy), JSON.stringify({ ...stored, status: 'copying' }));
+    await fs.writeFile(record(damaged), '{"id":');
+    await cypher('CREATE (:Event {id: "stray", graphId: "graph_only_in_neo4j"})');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await container.startLiveStoreCheck();
+    const lines = warn.mock.calls.flat().map(String).join('\n').split('\n');
+
+    expect(lines.filter((line) => line.includes('no graph of that id'))).toEqual([
+      expect.stringContaining('Graph graph_only_in_neo4j: Neo4j holds 1 event, 0 arcs and 0 links'),
+    ]);
+    expect(lines.filter((line) => line.includes(damaged))).toEqual([
+      expect.stringMatching(/cannot be read, so it was not compared.*do not remove them/),
+    ]);
+    expect(lines.filter((line) => line.includes(copy))).toEqual([]);
+    expect((await container.getHealthStatus()).liveStore).toMatchObject({ state: 'differs', unchecked: 1 });
+    expect(await held(damaged)).toEqual(['cause', 'effect']);
+  });
 });
