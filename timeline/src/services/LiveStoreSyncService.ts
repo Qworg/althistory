@@ -199,11 +199,11 @@ function linkProblem(data: Record<string, unknown>, graphId: string, events: Rea
   return absent === undefined ? undefined : `its event ${absent} is not in the live store`;
 }
 
-/** How many of a head's entities a rebuild would write to the live store: those it would not skip. */
 function nonBlank(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
+/** How many of a head's entities a rebuild would write to the live store: those it would not skip. */
 export function liveCountsOf(
   graphId: string,
   head: ResolvedGraphData

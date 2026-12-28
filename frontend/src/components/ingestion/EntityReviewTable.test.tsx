@@ -201,7 +201,7 @@ describe('EntityReviewTable', () => {
     const message = within(row).getByText('Effect event not found')
     const list = message.closest('ul')!
     expect(list.id).toBeTruthy()
-    expect(within(row).getByLabelText('Select relationship rel-2')).toHaveAttribute(
+    expect(within(row).getByLabelText('Select link rel-2')).toHaveAttribute(
       'aria-describedby',
       list.id
     )

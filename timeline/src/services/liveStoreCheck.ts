@@ -17,6 +17,7 @@
  * never does, such as a link to another graph's event.
  */
 
+import type { GraphStanding } from '@/repositories/GraphRepository';
 import { createLogger, ILogger } from '@/utils/logger';
 
 /** How many entities of each kind the graph's live store holds, or should. */
@@ -27,8 +28,14 @@ export interface LiveCounts {
 }
 
 export interface LiveStoreCheckDependencies {
-  /** Every graph in the data directory (deleted ones marked), with the counts its metadata gives for its head. */
+  /**
+   * The graphs the data directory lists (deleted ones marked), with the counts
+   * their metadata gives for their heads. A copy still filling and a graph
+   * whose record cannot be read are not among them: `standing` knows those.
+   */
   graphs(): Promise<Array<{ id: string; counts: LiveCounts; deleted?: boolean }>>;
+  /** What the data directory has of a graph id now. */
+  standing(graphId: string): Promise<GraphStanding>;
   /** What Neo4j holds of each graph, or of the one named, by graph id; fails after `timeoutMs`. */
   liveCounts(timeoutMs: number, graphId?: string): Promise<Map<string, LiveCounts>>;
   /** A graph's newest version, or null when it has none. */
@@ -84,6 +91,9 @@ export const LIVE_STORE_REMEDY =
   'what only Neo4j holds is in no version, and a rollback deletes it. ' +
   'Restore the data directory of the same day as the Neo4j backup instead.';
 
+/** The graphs the check does not compare, whatever Neo4j holds of them. */
+const LEFT_ALONE: ReadonlySet<GraphStanding> = new Set(['copying', 'deleted', 'removed']);
+
 const NONE: LiveCounts = { events: 0, arcs: 0, relationships: 0 };
 
 const same = (a: LiveCounts, b: LiveCounts): boolean =>
@@ -119,14 +129,14 @@ export class LiveStoreCheck {
           this.deps.liveCounts(Math.max(1, Math.min(this.limits.queryMs, remaining))),
           remaining
         );
-        // Neo4j may hold a graph the data directory does not know (only its
-        // backup was restored): nothing in the versions can vouch for it, and
-        // it is not a deleted graph the directory names.
-        for (const [id, neo4j] of live) {
-          if (known.has(id) || same(neo4j, NONE)) continue;
-          this.differences.set(id, { graphId: id, head: NONE, neo4j, reason: 'not-in-data' });
-        }
-        for (const { id, counts, deleted } of graphs) {
+        // Neo4j may hold a graph the list does not name. That alone says
+        // little: it may be new since the list was read, a copy still filling,
+        // or one whose record is damaged. `lookAgain` tells those from a graph
+        // the data directory does not have (only Neo4j's backup was restored).
+        const unlisted = [...live.keys()]
+          .filter((id) => !known.has(id))
+          .map((id) => ({ id, counts: NONE, deleted: false }));
+        for (const { id, counts, deleted } of [...unlisted, ...graphs]) {
           if (this.stopped) return [];
           if (deleted) continue;
           const neo4j = live.get(id) ?? NONE;
@@ -135,7 +145,9 @@ export class LiveStoreCheck {
             this.unchecked++;
             continue;
           }
-          await this.lookAgain(id, deadline, counts, neo4j).catch((error: unknown) => {
+          await this.lookAgain(id, deadline, counts, neo4j).catch(async (error: unknown) => {
+            // A graph that went while it was read is no graph that could not be.
+            if (await this.isLeftAlone(id).catch(() => false)) return;
             this.unchecked++;
             if (!this.stopped)
               this.logger.warn(`Could not compare graph ${id} in Neo4j with its newest version`, { error });
@@ -167,6 +179,17 @@ export class LiveStoreCheck {
     }
   }
 
+  /** Whether the graph is not compared now: a copy is not whole yet, and a deleted graph is no one's to mend. */
+  private async isLeftAlone(graphId: string): Promise<boolean> {
+    return LEFT_ALONE.has(await this.deps.standing(graphId));
+  }
+
+  /** Keep a difference, unless the graph was deleted while it was being read. */
+  private async found(difference: LiveStoreDifference): Promise<void> {
+    if ((await this.isLeftAlone(difference.graphId)) || this.stopped) return;
+    this.differences.set(difference.graphId, difference);
+  }
+
   /** Whether a graph whose counts differ really does, read while nothing writes to it. */
   private async lookAgain(
     graphId: string,
@@ -182,18 +205,31 @@ export class LiveStoreCheck {
         if (this.stopped) return;
       }
       if (Date.now() >= deadline) break;
+      // Before the wait for a write: a copy and a removal hold the graph's turn for as long as they take.
+      const standing = await this.deps.standing(graphId);
+      if (this.stopped || LEFT_ALONE.has(standing)) return;
       if (this.deps.isWriting(graphId)) continue;
+      if (standing === 'absent') {
+        this.differences.set(graphId, { graphId, head: NONE, neo4j: observed, reason: 'not-in-data' });
+        return;
+      }
+      if (standing === 'damaged') {
+        // It is here, so it is not a graph only Neo4j has, and there is nothing sound to compare it with.
+        this.unchecked++;
+        this.logger.warn(
+          `Graph ${graphId}: its record in the data directory (graphs/${graphId}/graph.json) cannot be read, so it was ` +
+            `not compared. Neo4j holds ${said(observed)}: do not remove them. Restore the record from a backup of the data directory.`
+        );
+        return;
+      }
       const head = await this.deps.headVersion(graphId);
       if (this.stopped) return;
       if (!head) {
+        // Its first write began since: the version comes with it.
+        if (this.deps.isWriting(graphId)) continue;
         // No version to compare or roll back to. If Neo4j holds something and
         // the metadata differs, say so rather than taking the silence for a match.
-        this.differences.set(graphId, {
-          graphId,
-          head: metadataCounts,
-          neo4j: observed,
-          reason: 'no-version',
-        });
+        await this.found({ graphId, head: metadataCounts, neo4j: observed, reason: 'no-version' });
         return;
       }
       if (Date.now() >= deadline) break;
@@ -211,7 +247,7 @@ export class LiveStoreCheck {
       const now = await this.deps.headVersion(graphId);
       if (this.stopped) return;
       if (this.deps.isWriting(graphId) || now?.version !== head.version) continue;
-      if (!same(expected, neo4j)) this.differences.set(graphId, { graphId, ...head, head: expected, neo4j });
+      if (!same(expected, neo4j)) await this.found({ graphId, ...head, head: expected, neo4j });
       return;
     }
     this.unchecked++;
@@ -229,7 +265,8 @@ export class LiveStoreCheck {
       if (reason === 'not-in-data') {
         this.logger.warn(
           `Graph ${graphId}: Neo4j holds ${said(neo4j)}, but the data directory has no graph of that id. ` +
-            'Restore the data directory of the same day as the Neo4j backup, or remove what only Neo4j holds.'
+            'If the graph was deleted for good after the Neo4j backup was made, this is what is left of it: leave the data directory as it is. ' +
+            'If the data directory is the older of the two, or lost graphs, restore the one of the same day as the Neo4j backup, and keep a copy of the present one first: it may hold newer versions of other graphs.'
         );
       } else if (reason === 'no-version' || version === undefined || timestamp === undefined) {
         this.logger.warn(
