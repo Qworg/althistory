@@ -100,8 +100,9 @@ devices, deploy the built bundle behind Caddy instead
 Tailscale overlay serves it on the tailnet with HTTPS).
 
 Or run the two packages by hand. Give the backend an admin key and the frontend
-the same one (in local mode keys are optional by default unless
-`API_AUTH_REQUIRED=true`; this works in every mode):
+the same one. The graph routes need a key in every mode, and so do import,
+export, ingestion and key management; `API_AUTH_REQUIRED=false`, the default in
+local mode, does not change that (only `LOCAL_DEV_AUTH_BYPASS=true` does):
 
 ```bash
 # One admin key for both halves: the backend registers it, the frontend sends it.
