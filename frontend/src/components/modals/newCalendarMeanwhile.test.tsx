@@ -91,6 +91,8 @@ describe('a graph given another calendar while a form is open', () => {
     vi.mocked(apiClient.events.getById).mockResolvedValue(flood(NEW))
     await act(() => client.invalidateQueries({ queryKey: graphKeys.detail('vael') }))
     await waitFor(() => expect(useWorldCalendarStore.getState().set).toEqual(NEW))
+    // The form writes its dates again just after, and says so as it does.
+    await screen.findByText(/new calendar/)
   }
   const opened = flood(OLD)
   const openEvent = (onSave: () => Promise<void>) =>
