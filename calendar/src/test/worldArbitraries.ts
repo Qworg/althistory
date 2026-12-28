@@ -10,8 +10,8 @@ import {
   type CalendarDefinition,
   type WorldCalendarSet,
   calendarDefinitionIssues,
+  calendarSetShapeIssues,
 } from '../world/definition'
-import { calendarSetIssues } from '../world/check'
 
 const nameUnit = fc.constantFrom(...'abcdefghijklmnopqrstuvwxyzþæéß'.split(''))
 const name = fc.string({ unit: nameUnit, minLength: 2, maxLength: 8 }).map((text) => `Q${text}`)
@@ -88,7 +88,15 @@ export const dayLength = fc.constantFrom(86_400, 30 * 3600, 1000, 100_000, 7, 1,
 const IDS = ['world', 'second', 'third']
 const CALENDAR_NAMES = ['The Reckoning', 'The Tide Count', 'The Old Count']
 
-/** A world with one calendar, or with two or three (any of them shown first), of any shapes. */
+/**
+ * A world with one calendar, or with two or three (any of them shown first), of any shapes.
+ *
+ * Only the shape is checked here. The whole check (`calendarSetIssues`) also
+ * writes dates and reads them back, which takes ten times as long as making the
+ * set and was most of the suite's time. It refuses none of these: no name has a
+ * digit and each calendar has its own year words. `world.property.test.ts`
+ * holds it to that, so a generator that breaks it fails there.
+ */
 export const calendarSet: fc.Arbitrary<WorldCalendarSet> = fc
   .tuple(fc.array(definition, { minLength: 1, maxLength: 3 }), dayLength, fc.nat(2))
   .map(([definitions, length, shown]) => {
@@ -103,4 +111,4 @@ export const calendarSet: fc.Arbitrary<WorldCalendarSet> = fc
     }))
     return { version: 2 as const, dayLength: length, calendars, primary: calendars[shown % calendars.length]!.id }
   })
-  .filter((set) => calendarSetIssues(set).length === 0)
+  .filter((set) => calendarSetShapeIssues(set).length === 0)
