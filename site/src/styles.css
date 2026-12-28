@@ -523,6 +523,22 @@ p { margin: 0 0 1em; text-wrap: pretty; }
 .code .t-who { color: #fff; font-weight: 500; }
 .code pre:focus-visible { outline-offset: -3px; outline-color: var(--cy-ink); }
 
+/* ------------------------------------------------ invented histories --- */
+.invented { border-top: 1px solid var(--line); }
+.steps { counter-reset: step; list-style: none; margin: 0 0 18px; padding: 0; display: grid; gap: 22px; }
+.steps > li { position: relative; padding-left: 46px; }
+.steps > li::before {
+  counter-increment: step; content: counter(step);
+  position: absolute; left: 0; top: 2px;
+  width: 28px; height: 28px; display: grid; place-items: center;
+  border-radius: 50%; background: var(--cyan); color: var(--cy-ink);
+  font: 500 0.8rem/1 var(--mono);
+}
+.steps h3 { font-size: 1.25rem; margin: 0 0 4px; }
+.steps p { margin: 0; }
+.doc-figure { margin: 0; }
+.doc-figure figcaption { margin-top: 10px; font-size: 0.86rem; color: var(--muted); }
+
 /* ------------------------------------------------------------- start --- */
 
 .start { padding: clamp(48px, 6vw, 80px) 0 clamp(64px, 9vw, 112px); border-top: 1px solid var(--line); }

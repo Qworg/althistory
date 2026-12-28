@@ -42,6 +42,7 @@
       </a>
       <ul>
                 <li class="bar-wide"><a href="agents.html">CLI &amp; MCP</a></li>
+        <li class="bar-wide"><a href="#invented">Invented worlds</a></li>
         <li class="bar-docs"><a href="https://github.com/Qworg/althistory#documentation">Docs<svg class="ext" viewBox="0 0 10 10" aria-hidden="true"><path d="M4 1.5H8.5V6M8.5 1.5L2 8"/></svg><span class="sr-only"> (on GitHub)</span></a></li>
         <li><a class="bar-gh" href="https://github.com/Qworg/althistory">GitHub</a></li>
       </ul>
@@ -143,6 +144,44 @@
       </div>
     </section>
 
+    <section id="invented" class="doc invented" aria-labelledby="invented-h">
+      <div class="wrap">
+        <h2 id="invented-h">Invent a history</h2>
+        <p class="section-lede">An invented history has no real history underneath: you choose the years and the calendar that counts them, then write the ages, events and causes yourself. Vael, a drowned archipelago with its own twelve-month year and thirty-hour day, is one you can open in the demo.</p>
+        <div class="doc-grid">
+          <div>
+            <ol class="steps">
+              <li>
+                <h3>Give it a calendar</h3>
+                <p>Choose <strong>New Graph</strong> in the graph selector, then <strong>Add a description or world calendars…</strong>. Set the months and festival days, leap rules, eras, the length of a day and how its dates are written. A simpler start is an era label and the year that is year 1; the rest stays Gregorian. You can add or change calendars later under <strong>Graph › Calendar…</strong>.</p>
+              </li>
+              <li>
+                <h3>Write in its own dates</h3>
+                <p>Create arcs and events in the world’s notation, such as “Thaw 4, 312 AR” or “Midyear’s Day, 141 AR”. Every date is one moment on the timeline, so sorting, arc bounds and causal order work as they do everywhere else. Add a calendar for another culture too; the calendar switch in the header changes how dates are shown.</p>
+              </li>
+              <li>
+                <h3>Grow, branch and keep it</h3>
+                <p>Link causes to effects, branch at any event to explore another outcome, compare and merge branches, and let <strong>Generate…</strong>, <strong>Simulate forward…</strong> and <strong>Check this history…</strong> help when it is thin. Changing a calendar on a graph with events asks before re-dating anything, and exports and imports keep the calendars and the world’s dates.</p>
+              </li>
+            </ol>
+            <p><a class="teaser-link" href="demo/?start=world">Open Vael in the demo</a></p>
+            <p class="note">In a hurry, or building with an agent? Use the <code>worldbuild</code> prompt, <code>althistory generate timeline --world "…" --era-label AR</code>, or a calendar file such as <a href="https://github.com/Qworg/althistory/blob/main/docs/examples/vael-calendars.json"><code>vael-calendars.json</code></a>. <a href="agents.html#world-h">See an invented world built start to finish</a>.</p>
+          </div>
+          <div class="code-stack">
+            <figure class="doc-figure">
+              <img class="frame" src="images/graphs-and-branches.png" alt="The graph selector listing Vael, an invented world in its own years, beside The Engine Age and a branch" width="1600" height="900" loading="lazy">
+              <figcaption>Vael, an invented world with its own years and calendars, beside The Engine Age and a branch.</figcaption>
+            </figure>
+            <ul class="doc-links">
+              <li><a href="https://github.com/Qworg/althistory/blob/main/docs/walkthrough.md#8-make-your-own">Walkthrough: Make your own</a> — create a graph, give it a world calendar, and edit by hand.</li>
+              <li><a href="https://github.com/Qworg/althistory/blob/main/docs/specs/world-calendars.md">World calendars reference</a> — the notation, shapes and rules a calendar follows.</li>
+              <li><a href="agents.html#world-h">Build a world with an agent</a> — the prompt, tools and what it does with dates.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="start" class="start" aria-labelledby="start-h">
       <div class="wrap">
         <h2 id="start-h">Run it on your machine</h2>
@@ -202,6 +241,7 @@
       <p><a class="brand brand-small" href="./"><img src="favicon.svg" alt="" width="20" height="20"> <span>althistory</span></a> Open source under the MIT License.</p>
       <ul aria-label="Documentation">
         <li><a href="https://github.com/Qworg/althistory/blob/main/docs/walkthrough.md">Illustrated tour</a></li>
+        <li><a href="https://github.com/Qworg/althistory/blob/main/docs/specs/world-calendars.md">World calendars</a></li>
         <li><a href="https://github.com/Qworg/althistory/blob/main/docs/ingestion.md">Ingestion</a></li>
         <li><a href="https://github.com/Qworg/althistory/blob/main/docs/branch-merge-resolver.md">Branching and merging</a></li>
         <li><a href="https://github.com/Qworg/althistory/blob/main/docs/export-format.md">Export format</a></li>
