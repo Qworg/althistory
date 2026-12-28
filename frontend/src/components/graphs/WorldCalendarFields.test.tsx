@@ -182,7 +182,9 @@ describe('World calendars section: creating a graph', () => {
     expect(screen.getByRole('button', { name: 'Add a leap rule' })).toHaveFocus()
     resetAnnouncements()
     await user.keyboard('{Enter}')
-    expect(currentAnnouncements().map((line) => line.text)).toEqual(['Rule 1 added.'])
+    // The preview speaks once the edits above hold still, which on a slow machine is after the reset.
+    const said = currentAnnouncements().map((line) => line.text)
+    expect(said.filter((text) => !text.startsWith('Year 1 begins on '))).toEqual(['Rule 1 added.'])
   })
 
   it('leads to the first field that stops the form, each time it is sent (#170)', async () => {
