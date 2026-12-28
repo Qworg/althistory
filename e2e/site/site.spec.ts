@@ -85,6 +85,22 @@ for (const pagePath of PAGES) {
   })
 }
 
+test('the landing page explains invented histories and links the demo and docs', async ({ browser }) => {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  await page.goto('./', { waitUntil: 'networkidle' })
+  const section = page.locator('#invented')
+  await expect(section.getByRole('heading', { name: 'Invent a history', level: 2 })).toBeVisible()
+  await expect(section.getByRole('link', { name: 'Open Vael in the demo' })).toHaveAttribute('href', 'demo/?start=world')
+  await expect(section.getByRole('link', { name: /Make your own/ })).toHaveAttribute(
+    'href',
+    /docs\/walkthrough\.md#8-make-your-own$/,
+  )
+  await expect(section.getByRole('link', { name: 'Build a world with an agent' })).toHaveAttribute('href', 'agents.html#world-h')
+  await expect(page.getByRole('link', { name: 'Invented worlds' }).first()).toHaveAttribute('href', '#invented')
+  await context.close()
+})
+
 test('on a phone the hero shows what selecting does, once', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   const page = await context.newPage()
