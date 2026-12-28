@@ -9,11 +9,10 @@ branches.
 
 ![The timeline view: arcs as nested periods above the events, with a tooltip on one event](docs/images/timeline.png)
 
-https://github.com/user-attachments/assets/958cac84-e35b-48d1-96cf-dd9bbaa7a7ce
-
-**New here?** Watch the one-minute walkthrough above
-([download it](docs/media/walkthrough.mp4)) or read the [illustrated tour](docs/walkthrough.md). Every picture on this page
-is generated from the running app; see [Screenshots and video](#screenshots-and-video).
+**New here?** Watch the [one-minute walkthrough](https://qworg.github.io/althistory/#walkthrough)
+([download the video](docs/media/walkthrough.mp4)) or read the [illustrated tour](docs/walkthrough.md).
+Every picture on this page is generated from the running app; see
+[Screenshots and video](#screenshots-and-video).
 
 ## A look around
 
@@ -33,7 +32,9 @@ is generated from the running app; see [Screenshots and video](#screenshots-and-
 | `frontend/` | React + Vite UI. Timeline, causal graph, actor and pressure views, graph/version/import/export panels. |
 | `e2e/` | Playwright end-to-end and visual-regression tests against a production build with the API stubbed. |
 | `media/` | The generator for the README screenshots and the walkthrough video (Playwright + [Revideo](https://github.com/midrender/revideo)). |
-| `docs/` | API integration, export format, ingestion, branch/merge, MCP, production deployment, the D3/React architecture decision, and the feature requirements (`docs/specs/`). |
+| `site/` | The project page, agent walkthrough and in-browser demo, published to GitHub Pages. |
+| `scripts/` | Local setup helpers and the throwaway-stack cloud test runners. |
+| `docs/` | Walkthrough, API integration, export format, ingestion, branch/merge, MCP, configuration, production deployment, feedback, the D3/React architecture decision, and the feature requirements (`docs/specs/`). |
 | `docker/`, `docker-compose.yml`, `Dockerfile` | Container images and the production stack. |
 
 ## Prerequisites & Installation
@@ -98,8 +99,9 @@ devices, deploy the built bundle behind Caddy instead
 ([`docs/production-deployment.md`](docs/production-deployment.md); its
 Tailscale overlay serves it on the tailnet with HTTPS).
 
-Or run the two packages by hand. The graph routes need a key in every mode, so
-give the backend an admin key and the frontend the same one:
+Or run the two packages by hand. Give the backend an admin key and the frontend
+the same one (in local mode keys are optional by default unless
+`API_AUTH_REQUIRED=true`; this works in every mode):
 
 ```bash
 # One admin key for both halves: the backend registers it, the frontend sends it.
@@ -296,9 +298,17 @@ npx playwright install chromium
 npx playwright test
 ```
 
+Cloud integration suites run against a throwaway Neo4j and Redis (they delete
+data inside their own test stack):
+
+```bash
+./scripts/run-cloud-tests.sh
+```
+
 CI (`.github/workflows/ci.yml`) gates all three packages on typecheck, ESLint
 and their test suites (the two apps with coverage), the backend and frontend
-production builds, and the non-visual Playwright specs.
+production builds, and the non-visual Playwright specs; it also runs the cloud
+suites, Docker image builds and the media typecheck.
 
 ## Screenshots and video
 
@@ -317,9 +327,13 @@ It builds the backend and frontend, starts them privately on free ports with
 a throwaway data directory, seeds a curated demo graph through the API, drives
 the real app with Playwright, and renders the video with
 [Revideo](https://github.com/midrender/revideo). It writes
-`docs/images/*.png` and `docs/media/walkthrough.mp4`, and touches nothing
-else: not your data, your ports, or `frontend/dist`. See
-[`media/README.md`](media/README.md) to change the tour or the narration.
+`docs/images/*.png` (including the poster),
+`docs/images/site/walkthrough-poster.webp`, `docs/media/walkthrough.mp4` and
+its captions `docs/media/walkthrough.vtt`, and touches nothing else: not your
+data, your ports, or `frontend/dist`. The
+[project page](https://qworg.github.io/althistory/#walkthrough) serves the
+repository copy. See [`media/README.md`](media/README.md) to change the tour or
+the narration and for notes on GitHub's separate video upload.
 
 ## Configuration
 
@@ -363,6 +377,7 @@ builder refuses to describe a route that has no entry there.
 - [`docs/autonomous-simulation-engine.md`](docs/autonomous-simulation-engine.md) — autonomous multi-step timeline simulation engine.
 - [`docs/configuration.md`](docs/configuration.md) — every environment variable, its default and what reads it.
 - [`docs/production-deployment.md`](docs/production-deployment.md) — container, cloud stack, and operational procedures.
+- [`docs/feedback.md`](docs/feedback.md) — the in-app feedback button, what it captures, and how it files reports.
 - [`docs/adr-001-d3-react-integration.md`](docs/adr-001-d3-react-integration.md) — which timeline components React renders and which D3 owns.
 - [`docs/specs/`](docs/specs/) — feature requirements; the `Req N` numbers in code comments refer to these.
 - `GET /api/openapi.json` — the authoritative HTTP route list.
