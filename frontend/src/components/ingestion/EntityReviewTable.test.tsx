@@ -284,7 +284,7 @@ describe('EntityReviewTable', () => {
 
     await user.clear(threshold)
     await user.type(threshold, '0.3')
-    await user.click(screen.getByRole('button', { name: /^Select 2 events with confidence/ }))
+    await user.click(screen.getByRole('button', { name: /^Select 2 ?events with confidence/ }))
     expect(handlers.onSelectByConfidence).toHaveBeenLastCalledWith(0.3)
   })
 
