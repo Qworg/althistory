@@ -26,7 +26,7 @@ import type { CausalRelationship } from '@/models/relationships';
 import { flushDeferredLiveStoreSaves } from '@/utils/LocalGraphStore';
 
 // The service's logger, watched: an error is logged as the error, not as context.
-const logged = vi.hoisted(() => ({ error: undefined as unknown as ReturnType<typeof vi.fn> }));
+const logged = vi.hoisted(() => ({ error: undefined as unknown as Mock }));
 vi.mock('@/utils/logger', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/logger')>();
   return {

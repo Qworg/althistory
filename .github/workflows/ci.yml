@@ -171,7 +171,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           # See backend job: Node 24 matches the dev machine and satisfies the
-          # Vite 7 / Vitest 3 engine constraints.
+          # Vite 7 / Vitest 4 / jsdom 29 engine constraints.
           node-version: '24'
           cache: npm
           # timeline/ and frontend/ are workspaces: npm reads the root lockfile.

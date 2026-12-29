@@ -113,7 +113,9 @@ describe('GraphService', () => {
       gc: vi.fn(),
     };
 
-    vi.mocked(GraphRepository).mockImplementation(() => mockGraphRepository as unknown as GraphRepository);
+    vi.mocked(GraphRepository).mockImplementation(function () {
+      return mockGraphRepository as unknown as GraphRepository;
+    });
     graphService = new GraphService({ dataDir: './test-data' });
   });
 

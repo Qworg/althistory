@@ -25,7 +25,9 @@ const { causalServiceMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/CausalService', () => ({
-  CausalService: vi.fn().mockImplementation(() => causalServiceMock),
+  CausalService: vi.fn().mockImplementation(function () {
+    return causalServiceMock;
+  }),
 }));
 
 // Mock the middleware module before importing routes

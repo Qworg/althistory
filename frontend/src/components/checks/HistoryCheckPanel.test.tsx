@@ -59,7 +59,8 @@ describe('Check this history', () => {
     expect(document.body.textContent).not.toMatch(/event_\d/)
     expect(await axe(container)).toHaveNoViolations()
 
-    await userEvent.click(within(problems).getByRole('button', { name: /The fleet sails.*Show on the timeline/ }))
+    // ` ?`: jsdom drops the space before the visually hidden words; browsers keep it.
+    await userEvent.click(within(problems).getByRole('button', { name: /The fleet sails.*Show ?on the timeline/ }))
     expect(onLeave).toHaveBeenCalledTimes(1)
     const store = useGlobalStore.getState()
     expect(store.selectedEvents).toEqual(['event_9'])

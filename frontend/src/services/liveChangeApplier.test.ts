@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 import type { ChangeActor, LiveChange } from '@/types'
 import {
@@ -32,7 +32,7 @@ function added(graphId: string, type: 'event' | 'arc' | 'relationship', id: stri
 describe('LiveChangeApplier', () => {
   let queryClient: QueryClient
   let invalidated: string[]
-  let sink: { markFresh: ReturnType<typeof vi.fn>; addNotices: ReturnType<typeof vi.fn>; setNotice: ReturnType<typeof vi.fn> }
+  let sink: { markFresh: Mock; addNotices: Mock; setNotice: Mock }
   let applier: LiveChangeApplier
   let active: string | null
 
@@ -169,7 +169,7 @@ describe('LiveChangeApplier', () => {
   it('shows a steady agent\'s changes within a few seconds for as long as it writes, with no stall', () => {
     // Every refetch time per root, and every change time per root: the delay is change -> next refetch.
     const refetchAt: Record<string, number[]> = { events: [], causal: [] }
-    ;(queryClient.invalidateQueries as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+    ;(queryClient.invalidateQueries as unknown as Mock).mockImplementation(
       ((filters: { queryKey?: readonly unknown[] }) => {
         const root = String(filters?.queryKey?.[0])
         refetchAt[root]?.push(Date.now())
@@ -208,7 +208,7 @@ describe('LiveChangeApplier', () => {
 
   it('never invalidates more than the burst plus the sustained rate in any minute, but catches up', () => {
     const times: number[] = []
-    ;(queryClient.invalidateQueries as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+    ;(queryClient.invalidateQueries as unknown as Mock).mockImplementation(
       ((filters: { queryKey?: readonly unknown[] }) => {
         if (filters?.queryKey?.[0] !== 'graphs') times.push(Date.now())
         return Promise.resolve()
@@ -340,7 +340,7 @@ describe('LiveChangeApplier', () => {
 
   it('starts the highlight when the refetch finishes, not when the change arrives', async () => {
     let finish: () => void = () => undefined
-    ;(queryClient.invalidateQueries as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+    ;(queryClient.invalidateQueries as unknown as Mock).mockImplementation(
       ((filters: { queryKey?: readonly unknown[] }) => {
         invalidated.push(String(filters?.queryKey?.[0]))
         return filters?.queryKey?.[0] === 'events' ? new Promise<void>((resolve) => (finish = resolve)) : Promise.resolve()

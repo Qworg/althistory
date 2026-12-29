@@ -7,28 +7,16 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Vitest 4 keeps a spy's calls when a later test spies on the same method: a
+    // test must not be satisfied, or failed, by the calls of the one before it.
+    clearMocks: true,
     setupFiles: ['./src/test-setup.ts'],
     coverage: {
       provider: 'v8',
-      // `all` counts every source file that matches `include`, including ones
-      // no test ever imports, so the baseline cannot be flattered by only
-      // measuring files a test happened to touch.
-      //
-      // Caveat: with `all: true`, a file that no test imports reports 0/0
-      // branches and 0/0 functions, and v8 scores an empty or near-empty
-      // denominator as 100%. The branch and function percentages are therefore
-      // flattered upward by every never-loaded file; statements and lines are
-      // not. This is inherent to v8's all:true mode, not a config error.
-      all: true,
-      // Must match the frontend's effective value or the two packages count
-      // different things. Both packages are on Vitest 3, which defaults this
-      // to true: blank and comment-only lines are dropped from the
-      // denominator. It is set explicitly because the backend was once on
-      // Vitest 1, whose default of false turned every physical line into a
-      // statement (the statement total, 31050, was exactly the physical line
-      // count of the 70 files the report covered); true dropped that
-      // denominator to 18834 executable lines, the kind the frontend counts.
-      ignoreEmptyLines: true,
+      // Every source file that matches `include` counts, including ones no
+      // test ever imports (Vitest does so whenever `include` is set), so the
+      // baseline cannot be flattered by only measuring files a test happened
+      // to touch. The frontend's config does the same.
       reporter: ['text', 'text-summary', 'json-summary', 'html'],
       reportsDirectory: './coverage',
       // Must cover `.tsx` as well as `.ts`: TimelineVisualization,
@@ -80,8 +68,8 @@ export default defineConfig({
       'src/tests/integration/cloud-search-views.test.ts',
       'src/tests/integration/cloud-restores.test.ts',
       // Requires Neo4j: moments beyond a Date through datetime({epochMillis}).
-      'src/repositories/DeepTime.neo4j.test.ts'
-    ]
+      'src/repositories/DeepTime.neo4j.test.ts',
+    ],
   },
   resolve: {
     alias: {

@@ -1,5 +1,5 @@
 import type { ExportFilters } from '../models/AsyncJob';
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi, afterEach, type Mock } from 'vitest';
 import { ExportService, AlthistoryExport } from './ExportService';
 import { GraphRepository } from '../repositories/GraphRepository';
 import { Graph, IGraph } from '../models/Graph';
@@ -44,14 +44,14 @@ vi.mock('fs', async () => {
 describe('ExportService', () => {
   let exportService: ExportService;
   let mockGraphRepository: {
-    initialize: ReturnType<typeof vi.fn>;
-    findById: ReturnType<typeof vi.fn>;
-    checkout: ReturnType<typeof vi.fn>;
-    calendarAt: ReturnType<typeof vi.fn>;
-    getVersionHistory: ReturnType<typeof vi.fn>;
-    getLatestVersion: ReturnType<typeof vi.fn>;
-    getVersion: ReturnType<typeof vi.fn>;
-    exists: ReturnType<typeof vi.fn>;
+    initialize: Mock;
+    findById: Mock;
+    checkout: Mock;
+    calendarAt: Mock;
+    getVersionHistory: Mock;
+    getLatestVersion: Mock;
+    getVersion: Mock;
+    exists: Mock;
   };
 
   const createMockGraph = (overrides: Partial<IGraph> = {}): Graph => {
@@ -139,7 +139,9 @@ describe('ExportService', () => {
       exists: vi.fn().mockResolvedValue(false),
     };
 
-    vi.mocked(GraphRepository).mockImplementation(() => mockGraphRepository as unknown as GraphRepository);
+    vi.mocked(GraphRepository).mockImplementation(function () {
+      return mockGraphRepository as unknown as GraphRepository;
+    });
     exportService = new ExportService({ dataDir: './test-data', appVersion: '1.0.0-test' });
   });
 

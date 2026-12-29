@@ -120,7 +120,7 @@ describe('resolveCloudTargets', () => {
   });
 });
 
-// Under vitest 3 a global setup that throws runs no file, and the report then
+// Under Vitest a global setup that throws runs no file, and the report then
 // says "No test files found" beside the error: a stopped run must say plainly
 // that the guard stopped it, and still fail with the guard's own error.
 describe('runGuarded', () => {

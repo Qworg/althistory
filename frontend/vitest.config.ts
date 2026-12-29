@@ -7,6 +7,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Vitest 4 keeps a spy's calls when a later test spies on the same method: a
+    // test must not be satisfied, or failed, by the calls of the one before it.
+    clearMocks: true,
     setupFiles: './src/test/setup.ts',
     // Vitest's own 5 s is too short for the tests that draw a whole view, a form
     // or an axe audit in jsdom when the machine is busy: they need 1-3 s of
@@ -14,24 +17,10 @@ export default defineConfig({
     testTimeout: 30_000,
     coverage: {
       provider: 'v8',
-      // `all` counts every source file that matches `include`, including ones
-      // no test ever imports, so the baseline cannot be flattered by only
-      // measuring files a test happened to touch.
-      //
-      // `ignoreEmptyLines` is not set here because Vitest 3 already defaults it
-      // to true -- blank and comment-only lines are dropped from the
-      // denominator. The backend is on Vitest 3 too, and
-      // timeline/vitest.config.ts also sets it explicitly to true (it was on
-      // Vitest 1, which defaulted it to false). If this default ever changes,
-      // both configs must be re-checked together.
-      //
-      // Caveat: with `all: true`, a file that no test imports reports 0/0
-      // branches and 0/0 functions, and v8 scores an empty or near-empty
-      // denominator as 100%.
-      // The branch and function percentages are therefore flattered upward by
-      // every never-loaded file; statements and lines are not. This is inherent
-      // to v8's all:true mode, not a config error.
-      all: true,
+      // Every source file that matches `include` counts, including ones no
+      // test ever imports (Vitest does so whenever `include` is set), so the
+      // baseline cannot be flattered by only measuring files a test happened
+      // to touch. The backend's config does the same.
       reporter: ['text', 'text-summary', 'json-summary', 'html'],
       // The flat ESLint config only ignores `dist`, so a generated `coverage/`
       // directory would be linted (the v8 HTML reporter ships .js files with
