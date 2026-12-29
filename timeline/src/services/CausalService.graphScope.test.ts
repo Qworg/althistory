@@ -70,9 +70,11 @@ vi.mock('@/utils/cache', () => ({
 }));
 
 vi.mock('./CacheInvalidationService', () => ({
-  CacheInvalidationService: vi.fn().mockImplementation(() => ({
-    invalidateCausalCache: vi.fn().mockResolvedValue(undefined),
-  })),
+  CacheInvalidationService: vi.fn().mockImplementation(function () {
+    return {
+      invalidateCausalCache: vi.fn().mockResolvedValue(undefined),
+    };
+  }),
 }));
 
 function recordingSession(recorded: RecordedQuery[]) {

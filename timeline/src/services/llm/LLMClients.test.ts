@@ -21,14 +21,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('openai', () => ({
-  default: vi.fn().mockImplementation((options: unknown) => {
+  default: vi.fn().mockImplementation(function (options: unknown) {
     mocks.openAiConstructor(options);
     return { chat: { completions: { create: mocks.openAiCreate } } };
   }),
 }));
 
 vi.mock('@anthropic-ai/sdk', () => ({
-  default: vi.fn().mockImplementation((options: unknown) => {
+  default: vi.fn().mockImplementation(function (options: unknown) {
     mocks.anthropicConstructor(options);
     return {
       messages: {

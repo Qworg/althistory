@@ -741,7 +741,8 @@ describe('IngestionWizard', () => {
     await extractFromText(user)
 
     // Default threshold 0.7: evt-1 (0.9) stays, evt-2 (0.6) is deselected.
-    await user.click(screen.getByRole('button', { name: /^Select 1 events with confidence/ }))
+    // ` ?`: jsdom drops the space before the visually hidden words; browsers keep it.
+    await user.click(screen.getByRole('button', { name: /^Select 1 ?events with confidence/ }))
 
     expect(screen.getByLabelText('Select event evt-1')).toBeChecked()
     expect(screen.getByLabelText('Select event evt-2')).not.toBeChecked()

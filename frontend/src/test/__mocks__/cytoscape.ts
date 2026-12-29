@@ -1,4 +1,4 @@
-import { vi } from 'vitest'
+import { type Mock, vi } from 'vitest'
 
 // Types for our mock
 
@@ -63,71 +63,71 @@ export interface MockNode {
 }
 
 export interface MockCollection {
-  forEach: ReturnType<typeof vi.fn>
-  map: ReturnType<typeof vi.fn>
-  filter: ReturnType<typeof vi.fn>
-  remove: ReturnType<typeof vi.fn>
-  addClass: ReturnType<typeof vi.fn>
-  removeClass: ReturnType<typeof vi.fn>
-  select: ReturnType<typeof vi.fn>
-  unselect: ReturnType<typeof vi.fn>
-  data: ReturnType<typeof vi.fn>
-  position: ReturnType<typeof vi.fn>
-  id: ReturnType<typeof vi.fn>
-  renderedMidpoint: ReturnType<typeof vi.fn>
-  source: ReturnType<typeof vi.fn>
-  target: ReturnType<typeof vi.fn>
+  forEach: Mock
+  map: Mock
+  filter: Mock
+  remove: Mock
+  addClass: Mock
+  removeClass: Mock
+  select: Mock
+  unselect: Mock
+  data: Mock
+  position: Mock
+  id: Mock
+  renderedMidpoint: Mock
+  source: Mock
+  target: Mock
   /** Element style bypass (e.g. zoom-scaled label sizing). */
-  style: ReturnType<typeof vi.fn>
+  style: Mock
   length: number
   [key: string]: unknown
 }
 
 export interface MockLayout {
-  run: ReturnType<typeof vi.fn>
-  on: ReturnType<typeof vi.fn>
-  stop: ReturnType<typeof vi.fn>
+  run: Mock
+  on: Mock
+  stop: Mock
 }
 
 export interface MockStyle {
-  selector: ReturnType<typeof vi.fn>
-  style: ReturnType<typeof vi.fn>
-  css: ReturnType<typeof vi.fn>
-  update: ReturnType<typeof vi.fn>
-  clear: ReturnType<typeof vi.fn>
+  selector: Mock
+  style: Mock
+  css: Mock
+  update: Mock
+  clear: Mock
 }
 
 export interface MockCytoscape {
-  on: ReturnType<typeof vi.fn>
-  off: ReturnType<typeof vi.fn>
-  one: ReturnType<typeof vi.fn>
-  nodes: ReturnType<typeof vi.fn>
-  edges: ReturnType<typeof vi.fn>
-  elements: ReturnType<typeof vi.fn>
-  add: ReturnType<typeof vi.fn>
-  remove: ReturnType<typeof vi.fn>
-  layout: ReturnType<typeof vi.fn>
-  fit: ReturnType<typeof vi.fn>
-  extent: ReturnType<typeof vi.fn>
-  autoungrabify: ReturnType<typeof vi.fn>
-  animate: ReturnType<typeof vi.fn>
-  getElementById: ReturnType<typeof vi.fn>
-  $: ReturnType<typeof vi.fn>
-  destroy: ReturnType<typeof vi.fn>
-  style: ReturnType<typeof vi.fn>
-  zoom: ReturnType<typeof vi.fn>
-  center: ReturnType<typeof vi.fn>
-  pan: ReturnType<typeof vi.fn>
-  resize: ReturnType<typeof vi.fn>
+  on: Mock
+  off: Mock
+  one: Mock
+  nodes: Mock
+  edges: Mock
+  elements: Mock
+  add: Mock
+  remove: Mock
+  layout: Mock
+  fit: Mock
+  extent: Mock
+  autoungrabify: Mock
+  animate: Mock
+  getElementById: Mock
+  $: Mock
+  destroy: Mock
+  style: Mock
+  zoom: Mock
+  center: Mock
+  pan: Mock
+  resize: Mock
   /** Canvas size in px (a wide 800x400 canvas by default). */
-  width: ReturnType<typeof vi.fn>
-  height: ReturnType<typeof vi.fn>
-  container: ReturnType<typeof vi.fn>
-  batch: ReturnType<typeof vi.fn>
-  startBatch: ReturnType<typeof vi.fn>
-  endBatch: ReturnType<typeof vi.fn>
-  json: ReturnType<typeof vi.fn>
-  ready: ReturnType<typeof vi.fn>
+  width: Mock
+  height: Mock
+  container: Mock
+  batch: Mock
+  startBatch: Mock
+  endBatch: Mock
+  json: Mock
+  ready: Mock
   _mockData: MockData
 }
 

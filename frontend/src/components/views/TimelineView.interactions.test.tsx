@@ -22,6 +22,7 @@ import { toMetadataPatch } from '@/offline/metadataPatch'
 import { apiClient } from '@/services/api'
 import { toInstant } from '@althistory/calendar'
 import { resetEditsOnTheWayForTests } from '@/offline/onTheWay'
+import { styleWith } from '@/test/helpers/styleWith'
 import { answerGraphReads, answerEmptyGraphContent } from '@/test/apiStubs'
 
 /**
@@ -1248,7 +1249,7 @@ describe('TimelineView direct-manipulation handlers', () => {
     // The card's padding (24px a side) is read from its computed style
     const realStyle = window.getComputedStyle
     const style = vi.spyOn(window, 'getComputedStyle').mockImplementation(
-      (el, pseudo) => Object.assign(realStyle(el, pseudo), { paddingLeft: '24px', paddingRight: '24px' })
+      (el, pseudo) => styleWith(realStyle(el, pseudo), { paddingLeft: '24px', paddingRight: '24px' })
     )
 
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

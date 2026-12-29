@@ -178,10 +178,11 @@ describe('an import job that is cancelled, or whose server dies', () => {
       } else {
         const versions = versionsOf(service);
         const storeRef = versions['storeVersionRef'].bind(versions);
-        vi.spyOn(versions as never, 'storeVersionRef').mockImplementation((async (...args: never[]) => {
+        const storing = versions as unknown as { storeVersionRef(...args: never[]): Promise<void> };
+        vi.spyOn(storing, 'storeVersionRef').mockImplementation(async (...args) => {
           answers.push(service.cancelImport(jobId));
           return (storeRef as (...a: never[]) => Promise<void>)(...args);
-        }) as never);
+        });
       }
       const started = await service.executeImportAsync(documentOf(20, 'new'), {
         ...(mode === 'create-new' ? {} : { graphId }),

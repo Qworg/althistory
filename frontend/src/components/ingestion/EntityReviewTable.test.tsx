@@ -278,7 +278,8 @@ describe('EntityReviewTable', () => {
     expect(threshold).toHaveValue(0.7)
 
     // At 0.7 only the 0.9 event matches.
-    await user.click(screen.getByRole('button', { name: /^Select 1 events with confidence/ }))
+    // ` ?`: jsdom drops the space before the visually hidden words; browsers keep it.
+    await user.click(screen.getByRole('button', { name: /^Select 1 ?events with confidence/ }))
     expect(handlers.onSelectByConfidence).toHaveBeenCalledWith(0.7)
 
     await user.clear(threshold)

@@ -34,9 +34,11 @@ vi.mock('@/utils/cache', () => ({
 
 // Mock the CacheInvalidationService
 vi.mock('./CacheInvalidationService', () => ({
-  CacheInvalidationService: vi.fn().mockImplementation(() => ({
-    invalidateCausalCache: vi.fn().mockResolvedValue(undefined),
-  })),
+  CacheInvalidationService: vi.fn().mockImplementation(function () {
+    return {
+      invalidateCausalCache: vi.fn().mockResolvedValue(undefined),
+    };
+  }),
 }));
 
 describe('CausalService', () => {

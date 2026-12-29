@@ -64,21 +64,23 @@ const mockGetTree = vi.fn(async () => {
 
 // Mock VersionRepository
 vi.mock('./VersionRepository', () => ({
-  VersionRepository: vi.fn().mockImplementation(() => ({
-    initializeGraph: mockInitializeGraph,
-    deleteGraph: mockDeleteGraph,
-    getVersionHistory: mockGetVersionHistory,
-    getVersionRef: mockGetVersionRef,
-    getLatestVersion: mockGetLatestVersion,
-    shareObjects: vi.fn().mockResolvedValue(undefined),
-    rollback: mockRollback,
-    commit: mockCommit,
-    checkout: mockCheckout,
-    checkoutSelected: mockCheckoutSelected,
-    getTree: mockGetTree,
-    getHeadTree: vi.fn().mockResolvedValue(null),
-    gc: mockGc,
-  })),
+  VersionRepository: vi.fn().mockImplementation(function () {
+    return {
+      initializeGraph: mockInitializeGraph,
+      deleteGraph: mockDeleteGraph,
+      getVersionHistory: mockGetVersionHistory,
+      getVersionRef: mockGetVersionRef,
+      getLatestVersion: mockGetLatestVersion,
+      shareObjects: vi.fn().mockResolvedValue(undefined),
+      rollback: mockRollback,
+      commit: mockCommit,
+      checkout: mockCheckout,
+      checkoutSelected: mockCheckoutSelected,
+      getTree: mockGetTree,
+      getHeadTree: vi.fn().mockResolvedValue(null),
+      gc: mockGc,
+    };
+  }),
 }));
 
 describe('GraphRepository Unit Tests', () => {

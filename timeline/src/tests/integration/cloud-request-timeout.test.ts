@@ -508,9 +508,9 @@ describe('a 408 saves nothing, in Neo4j', () => {
     const cause = ((await http('POST', '/api/events', event('Ack cause'))).body.data as { id: string }).id;
     const effect = ((await http('POST', '/api/events', event('Ack effect'))).body.data as { id: string }).id;
     // The commit lands, then the driver is told it failed with a transient error: it runs the work again.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const TransactionClass = require('neo4j-driver-core/lib/transaction.js').default;
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { newError } = require('neo4j-driver-core/lib/error.js');
     const commit = TransactionClass.prototype.commit;
     let lost = 0;

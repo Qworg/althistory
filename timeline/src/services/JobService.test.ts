@@ -109,9 +109,15 @@ describe('JobService', () => {
       exportToFile: vi.fn(),
     };
 
-    vi.mocked(JobRepository).mockImplementation(() => mockJobRepository as unknown as JobRepository);
-    vi.mocked(GraphRepository).mockImplementation(() => mockGraphRepository as unknown as GraphRepository);
-    vi.mocked(ExportService).mockImplementation(() => mockExportService as unknown as ExportService);
+    vi.mocked(JobRepository).mockImplementation(function () {
+      return mockJobRepository as unknown as JobRepository;
+    });
+    vi.mocked(GraphRepository).mockImplementation(function () {
+      return mockGraphRepository as unknown as GraphRepository;
+    });
+    vi.mocked(ExportService).mockImplementation(function () {
+      return mockExportService as unknown as ExportService;
+    });
 
     jobService = new JobService({ dataDir: './test-data' });
   });

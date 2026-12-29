@@ -2,7 +2,7 @@
  * Tests for ApiKeyRepository
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -287,7 +287,7 @@ describe('ApiKeyRepository', () => {
       const envKey = 'ak_startrule_admin_key_abcdef';
       const keysFile = () => path.join(testDir, 'keys', 'keys.json');
       const past = '2020-01-01T00:00:00.000Z';
-      let log: ReturnType<typeof vi.spyOn>;
+      let log: MockInstance<typeof console.log>;
       beforeEach(() => {
         log = vi.spyOn(console, 'log').mockImplementation(() => {});
       });
